@@ -1,0 +1,268 @@
+"""The MCP server: the library as a set of tools for any MCP client.
+
+The tools are thin. Each one opens the library, calls the same function the
+command line calls, and hands back JSON. The naming is prefixed ``dkb_`` so
+that next to a design tool's two hundred tools these stay tellable apart.
+
+Two transports:
+
+- ``stdio``: the usual way. The client starts the process.
+- ``streamable-http``: for clients that connect to a URL (a web front end, a
+  remote agent). It binds to loopback only unless told otherwise.
+
+Everything a tool returns is data the library holds. Results carry the root
+and path they came from, so a caller can quote the original file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+INSTRUCTIONS = (
+    "design-kb is a local knowledge base of engineering design files: simulation runs, "
+    "measurements, netlists, datasheets, papers. Use dkb_search for free text or structured "
+    "filters, dkb_get to read one result in full, dkb_stats and dkb_coverage to see what the "
+    "library holds, and dkb_prior_pack for historical design points of one template family. "
+    "Every result names the file it came from; quote that path when you cite it. The library "
+    "reports what files record and never computes physics."
+)
+
+_LOCK = threading.RLock()
+
+
+def _load_mcp():
+    try:
+        from mcp.server.mcpserver import MCPServer
+    except ImportError as exc:  # the core does not depend on the MCP SDK
+        raise SystemExit(
+            "the MCP SDK is not installed. Run: pip install 'design-kb[mcp]'"
+        ) from exc
+    return MCPServer
+
+
+def build_server(home: str | Path | None = None) -> Any:
+    """Build the server. Split out from ``main`` so tests can drive it directly."""
+    from .config import LibraryConfig
+    from .connectors import default_registry
+    from .pipeline import Ingestor
+    from .search import SearchQuery
+    from .service import (
+        group_stats,
+        library_coverage,
+        prior_pack,
+        search_assets,
+    )
+    from .store import Store
+
+    config = LibraryConfig.load(home)
+    store = Store.open(config.home / "dkb.sqlite3", threaded=True)
+    server = _load_mcp()(name="design-kb", instructions=INSTRUCTIONS)
+
+    def parse(conditions: list[str] | None) -> list[tuple[str, str, str]]:
+        from .search import parse_where
+
+        return [parse_where(item) for item in (conditions or [])]
+
+    @server.tool()
+    def dkb_status() -> dict[str, Any]:
+        """Counts of what the library holds: files, assets by kind, by level, by status.
+
+        Level 0 means a file is only cataloged (findable, contents unread); level 3
+        means headings, tables and figures were understood. Call this first to
+        learn which roots exist and what is worth searching for."""
+        with _LOCK:
+            return store.status()
+
+    @server.tool()
+    def dkb_coverage() -> dict[str, Any]:
+        """Which families of files were understood how far, and which file types
+        still have no connector (level 0). Use it to see whether a kind of file
+        you are about to ask about was actually read."""
+        with _LOCK:
+            return library_coverage(store)
+
+    @server.tool()
+    def dkb_search(
+        query: str = "",
+        kinds: list[str] | None = None,
+        where: list[str] | None = None,
+        root: list[str] | None = None,
+        limit: int = 10,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Search the library and get ranked results with their sources.
+
+        Args:
+            query: Free text, any language; numbers like 2.4 are matched whole.
+                Omit to filter only.
+            kinds: Asset kinds to keep, e.g. design_run, eval_point, s_param,
+                section, table, document, template, rule, sensitivity_ranking,
+                verified_design, recipe, record.
+            where: Field conditions such as template_family=wilkinson_power_divider,
+                fidelity_tier=hfss, real_solver=true, cost<=2, params.arm_len_mm>=18,
+                outcome."s11_db_max_in_band@2.3-2.5"<=-15 (quote a key that has dots),
+                heading_path:臂长 (contains).
+            root: Limit to these roots by name.
+            limit: Maximum results (default 10).
+            offset: Skip this many results.
+
+        Returns total count and hits. Each hit has an asset_id for dkb_get, the
+        file path and root it came from, a snippet, and its main fields.
+        """
+        with _LOCK:
+            return search_assets(
+                store, text=query or None, kinds=kinds, roots=root, where=parse(where),
+                limit=limit, offset=offset,
+            )
+
+    @server.tool()
+    def dkb_get(asset_id: str) -> dict[str, Any]:
+        """One asset in full, by the asset_id a search returned.
+
+        Includes every field, the complete text, and every file that holds it.
+        The path is relative to its root; the root's absolute folder is in
+        dkb_status."""
+        with _LOCK:
+            asset = store.get_asset(asset_id)
+            if asset is None:
+                return {"error": f"no such asset: {asset_id}", "asset_id": asset_id}
+            for item in asset.get("files", []):
+                record = store.get_root(item["root"])
+                if record is not None:
+                    item["absolute_path"] = str(Path(record["path"]) / item["rel_path"])
+            return asset
+
+    @server.tool()
+    def dkb_stats(
+        by: str,
+        kinds: list[str] | None = None,
+        where: list[str] | None = None,
+        root: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Count what a filter matches, grouped by one field.
+
+        Args:
+            by: Field name, e.g. fidelity_tier, template_family, channel,
+                integrity.status, verdict. Assets lacking the field are counted
+                under null, so the counts add up to the total.
+            kinds, where, root: Same as in dkb_search.
+
+        Use it to ask how many runs exist per solver channel or per template
+        before searching in detail."""
+        with _LOCK:
+            return {
+                "by": by,
+                "total": search_assets(store, kinds=kinds, roots=root, where=parse(where), limit=1)["total"],
+                "groups": group_stats(store, by, SearchQuery(kinds=list(kinds or []), roots=list(root or []), where=parse(where))),
+            }
+
+    @server.tool()
+    def dkb_prior_pack(
+        template_family: str,
+        band_ghz: list[float] | None = None,
+        f0_ghz: float | None = None,
+        substrate: str | None = None,
+        top_k: int = 5,
+        fidelity: str | None = None,
+        allow_fake: bool = False,
+    ) -> dict[str, Any]:
+        """Historical design points for one template family, ranked, with provenance.
+
+        For warming up an optimizer or for seeing what was already tried: which
+        parameter values were evaluated, the cost each run recorded, which solver
+        produced it, and over which band. Nothing is rescaled; every value is as
+        a run recorded it.
+
+        Args:
+            template_family: The model name runs record, e.g. wilkinson_power_divider.
+            band_ghz: Target band [low, high]. Points are ordered by closeness.
+            f0_ghz: A single centre frequency instead of a band.
+            substrate: Substrate name as recorded (e.g. rogers4350b_h0.508).
+            top_k: Points to return (default 5).
+            fidelity: Keep one tier only: hfss, openems, mixed, unknown.
+            allow_fake: Include points from the analytic stand-in channel. Off by
+                default: such points validate a pipeline, not a design.
+
+        Each cost is comparable only within one objective; read "notes" and
+        each point's "objectives" before using any of them."""
+        with _LOCK:
+            return prior_pack(
+                store, template_family, band_ghz=band_ghz, f0_ghz=f0_ghz, substrate=substrate,
+                top_k=top_k, fidelity=fidelity, allow_fake=allow_fake,
+            )
+
+    @server.tool()
+    def dkb_scan(root: str | None = None, dry_run: bool = True) -> dict[str, Any]:
+        """Bring the library up to date with the folders on disk.
+
+        Safe to repeat: unchanged files are skipped. While a folder is scanned
+        this process cannot write into it.
+
+        Args:
+            root: One root by name; omit for every root.
+            dry_run: true reports what would change and writes nothing (the
+                default). Pass false to actually update."""
+        with _LOCK:
+            if root is not None and config.root(root) is None:
+                return {"error": f"unknown root: {root}", "roots": [r.name for r in config.roots]}
+            targets = [config.root(root)] if root else config.roots
+            ingestor = Ingestor(store, default_registry(config.connectors_disabled), config.home,
+                                config.ingest, guard=not dry_run)
+            reports = [ingestor.scan(target, dry_run=dry_run).to_dict() for target in targets]
+            return reports[0] if root else reports
+
+    @server.resource("dkb://status")
+    def status_resource() -> str:
+        with _LOCK:
+            return json.dumps(store.status(), ensure_ascii=False, indent=2, default=str)
+
+    @server.resource("dkb://coverage")
+    def coverage_resource() -> str:
+        with _LOCK:
+            return json.dumps(library_coverage(store)["families"], ensure_ascii=False, indent=2)
+
+    return server
+
+
+def client_config(home: str | Path | None = None, transport: str = "stdio", port: int = 8765) -> dict[str, Any]:
+    """A ready-made client registration for this library."""
+    entry: dict[str, Any] = {"command": "dkb", "args": ["mcp"]}
+    if home:
+        entry["args"] += ["--home", str(home)]
+    if transport == "http":
+        entry = {"url": f"http://127.0.0.1:{port}/mcp"}
+    return {"mcpServers": {"design-kb": entry}}
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="dkb mcp", description="Serve the library over MCP.")
+    parser.add_argument("--home", help="Library folder.")
+    parser.add_argument("--transport", choices=("stdio", "http"), default="stdio")
+    parser.add_argument("--host", default="127.0.0.1", help="http only. Loopback by default.")
+    parser.add_argument("--port", type=int, default=8765, help="http only.")
+    parser.add_argument("--print-config", action="store_true",
+                        help="Print a client registration snippet and exit.")
+    args = parser.parse_args(argv)
+    if args.print_config:
+        print(json.dumps(client_config(args.home, args.transport, args.port), indent=2))
+        return
+    server = build_server(args.home)
+    if args.transport == "http":
+        if args.host not in ("127.0.0.1", "localhost", "::1"):
+            print(
+                "warning: binding to a non-loopback address exposes every indexed file "
+                "to the network.",
+                file=sys.stderr,
+            )
+        server.run(transport="streamable-http", host=args.host, port=args.port)
+    else:
+        server.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

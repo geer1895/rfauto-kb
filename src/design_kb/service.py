@@ -1,0 +1,425 @@
+"""What the command line, the MCP server and the JSON service all call.
+
+Everything here takes a :class:`Store` and returns plain JSON-safe data: no
+printing, no exit codes, no knowledge of who is asking. That is what lets one
+search answer a terminal command and an agent's tool call alike.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import statistics
+from typing import Any
+
+from .search import SearchQuery, run_search, run_stats
+from .store import Store
+
+# Field names that make a hit heavy without helping anyone choose it. They stay
+# on the asset and come back with ``get``.
+_BULKY = (
+    "files", "members", "siblings", "curves", "calibration", "recorded", "teaching",
+    "diagnosis", "meta_keys_present", "data", "outline",
+)
+_MAX_LIST = 12
+_TIER_ORDER = {"hfss": 0.0, "openems": 0.0, "ads": 0.0, "comsol": 0.0, "elmer": 0.0,
+               "mixed": 0.5, "unknown": 1.0}
+
+
+def _trim(value: Any, depth: int = 0) -> Any:
+    if isinstance(value, dict):
+        if depth >= 3:
+            return "{...}" if value else {}
+        return {str(key): _trim(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        if len(value) > _MAX_LIST:
+            head = [_trim(item, depth + 1) for item in value[:_MAX_LIST]]
+            return [*head, f"... {len(value) - _MAX_LIST} more"]
+        return [_trim(item, depth + 1) for item in value]
+    if isinstance(value, str) and len(value) > 600:
+        return value[:600] + "…"
+    return value
+
+
+def summarize(hit: dict[str, Any]) -> dict[str, Any]:
+    """A search hit as handed to a caller: enough to judge it, not all of it."""
+    files = [
+        {"root": item["root"], "path": item["rel_path"]}
+        for item in hit.get("files", [])[:5]
+    ]
+    if len(hit.get("files", [])) > 5:
+        files.append({"more": len(hit["files"]) - 5})
+    fields = {key: _trim(value) for key, value in hit["fields"].items() if key not in _BULKY}
+    return {
+        "asset_id": hit["asset_id"],
+        "kind": hit["kind"],
+        "title": hit["title"],
+        "level": hit["level"],
+        "method": hit["method"],
+        "locator": hit["locator"],
+        "snippet": hit["snippet"],
+        "score": round(hit["score"], 4) if isinstance(hit["score"], float) and math.isfinite(hit["score"]) else hit["score"],
+        "files": files,
+        "fields": fields,
+    }
+
+
+def search_assets(
+    store: Store,
+    *,
+    text: str | None = None,
+    kinds: list[str] | None = None,
+    roots: list[str] | None = None,
+    exts: list[str] | None = None,
+    where: list[tuple[str, str, str]] | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    full: bool = False,
+) -> dict[str, Any]:
+    hits, total = run_search(
+        store,
+        SearchQuery(
+            text=text, kinds=list(kinds or []), roots=list(roots or []),
+            exts=list(exts or []), where=list(where or []), limit=limit, offset=offset,
+        ),
+    )
+    return {
+        "total": total,
+        "offset": offset,
+        "hits": hits if full else [summarize(hit) for hit in hits],
+    }
+
+
+def group_stats(store: Store, by: str, query: SearchQuery) -> list[dict[str, Any]]:
+    return run_stats(store, query, by)
+
+
+def library_coverage(store: Store, root: str | None = None) -> dict[str, Any]:
+    """How far each family of files was understood, and what still has no connector."""
+    per_ext: dict[str, dict[str, Any]] = {}
+    if root is None:
+        for row in store.list_roots():
+            for ext, stat in store.coverage(row["id"])["per_ext"].items():
+                merged = per_ext.setdefault(
+                    ext, {"ext": ext, "count": 0, "max_level": 0, "by_status": {}, "by_level": {}},
+                )
+                merged["count"] += stat["count"]
+                merged["max_level"] = max(merged["max_level"], stat["max_level"])
+                for key in ("by_status", "by_level"):
+                    for name, count in stat[key].items():
+                        merged[key][name] = merged[key].get(name, 0) + count
+    else:
+        record = store.get_root(root)
+        if record is None:
+            raise ValueError(f"unknown root: {root}")
+        per_ext = store.coverage(record["id"])["per_ext"]
+
+    from .formats import FAMILY_ORDER, family_of
+
+    families: dict[str, dict[str, Any]] = {}
+    for ext, stat in per_ext.items():
+        family = family_of(ext)
+        bucket = families.setdefault(family, {"files": 0, "by_level": {}, "by_status": {}})
+        bucket["files"] += stat["count"]
+        for key in ("by_level", "by_status"):
+            for name, count in stat[key].items():
+                bucket[key][name] = bucket[key].get(name, 0) + count
+    waiting = sorted(
+        (
+            {"ext": ext or "(none)", "count": stat["count"]}
+            for ext, stat in per_ext.items()
+            if stat["max_level"] == 0 and stat["count"]
+        ),
+        key=lambda item: -item["count"],
+    )
+    order = (*FAMILY_ORDER, *(name for name in families if name not in FAMILY_ORDER))
+    return {
+        "families": {
+            name: {
+                "files": families[name]["files"],
+                "by_level": dict(families[name]["by_level"]),
+                "by_status": dict(families[name]["by_status"]),
+            }
+            for name in order if name in families
+        },
+        "no_connector_yet": waiting[:50],
+        "no_connector_total_exts": len(waiting),
+        "per_extension": per_ext,
+    }
+
+
+# ------------------------------------------------------------------ prior pack
+_POINT_KEYS = (
+    "template_family", "params", "cost", "trial_number", "sample_number", "point_kind", "study",
+    "campaign", "channel", "fidelity_tier", "source_file", "run_id", "design_id", "verdict",
+    "band_ghz", "substrate", "objectives",
+)
+_RUN_KEYS = (
+    "run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "bounds", "campaign",
+    "study", "objectives", "channel", "fidelity_tier", "integrity",
+)
+
+
+def _select(store: Store, kind: str, keys: tuple[str, ...], extra_where: str = "") -> list[dict[str, Any]]:
+    columns = ", ".join(
+        f"json_extract(a.fields_json, '$.{key}') AS {key}" for key in keys
+    )
+    rows = store.conn.execute(
+        f"SELECT a.asset_id, {columns} FROM assets a WHERE a.kind = ? {extra_where}", (kind,)
+    ).fetchall()
+    out = []
+    for row in rows:
+        record: dict[str, Any] = {"asset_id": row["asset_id"]}
+        for key in keys:
+            value = row[key]
+            if isinstance(value, str) and value[:1] in "[{":
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    pass
+            record[key] = value
+        out.append(record)
+    return out
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _span(center: float | None, band: list | None, sweep: list | None) -> tuple[float, float] | None:
+    """(center, width) in GHz from whatever the record states, in order of precision."""
+    for span in (band, sweep):
+        if isinstance(span, list) and len(span) == 2 and all(_number(item) is not None for item in span):
+            low, high = sorted(float(item) for item in span)
+            if high > low:
+                return (low + high) / 2, high - low
+    if center is not None:
+        return center, 0.0
+    return None
+
+
+def prior_pack(
+    store: Store,
+    template_family: str,
+    *,
+    band_ghz: list[float] | None = None,
+    f0_ghz: float | None = None,
+    substrate: str | None = None,
+    top_k: int = 5,
+    allow_fake: bool = False,
+    fidelity: str | None = None,
+) -> dict[str, Any]:
+    """Historical design points for one template family, ranked and with provenance.
+
+    This is retrieval and bookkeeping, nothing more. Every number in ``points``
+    is a number some run recorded: the parameters that were evaluated and the
+    cost that run computed under its own objective. Nothing is rescaled from
+    one band or substrate to another; that would be physics, and it belongs to
+    the tool that will consume the pack. What the pack does is put next to each
+    point where it came from, which solver produced it, and over which band, so
+    the consumer can decide what to trust.
+
+    Three things it refuses to hide:
+
+    - Points from the stand-in (``fake``) channel are left out unless asked for
+      explicitly. They validate a pipeline, not a design.
+    - A recorded cost is only comparable within one objective. Points are not
+      filtered by the caller's target here; the pack says so, and lists each
+      point's objective band.
+    - Records with no recorded cost cannot be ranked and are not in ``points``;
+      verified designs among them are listed separately.
+    """
+    runs = {run["run_id"]: run for run in _select(store, "design_run", _RUN_KEYS)}
+    request_span = _span(f0_ghz, band_ghz, None)
+    excluded = {"other_fidelity": 0, "fake_channel": 0, "no_params": 0, "no_cost": 0, "duplicates": 0}
+    candidates: list[dict[str, Any]] = []
+
+    def consider(record: dict[str, Any], run: dict[str, Any] | None) -> None:
+        params = record.get("params")
+        channel, tier = record.get("channel"), record.get("fidelity_tier")
+        if run is not None:
+            channel = channel or run.get("channel")
+            tier = tier or run.get("fidelity_tier")
+        if fidelity is not None and tier != fidelity:
+            excluded["other_fidelity"] += 1
+            return
+        if tier == "fake" and not allow_fake:
+            excluded["fake_channel"] += 1
+            return
+        numeric = {
+            str(name): value for name, value in (params or {}).items()
+            if _number(value) is not None
+        } if isinstance(params, dict) else {}
+        if not numeric:
+            excluded["no_params"] += 1
+            return
+        cost = _number(record.get("cost"))
+        if cost is None:
+            excluded["no_cost"] += 1
+            if record.get("verdict") not in (None, "not_recorded"):
+                # No cost to rank by, but somebody wrote down that it passed or failed.
+                candidates.append({"reference": True, "params": numeric, "record": record, "run": run})
+            return
+        candidates.append({"reference": False, "params": numeric, "cost": cost,
+                           "record": record, "run": run, "channel": channel, "tier": tier})
+
+    for point in _select(store, "eval_point", _POINT_KEYS):
+        if point.get("template_family") == template_family:
+            consider(point, runs.get(point.get("run_id")))
+    for run in _select(store, "design_run", (*_RUN_KEYS, "params", "cost", "verdict")):
+        if run.get("template_family") == template_family:
+            consider(run, run)
+    for design in _select(store, "verified_design", (*_POINT_KEYS, "template_family")):
+        if design.get("template_family") == template_family:
+            consider(design, None)
+
+    # Rank, then keep one entry per distinct parameter vector.
+    ranked = sorted(
+        (item for item in candidates if not item["reference"]),
+        key=lambda item: _rank_key(item, request_span, substrate),
+    )
+    points: list[dict[str, Any]] = []
+    seen_vectors: set[tuple[float, ...]] = set()
+    for item in ranked:
+        vector = tuple(round(item["params"][name], 12) for name in sorted(item["params"]))
+        if vector in seen_vectors:
+            excluded["duplicates"] += 1
+            continue
+        seen_vectors.add(vector)
+        if len(points) < top_k:
+            points.append(_pack_point(item))
+
+    # The bounds the matched runs recorded, widened to contain all of them.
+    bounds: dict[str, dict[str, float]] = {}
+    for item in ranked:
+        recorded = (item["run"] or {}).get("bounds")
+        if not isinstance(recorded, dict):
+            continue
+        for name, span in recorded.items():
+            low = _number(span.get("low")) if isinstance(span, dict) else None
+            high = _number(span.get("high")) if isinstance(span, dict) else None
+            if low is None or high is None:
+                continue
+            known = bounds.get(str(name))
+            bounds[str(name)] = (
+                {"low": min(known["low"], low), "high": max(known["high"], high)}
+                if known else {"low": low, "high": high}
+            )
+
+    names = sorted({name for item in ranked for name in item["params"]})
+    summary = {}
+    for name in names:
+        values = [item["params"][name] for item in ranked if name in item["params"]]
+        summary[name] = {
+            "n": len(values), "min": min(values), "max": max(values),
+            "mean": statistics.fmean(values),
+            "std": statistics.pstdev(values) if len(values) > 1 else 0.0,
+        }
+    notes = [
+        "Values are copied from the records; nothing was rescaled between bands or substrates.",
+        "Each cost was computed by its own run under its own objective and is comparable only "
+        "within one objective. Filter by your target before injecting any of these points.",
+    ]
+    substrates = sorted({
+        str((item["run"] or {}).get("substrate") or item["record"].get("substrate"))
+        for item in ranked if (item["run"] or item["record"]).get("substrate")
+    })
+    if substrate and substrates and substrate.lower() not in {s.lower() for s in substrates}:
+        notes.append(
+            f"No record names the substrate {substrate!r}; recorded substrates are {substrates}. "
+            "Points are ordered with that mismatch last."
+        )
+    if not substrates:
+        notes.append("No matching record states a substrate.")
+    unknown_band = sum(1 for item in ranked if _point_span(item) is None)
+    if request_span and unknown_band:
+        notes.append(f"{unknown_band} candidate(s) state no frequency band; they are ordered last.")
+    if excluded["fake_channel"]:
+        notes.append(
+            f"{excluded['fake_channel']} point(s) from the stand-in channel were left out. "
+            "They validate a pipeline, not a design; ask for allow_fake only for a smoke test."
+        )
+    return {
+        "request": {"template_family": template_family, "band_ghz": band_ghz, "f0_ghz": f0_ghz,
+                    "substrate": substrate, "fidelity": fidelity, "allow_fake": allow_fake, "top_k": top_k},
+        "points": points,
+        "n_candidates": len(ranked),
+        "param_names": names,
+        "distribution": {
+            name: {**stats, "method": "summary statistics of recorded values"}
+            for name, stats in summary.items()
+        },
+        "recorded_bounds": bounds or None,
+        "recorded_substrates": substrates,
+        "fidelity_tiers": dict(sorted(
+            (tier, sum(1 for item in ranked if item["tier"] == tier))
+            for tier in {item["tier"] for item in ranked}
+        )),
+        "reference_designs": [
+            {"verdict": item["record"].get("verdict"), "params": item["params"],
+             "design_id": item["record"].get("design_id"),
+             "fidelity_tier": item["record"].get("fidelity_tier"),
+             "asset_id": item["record"]["asset_id"]}
+            for item in candidates if item["reference"]
+        ][:top_k],
+        "excluded": excluded,
+        "notes": notes,
+    }
+
+
+def _point_span(item: dict[str, Any]) -> tuple[float, float] | None:
+    run = item["run"] or {}
+    params = item["params"]
+    return _span(params.get("f0_ghz"), run.get("band_ghz"), run.get("freq_range_ghz")) or _span(
+        params.get("f0_ghz"), item["record"].get("band_ghz"), item["record"].get("freq_range_ghz")
+    )
+
+
+def _rank_key(
+    item: dict[str, Any], request_span: tuple[float, float] | None, substrate: str | None
+) -> tuple[float, float, float, float, str]:
+    """Order: band closeness, substrate agreement, solver fidelity, recorded cost."""
+    span = _point_span(item)
+    if request_span is None:
+        band_score = 0.0 if span else 1.0
+    elif span is None:
+        band_score = 1e6
+    else:
+        center, width = span
+        scale = max(request_span[1], width, 1e-9)
+        band_score = abs(center - request_span[0]) / scale
+    recorded = (item["run"] or item["record"]).get("substrate")
+    recorded = str(recorded).lower() if recorded else None
+    wanted = substrate.lower() if substrate else None
+    if wanted is None or recorded == wanted:
+        substrate_score = 0.0
+    elif recorded is None:
+        substrate_score = 1.0
+    else:
+        substrate_score = 2.0
+    tier = item["tier"] if item["tier"] in _TIER_ORDER else "unknown"
+    return (band_score, substrate_score, _TIER_ORDER[tier], item["cost"], item["record"]["asset_id"])
+
+
+def _pack_point(item: dict[str, Any]) -> dict[str, Any]:
+    record, run = item["record"], item["run"] or {}
+    span = _point_span(item)
+    return {
+        "params": item["params"],
+        "cost": item["cost"],
+        "channel": item["channel"],
+        "fidelity_tier": item["tier"],
+        "band_ghz": run.get("band_ghz") or record.get("band_ghz"),
+        "band_center_ghz": round(span[0], 6) if span else None,
+        "substrate": run.get("substrate") or record.get("substrate"),
+        "objectives": run.get("objectives") or record.get("objectives"),
+        "campaign": record.get("campaign") or run.get("campaign"),
+        "study": record.get("study") or run.get("study"),
+        "run_id": record.get("run_id"),
+        "trial_number": record.get("trial_number", record.get("sample_number")),
+        "source_file": record.get("source_file"),
+        "integrity": run.get("integrity"),
+        "asset_id": record["asset_id"],
+    }

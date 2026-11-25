@@ -89,7 +89,7 @@ def _load(path: Path) -> tuple[Any, str | None]:
             result = (json.loads(text), None)
         else:
             result = (yaml.safe_load(text), None)
-    except ValueError as exc:  # PyYAML errors derive from ValueError
+    except (ValueError, yaml.YAMLError) as exc:  # YAMLError is not a ValueError
         result = (None, f"{type(exc).__name__}: {exc}")
     _LAST["key"], _LAST["result"] = key, result
     return result

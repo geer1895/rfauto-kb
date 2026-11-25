@@ -34,7 +34,7 @@ def load_structured(path: Path) -> tuple[Any, str | None]:
         if ext == ".toml":
             with open(path, "rb") as handle:
                 return tomllib.load(handle), None
-    except (OSError, ValueError) as exc:  # PyYAML and tomllib errors derive from ValueError
+    except (OSError, ValueError, yaml.YAMLError, tomllib.TOMLDecodeError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
     return None, f"unsupported extension: {ext}"
 

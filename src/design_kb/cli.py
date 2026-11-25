@@ -410,6 +410,63 @@ def search(
 
 
 @app.command()
+def prior(
+    ctx: typer.Context,
+    template_family: Annotated[str, typer.Argument(help="Model name runs record, e.g. wilkinson_power_divider.")],
+    band: Annotated[
+        tuple[float, float] | None,
+        typer.Option("--band", help="Target band in GHz, e.g. --band 2.3 2.5."),
+    ] = None,
+    f0: Annotated[float | None, typer.Option("--f0", help="Centre frequency in GHz.")] = None,
+    substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name as recorded.")] = None,
+    top: Annotated[int, typer.Option("--top", help="Points to return.")] = 5,
+    fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | mixed | unknown")] = None,
+    allow_fake: Annotated[
+        bool, typer.Option("--allow-fake", help="Include stand-in channel points (smoke tests only).")
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Print the pack as JSON.")] = True,
+) -> None:
+    """Historical design points of one template family, ranked, with provenance.
+
+    Values are copied from the records; nothing is rescaled. Points from the
+    stand-in channel are left out unless --allow-fake is given.
+    """
+    from .service import prior_pack
+
+    session: Session = ctx.obj
+    pack = prior_pack(
+        session.store(), template_family,
+        band_ghz=list(band) if band else None, f0_ghz=f0, substrate=substrate,
+        top_k=top, fidelity=fidelity, allow_fake=allow_fake,
+    )
+    _emit(pack, json_output)
+
+
+@app.command()
+def mcp(
+    ctx: typer.Context,
+    home: Annotated[Path | None, typer.Option("--home", help="Library folder.")] = None,
+    transport: Annotated[str, typer.Option("--transport", help="stdio | http")] = "stdio",
+    host: Annotated[str, typer.Option("--host", help="http only. Loopback by default.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="http only.")] = 8765,
+    print_config: Annotated[
+        bool, typer.Option("--print-config", help="Print a client registration snippet and exit.")
+    ] = False,
+) -> None:
+    """Serve the library to MCP clients (agents, IDEs, web front ends)."""
+    from . import mcp_server
+
+    session: Session = ctx.obj
+    mcp_server.main(
+        [
+            *(["--home", str(home or session.home)] if (home or session.home) else []),
+            "--transport", transport, "--host", host, "--port", str(port),
+            *(["--print-config"] if print_config else []),
+        ]
+    )
+
+
+@app.command()
 def get(
     ctx: typer.Context,
     asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`.")],

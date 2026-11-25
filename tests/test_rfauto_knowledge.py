@@ -200,3 +200,21 @@ def test_search_across_kinds(knowledge) -> None:
         knowledge, SearchQuery(kinds=["sensitivity_ranking"], where=[("template", "eq", "wilkinson")])
     )
     assert total == 1 and hits[0]["fields"]["ranking"][1] == {"param": "shunt_w_mm", "score": 0.0}
+
+
+def test_a_yaml_file_the_parser_rejects_degrades_that_file_and_nothing_else(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    # Tab indentation is invalid YAML. The parser's error is not a ValueError,
+    # so catching only ValueError would let it escape and end the scan.
+    _write(data / "knowledge/broken.yaml", "rules:\n\t- id: R001\n")
+    _write(data / "knowledge/sensitivity_rankings.yaml", SENSITIVITY)
+    _write(data / "knowledge/notes.md", "# notes\n\nfine\n")
+    store, ingestor = make_ingestor(home)
+    report = ingestor.scan(RootConfig(name="rfauto", path=data))
+
+    assert (report.ok, report.degraded, report.failed) == (2, 1, 0)
+    broken = file_row(store, "rfauto", "knowledge/broken.yaml")
+    assert broken["status"] == "degraded" and "ScannerError" in broken["error"]
+    assert broken["level"] == 0 and broken["n_assets"] == 1  # still findable
+    assert len(_assets(store, "sensitivity_ranking")) == 2  # its neighbour was read

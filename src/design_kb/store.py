@@ -130,10 +130,14 @@ class Store:
         self.conn = conn
 
     @classmethod
-    def open(cls, db_path: str | Path) -> Store:
+    def open(cls, db_path: str | Path, *, threaded: bool = False) -> Store:
         path = Path(db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(path), isolation_level="DEFERRED")
+        # A server answers calls from worker threads, so it shares one connection
+        # and serialises access itself.
+        conn = sqlite3.connect(
+            str(path), isolation_level="DEFERRED", check_same_thread=not threaded
+        )
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA temp_store=MEMORY")

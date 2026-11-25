@@ -196,7 +196,7 @@ def load_yaml(path: Path) -> tuple[dict | None, str | None]:
 
     try:
         return yaml.safe_load(path.read_text(encoding="utf-8")), None
-    except (OSError, ValueError) as exc:  # PyYAML errors derive from ValueError
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
 
 

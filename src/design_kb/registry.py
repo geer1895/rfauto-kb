@@ -44,7 +44,7 @@ class ConnectorRegistry:
         ext = ext.lstrip(".").lower()
         for connector in self._connectors:
             if ext in connector.extensions:
-                if path is None or not hasattr(connector, "accepts") or accepts(connector, path):
+                if path is None or not hasattr(connector, "accepts") or plugin_accepts(connector, path):
                     return connector
         return None
 
@@ -75,8 +75,20 @@ class ConnectorRegistry:
 
 
 def plugin_accepts(connector: Connector, path) -> bool:
-    """Whether a trigger connector really handles the folder holding ``path``."""
-    return accepts(connector, path)
+    """Whether a connector really handles this file or folder.
+
+    Runs outside the pipeline's protection, so a connector that fails here must
+    not take the whole scan down with it: any error counts as "not mine" and is
+    logged. The file then falls through to the next connector.
+    """
+    try:
+        return accepts(connector, path)
+    except Exception as exc:
+        logging.getLogger("design_kb").warning(
+            "%s failed to recognise %s: %s: %s",
+            connector.id, path, type(exc).__name__, str(exc)[:200],
+        )
+        return False
 
 
 def load_entry_points(group: str = ENTRY_POINT_GROUP) -> Iterable[object]:
