@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import make_ingestor
+from design_kb.config import LibraryConfig, RootConfig
+from design_kb.mcp_server import INSTRUCTIONS, build_server, client_config
+
+pytest.importorskip("mcp")
+
+TOOLS = {
+    "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
+    "dkb_prior_pack", "dkb_scan",
+}
+
+
+@pytest.fixture
+def library(tmp_path: Path, home: Path, data: Path):
+    from test_rfauto_run import build_run
+
+    build_run(data, "20261120_030000_aaaa0001", "hfss_full")
+    build_run(data, "20261120_031000_aaaa0002", "fake_minimal")
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(RootConfig(name="lake", path=data))
+    store.close()
+    # Register the root the way `dkb root add` would, so the scan tool can find it.
+    config = LibraryConfig.load(home)
+    config.roots.append(RootConfig(name="lake", path=data))
+    config.save()
+    return home
+
+
+async def call(server, name: str, arguments: dict) -> dict:
+    result = await server.call_tool(name, arguments)
+    assert not result.is_error, result
+    return result.structured_content
+
+
+async def test_server_lists_its_tools_with_schema_and_instructions(library: Path) -> None:
+    server = build_server(library)
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == TOOLS
+    assert "design-kb" in server.instructions
+    search = tools["dkb_search"]
+    assert "asset_id" in search.description
+    assert set(search.input_schema["properties"]) >= {"query", "kinds", "where", "root", "limit", "offset"}
+    assert search.output_schema, "results come back as structured output"
+    resources = await server.list_resources()
+    assert sorted(str(resource.uri) for resource in resources) == [
+        "dkb://coverage", "dkb://status",
+    ]
+    status = await server.read_resource("dkb://status")
+    assert json.loads(status[0].content)["roots"][0]["name"] == "lake"
+
+
+async def test_tools_answer_from_the_same_library_the_command_line_uses(library: Path) -> None:
+    from design_kb.service import search_assets
+    from design_kb.store import Store
+
+    server = build_server(library)
+    data = await call(
+        server, "dkb_search",
+        {"query": "谐振频率偏高", "kinds": ["design_run"], "where": ["fidelity_tier=hfss"]},
+    )
+    assert data["total"] == 1
+    hit = data["hits"][0]
+    assert hit["kind"] == "design_run" and hit["fields"]["fidelity_tier"] == "hfss"
+    assert hit["files"] == [{"root": "lake", "path": "20261120_030000_aaaa0001/meta.json"}]
+    assert "files" not in hit["fields"]  # the long listing stays out of a search hit
+
+    full = await call(server, "dkb_get", {"asset_id": hit["asset_id"]})
+    assert len(full["fields"]["files"]) == 8  # ...and is there when the asset is read
+    assert full["files"][0]["absolute_path"].replace("\\", "/").endswith(
+        "20261120_030000_aaaa0001/meta.json"
+    )
+    missing = await call(server, "dkb_get", {"asset_id": "nope"})
+    assert "no such asset" in missing["error"]
+
+    assert await call(server, "dkb_stats", {"by": "fidelity_tier", "kinds": ["design_run"]}) == {
+        "by": "fidelity_tier", "total": 2,
+        "groups": [{"value": "fake", "count": 1}, {"value": "hfss", "count": 1}],
+    }
+    status = await call(server, "dkb_status", {})
+    assert status["files_by_status"]["claimed"] == 11 and status["roots"][0]["name"] == "lake"
+    coverage = await call(server, "dkb_coverage", {})
+    assert coverage["families"]["s_param"]["files"] == 2
+    # Files a run claimed count at the run's level: its connector took charge of them.
+    assert coverage["no_connector_yet"] == []
+    bad = await call(server, "dkb_search", {"where": ["nonsense"]})
+    assert "cannot parse" in bad["error"]
+
+    # The command line sees the same thing through the same function.
+    cli_view = search_assets(Store.open(library / "dkb.sqlite3"), text="谐振频率偏高", kinds=["design_run"])
+    assert cli_view["total"] == 2
+    assert hit["asset_id"] in {item["asset_id"] for item in cli_view["hits"]}
+
+
+async def test_prior_pack_tool_ranks_real_solver_points_and_says_what_it_left_out(library: Path) -> None:
+    server = build_server(library)
+    pack = await call(
+        server, "dkb_prior_pack",
+        {"template_family": "wilkinson_power_divider", "band_ghz": [2.3, 2.5], "substrate": "fr4"},
+    )
+    # The stand-in point is left out by default, and the omission is stated.
+    assert [point["fidelity_tier"] for point in pack["points"]] == ["hfss"]
+    assert pack["excluded"]["fake_channel"] == 1
+    assert any("stand-in channel" in note for note in pack["notes"])
+    assert any("fr4" in note and "rogers4350b_h0.508" in note for note in pack["notes"])
+    point = pack["points"][0]
+    assert point["params"] == {"f0_ghz": 2.4, "z0_ohm": 50.0, "arm_len_mm": 21.25}
+    assert point["cost"] == 0.0 and point["channel"] == "hfss"
+    assert point["run_id"] == "20261120_030000_aaaa0001" and point["band_ghz"] == [2.3, 2.5]
+    assert pack["recorded_bounds"] == {"arm_len_mm": {"low": 18.0, "high": 23.0}}
+    assert pack["distribution"]["arm_len_mm"]["method"].startswith("summary statistics")
+    assert pack["reference_designs"] == []  # a run without a verdict is no reference design
+
+    smoke = await call(
+        server, "dkb_prior_pack", {"template_family": "wilkinson_power_divider", "allow_fake": True}
+    )
+    assert [point["fidelity_tier"] for point in smoke["points"]] == ["hfss", "fake"]
+    assert smoke["excluded"]["fake_channel"] == 0
+
+
+async def test_scan_tool_is_read_only_unless_asked(library: Path) -> None:
+    server = build_server(library)
+    every = await call(server, "dkb_scan", {})
+    assert len(every["scans"]) == 1  # every root: one object, never a bare list
+    dry = await call(server, "dkb_scan", {"root": "lake"})
+    assert dry["root"] == "lake"
+    assert dry["dry_run"] is True and dry["would_process"] == 0 and dry["skipped"] == 13
+    live = await call(server, "dkb_scan", {"root": "lake", "dry_run": False})
+    assert live["guarded"] is True and live["ok"] == 0 and live["missing"] == 0
+    unknown = await call(server, "dkb_scan", {"root": "elsewhere"})
+    assert "unknown root" in unknown["error"] and unknown["roots"] == ["lake"]
+
+
+def test_client_registration_snippet() -> None:
+    stdio = client_config(Path("/somewhere/lib"))
+    assert stdio == {"mcpServers": {"design-kb": {
+        "command": "dkb", "args": ["mcp", "--home", str(Path("/somewhere/lib"))],
+    }}}
+    assert client_config(transport="http", port=9000)["mcpServers"]["design-kb"] == {
+        "url": "http://127.0.0.1:9000/mcp",
+    }
+    assert INSTRUCTIONS.startswith("design-kb is a local knowledge base")
+
+
+async def test_a_real_client_can_talk_to_the_server_over_stdio(library: Path) -> None:
+    """End to end through the SDK's own client, with the process started the way
+    an agent's host would start it."""
+    from mcp.client.session import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    parameters = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "design_kb", "mcp", "--home", str(library)],
+        env={"PYTHONUTF8": "1", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")},
+    )
+    async with stdio_client(parameters) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            listed = await session.list_tools()
+            assert {tool.name for tool in listed.tools} == TOOLS
+            result = await session.call_tool(
+                "dkb_search", {"query": "wilkinson", "kinds": ["design_run"], "limit": 5}
+            )
+            assert result.structured_content["total"] == 2
+            assert len(result.structured_content["hits"]) == 2
+            assert json.loads(result.content[0].text)["total"] == 2  # also delivered as JSON text
+            pack = await session.call_tool(
+                "dkb_prior_pack", {"template_family": "wilkinson_power_divider"}
+            )
+            assert pack.structured_content["points"][0]["fidelity_tier"] == "hfss"

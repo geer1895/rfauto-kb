@@ -115,8 +115,12 @@ def build_server(home: str | Path | None = None) -> Any:
         file path and root it came from, a snippet, and its main fields.
         """
         with _LOCK:
+            try:
+                conditions = parse(where)
+            except ValueError as exc:  # a malformed condition is an answer, not a crash
+                return {"error": str(exc), "total": 0, "hits": [], "where": where}
             return search_assets(
-                store, text=query or None, kinds=kinds, roots=root, where=parse(where),
+                store, text=query or None, kinds=kinds, roots=root, where=conditions,
                 limit=limit, offset=offset,
             )
 
@@ -155,11 +159,14 @@ def build_server(home: str | Path | None = None) -> Any:
         Use it to ask how many runs exist per solver channel or per template
         before searching in detail."""
         with _LOCK:
-            return {
-                "by": by,
-                "total": search_assets(store, kinds=kinds, roots=root, where=parse(where), limit=1)["total"],
-                "groups": group_stats(store, by, SearchQuery(kinds=list(kinds or []), roots=list(root or []), where=parse(where))),
-            }
+            try:
+                conditions = parse(where)
+                query = SearchQuery(kinds=list(kinds or []), roots=list(root or []), where=conditions)
+                total = search_assets(store, kinds=kinds, roots=root, where=conditions, limit=1)["total"]
+                groups = group_stats(store, by, query)
+            except ValueError as exc:
+                return {"error": str(exc), "by": by, "total": 0, "groups": []}
+            return {"by": by, "total": total, "groups": groups}
 
     @server.tool()
     def dkb_prior_pack(
@@ -213,8 +220,12 @@ def build_server(home: str | Path | None = None) -> Any:
             targets = [config.root(root)] if root else config.roots
             ingestor = Ingestor(store, default_registry(config.connectors_disabled), config.home,
                                 config.ingest, guard=not dry_run)
-            reports = [ingestor.scan(target, dry_run=dry_run).to_dict() for target in targets]
-            return reports[0] if root else reports
+            scans = [
+                {"root": target.name, **ingestor.scan(target, dry_run=dry_run).to_dict()}
+                for target in targets
+            ]
+            # Structured output has to be an object, so never return a bare list.
+            return scans[0] if root else {"scans": scans}
 
     @server.resource("dkb://status")
     def status_resource() -> str:
