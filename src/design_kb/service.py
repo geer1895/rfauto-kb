@@ -156,13 +156,14 @@ _POINT_KEYS = (
 )
 _RUN_KEYS = (
     "run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "bounds", "campaign",
-    "study", "objectives", "channel", "fidelity_tier", "integrity",
+    "study", "objectives", "channel", "fidelity_tier", "integrity", "commit",
 )
 
 
 def _select(store: Store, kind: str, keys: tuple[str, ...], extra_where: str = "") -> list[dict[str, Any]]:
+    # Field names are quoted: one of them, "commit", is also an SQL keyword.
     columns = ", ".join(
-        f"json_extract(a.fields_json, '$.{key}') AS {key}" for key in keys
+        f"json_extract(a.fields_json, '$.{key}') AS \"{key}\"" for key in keys
     )
     rows = store.conn.execute(
         f"SELECT a.asset_id, {columns} FROM assets a WHERE a.kind = ? {extra_where}", (kind,)
@@ -224,7 +225,9 @@ def prior_pack(
     Three things it refuses to hide:
 
     - Points from the stand-in (``fake``) channel are left out unless asked for
-      explicitly. They validate a pipeline, not a design.
+      explicitly. They validate a pipeline, not a design. The model behind that
+      channel changes between versions of the tool, so every point carries the
+      commit of the tool that produced it.
     - A recorded cost is only comparable within one objective. Points are not
       filtered by the caller's target here; the pack says so, and lists each
       point's objective band.
@@ -341,11 +344,29 @@ def prior_pack(
             f"{excluded['fake_channel']} point(s) from the stand-in channel were left out. "
             "They validate a pipeline, not a design; ask for allow_fake only for a smoke test."
         )
+    # Which revision of the producing tool each point comes from. On the stand-in channel the
+    # model itself changes between revisions, so a cost recorded there is tied to its commit.
+    commits: dict[str, int] = {}
+    stand_in_commits: set[str] = set()
+    for item in ranked:
+        commit = (item["run"] or item["record"]).get("commit")
+        if commit:
+            commits[str(commit)] = commits.get(str(commit), 0) + 1
+            if item["tier"] == "fake":
+                stand_in_commits.add(str(commit))
+    if stand_in_commits:
+        notes.append(
+            "Points from the stand-in channel come from tool commit(s) "
+            f"{', '.join(sorted(stand_in_commits))}. The model behind that channel changes between "
+            "versions of the tool, so a cost recorded there means nothing under another commit: "
+            "compare tool_commit with the tool that will evaluate these points."
+        )
     return {
         "request": {"template_family": template_family, "band_ghz": band_ghz, "f0_ghz": f0_ghz,
                     "substrate": substrate, "fidelity": fidelity, "allow_fake": allow_fake, "top_k": top_k},
         "points": points,
         "n_candidates": len(ranked),
+        "tool_commits": dict(sorted(commits.items())),
         "param_names": names,
         "distribution": {
             name: {**stats, "method": "summary statistics of recorded values"}
@@ -420,6 +441,7 @@ def _pack_point(item: dict[str, Any]) -> dict[str, Any]:
         "run_id": record.get("run_id"),
         "trial_number": record.get("trial_number", record.get("sample_number")),
         "source_file": record.get("source_file"),
+        "tool_commit": run.get("commit") or record.get("commit"),
         "integrity": run.get("integrity"),
         "asset_id": record["asset_id"],
     }

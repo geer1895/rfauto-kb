@@ -118,6 +118,10 @@ async def test_prior_pack_tool_ranks_real_solver_points_and_says_what_it_left_ou
     assert point["params"] == {"f0_ghz": 2.4, "z0_ohm": 50.0, "arm_len_mm": 21.25}
     assert point["cost"] == 0.0 and point["channel"] == "hfss"
     assert point["run_id"] == "20261120_030000_aaaa0001" and point["band_ghz"] == [2.3, 2.5]
+    assert point["tool_commit"] == "abc1234"  # the revision of the tool that recorded it
+    assert set(pack["tool_commits"]) == {"abc1234"}
+    assert sum(pack["tool_commits"].values()) == pack["n_candidates"]
+    assert not any("stand-in channel come from" in note for note in pack["notes"])
     assert pack["recorded_bounds"] == {"arm_len_mm": {"low": 18.0, "high": 23.0}}
     assert pack["distribution"]["arm_len_mm"]["method"].startswith("summary statistics")
     assert pack["reference_designs"] == []  # a run without a verdict is no reference design
@@ -127,6 +131,8 @@ async def test_prior_pack_tool_ranks_real_solver_points_and_says_what_it_left_ou
     )
     assert [point["fidelity_tier"] for point in smoke["points"]] == ["hfss", "fake"]
     assert smoke["excluded"]["fake_channel"] == 0
+    # A stand-in cost is tied to the version of the tool that produced it, and the pack says so.
+    assert any("abc1234" in note and "another commit" in note for note in smoke["notes"])
 
 
 async def test_scan_tool_is_read_only_unless_asked(library: Path) -> None:
