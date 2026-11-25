@@ -24,7 +24,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 STATUS_OK = "ok"
 STATUS_EMPTY = "empty"  # a connector ran and reported nothing: not a success
@@ -63,10 +63,13 @@ CREATE TABLE IF NOT EXISTS files (
     error TEXT,
     scanned_at TEXT NOT NULL,
     extracted_at TEXT,
+    claimed_by TEXT,
+    claims_json TEXT,
     UNIQUE (root_id, rel_path)
 );
 CREATE INDEX IF NOT EXISTS files_root_ext ON files (root_id, ext);
 CREATE INDEX IF NOT EXISTS files_hash ON files (content_sha256);
+CREATE INDEX IF NOT EXISTS files_claimed_by ON files (claimed_by);
 CREATE TABLE IF NOT EXISTS assets (
     asset_id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -151,6 +154,11 @@ class Store:
             raise RuntimeError(
                 "this Python's SQLite lacks FTS5, which design-kb needs for search"
             ) from exc
+        # Additive migrations: a library made by an older build keeps working.
+        present = {row[1] for row in self.conn.execute("PRAGMA table_info(files)")}
+        for column, declaration in (("claimed_by", "TEXT"), ("claims_json", "TEXT")):
+            if column not in present:
+                self.conn.execute(f"ALTER TABLE files ADD COLUMN {column} {declaration}")
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 
@@ -203,6 +211,23 @@ class Store:
             "SELECT * FROM files WHERE root_id = ? AND rel_path = ?", (root_id, rel_path)
         ).fetchone()
 
+    def get_file_by_id(self, file_id: str | None) -> sqlite3.Row | None:
+        if not file_id:
+            return None
+        return self.conn.execute("SELECT * FROM files WHERE file_id = ?", (file_id,)).fetchone()
+
+    def claimed_rows(self, owner_file_id: str) -> list[sqlite3.Row]:
+        """The files a trigger file claimed, with the size and time they had then."""
+        return self.conn.execute(
+            "SELECT rel_path, size, mtime_ns FROM files "
+            "WHERE claimed_by = ? AND status = 'claimed'",
+            (owner_file_id,),
+        ).fetchall()
+
+    def forget_file(self, file_id: str) -> None:
+        self._detach(file_id)
+        self.conn.execute("DELETE FROM files WHERE file_id = ?", (file_id,))
+
     def upsert_file(self, rec: FileRecord) -> str:
         file_id = file_id_for(rec.root_id, rec.rel_path)
         self.conn.execute(
@@ -214,10 +239,47 @@ class Store:
                 size = excluded.size, mtime_ns = excluded.mtime_ns,
                 content_sha256 = excluded.content_sha256, container = excluded.container,
                 depth = excluded.depth, status = 'pending', error = NULL,
+                claimed_by = NULL, claims_json = NULL,
                 scanned_at = excluded.scanned_at
             """,
             (file_id, rec.root_id, rec.rel_path, rec.name, rec.ext, rec.size,
              rec.mtime_ns, rec.content_sha256, rec.container, rec.depth, utcnow()),
+        )
+        return file_id
+
+    def record_claimed(
+        self,
+        root_id: str,
+        rel_path: str,
+        name: str,
+        ext: str,
+        size: int,
+        mtime_ns: int,
+        container: str | None,
+        depth: int,
+        owner_file_id: str,
+        connector_id: str | None,
+        connector_version: str | None,
+        level: int,
+    ) -> str:
+        """A file owned by another file's connector: listed, never read on its own."""
+        file_id = file_id_for(root_id, rel_path)
+        self.conn.execute(
+            """
+            INSERT INTO files (file_id, root_id, rel_path, name, ext, size, mtime_ns,
+                               container, depth, connector_id, connector_version, level,
+                               status, scanned_at, claimed_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'claimed', ?, ?)
+            ON CONFLICT(root_id, rel_path) DO UPDATE SET
+                size = excluded.size, mtime_ns = excluded.mtime_ns,
+                container = excluded.container, depth = excluded.depth,
+                connector_id = excluded.connector_id,
+                connector_version = excluded.connector_version, level = excluded.level,
+                status = 'claimed', n_assets = 0, error = NULL, content_sha256 = NULL,
+                scanned_at = excluded.scanned_at, claimed_by = excluded.claimed_by
+            """,
+            (file_id, root_id, rel_path, name, ext, size, mtime_ns, container, depth,
+             connector_id, connector_version, int(level), utcnow(), owner_file_id),
         )
         return file_id
 
@@ -251,17 +313,19 @@ class Store:
         level: int,
         n_assets: int = 0,
         error: str | None = None,
+        claims: dict | None = None,
     ) -> None:
         self.conn.execute(
             """
             UPDATE files SET status = ?, connector_id = ?, connector_version = ?,
                              level = ?, n_assets = ?, error = ?,
-                             extracted_at = COALESCE(?, extracted_at)
+                             extracted_at = COALESCE(?, extracted_at), claims_json = ?
             WHERE file_id = ?
             """,
             (status, connector_id, connector_version, int(level), n_assets,
              error[:2000] if error else None,
-             utcnow() if status == STATUS_OK else None, file_id),
+             utcnow() if status == STATUS_OK else None,
+             json.dumps(claims, ensure_ascii=False) if claims else None, file_id),
         )
 
     def mark_missing(self, root_id: str, seen_file_ids: Iterable[str]) -> int:

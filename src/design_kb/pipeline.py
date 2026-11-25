@@ -13,6 +13,7 @@ Properties this module is responsible for, and tests pin down:
 from __future__ import annotations
 
 import fnmatch
+import json
 import logging
 import os
 import shutil
@@ -26,11 +27,24 @@ from .config import IngestSettings, RootConfig
 from .connectors.catalog import CatalogConnector, catalog_fields
 from .contracts import AssetDraft, Connector, ContainerExpander, ExtractContext, FileRecord, Level
 from .ids import sha256_file, short_id
-from .registry import ConnectorRegistry
+from .registry import ConnectorRegistry, plugin_accepts
 from .store import STATUS_OK, Store
 
 # Statuses that settle a file until it changes on disk or its connector changes.
 _SETTLED = (STATUS_OK, "empty", "degraded", "too_large")
+
+
+@dataclass
+class _Claim:
+    """What one trigger file said about the rest of its folder."""
+
+    owner_file_id: str
+    connector_id: str | None
+    connector_version: str | None
+    level: int
+    entry_rel: str
+    files: set[str] = field(default_factory=set)  # full paths: listed, watched, never read alone
+    ignores: tuple[str, ...] = ()  # full folder paths: left out entirely
 
 
 def is_within(child: Path, parent: Path) -> bool:
@@ -63,14 +77,22 @@ def iter_dir(
     exclude_dirs: set[str],
     skip_inside: list[Path],
     logger: logging.Logger,
+    triggers: frozenset[str] = frozenset(),
 ) -> Iterator[tuple[Path, str, tuple[str, ...]]]:
-    """Yield (path, posix rel path, sibling names) for each file under root."""
+    """Yield (path, posix rel path, sibling names) for each file under root.
+
+    Files named in ``triggers`` go first within their folder, so a connector that
+    owns a whole folder through one file sees the folder before anything else
+    touches it. Subfolders are walked after the folder's own files.
+    """
     stack: list[tuple[Path, str]] = [(root, "")]
     while stack:
         directory, rel_dir = stack.pop()
         try:
             with os.scandir(directory) as entries:
-                listing = sorted(entries, key=lambda entry: entry.name)
+                listing = sorted(
+                    entries, key=lambda entry: (entry.name.lower() not in triggers, entry.name)
+                )
         except OSError as exc:
             logger.warning("cannot list %s: %s", directory, exc)
             continue
@@ -116,6 +138,8 @@ class ScanReport:
     empty: int = 0
     degraded: int = 0  # connector failed; cataloged at level 0 with the reason
     failed: int = 0
+    claimed: int = 0  # files owned by another file's connector, listed but not read
+    ignored: int = 0  # files in folders a connector left out on purpose
     too_large: int = 0
     missing: int = 0
     would_process: int = 0
@@ -150,6 +174,7 @@ class Ingestor:
         self.logger = logger or logging.getLogger("design_kb.ingest")
         self.catalog = CatalogConnector()
         self._since_commit = 0
+        self._claims: dict[tuple[str, str], _Claim] = {}
 
     # ------------------------------------------------------------------ public
     def scan(
@@ -173,10 +198,11 @@ class Ingestor:
         skip_inside = [home] if is_within(home, root_path) else []
         seen: set[str] = set()
         self._since_commit = 0
+        self._claims = {}
         try:
             for path, rel, siblings in iter_dir(
                 root_path, list(root.exclude), set(self.settings.exclude_dirs),
-                skip_inside, self.logger,
+                skip_inside, self.logger, self.registry.trigger_names,
             ):
                 self._process(root, root_path, path, rel, None, 0, siblings, report, seen,
                               dry_run, force)
@@ -192,6 +218,91 @@ class Ingestor:
         return report
 
     # ----------------------------------------------------------------- private
+    def _claim_for(self, root_id: str, rel: str) -> tuple[_Claim | None, bool]:
+        """(claim covering ``rel``, whether ``rel`` is in a folder left out entirely)."""
+        folders = [""] + [
+            parent.as_posix() for parent in PurePosixPath(rel).parents if str(parent) != "."
+        ]
+        for folder in reversed(folders):
+            claim = self._claims.get((root_id, folder))
+            if claim is None or rel == claim.entry_rel:
+                continue
+            if rel in claim.files:
+                return claim, False
+            for prefix in claim.ignores:
+                if rel == prefix or rel.startswith(prefix + "/"):
+                    return claim, True
+        return None, False
+
+    def _register_claims(self, row: Any, payload: dict[str, Any]) -> None:
+        folder = str(PurePosixPath(row["rel_path"]).parent)
+        folder = "" if folder == "." else folder
+
+        def full(rel: str) -> str:
+            rel = rel.strip("/")
+            if ".." in PurePosixPath(rel).parts:  # a claim may never leave its folder
+                raise ValueError(f"claim escapes its folder: {rel}")
+            return f"{folder}/{rel}" if folder else rel
+
+        files = {full(rel) for rel in payload.get("files", [])}
+        ignores = tuple(full(rel).rstrip("/") for rel in payload.get("ignore", []))
+        key = (row["root_id"], folder)
+        known = self._claims.get(key)
+        if known is not None:  # two trigger files in one folder: union, first owner wins
+            known.files.update(files)
+            known.ignores = tuple(sorted({*known.ignores, *ignores}))
+            return
+        self._claims[key] = _Claim(
+            owner_file_id=row["file_id"], connector_id=row["connector_id"],
+            connector_version=row["connector_version"], level=row["level"],
+            entry_rel=row["rel_path"], files=files, ignores=ignores,
+        )
+
+    def _claims_changed(self, root_path: Path, row: Any) -> bool:
+        """True when a file the trigger file claimed changed since it was last read."""
+        for claimed in self.store.claimed_rows(row["file_id"]):
+            try:
+                stat = (root_path / claimed["rel_path"]).stat()
+            except OSError:
+                return True
+            if stat.st_size != claimed["size"] or stat.st_mtime_ns != claimed["mtime_ns"]:
+                return True
+        return False
+
+    def _load_claims(self, owner_file_id: str | None) -> None:
+        row = self.store.get_file_by_id(owner_file_id) if owner_file_id else None
+        if row is None or not row["claims_json"]:
+            return
+        try:
+            self._register_claims(row, json.loads(row["claims_json"]))
+        except (ValueError, TypeError):  # a stale or malformed record: ignore it
+            return
+
+    def _record_claimed(
+        self, root_name: str, path: Path, rel: str, container: str | None, depth: int,
+        stat: os.stat_result, claim: _Claim, report: ScanReport, seen: set[str], existing: Any,
+    ) -> None:
+        same = (
+            existing is not None
+            and existing["status"] == "claimed"
+            and existing["claimed_by"] == claim.owner_file_id
+            and existing["size"] == stat.st_size
+            and existing["mtime_ns"] == stat.st_mtime_ns
+            and existing["level"] == claim.level
+        )
+        if same:
+            file_id = existing["file_id"]
+        else:
+            file_id = self.store.record_claimed(
+                root_name, rel, path.name, path.suffix.lstrip(".").lower(), stat.st_size,
+                stat.st_mtime_ns, container, depth, claim.owner_file_id, claim.connector_id,
+                claim.connector_version, claim.level,
+            )
+        seen.add(file_id)
+        report.skipped += 1
+        report.claimed += 1
+        self._note(report, rel, "claimed", claim.level)
+
     def _members_stale(self, root_id: str, rel: str) -> bool:
         """True when a member of this archive would now be handled by a newer connector."""
         for row in self.store.contained(root_id, rel):
@@ -265,17 +376,52 @@ class Ingestor:
             self._note(report, rel, "too_large", 0)
             return
 
+        # A file owned by a folder-level connector is listed, never read on its own.
+        existing = self.store.get_file(root.name, rel)
+        claim, ignored = self._claim_for(root.name, rel)
+        if claim is None and existing is not None and existing["status"] == "claimed" and not force:
+            self._load_claims(existing["claimed_by"])  # owner skipped as unchanged
+            claim, ignored = self._claim_for(root.name, rel)
+        if claim is not None and not force:
+            if ignored:
+                # Solver output with thousands of files: not worth a row each.
+                if existing is not None and not dry_run:
+                    self.store.forget_file(existing["file_id"])
+                report.ignored += 1
+                return
+            if dry_run:
+                unchanged = (
+                    existing is not None
+                    and existing["claimed_by"] == claim.owner_file_id
+                    and existing["size"] == stat.st_size
+                    and existing["mtime_ns"] == stat.st_mtime_ns
+                )
+                if unchanged:
+                    report.skipped += 1
+                else:
+                    report.would_process += 1
+                return
+            self._record_claimed(root.name, path, rel, container, depth, stat, claim,
+                                 report, seen, existing)
+            return
+
         def digest() -> str:
             # Oversized files are cataloged by name only; hashing them is not worth it.
             if too_large:
                 return ""
             report.bytes_hashed += stat.st_size
             return sha256_file(path)
-        expander = self.registry.expander_for(ext) if depth < self.settings.archive_depth else None
-        connector = None if expander else self.registry.resolve(ext)
+
+        # A trigger file may hand its whole folder to one connector; else go by extension.
+        trigger = self.registry.trigger_for(path.name)
+        if trigger is not None and not plugin_accepts(trigger, path):
+            trigger = None
+        expander = (
+            None if trigger else self.registry.expander_for(ext)
+        ) if depth < self.settings.archive_depth else None
+        connector = trigger or (None if expander else self.registry.resolve(ext))
         plugin: Connector | ContainerExpander = expander or connector or self.catalog
 
-        existing = self.store.get_file(root.name, rel)
         settled = (
             existing is not None
             and existing["status"] in _SETTLED
@@ -299,8 +445,11 @@ class Ingestor:
                 # A skipped archive takes its whole subtree with it, at any depth: vouch for
                 # every member. Unless one of them now has a newer connector, in which case
                 # the archive has to be unpacked again.
-                stale = expander is not None and self._members_stale(root.name, rel)
-                if not stale:
+                dirty = expander is not None and self._members_stale(root.name, rel)
+                if not dirty and existing["claims_json"]:
+                    # The trigger file itself did not change; did anything it claimed?
+                    dirty = self._claims_changed(root_path, existing)
+                if not dirty:
                     members = (
                         self.store.contained_file_ids(root.name, rel) if expander is not None else []
                     )
@@ -310,6 +459,8 @@ class Ingestor:
                     report.seen += len(members)
                     if depth == 0 and not same_stamp:
                         self.store.touch_file(existing["file_id"], stat.st_size, stat.st_mtime_ns)
+                    if existing["claims_json"]:
+                        self._register_claims(existing, json.loads(existing["claims_json"]))
                     return
         if dry_run:
             report.would_process += 1
@@ -406,9 +557,20 @@ class Ingestor:
             connector_id=connector.id, connector_version=connector.version,
         )
         level = max(int(draft.level) for draft in drafts)
-        self.store.finish_file(file_id, status=STATUS_OK, connector_id=connector.id,
-                               connector_version=connector.version, level=level,
-                               n_assets=len(ids))
+        has_claims = bool(ctx.claims or ctx.ignore_dirs)
+        claims = (
+            {"files": sorted(ctx.claims), "ignore": sorted(ctx.ignore_dirs)}
+            if has_claims else None
+        )
+        try:
+            self.store.finish_file(file_id, status=STATUS_OK, connector_id=connector.id,
+                                   connector_version=connector.version, level=level,
+                                   n_assets=len(ids), claims=claims)
+            if has_claims:
+                self._register_claims(self.store.get_file_by_id(file_id), claims)
+        except ValueError as exc:  # the connector claimed a path outside its folder
+            self._degrade(rec, file_id, connector.id, connector.version, str(exc), report)
+            return
         report.ok += 1
         report.assets_written += len(ids)
         self._note(report, rec.rel_path, "ok", level)

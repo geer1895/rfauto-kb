@@ -224,6 +224,7 @@ def _format_scan(report: dict[str, Any]) -> str:
     )
     tail = (
         f"  too_large {_n(report['too_large'])}  missing {_n(report['missing'])}  "
+        f"claimed {_n(report.get('claimed', 0))}  ignored {_n(report.get('ignored', 0))}  "
         f"assets written {_n(report['assets_written'])}  "
         f"hashed {report['bytes_hashed'] / 1e6:.1f} MB  in {report['seconds']} s"
     )

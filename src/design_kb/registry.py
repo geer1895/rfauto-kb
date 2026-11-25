@@ -6,19 +6,20 @@ import logging
 from collections.abc import Iterable
 from importlib import metadata
 
-from .contracts import Connector, ContainerExpander
+from .contracts import Connector, ContainerExpander, accepts, triggers_of
 
 ENTRY_POINT_GROUP = "design_kb.connectors"
 EXPANDER_ATTR = "expand"
 
 
 class ConnectorRegistry:
-    """Resolves a file extension to the connector that handles it."""
+    """Resolves a file, by trigger name or by extension, to its connector."""
 
     def __init__(self) -> None:
         self._connectors: list[Connector] = []
         self._expanders: list[ContainerExpander] = []
         self._by_id: dict[str, Connector | ContainerExpander] = {}
+        self._triggers: dict[str, Connector] = {}
 
     def register(self, plugin: Connector | ContainerExpander) -> None:
         if plugin.id in self._by_id:
@@ -28,6 +29,8 @@ class ConnectorRegistry:
             self._expanders.append(plugin)  # type: ignore[arg-type]
         else:
             self._connectors.append(plugin)  # type: ignore[arg-type]
+        for name in triggers_of(plugin):
+            self._triggers.setdefault(name, plugin)  # type: ignore[arg-type]
 
     def resolve(self, ext: str) -> Connector | None:
         ext = ext.lstrip(".").lower()
@@ -35,6 +38,17 @@ class ConnectorRegistry:
             if ext in connector.extensions:
                 return connector
         return None
+
+    def trigger_for(self, file_name: str) -> Connector | None:
+        """The connector that owns a folder through this file name, if it accepts it."""
+        connector = self._triggers.get(file_name.lower())
+        if connector is None:
+            return None
+        return connector
+
+    @property
+    def trigger_names(self) -> frozenset[str]:
+        return frozenset(self._triggers)
 
     def expander_for(self, ext: str) -> ContainerExpander | None:
         ext = ext.lstrip(".").lower()
@@ -49,6 +63,11 @@ class ConnectorRegistry:
     @property
     def ids(self) -> list[str]:
         return [plugin.id for plugin in self.all()]
+
+
+def plugin_accepts(connector: Connector, path) -> bool:
+    """Whether a trigger connector really handles the folder holding ``path``."""
+    return accepts(connector, path)
 
 
 def load_entry_points(group: str = ENTRY_POINT_GROUP) -> Iterable[object]:

@@ -12,7 +12,7 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -82,6 +82,21 @@ class ExtractContext:
         self.derived_dir = Path(derived_dir)
         self.settings = settings
         self.logger = logger or logging.getLogger("design_kb.connector")
+        # Files next to this one (same folder or below) that this file "owns". The
+        # pipeline records them as claimed: they are listed and watched for change,
+        # but never processed on their own.
+        self.claims: set[str] = set()
+        # Subfolders to leave out entirely, for solver output with thousands of files.
+        # They are neither recorded nor watched.
+        self.ignore_dirs: set[str] = set()
+
+    def claim(self, *rels: str) -> None:
+        """Mark sibling files as part of this one. Paths are relative to its folder."""
+        self.claims.update(rel.as_posix() if isinstance(rel, PurePath) else rel for rel in rels)
+
+    def ignore_dir(self, *rels: str) -> None:
+        """Skip a sibling folder and everything below it. Paths are relative to this folder."""
+        self.ignore_dirs.update(rels)
 
     def read_bytes(self, limit: int | None = None) -> bytes:
         with open(self.file.path, "rb") as handle:
@@ -111,13 +126,36 @@ class ExtractContext:
 
 @runtime_checkable
 class Connector(Protocol):
-    """Turns one file into asset drafts."""
+    """Turns one file into asset drafts.
+
+    Optional attributes:
+
+    ``triggers``
+        Lowercased file names. When a folder holds one, that file is processed
+        before the rest of the folder, and it may claim the folder's other files
+        through ``ctx.claim`` (listed, watched for change) or leave subfolders
+        out through ``ctx.ignore_dir``. Use this for folder-shaped records such
+        as a run directory that happens to contain a ``meta.json``.
+    ``accepts(path)``
+        For a trigger file: whether this connector really handles that folder.
+        When it says no, the file is processed like any other.
+    """
 
     id: str
     version: str
     extensions: tuple[str, ...]
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]: ...
+
+
+def accepts(connector: Connector, path: Path) -> bool:
+    """A connector's folder test, defaulting to yes."""
+    test = getattr(connector, "accepts", None)
+    return True if test is None else bool(test(path))
+
+
+def triggers_of(connector: Connector | ContainerExpander) -> tuple[str, ...]:
+    return tuple(name.lower() for name in getattr(connector, "triggers", ()))
 
 
 @runtime_checkable

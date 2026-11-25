@@ -7,9 +7,12 @@ from collections.abc import Iterable
 from ..registry import ConnectorRegistry, build_registry
 from .archive import ZipExpander
 from .catalog import CatalogConnector
+from .rfauto_run import RfautoRunConnector
 from .text import TextConnector
 
-BUILTIN = (TextConnector(), ZipExpander(), CatalogConnector())
+# Trigger connectors come first: they get the chance to claim a folder before
+# anything else looks at the files in it.
+BUILTIN = (RfautoRunConnector(), TextConnector(), ZipExpander(), CatalogConnector())
 
 
 def default_registry(disabled: Iterable[str] = ()) -> ConnectorRegistry:
@@ -22,6 +25,7 @@ def default_registry(disabled: Iterable[str] = ()) -> ConnectorRegistry:
 __all__ = [
     "BUILTIN",
     "CatalogConnector",
+    "RfautoRunConnector",
     "TextConnector",
     "ZipExpander",
     "default_registry",

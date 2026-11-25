@@ -41,8 +41,34 @@ def parse_where(text: str) -> tuple[str, str, str]:
     return key, op, value
 
 
+def _split_key(key: str) -> list[str]:
+    """Split a field key on dots, honouring double-quoted segments.
+
+    Metric names recorded by tools contain dots ("s11_db_max@2.3-2.5"), so a
+    segment with a dot in it is written in quotes: ``outcome."s11_db_max@2.3-2.5"``.
+    """
+    parts: list[str] = []
+    position = 0
+    while position < len(key):
+        if key[position] == '"':
+            end = key.find('"', position + 1)
+            if end < 0:
+                raise ValueError(f"unclosed quote in field key {key!r}")
+            parts.append(key[position + 1 : end])
+            position = end + 2 if key[end + 1 : end + 2] == "." else end + 1
+            continue
+        end = key.find(".", position)
+        end = len(key) if end < 0 else end
+        if end > position:
+            parts.append(key[position:end])
+        position = end + 1
+    if not parts or not all(parts):
+        raise ValueError(f"empty segment in field key {key!r}")
+    return parts
+
+
 def _json_path(key: str) -> str:
-    return "$." + ".".join('"' + part.replace('"', '\\"') + '"' for part in key.split("."))
+    return "$." + ".".join('"' + part.replace('"', '\\"') + '"' for part in _split_key(key))
 
 
 @dataclass
