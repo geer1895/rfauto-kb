@@ -1,0 +1,34 @@
+# Wilkinson power divider: the tuning task for the warm-start benchmark.
+#
+# Same task as the large Wilkinson tuning study of a real rfauto lake: the same
+# two objectives, band, sweep, parameters and bounds. A recorded cost is
+# comparable only within one objective *and* one sweep, which the benchmark
+# checks by replaying recorded points before it measures anything.
+#
+# The solver channel is chosen on the command line; the analytic stand-in
+# (`fake`) needs no licence and is what the benchmark uses.
+model: wilkinson_power_divider
+objectives:
+- band: [2.3, 2.5]
+  metric: s11_db
+  op: max_below
+  value: -15
+- band: [2.3, 2.5]
+  metric: s21_db
+  op: mean_within
+  value: [-3.6, -3.1]
+optimization:
+  params:
+    arm_len_mm: {low: 18.0, high: 23.0}
+    series_w_mm: {low: 0.25, high: 0.45}
+params:
+  arm_len_mm: {value: 20.5}
+  division: '1:1'
+  f0_ghz: {unit: GHz, value: 2.4}
+  series_w_mm: {value: 0.33}
+  shunt_w_mm: {value: 1.1}
+  substrate: rogers4350b_h0.508
+  z0_ohm: {unit: ohm, value: 50}
+setup:
+  freq_range_ghz: [1.5, 3.5]
+  points: 101
