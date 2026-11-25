@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
+import time
 from pathlib import Path
 
+import anyio
 import pytest
 
 from conftest import make_ingestor
@@ -176,3 +179,40 @@ async def test_a_real_client_can_talk_to_the_server_over_stdio(library: Path) ->
                 "dkb_prior_pack", {"template_family": "wilkinson_power_divider"}
             )
             assert pack.structured_content["points"][0]["fidelity_tier"] == "hfss"
+
+
+async def test_the_streamable_http_transport_serves_the_same_tools(library: Path) -> None:
+    """The transport web front ends and remote agents connect to."""
+    import subprocess
+
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server_process = subprocess.Popen(
+        [sys.executable, "-m", "design_kb", "mcp", "--home", str(library),
+         "--transport", "http", "--port", str(port)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 40
+        while True:
+            try:
+                async with streamable_http_client(f"http://127.0.0.1:{port}/mcp") as (reader, writer):
+                    async with ClientSession(reader, writer) as session:
+                        hello = await session.initialize()
+                        assert hello.server_info.name == "design-kb"
+                        listed = await session.list_tools()
+                        assert {tool.name for tool in listed.tools} == TOOLS
+                        status = await session.call_tool("dkb_status", {})
+                        assert status.structured_content["assets_by_kind"]["design_run"] == 2
+                break
+            except (OSError, Exception) as exc:  # noqa: B014  the server is still starting
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"MCP HTTP server never answered: {exc!r}") from exc
+                await anyio.sleep(0.5)
+    finally:
+        server_process.kill()
+        server_process.wait()

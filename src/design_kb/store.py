@@ -134,9 +134,10 @@ class Store:
         path = Path(db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         # A server answers calls from worker threads, so it shares one connection
-        # and serialises access itself.
+        # and serialises access itself. The timeout is long because a scan may
+        # hold the write lock for a while; readers wait instead of failing.
         conn = sqlite3.connect(
-            str(path), isolation_level="DEFERRED", check_same_thread=not threaded
+            str(path), isolation_level="DEFERRED", check_same_thread=not threaded, timeout=30
         )
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
@@ -156,6 +157,10 @@ class Store:
                 f"library was written by a newer design-kb (schema {version}, "
                 f"this build understands {SCHEMA_VERSION})"
             )
+        if version == SCHEMA_VERSION:
+            # Nothing to do, so nothing is written: opening an up-to-date library
+            # while another process is indexing it must not contend for the lock.
+            return
         try:
             self.conn.executescript(_SCHEMA)
         except sqlite3.OperationalError as exc:
