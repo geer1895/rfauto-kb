@@ -228,6 +228,13 @@ class Store:
             (owner_file_id,),
         ).fetchall()
 
+    def missing_files(self, root_id: str) -> list[sqlite3.Row]:
+        """Records of files that were indexed once and are gone from disk now."""
+        return self.conn.execute(
+            "SELECT file_id, rel_path, container FROM files WHERE root_id = ? AND status = ?",
+            (root_id, STATUS_MISSING),
+        ).fetchall()
+
     def forget_file(self, file_id: str) -> None:
         self._detach(file_id)
         self.conn.execute("DELETE FROM files WHERE file_id = ?", (file_id,))

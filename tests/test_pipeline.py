@@ -302,3 +302,40 @@ def test_member_removed_from_a_changed_archive_is_flagged(
     assert report.missing == 1
     assert file_row(store, "demo", "b.zip#two.txt")["status"] == "missing"
     assert file_row(store, "demo", "b.zip#one.txt")["status"] == "ok"
+
+
+def test_python_environments_inside_a_root_are_left_out(tmp_path: Path, home: Path, data: Path) -> None:
+    build_tree(data)
+    for rel in ("pub_sync/ci_venv/Lib/site-packages/lib/__init__.py",
+                "tools/_cleanenv+_fe1_smoke venv/Scripts/python.exe",
+                "notes/environment/setup.md"):
+        target = data / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x", encoding="utf-8")
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data))
+    assert store.get_file("demo", "pub_sync/ci_venv/Lib/site-packages/lib/__init__.py") is None
+    assert store.get_file("demo", "tools/_cleanenv+_fe1_smoke venv/Scripts/python.exe") is None
+    assert store.get_file("demo", "notes/environment/setup.md")["status"] == "ok"  # not a venv
+
+
+def test_records_under_a_new_exclusion_rule_are_forgotten_not_left_missing(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    build_tree(data)
+    scratch = data / FOLDER / "scratch/junk.txt"
+    scratch.parent.mkdir()
+    scratch.write_text("temporary\n", encoding="utf-8")
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data, exclude=["skipme.*"]))
+    assert store.get_file("demo", FOLDER + "scratch/junk.txt")["status"] == "ok"
+    (data / FOLDER / "design.md").unlink()  # merely gone: stays on record
+
+    report = ingestor.scan(_root(data, exclude=["skipme.*", "*/scratch/*"]))
+
+    assert (report.missing, report.forgotten) == (1, 1)
+    assert store.get_file("demo", FOLDER + "design.md")["status"] == "missing"
+    assert store.get_file("demo", FOLDER + "scratch/junk.txt") is None
+    assert store.conn.execute(
+        "SELECT COUNT(*) FROM assets WHERE text = 'temporary'"
+    ).fetchone()[0] == 0

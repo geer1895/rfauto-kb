@@ -65,6 +65,17 @@ def is_within(child: Path, parent: Path) -> bool:
         return False
 
 
+def dir_excluded(name: str, exclude_dirs: set[str]) -> bool:
+    """Whether a folder is skipped wholesale.
+
+    Named folders, plus two shapes that never hold anything worth indexing: any
+    folder whose name ends in ``venv`` (a Python environment, however it is
+    spelled: ``.venv``, ``ci_venv``, ``build_venv``) and ``site-packages``.
+    """
+    lowered = name.lower()
+    return lowered in exclude_dirs or lowered == "site-packages" or lowered.endswith("venv")
+
+
 def _excluded(rel: str, patterns: list[str]) -> bool:
     posix = PurePosixPath(rel)
     for pattern in patterns:
@@ -77,6 +88,15 @@ def _excluded(rel: str, patterns: list[str]) -> bool:
                     return True
                 parent = parent.parent
     return False
+
+
+def path_left_out(rel: str, patterns: list[str], exclude_dirs: set[str]) -> bool:
+    """Whether a recorded path is now covered by an exclusion rule."""
+    if _excluded(rel, patterns):
+        return True
+    return any(
+        dir_excluded(part, exclude_dirs) for part in PurePosixPath(rel).parts[:-1]
+    )
 
 
 def iter_dir(
@@ -114,7 +134,7 @@ def iter_dir(
             if _excluded(rel, exclude):
                 continue
             if entry.is_dir(follow_symlinks=False):
-                if entry.name not in exclude_dirs:
+                if not dir_excluded(entry.name, exclude_dirs):
                     subdirs.append((path, rel))
             elif entry.is_file(follow_symlinks=False):
                 files.append((path, rel))
@@ -150,6 +170,7 @@ class ScanReport:
     ignored: int = 0  # files in folders a connector left out on purpose
     too_large: int = 0
     missing: int = 0
+    forgotten: int = 0  # records dropped because an exclusion rule now covers them
     would_process: int = 0
     guarded: bool = False  # the process was made unable to write into the root
     assets_written: int = 0
@@ -226,10 +247,29 @@ class Ingestor:
         finally:
             self.store.commit()
         if report.complete and not dry_run:
-            report.missing = self.store.mark_missing(root.name, seen)
+            gone = self.store.mark_missing(root.name, seen)
+            # A record under a new exclusion rule is dropped, not left as "missing".
+            report.forgotten = self._forget_left_out(root)
+            report.missing = gone - report.forgotten
             self.store.commit()
         report.finished = time.time()
         return report
+
+    def _forget_left_out(self, root: RootConfig) -> int:
+        """Drop records that fell under an exclusion rule since they were indexed.
+
+        A file that is merely gone stays on record as missing. A file that is
+        skipped because of a rule (a virtual environment, a scratch folder) was
+        never meant to be in the library, so its record is removed outright.
+        """
+        forgotten = 0
+        for row in self.store.missing_files(root.name):
+            if row["container"]:
+                continue  # an archive member: its archive decides
+            if path_left_out(row["rel_path"], list(root.exclude), set(self.settings.exclude_dirs)):
+                self.store.forget_file(row["file_id"])
+                forgotten += 1
+        return forgotten
 
     # ----------------------------------------------------------------- private
     def _claim_for(self, root_id: str, rel: str) -> tuple[_Claim | None, bool]:
