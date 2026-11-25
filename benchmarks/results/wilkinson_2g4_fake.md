@@ -9,7 +9,7 @@ Status: done.
 - Solver channel: **fake**. This is the analytic stand-in: it shows whether the pipeline works, not what a full-wave solver would do.
 - Budget per run: 60 evaluations, the 3 a warm start begins with included. Target: cost <= 2.6.
 - Pairs: 20 planned, 20 run. Each has its own history: 3 tuning runs of 20 evaluations, made just before by the same rfauto.
-- rfauto commit `7150773`, design-kb 0.0.1.
+- rfauto revision `2b003a32` (read from its repository; uncommitted edits cannot be seen). design-kb 0.0.1. The revision rfauto wrote into its own run records is ['7150773']: that is the head of the repository around the working folder it ran in, not its own.
 
 ## Checks
 

@@ -121,6 +121,8 @@ class RfautoRunConnector:
             "campaign": campaign,
             "study": meta.get("study_name"),
             "seed": meta.get("seed") if meta.get("seed") is not None else meta.get("optuna_seed"),
+            # As the tool recorded it: the head of the repository around its working folder when the
+            # run was made. That is the tool's own revision only when it ran inside its repository.
             "commit": meta.get("git_sha"),
             "template_family": model,
             "channel": adapter,

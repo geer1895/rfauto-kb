@@ -5386,10 +5386,13 @@
   "best_above_target_median": 2.73917730230803
  },
  "rfauto": {
-  "git_sha": "7150773",
-  "git_shas_seen": [
+  "commit_at_start": "2b003a32",
+  "commit_at_end": "2b003a32",
+  "commit": "2b003a32",
+  "git_sha_written_by_tool": [
    "7150773"
   ],
+  "revision_source": "read afterwards from rfauto's own HEAD log for the time window of the run",
   "versions": {
    "package_version": "",
    "plugin_version": "",

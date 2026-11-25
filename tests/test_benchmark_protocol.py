@@ -17,7 +17,7 @@ from benchmarks.warm_start.protocol import (
     to_target,
     write_carrier_run,
 )
-from benchmarks.warm_start.rfauto_cli import point_key, start_check
+from benchmarks.warm_start.rfauto_cli import point_key, repository_head, start_check
 from benchmarks.warm_start.run import Pair, history_check, parse_args, portable, status_of, write
 
 BOUNDS = {"a": (0.0, 1.0), "b": (0.0, 1.0)}
@@ -203,6 +203,29 @@ def test_no_more_than_three_points_can_be_offered(capsys: pytest.CaptureFixture[
     with pytest.raises(SystemExit):
         parse_args([*common, "--k", "4"])
     assert "at most three" in capsys.readouterr().err
+
+
+def test_repository_head_is_read_from_the_files_without_running_git(tmp_path: Path) -> None:
+    assert repository_head(tmp_path) is None
+    git = tmp_path / ".git"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "refs" / "heads" / "main").write_text("c0ffee1234567890\n")
+    assert repository_head(tmp_path) == "c0ffee1234567890"
+    (git / "HEAD").write_text("abc123def456\n")  # detached
+    assert repository_head(tmp_path) == "abc123def456"
+    (git / "refs" / "heads" / "main").unlink()
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "packed-refs").write_text("# pack-refs with: peeled fully-peeled sorted \n7f00aa11 refs/heads/main\n")
+    assert repository_head(tmp_path) == "7f00aa11"
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "refs" / "heads").mkdir(parents=True)
+    (elsewhere / "HEAD").write_text("ref: refs/heads/x\n")
+    (elsewhere / "refs" / "heads" / "x").write_text("deadbeef\n")
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {elsewhere}\n", encoding="utf-8")
+    assert repository_head(worktree) == "deadbeef"
 
 
 def test_a_written_report_names_no_place_on_the_machine(tmp_path: Path) -> None:

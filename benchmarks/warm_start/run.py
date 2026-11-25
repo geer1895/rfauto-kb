@@ -77,6 +77,7 @@ from benchmarks.warm_start.rfauto_cli import (
     Call,
     RfautoCLI,
     RfautoError,
+    repository_head,
     run_meta,
     start_check,
     trials_of,
@@ -129,6 +130,8 @@ def rerender(path: Path) -> int:
     report = json.loads(path.read_text(encoding="utf-8"))
     report["settings"].setdefault("margin", 0.0)
     report.setdefault("summary", {})
+    report.setdefault("rfauto", {}).setdefault("commit", report["rfauto"].get("commit_at_start"))
+    report["rfauto"].setdefault("git_sha_written_by_tool", [])
     both = [(pair["random"], pair["prior"]) for pair in report.get("pairs", [])
             if pair.get("random") and pair.get("prior")]
 
@@ -192,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
         "design_kb_version": design_kb.__version__,
         "python": platform.python_version(),
         "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        # Which revision of rfauto is being measured, read from its own repository before anything runs.
+        "rfauto": {"commit_at_start": repository_head(Path(args.rfauto_home))},
         "status": "running",
     }
     pairs: list[Pair] = []
@@ -220,9 +225,31 @@ def main(argv: list[str] | None = None) -> int:
         code = 3
     if not args.pilot:
         finish(report, args, cli, pairs, started)
+    report["rfauto"] = tool_versions(report, cli, args)
     write(out, args.tag, report)
     print(markdown(report))
     return code
+
+
+def tool_versions(report: dict[str, Any], cli: RfautoCLI, args: argparse.Namespace) -> dict[str, Any]:
+    """Which revision of rfauto ran, and what it wrote down as its revision.
+
+    The commit is read from rfauto's own repository before and after. If the
+    two differ, its owner committed while the benchmark ran and no single
+    revision describes the run. What rfauto wrote into its records as
+    ``git_sha`` is kept apart: it is the head of the repository around the
+    working folder, which here is not rfauto's.
+    """
+    before = report["rfauto"].get("commit_at_start")
+    after = repository_head(Path(args.rfauto_home))
+    written = sorted({
+        run_meta(call.run_dir).get("git_sha") for call in cli.calls if call.run_dir is not None
+    } - {None})
+    return {
+        **report["rfauto"], "commit_at_end": after,
+        "commit": before if before == after else None,
+        "git_sha_written_by_tool": written,
+    }
 
 
 def finish(report: dict[str, Any], args: argparse.Namespace, cli: RfautoCLI, pairs: list[Pair],
@@ -262,10 +289,8 @@ def finish(report: dict[str, Any], args: argparse.Namespace, cli: RfautoCLI, pai
         "best_above_target_median": median(
             [item["best_above_target"] for item in histories if item["best_above_target"] is not None]),
     }
-    shas = sorted({record.git_sha for pair in pairs for record in (pair.cold, pair.prior, pair.random)
-                   if record is not None and record.git_sha})
     report["rfauto"] = {
-        "git_sha": shas[0] if len(shas) == 1 else None, "git_shas_seen": shas,
+        **report.get("rfauto", {}),
         "versions": versions_of(pairs[0].history_meta if pairs else None),
     }
     report["guard"] = {"calls": len(cli.calls), "refused_writes": sum(len(call.refusals) for call in cli.calls)}
@@ -311,7 +336,6 @@ def pilot(args: argparse.Namespace, cli: RfautoCLI) -> dict[str, Any]:
                   "costs": record.costs} for index, record in enumerate(runs, start=1)],
         "reach": reach_table(costs, list(PILOT_THRESHOLDS), budgets),
         "guard": {"calls": len(cli.calls), "refused_writes": sum(len(call.refusals) for call in cli.calls)},
-        "rfauto": {"git_sha": sorted({record.git_sha for record in runs if record.git_sha})},
         "seconds": round(sum(record.seconds for record in runs), 1),
     }
 
@@ -618,8 +642,12 @@ def markdown(report: dict[str, Any]) -> str:
         f"- Pairs: {settings['pairs']} planned, {history.get('pairs', 0)} run. Each has its own history: "
         f"{settings['history_runs']} tuning runs of {settings['history_trials']} evaluations, made just before by the "
         "same rfauto.",
-        f"- rfauto commit `{rfauto.get('git_sha') or 'more than one, see the JSON'}`, design-kb "
-        f"{report['design_kb_version']}.",
+        f"- rfauto revision `{rfauto.get('commit') or 'not recorded: it changed during the run, or could not be read'}`"
+        + (" (read from its repository; uncommitted edits cannot be seen)."
+           if rfauto.get("commit") else ".")
+        + f" design-kb {report['design_kb_version']}."
+        + f" The revision rfauto wrote into its own run records is {rfauto.get('git_sha_written_by_tool')}: "
+        "that is the head of the repository around the working folder it ran in, not its own.",
         "",
         "## Checks", "",
         f"- Warm runs from history: {check.get('runs', 0)}. "
@@ -755,8 +783,8 @@ def pilot_markdown(report: dict[str, Any]) -> str:
         f"# Pilot: how fast a cold run improves ({report['settings']['tag']})", "",
         f"Status: {report['status']}.", "",
         f"Channel **{report['channel']}**. {len(report.get('runs', []))} cold tuning runs of "
-        f"{report['settings']['pilot_trials']} evaluations each, on `{report['task']['model']}`. rfauto commit "
-        f"`{','.join(report.get('rfauto', {}).get('git_sha', []))}`.", "",
+        f"{report['settings']['pilot_trials']} evaluations each, on `{report['task']['model']}`. rfauto revision "
+        f"`{report.get('rfauto', {}).get('commit') or 'not recorded'}`.", "",
     ]
     if not reach:
         return "\n".join(lines)

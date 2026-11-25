@@ -263,5 +263,40 @@ def start_check(run_dir: Path | None, offered: list[dict[str, Any]]) -> dict[str
     }
 
 
+def repository_head(root: Path) -> str | None:
+    """The commit a repository is at, read from its ``.git`` folder.
+
+    No git command is run: the repository is only read. What the tool writes
+    into a run's ``git_sha`` is the head of whichever repository surrounds the
+    working folder, so a run started from elsewhere records the wrong one.
+    Uncommitted edits are not visible this way.
+    """
+    git = root / ".git"
+    try:
+        if git.is_file():  # a linked worktree: the file names the real folder
+            first = git.read_text(encoding="utf-8").strip()
+            if not first.startswith("gitdir:"):
+                return None
+            git = Path(first.split(":", 1)[1].strip())
+            if not git.is_absolute():
+                git = root / git
+        head = (git / "HEAD").read_text(encoding="utf-8").strip()
+        if not head.startswith("ref: "):
+            return head if head else None
+        name = head[5:].strip()
+        ref = git / name
+        if ref.is_file():
+            return ref.read_text(encoding="utf-8").strip() or None
+        packed = git / "packed-refs"
+        if packed.is_file():
+            for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0] != "<<" and parts[1] == name:
+                    return parts[0]
+    except OSError:
+        pass
+    return None
+
+
 def _number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)

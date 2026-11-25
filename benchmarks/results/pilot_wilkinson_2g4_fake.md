@@ -2,7 +2,7 @@
 
 Status: done.
 
-Channel **fake**. 4 cold tuning runs of 300 evaluations each, on `wilkinson_power_divider`. rfauto commit `7150773`.
+Channel **fake**. 4 cold tuning runs of 300 evaluations each, on `wilkinson_power_divider`. rfauto revision `2b003a32`.
 
 Runs whose best cost got down to the row's value within the column's evaluations:
 
