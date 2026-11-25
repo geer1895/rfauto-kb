@@ -68,6 +68,11 @@ def test_full_workflow(tmp_path: Path, data: Path) -> None:
     filtered = _json(run(home, "search", "--kind", "section", "--where", "ordinal>=2", "--json"))
     assert filtered["total"] == 2
 
+    grouped = _json(run(home, "stats", "--kind", "section", "--by", "ext", "--json"))
+    assert grouped["groups"] == [{"value": "md", "count": 4}, {"value": "txt", "count": 2}]
+    assert "total" in run(home, "stats", "--kind", "section", "--by", "ext").output
+    run(home, "stats", "--kind", "section", "--by", "ext", "--where", "broken", expect=2)
+
     run(home, "root", "remove", "demo")
     assert _json(run(home, "status", "--json"))["files"] == 0
     assert _json(run(home, "root", "list", "--json")) == []

@@ -9,7 +9,7 @@ import pytest
 from conftest import file_row, make_ingestor
 from design_kb.config import RootConfig
 from design_kb.connectors.rfauto_run import RfautoRunConnector
-from design_kb.search import SearchQuery, run_search
+from design_kb.search import SearchQuery, run_search, run_stats
 from design_kb.store import Store
 from test_touchstone import touchstone_text
 
@@ -426,3 +426,22 @@ def test_a_claim_that_escapes_its_folder_degrades_instead_of_indexing(
     assert report.degraded == 1 and report.ok == 1
     row = file_row(store, "lake", "a/meta.json")
     assert "escapes its folder" in row["error"] and row["n_assets"] == 1
+
+
+def test_stats_group_a_query_by_one_field(lake) -> None:
+    store, _ingestor, _report = lake
+    assert run_stats(store, SearchQuery(kinds=["design_run"]), "fidelity_tier") == [
+        {"value": "fake", "count": 2}, {"value": "hfss", "count": 1}, {"value": "openems", "count": 1},
+    ]
+    grouped = run_stats(store, SearchQuery(kinds=["design_run"]), "integrity.status")
+    assert {group["value"]: group["count"] for group in grouped} == {
+        "verified": 1, "not_recorded": 3,
+    }
+    assert run_stats(
+        store, SearchQuery(kinds=["design_run"], where=[("real_solver", "eq", "true")]), "channel"
+    ) == [{"value": "hfss", "count": 1}, {"value": "openems", "count": 1}]
+    # A field that some assets lack is reported as lacking, so the counts still add up.
+    grouped = run_stats(store, SearchQuery(kinds=["design_run"]), "substrate")
+    assert {group["value"]: group["count"] for group in grouped} == {
+        None: 3, "rogers4350b_h0.508": 1,
+    }

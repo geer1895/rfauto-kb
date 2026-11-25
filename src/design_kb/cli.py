@@ -18,7 +18,7 @@ from .connectors import default_registry
 from .formats import FAMILY_ORDER, family_of
 from .logging import setup_logging
 from .pipeline import Ingestor
-from .search import SearchQuery, parse_where, rebuild_fts, run_search
+from .search import SearchQuery, parse_where, rebuild_fts, run_search, run_stats
 from .store import Store
 
 app = typer.Typer(
@@ -325,6 +325,41 @@ def coverage(
         shown = ", ".join(f".{ext or '(none)'} {count}" for ext, count in waiting[:25])
         more = "" if len(waiting) <= 25 else f"  … and {len(waiting) - 25} more"
         typer.echo(f"\nno connector yet (level 0): {shown}{more}")
+
+
+@app.command()
+def stats(
+    ctx: typer.Context,
+    by: Annotated[str, typer.Option("--by", help="Field to group by, e.g. fidelity_tier.")],
+    kind: Annotated[list[str] | None, typer.Option("--kind", help="Asset kind. Repeatable.")] = None,
+    root: Annotated[list[str] | None, typer.Option("--root", help="Root name. Repeatable.")] = None,
+    where: Annotated[
+        list[str] | None,
+        typer.Option("--where", help="Field condition, e.g. real_solver=true. Repeatable."),
+    ] = None,
+    json_output: JsonFlag = False,
+) -> None:
+    """Count what a filter matches, grouped by one field. Missing values are kept."""
+    session: Session = ctx.obj
+    try:
+        conditions = [parse_where(item) for item in (where or [])]
+        groups = run_stats(
+            session.store(),
+            SearchQuery(kinds=list(kind or []), roots=list(root or []), where=conditions),
+            by,
+        )
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    if json_output:
+        _emit({"by": by, "groups": groups}, True)
+        return
+    total = sum(group["count"] for group in groups)
+    width = max((len(str(group["value"])) for group in groups), default=4)
+    for group in groups:
+        value = "(not recorded)" if group["value"] is None else str(group["value"])
+        typer.echo(f"{value:{width}s}  {_n(group['count']):>10s}  {group['count'] / total:6.1%}" if total else value)
+    typer.echo(f"{'total':{width}s}  {_n(total):>10s}")
 
 
 @app.command()

@@ -185,6 +185,26 @@ def run_search(store: Store, query: SearchQuery) -> tuple[list[dict[str, Any]], 
     return hits, int(total)
 
 
+def run_stats(store: Store, query: SearchQuery, by: str) -> list[dict[str, Any]]:
+    """Count the assets a query matches, grouped by the value of one field.
+
+    The counts add up to the query's total: assets where the field is missing
+    are reported under ``None`` instead of being dropped.
+    """
+    where, params, _match = build_query(store, query)
+    path = _json_path(by)
+    rows = store.conn.execute(
+        "SELECT json_extract(a.fields_json, ?) AS value, COUNT(*) AS n "
+        f"FROM assets a WHERE {where} GROUP BY value ORDER BY n DESC, value",
+        (path, *params),
+    ).fetchall()
+    return [
+        {"value": (json.loads(row["value"]) if isinstance(row["value"], str) and row["value"][:1] in "[{" else row["value"]),
+         "count": int(row["n"])}
+        for row in rows
+    ]
+
+
 def _hit(row: Any, query_text: str | None) -> dict[str, Any]:
     text = row["text"] or ""
     return {
