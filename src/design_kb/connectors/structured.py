@@ -45,8 +45,15 @@ class StructuredDataConnector:
     extensions = ("yaml", "yml", "json", "toml")
 
     def extract(self, ctx: ExtractContext) -> list[AssetDraft]:
-        if ctx.file.size > (32 << 20):
-            return []  # too big to be configuration; it stays cataloged
+        # The YAML parser in pure Python needs over a second per megabyte, so a
+        # multi-megabyte YAML dump (it happens) is left as a catalog entry that
+        # says why. JSON parses fast enough to get a higher limit.
+        limit = (8 << 20) if ctx.file.ext == "json" else (2 << 20)
+        if ctx.file.size > limit:
+            raise ValueError(
+                f"{ctx.file.size / 1e6:.1f} MB is above the {limit >> 20} MB limit for "
+                f"parsing {ctx.file.ext} files; cataloged by name only"
+            )
         data, error = load_structured(ctx.file.path)
         if error:
             raise ValueError(error)

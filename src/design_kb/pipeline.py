@@ -16,19 +16,27 @@ import fnmatch
 import json
 import logging
 import os
-import shutil
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from . import guard as write_guard
 from .config import IngestSettings, RootConfig
 from .connectors.catalog import CatalogConnector, catalog_fields
-from .contracts import AssetDraft, Connector, ContainerExpander, ExtractContext, FileRecord, Level
-from .ids import sha256_file, short_id
+from .contracts import (
+    ArchiveMember,
+    AssetDraft,
+    Connector,
+    ContainerExpander,
+    ExtractContext,
+    FileRecord,
+    Level,
+)
+from .ids import sha256_file
 from .registry import ConnectorRegistry, plugin_accepts
-from .store import STATUS_OK, Store
+from .store import STATUS_OK, Store, file_id_for
 
 # Statuses that settle a file until it changes on disk or its connector changes.
 _SETTLED = (STATUS_OK, "empty", "degraded", "too_large")
@@ -143,6 +151,7 @@ class ScanReport:
     too_large: int = 0
     missing: int = 0
     would_process: int = 0
+    guarded: bool = False  # the process was made unable to write into the root
     assets_written: int = 0
     bytes_hashed: int = 0
     per_ext: dict[str, ExtStat] = field(default_factory=dict)
@@ -166,6 +175,7 @@ class Ingestor:
         home: Path,
         settings: IngestSettings | None = None,
         logger: logging.Logger | None = None,
+        guard: bool = False,
     ) -> None:
         self.store = store
         self.registry = registry
@@ -173,6 +183,7 @@ class Ingestor:
         self.settings = settings or IngestSettings()
         self.logger = logger or logging.getLogger("design_kb.ingest")
         self.catalog = CatalogConnector()
+        self.guard = guard  # make the process unable to write into the roots it scans
         self._since_commit = 0
         self._claims: dict[tuple[str, str], _Claim] = {}
 
@@ -192,6 +203,9 @@ class Ingestor:
         if is_within(root_path, home):
             raise ValueError("a root must not be the library folder or live inside it")
         report = ScanReport(root=root.name, path=str(root_path), dry_run=dry_run)
+        if self.guard and not dry_run:
+            write_guard.install([str(root_path)], [str(home)])
+            report.guarded = True
         if not dry_run:
             self.store.upsert_root(root.name, root.name, str(root_path), root.nda,
                                    {"exclude": list(root.exclude)})
@@ -278,31 +292,6 @@ class Ingestor:
         except (ValueError, TypeError):  # a stale or malformed record: ignore it
             return
 
-    def _record_claimed(
-        self, root_name: str, path: Path, rel: str, container: str | None, depth: int,
-        stat: os.stat_result, claim: _Claim, report: ScanReport, seen: set[str], existing: Any,
-    ) -> None:
-        same = (
-            existing is not None
-            and existing["status"] == "claimed"
-            and existing["claimed_by"] == claim.owner_file_id
-            and existing["size"] == stat.st_size
-            and existing["mtime_ns"] == stat.st_mtime_ns
-            and existing["level"] == claim.level
-        )
-        if same:
-            file_id = existing["file_id"]
-        else:
-            file_id = self.store.record_claimed(
-                root_name, rel, path.name, path.suffix.lstrip(".").lower(), stat.st_size,
-                stat.st_mtime_ns, container, depth, claim.owner_file_id, claim.connector_id,
-                claim.connector_version, claim.level,
-            )
-        seen.add(file_id)
-        report.skipped += 1
-        report.claimed += 1
-        self._note(report, rel, "claimed", claim.level)
-
     def _members_stale(self, root_id: str, rel: str) -> bool:
         """True when a member of this archive would now be handled by a newer connector."""
         for row in self.store.contained(root_id, rel):
@@ -331,18 +320,17 @@ class Ingestor:
             self.store.commit()
             self._since_commit = 0
 
-    def _context(self, rec: FileRecord) -> ExtractContext:
-        file_id = self.store.get_file(rec.root_id, rec.rel_path)["file_id"]
-        work_dir = self.home / "tmp" / file_id
-        work_dir.mkdir(parents=True, exist_ok=True)
-        derived_dir = self.home / "derived" / rec.root_id / file_id
+    def _context(self, rec: FileRecord, file_id: str | None = None) -> ExtractContext:
+        """A context whose scratch folder is created only if a connector asks for it."""
+        file_id = file_id or file_id_for(rec.root_id, rec.rel_path)
         return ExtractContext(
             rec,
-            work_dir=work_dir,
-            derived_dir=derived_dir,
+            work_dir=self.home / "tmp" / file_id,
+            derived_dir=self.home / "derived" / rec.root_id / file_id,
             settings={
                 "archive_max_members": self.settings.archive_max_members,
                 "archive_max_total_mb": self.settings.archive_max_total_mb,
+                "archive_max_hash_mb": self.settings.archive_max_hash_mb,
             },
             logger=self.logger,
         )
@@ -368,9 +356,42 @@ class Ingestor:
             self._note(report, rel, "failed", 0)
             self._error(report, rel, f"cannot stat: {exc}")
             return
+        record = FileRecord(
+            path=path,
+            rel_path=rel,
+            name=path.name,
+            ext=path.suffix.lstrip(".").lower(),
+            size=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+            content_sha256="",
+            root_id=root.name,
+            root_path=root_path,
+            container=container,
+            depth=depth,
+            siblings=tuple(name for name in siblings if name != path.name)[:50],
+        )
+        self._ingest(root, record, report, seen, dry_run, force)
+
+    def _ingest(
+        self,
+        root: RootConfig,
+        record: FileRecord,
+        report: ScanReport,
+        seen: set[str],
+        dry_run: bool,
+        force: bool,
+    ) -> None:
+        """Route one file: claim check, change check, then extraction or expansion.
+
+        ``record.path`` is None for an archive member that was never written to
+        disk; such a member already carries its content hash and can only be
+        cataloged.
+        """
+        rel = record.rel_path
+        virtual = record.path is None
+        root_path = record.root_path
         report.seen += 1
-        ext = path.suffix.lstrip(".").lower()
-        too_large = stat.st_size > (self.settings.max_file_mb << 20)
+        too_large = record.size > (self.settings.max_file_mb << 20)
         if too_large and dry_run:
             report.too_large += 1
             self._note(report, rel, "too_large", 0)
@@ -393,33 +414,37 @@ class Ingestor:
                 unchanged = (
                     existing is not None
                     and existing["claimed_by"] == claim.owner_file_id
-                    and existing["size"] == stat.st_size
-                    and existing["mtime_ns"] == stat.st_mtime_ns
+                    and existing["size"] == record.size
+                    and existing["mtime_ns"] == record.mtime_ns
                 )
                 if unchanged:
                     report.skipped += 1
                 else:
                     report.would_process += 1
                 return
-            self._record_claimed(root.name, path, rel, container, depth, stat, claim,
-                                 report, seen, existing)
+            self._record_claimed(root.name, record, claim, report, seen, existing)
             return
+
+        content: str | None = record.content_sha256 or None
 
         def digest() -> str:
             # Oversized files are cataloged by name only; hashing them is not worth it.
+            nonlocal content
             if too_large:
                 return ""
-            report.bytes_hashed += stat.st_size
-            return sha256_file(path)
+            if content is None:
+                report.bytes_hashed += record.size
+                content = sha256_file(record.path)
+            return content
 
         # A trigger file may hand its whole folder to one connector; else go by extension.
-        trigger = self.registry.trigger_for(path.name)
-        if trigger is not None and not plugin_accepts(trigger, path):
+        trigger = None if virtual else self.registry.trigger_for(record.name)
+        if trigger is not None and not plugin_accepts(trigger, record.path):
             trigger = None
         expander = (
-            None if trigger else self.registry.expander_for(ext)
-        ) if depth < self.settings.archive_depth else None
-        connector = trigger or (None if expander else self.registry.resolve(ext, path))
+            None if trigger or virtual else self.registry.expander_for(record.ext)
+        ) if record.depth < self.settings.archive_depth else None
+        connector = trigger or (None if expander else self.registry.resolve(record.ext, record.path))
         plugin: Connector | ContainerExpander = expander or connector or self.catalog
 
         settled = (
@@ -428,19 +453,17 @@ class Ingestor:
             and existing["connector_version"] == plugin.version
             and not force
         )
-        content: str | None = None
         if settled:
             same_stamp = (
-                existing["size"] == stat.st_size and existing["mtime_ns"] == stat.st_mtime_ns
+                existing["size"] == record.size and existing["mtime_ns"] == record.mtime_ns
             )
-            unchanged = depth == 0 and same_stamp
+            unchanged = record.depth == 0 and same_stamp
             if not unchanged:
-                if dry_run:
-                    if depth == 0:
+                if dry_run and not virtual:
+                    if record.depth == 0:
                         report.would_process += 1
                     return
-                content = digest()
-                unchanged = existing["content_sha256"] == content
+                unchanged = existing["content_sha256"] == digest()
             if unchanged:
                 # A skipped archive takes its whole subtree with it, at any depth: vouch for
                 # every member. Unless one of them now has a newer connector, in which case
@@ -457,8 +480,8 @@ class Ingestor:
                     seen.add(existing["file_id"])
                     report.skipped += 1 + len(members)
                     report.seen += len(members)
-                    if depth == 0 and not same_stamp:
-                        self.store.touch_file(existing["file_id"], stat.st_size, stat.st_mtime_ns)
+                    if record.depth == 0 and not same_stamp:
+                        self.store.touch_file(existing["file_id"], record.size, record.mtime_ns)
                     if existing["claims_json"]:
                         self._register_claims(existing, json.loads(existing["claims_json"]))
                     return
@@ -466,22 +489,7 @@ class Ingestor:
             report.would_process += 1
             return
 
-        if content is None:
-            content = digest()
-        rec = FileRecord(
-            path=path,
-            rel_path=rel,
-            name=path.name,
-            ext=ext,
-            size=stat.st_size,
-            mtime_ns=stat.st_mtime_ns,
-            content_sha256=content,
-            root_id=root.name,
-            root_path=root_path,
-            container=container,
-            depth=depth,
-            siblings=tuple(name for name in siblings if name != path.name)[:50],
-        )
+        rec = replace(record, content_sha256=digest() or "")
         file_id = self.store.upsert_file(rec)
         seen.add(file_id)
         if too_large:
@@ -491,6 +499,31 @@ class Ingestor:
         else:
             assert connector is not None or plugin is self.catalog
             self._extract(rec, file_id, plugin, report)  # type: ignore[arg-type]
+
+    def _record_claimed(
+        self, root_name: str, record: FileRecord, claim: _Claim, report: ScanReport,
+        seen: set[str], existing: Any,
+    ) -> None:
+        same = (
+            existing is not None
+            and existing["status"] == "claimed"
+            and existing["claimed_by"] == claim.owner_file_id
+            and existing["size"] == record.size
+            and existing["mtime_ns"] == record.mtime_ns
+            and existing["level"] == claim.level
+        )
+        if same:
+            file_id = existing["file_id"]
+        else:
+            file_id = self.store.record_claimed(
+                root_name, record.rel_path, record.name, record.ext, record.size,
+                record.mtime_ns, record.container, record.depth, claim.owner_file_id,
+                claim.connector_id, claim.connector_version, claim.level,
+            )
+        seen.add(file_id)
+        report.skipped += 1
+        report.claimed += 1
+        self._note(report, record.rel_path, "claimed", claim.level)
 
     def _degrade(self, rec, file_id, connector_id, connector_version, message, report) -> None:
         """A connector could not read the file: keep it at level 0 and say why."""
@@ -510,15 +543,10 @@ class Ingestor:
         connector_version: str | None = None,
     ) -> None:
         """Record a file at level 0 so it stays findable and shows in coverage."""
-        scratch = self.home / "tmp" / file_id
-        ctx = ExtractContext(
-            rec, work_dir=scratch, derived_dir=self.home / "derived" / rec.root_id / file_id,
-            settings={}, logger=self.logger,
-        )
-        connector = self.catalog
         ids = self.store.replace_assets(
-            file_id, list(connector.extract(ctx)), content_sha256=f"size:{rec.rel_path}",
-            connector_id=connector.id, connector_version=connector.version,
+            file_id, list(self.catalog.extract_for(rec)),
+            content_sha256=rec.content_sha256 or f"unhashed:{rec.rel_path}",
+            connector_id=self.catalog.id, connector_version=self.catalog.version,
         )
         self.store.finish_file(file_id, status=status, connector_id=connector_id,
                                connector_version=connector_version, level=0, n_assets=len(ids),
@@ -534,18 +562,18 @@ class Ingestor:
         connector: Connector,
         report: ScanReport,
     ) -> None:
-        ctx = self._context(rec)
+        ctx = self._context(rec, file_id)
         try:
             drafts = [
                 draft for draft in connector.extract(ctx)
                 if draft.title or draft.text or draft.fields
             ]
         except Exception as exc:  # a broken file must not stop the scan
-            shutil.rmtree(ctx.work_dir, ignore_errors=True)
+            ctx.cleanup()
             self._degrade(rec, file_id, connector.id, connector.version,
                           f"{type(exc).__name__}: {exc}", report)
             return
-        shutil.rmtree(ctx.work_dir, ignore_errors=True)
+        ctx.cleanup()
         if not drafts:
             self.store.finish_file(file_id, status="empty", connector_id=connector.id,
                                    connector_version=connector.version, level=0)
@@ -587,25 +615,30 @@ class Ingestor:
         seen: set[str],
         force: bool,
     ) -> None:
-        ctx = self._context(rec)
+        ctx = self._context(rec, file_id)
+        ctx.settings["interesting"] = self._interesting_extensions()
+        ctx.settings["triggers"] = set(self.registry.trigger_names)
         try:
             members = list(expander.expand(ctx))
         except Exception as exc:
-            shutil.rmtree(ctx.work_dir, ignore_errors=True)
+            ctx.cleanup()
             self._degrade(rec, file_id, expander.id, expander.version,
                           f"{type(exc).__name__}: {exc}", report)
             return
         listed = []
-        for member_path, arcname in members:
-            try:
-                listed.append({"name": arcname, "size": member_path.stat().st_size})
-            except OSError:
-                continue
+        for member in members:
+            if isinstance(member, ArchiveMember):
+                listed.append({"name": member.name, "size": member.size})
+            else:
+                try:
+                    listed.append({"name": member[1], "size": member[0].stat().st_size})
+                except OSError:
+                    continue
         draft = AssetDraft(
             kind="archive",
             title=rec.name,
             locator="root",
-            text="\n".join(name for _path, name in members),
+            text="\n".join(item["name"] for item in listed),
             fields={**catalog_fields(rec), "n_members": len(listed), "members": listed[:300]},
             tags=["archive", rec.ext],
             level=Level.PARSED,
@@ -621,16 +654,38 @@ class Ingestor:
         report.assets_written += len(ids)
         self._note(report, rec.rel_path, "ok", Level.PARSED)
         self._maybe_commit()
-        names = tuple(name for _path, name in members)
+        names = tuple(item["name"] for item in listed)
         try:
-            for member_path, arcname in members:
-                self._process(root, root_path, member_path, f"{rec.rel_path}#{arcname}",
-                              rec.rel_path, rec.depth + 1, names, report, seen, False, force)
+            for member in members:
+                if isinstance(member, ArchiveMember):
+                    # Nothing would read this member but a catalog entry, so it was never
+                    # written to disk: record it straight from the archive.
+                    pure = PurePosixPath(member.name.replace("\\", "/"))
+                    record = FileRecord(
+                        path=None,
+                        rel_path=f"{rec.rel_path}#{member.name}",
+                        name=pure.name,
+                        ext=pure.suffix.lstrip(".").lower(),
+                        size=member.size,
+                        mtime_ns=0,
+                        content_sha256=member.sha256,
+                        root_id=rec.root_id,
+                        root_path=root_path,
+                        container=rec.rel_path,
+                        depth=rec.depth + 1,
+                        siblings=tuple(name for name in names if name != member.name)[:50],
+                    )
+                    self._ingest(root, record, report, seen, False, force)
+                else:
+                    self._process(root, root_path, member[0], f"{rec.rel_path}#{member[1]}",
+                                  rec.rel_path, rec.depth + 1, names, report, seen, False, force)
         finally:
-            shutil.rmtree(ctx.work_dir, ignore_errors=True)
+            ctx.cleanup()
             self.store.commit()
 
-
-def relative_id(root_id: str, rel_path: str) -> str:
-    """Stable short id for a path inside a root (used for scratch directory names)."""
-    return short_id("rel", root_id, rel_path)
+    def _interesting_extensions(self) -> frozenset[str]:
+        """Extensions for which something more than a catalog entry would be done."""
+        wanted = set()
+        for plugin in self.registry.all():
+            wanted.update(ext.lstrip(".").lower() for ext in plugin.extensions)
+        return frozenset(wanted)

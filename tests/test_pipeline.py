@@ -194,7 +194,7 @@ def test_newer_connector_reextracts_its_files_including_inside_unchanged_archive
     store.close()
 
     class NewTextConnector(TextConnector):
-        version = "2"
+        version = "3"
 
     reopened = Store.open(home / "dkb.sqlite3")
     registry = build_registry((NewTextConnector(), ZipExpander(), CatalogConnector()))
@@ -204,9 +204,9 @@ def test_newer_connector_reextracts_its_files_including_inside_unchanged_archive
     # the nested archive and the text file inside it.
     assert (report.ok, report.empty, report.degraded, report.skipped) == (7, 1, 0, 5)
     assert report.seen == TOP_LEVEL + MEMBERS and report.missing == 0
-    assert file_row(reopened, "demo", FOLDER + "notes.txt")["connector_version"] == "2"
-    assert file_row(reopened, "demo", FOLDER + "bundle.zip#readme.md")["connector_version"] == "2"
-    assert file_row(reopened, "demo", FOLDER + "bundle.zip#inner.zip#deep.txt")["connector_version"] == "2"
+    assert file_row(reopened, "demo", FOLDER + "notes.txt")["connector_version"] == "3"
+    assert file_row(reopened, "demo", FOLDER + "bundle.zip#readme.md")["connector_version"] == "3"
+    assert file_row(reopened, "demo", FOLDER + "bundle.zip#inner.zip#deep.txt")["connector_version"] == "3"
     assert file_row(reopened, "demo", FOLDER + "photo.png")["connector_version"] == "1"
     assert reopened.conn.execute(
         "SELECT COUNT(*) FROM files WHERE status NOT IN ('ok', 'empty', 'degraded')"

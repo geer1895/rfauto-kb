@@ -194,9 +194,17 @@ def scan(
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Report what would change.")] = False,
     limit: Annotated[int | None, typer.Option("--limit", help="Stop after N processed files.")] = None,
     force: Annotated[bool, typer.Option("--force", help="Re-extract even unchanged files.")] = False,
+    no_guard: Annotated[
+        bool,
+        typer.Option("--no-guard", help="Do not make this process unable to write into the roots."),
+    ] = False,
     json_output: JsonFlag = False,
 ) -> None:
-    """Scan roots and update the library. Interrupting and re-running is safe."""
+    """Scan roots and update the library. Interrupting and re-running is safe.
+
+    While a root is being scanned this process cannot create, change, rename or
+    delete anything inside it, not even by accident through a connector.
+    """
     session: Session = ctx.obj
     config = session.config()
     registry = default_registry(config.connectors_disabled)
@@ -205,7 +213,7 @@ def scan(
         raise typer.Exit(code=1)
     targets = [config.root(root)] if root else config.roots
     store = session.store()
-    ingestor = Ingestor(store, registry, config.home, config.ingest)
+    ingestor = Ingestor(store, registry, config.home, config.ingest, guard=not no_guard)
     reports = []
     for target in targets:
         report = ingestor.scan(target, dry_run=dry_run, limit=limit, force=force)
@@ -229,6 +237,8 @@ def _format_scan(report: dict[str, Any]) -> str:
         f"hashed {report['bytes_hashed'] / 1e6:.1f} MB  in {report['seconds']} s"
     )
     note = "" if report["complete"] else "  (partial scan: missing files were not checked)"
+    if report.get("guarded"):
+        note += "  [write-protected during this scan]"
     if report["dry_run"]:
         tail = f"  would process {_n(report['would_process'])}  in {report['seconds']} s"
     return head + tail + note

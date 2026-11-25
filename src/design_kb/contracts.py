@@ -9,6 +9,7 @@ and must not compute physics. It only reports what the file records.
 from __future__ import annotations
 
 import logging
+import shutil
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -28,9 +29,13 @@ class Level(IntEnum):
 
 @dataclass(frozen=True)
 class FileRecord:
-    """One file to process: a real path on disk plus where it came from."""
+    """One file to process: a real path on disk plus where it came from.
 
-    path: Path
+    ``path`` is None for an archive member that is only cataloged: it was never
+    written to disk, and its content hash came straight out of the archive.
+    """
+
+    path: Path | None
     rel_path: str  # posix-style, relative to the root; "a.zip#b/c.pdf" for members
     name: str
     ext: str  # lowercase, no dot
@@ -78,7 +83,7 @@ class ExtractContext:
         logger: logging.Logger | None = None,
     ) -> None:
         self.file = file
-        self.work_dir = Path(work_dir)
+        self._work_dir = Path(work_dir)
         self.derived_dir = Path(derived_dir)
         self.settings = settings
         self.logger = logger or logging.getLogger("design_kb.connector")
@@ -89,6 +94,16 @@ class ExtractContext:
         # Subfolders to leave out entirely, for solver output with thousands of files.
         # They are neither recorded nor watched.
         self.ignore_dirs: set[str] = set()
+
+    @property
+    def work_dir(self) -> Path:
+        """Scratch folder inside the library. Created on first use, removed afterwards."""
+        self._work_dir.mkdir(parents=True, exist_ok=True)
+        return self._work_dir
+
+    def cleanup(self) -> None:
+        """Remove the scratch folder if the connector ever created it."""
+        shutil.rmtree(self._work_dir, ignore_errors=True)
 
     def claim(self, *rels: str) -> None:
         """Mark sibling files as part of this one. Paths are relative to its folder."""
@@ -158,12 +173,27 @@ def triggers_of(connector: Connector | ContainerExpander) -> tuple[str, ...]:
     return tuple(name.lower() for name in getattr(connector, "triggers", ()))
 
 
+@dataclass(frozen=True)
+class ArchiveMember:
+    """An archive member that is only cataloged: hashed in memory, never written to disk."""
+
+    name: str
+    size: int
+    sha256: str  # empty when hashing was skipped to bound the work
+
+
 @runtime_checkable
 class ContainerExpander(Protocol):
-    """Unpacks an archive into a scratch directory for recursive processing."""
+    """Unpacks an archive into a scratch directory for recursive processing.
+
+    ``expand`` yields ``(path, name)`` for members written to the scratch folder
+    and :class:`ArchiveMember` for the rest. ``ctx.settings["interesting"]`` and
+    ``ctx.settings["triggers"]`` say which members deserve more than a catalog
+    entry; everything else can stay virtual.
+    """
 
     id: str
     version: str
     extensions: tuple[str, ...]
 
-    def expand(self, ctx: ExtractContext) -> Iterable[tuple[Path, str]]: ...
+    def expand(self, ctx: ExtractContext) -> Iterable[tuple[Path, str] | ArchiveMember]: ...

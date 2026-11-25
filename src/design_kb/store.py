@@ -137,6 +137,10 @@ class Store:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA temp_store=MEMORY")
+        # A batch of a few hundred indexed files dirties well over the 2 MB default
+        # page cache, and every spill mid-transaction is a random write. With a
+        # large cache the batch stays in memory until it is committed in one go.
+        conn.execute("PRAGMA cache_size=-131072")
         store = cls(conn)
         store._migrate()
         return store

@@ -15,7 +15,10 @@ from ..contracts import AssetDraft, ExtractContext, FileRecord, Level
 from ..textutil import text_hash
 from .catalog import catalog_fields
 
-MAX_CHARS = 6000
+MAX_CHARS = 6000  # one section block, cut on sentence boundaries
+MAX_INDEXED_CHARS = 400_000  # per file: beyond this only the head and tail are indexed
+HEAD_TAIL = 200_000
+MAX_SECTIONS = 120  # per file; the rest is counted and reported, not indexed
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _SENTENCE_END = re.compile(r"(?<=[。！？；.!?;])\s+")
 
@@ -99,7 +102,7 @@ def _split_long(paragraph: str, max_chars: int) -> list[str]:
 
 class TextConnector:
     id = "text"
-    version = "1"
+    version = "2"
     extensions = ("md", "markdown", "txt", "text", "rst", "log", "adoc", "org")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
@@ -110,17 +113,30 @@ class TextConnector:
         is_markdown = rec.ext in ("md", "markdown")
         level = Level.DOCUMENT if is_markdown else Level.PARSED
         base = catalog_fields(rec)
-        if is_markdown:
-            sections = [
-                (path, body, number)
-                for number, (path, body, _s, _e) in enumerate(split_markdown(text), start=1)
-            ]
+
+        # A log of many megabytes would make tens of thousands of sections nobody
+        # reads. Past the limit only the head and the tail are indexed, which is
+        # where a log says what happened; the asset says that it was cut.
+        oversized = len(text) > MAX_INDEXED_CHARS
+        blocks: list[tuple[str, list[str], str]] = []
+        if oversized:
+            for marker, piece in (("head", text[:HEAD_TAIL]), ("tail", text[-HEAD_TAIL:])):
+                blocks.extend((marker, path, body) for path, body in _sections(piece, is_markdown))
         else:
-            sections = [
-                ([], body, number) for number, body in enumerate(split_paragraphs(text), start=1)
-            ]
-        outline = [path[-1] for path, _body, _n in sections if path]
-        fields = {**base, "n_chars": len(text), "n_sections": len(sections)}
+            blocks.extend(("", path, body) for path, body in _sections(text, is_markdown))
+        dropped = max(0, len(blocks) - MAX_SECTIONS)
+        blocks = blocks[:MAX_SECTIONS]
+
+        outline = [path[-1] for marker, path, _body in blocks if path]
+        fields: dict = {
+            **base,
+            "n_chars": len(text),
+            "n_sections": len(blocks),
+            "truncated": oversized,
+            "indexed_chars": min(len(text), 2 * HEAD_TAIL) if oversized else len(text),
+        }
+        if dropped:
+            fields["sections_dropped"] = dropped
         if outline:
             fields["outline"] = outline[:200]
         yield AssetDraft(
@@ -133,8 +149,10 @@ class TextConnector:
             level=level,
             evidence={"text_sha256": text_hash(text)},
         )
-        for path, body, number in sections:
+        for number, (marker, path, body) in enumerate(blocks, start=1):
             title = " > ".join(path) if path else f"{_display_name(rec)} (part {number})"
+            if marker:
+                title = f"[{marker}] {title}"
             for part, chunk in enumerate(split_paragraphs(body), start=1):
                 if part > 1:
                     title = f"{title} [{part}]"
@@ -143,12 +161,18 @@ class TextConnector:
                     title=title,
                     locator=f"s{number}" + (f".{part}" if part > 1 else ""),
                     text=chunk,
-                    fields={**base, "heading_path": path, "ordinal": number},
-                    tags=["section", rec.ext],
+                    fields={**base, "heading_path": path, "ordinal": number, "part_of": marker or None},
+                    tags=["section", rec.ext, *( [marker] if marker else [] )],
                     level=level,
                     evidence={"text_sha256": text_hash(chunk)},
                     parent="root",
                 )
+
+
+def _sections(text: str, is_markdown: bool) -> list[tuple[list[str], str]]:
+    if is_markdown:
+        return [(path, body) for path, body, _start, _end in split_markdown(text)]
+    return [([], body) for body in split_paragraphs(text)]
 
 
 def _display_name(rec: FileRecord) -> str:

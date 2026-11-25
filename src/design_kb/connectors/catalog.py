@@ -31,21 +31,27 @@ def catalog_fields(rec: FileRecord) -> dict:
     return fields
 
 
+def catalog_draft(rec: FileRecord) -> AssetDraft:
+    # Folder names carry context ("2G4_wilkinson_v3"), so the path is searchable too.
+    text = " ".join([rec.rel_path.rsplit("#", 1)[-1], *rec.siblings])
+    return AssetDraft(
+        kind="file",
+        title=rec.name,
+        locator="root",
+        text=text,
+        fields=catalog_fields(rec),
+        tags=[family_of(rec.ext)],
+        level=Level.CATALOG,
+    )
+
+
 class CatalogConnector:
     id = "catalog"
     version = "1"
     extensions: tuple[str, ...] = ()  # never resolved by extension; used as fallback
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
-        rec = ctx.file
-        # Folder names carry context ("2G4_wilkinson_v3"), so the path is searchable too.
-        text = " ".join([rec.rel_path.rsplit("#", 1)[-1], *rec.siblings])
-        yield AssetDraft(
-            kind="file",
-            title=rec.name,
-            locator="root",
-            text=text,
-            fields=catalog_fields(rec),
-            tags=[family_of(rec.ext)],
-            level=Level.CATALOG,
-        )
+        yield catalog_draft(ctx.file)
+
+    def extract_for(self, rec: FileRecord) -> Iterable[AssetDraft]:
+        yield catalog_draft(rec)

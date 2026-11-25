@@ -26,7 +26,7 @@ from ..contracts import AssetDraft, ExtractContext, Level
 from .catalog import catalog_fields
 from .rfauto_common import fidelity_tier, redact
 
-_MAX_BYTES = 16 << 20
+_MAX_BYTES = 2 << 20  # parsing YAML in pure Python costs about a second per megabyte
 
 
 class RfautoKnowledgeConnector:
@@ -64,17 +64,35 @@ class RfautoKnowledgeConnector:
 
 
 # ----------------------------------------------------------------------- shapes
+_LAST: dict[str, Any] = {"key": None, "result": (None, None)}
+
+
 def _load(path: Path) -> tuple[Any, str | None]:
+    """Parse a small YAML or JSON file, remembering the last one.
+
+    The pipeline asks ``accepts`` and then ``extract`` about the same file, and
+    parsing is by far the most expensive step here, so the answer is reused.
+    """
+    try:
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+    except OSError as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    if _LAST["key"] == key:
+        return _LAST["result"]
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
         return None, f"{type(exc).__name__}: {exc}"
     try:
         if path.suffix.lower() == ".json":
-            return json.loads(text), None
-        return yaml.safe_load(text), None
+            result = (json.loads(text), None)
+        else:
+            result = (yaml.safe_load(text), None)
     except ValueError as exc:  # PyYAML errors derive from ValueError
-        return None, f"{type(exc).__name__}: {exc}"
+        result = (None, f"{type(exc).__name__}: {exc}")
+    _LAST["key"], _LAST["result"] = key, result
+    return result
 
 
 def _shape(data: Any, name: str) -> str | None:

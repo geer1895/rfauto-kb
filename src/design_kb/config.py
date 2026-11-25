@@ -53,7 +53,8 @@ class IngestSettings:
     batch_size: int = 50
     max_file_mb: int = 512
     archive_max_members: int = 5000
-    archive_max_total_mb: int = 4096
+    archive_max_total_mb: int = 4096  # unpacked size of what is written to disk
+    archive_max_hash_mb: int = 2048  # unpacked size of what is only hashed, per archive
     archive_depth: int = 2
     exclude_dirs: list[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDE_DIRS))
 
