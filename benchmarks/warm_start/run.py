@@ -68,6 +68,7 @@ from benchmarks.warm_start.protocol import (
     point_payloads,
     random_points,
     reach_table,
+    region_of,
     select_prior,
     spread_of,
     to_target,
@@ -288,6 +289,7 @@ def finish(report: dict[str, Any], args: argparse.Namespace, cli: RfautoCLI, pai
         "within_margin": sum(item.get("within_margin", 0) for item in histories),
         "best_above_target_median": median(
             [item["best_above_target"] for item in histories if item["best_above_target"] is not None]),
+        "target_region": merged_regions(histories),
     }
     report["rfauto"] = {
         **report.get("rfauto", {}),
@@ -298,6 +300,28 @@ def finish(report: dict[str, Any], args: argparse.Namespace, cli: RfautoCLI, pai
         record.cache_hits for pair in pairs for record in (pair.cold, pair.prior, pair.random) if record is not None
     )
     report["seconds"] = round(time.perf_counter() - started, 1)
+
+
+def merged_regions(histories: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Where the histories reached the target, taken together over the pairs."""
+    merged: dict[str, Any] | None = None
+    for item in histories:
+        region = item.get("target_region")
+        if not region:
+            continue
+        merged = merged or {"pairs": 0}
+        merged["pairs"] += 1
+        for name, span in region.items():
+            if name == "n":
+                continue
+            current = merged.setdefault(
+                name, {"min": span["min"], "max": span["max"], "on_lower_edge": False, "on_upper_edge": False}
+            )
+            current["min"] = min(current["min"], span["min"])
+            current["max"] = max(current["max"], span["max"])
+            current["on_lower_edge"] = current["on_lower_edge"] or span["on_lower_edge"]
+            current["on_upper_edge"] = current["on_upper_edge"] or span["on_upper_edge"]
+    return merged
 
 
 def shared_trials(pairs: list[Pair], k: int) -> dict[str, Any]:
@@ -407,6 +431,7 @@ def run_pair(
     offer, pair.prior_selection = select_prior(
         history, bounds, target=args.target, k=args.k, margin=args.margin
     )
+    pair.history["target_region"] = region_of(history, args.target, bounds)
     pair.history["within_margin"] = pair.prior_selection["within_margin"]
     pair.offered_costs = [point.cost for point in offer]
     pair.history["best_above_target"] = offer[0].cost if offer else None
@@ -679,6 +704,24 @@ def markdown(report: dict[str, Any]) -> str:
             f"{history.get('points', '?')} history points were at or below the target and were never offered"
             + (f"; {history['within_margin']} more were within the margin." if history.get("within_margin") else "."),
             "",
+        ]
+        region = history.get("target_region")
+        if region:
+            edges = [f"`{name}` {spec['min']:.4g} to {spec['max']:.4g}"
+                     + (" (against the lower edge of the search box)" if spec["on_lower_edge"] else "")
+                     + (" (against the upper edge of the search box)" if spec["on_upper_edge"] else "")
+                     for name, spec in region.items() if name != "pairs"]
+            against = any(spec["on_lower_edge"] or spec["on_upper_edge"]
+                          for name, spec in region.items() if name != "pairs")
+            lines += [
+                f"Where history reached the target, over the {region['pairs']} pair(s) whose history did: "
+                + "; ".join(edges) + "."
+                + (" When the solutions sit against an edge of the box, the box may be cutting them off."
+                   if against else ""),
+                "",
+            ]
+    if cold:
+        lines += [
             "| Arm | Evaluations to the target: median (missed) | Saving vs cold: median (mean) | Better / same / worse "
             "| Sign test p | To the paired cold run's best: median | Saving: median (mean) | Better / same / worse "
             "| Sign test p |",

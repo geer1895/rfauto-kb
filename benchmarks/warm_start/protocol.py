@@ -118,6 +118,32 @@ def select_prior(
     return selected, report
 
 
+def region_of(
+    points: list[Point], target: float, bounds: dict[str, tuple[float, float]]
+) -> dict[str, Any] | None:
+    """Where the points that reached the target lie, per parameter.
+
+    A history that solved the task says where the solutions are. When they all
+    sit against an edge of the search box, the box may be cutting them off,
+    which is worth knowing before anything is concluded about the search.
+    """
+    reached = [point for point in points if point.cost <= target]
+    if not reached:
+        return None
+    region: dict[str, Any] = {"n": len(reached)}
+    for name, (low, high) in bounds.items():
+        values = [point.params[name] for point in reached if name in point.params]
+        if not values:
+            continue
+        margin = 0.01 * (high - low)
+        region[name] = {
+            "min": min(values), "max": max(values),
+            "on_lower_edge": abs(min(values) - low) <= margin,
+            "on_upper_edge": abs(max(values) - high) <= margin,
+        }
+    return region
+
+
 def _in_box(params: dict[str, Any], bounds: dict[str, tuple[float, float]]) -> bool:
     for name, (low, high) in bounds.items():
         value = params.get(name)

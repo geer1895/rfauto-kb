@@ -11,6 +11,7 @@ from benchmarks.warm_start.protocol import (
     paired_summary,
     random_points,
     reach_table,
+    region_of,
     select_prior,
     sign_test_p,
     spread_of,
@@ -18,7 +19,15 @@ from benchmarks.warm_start.protocol import (
     write_carrier_run,
 )
 from benchmarks.warm_start.rfauto_cli import point_key, repository_head, start_check
-from benchmarks.warm_start.run import Pair, history_check, parse_args, portable, status_of, write
+from benchmarks.warm_start.run import (
+    Pair,
+    history_check,
+    merged_regions,
+    parse_args,
+    portable,
+    status_of,
+    write,
+)
 
 BOUNDS = {"a": (0.0, 1.0), "b": (0.0, 1.0)}
 
@@ -226,6 +235,28 @@ def test_repository_head_is_read_from_the_files_without_running_git(tmp_path: Pa
     worktree.mkdir()
     (worktree / ".git").write_text(f"gitdir: {elsewhere}\n", encoding="utf-8")
     assert repository_head(worktree) == "deadbeef"
+
+
+def test_the_region_where_history_reached_the_target_is_reported_with_its_edges() -> None:
+    box = {"arm_len_mm": (18.0, 23.0), "series_w_mm": (0.25, 0.45)}
+    history = [
+        Point(params={"arm_len_mm": 18.01, "series_w_mm": 0.44}, cost=2.5, metrics={}, run_id="r", trial_number=1),
+        Point(params={"arm_len_mm": 18.04, "series_w_mm": 0.449}, cost=2.59, metrics={}, run_id="r", trial_number=2),
+        Point(params={"arm_len_mm": 18.02, "series_w_mm": 0.41}, cost=2.7, metrics={}, run_id="r", trial_number=3),
+        Point(params={"arm_len_mm": 21.0, "series_w_mm": 0.30}, cost=9.0, metrics={}, run_id="r", trial_number=4),
+    ]
+    assert region_of(history, target=1.0, bounds=box) is None
+    region = region_of(history, target=2.6, bounds=box)
+    assert region["n"] == 2
+    # The solutions sit in the corner of the box: the bounds may be cutting them off.
+    assert region["arm_len_mm"] == {"min": 18.01, "max": 18.04, "on_lower_edge": True, "on_upper_edge": False}
+    assert region["series_w_mm"] == {"min": 0.44, "max": 0.449, "on_lower_edge": False, "on_upper_edge": True}
+    merged = merged_regions([{"target_region": region}, {"target_region": None},
+                             {"target_region": {"n": 1, "arm_len_mm": {"min": 19.0, "max": 19.5,
+                                                                       "on_lower_edge": False, "on_upper_edge": False}}}])
+    assert merged["pairs"] == 2
+    assert merged["arm_len_mm"] == {"min": 18.01, "max": 19.5, "on_lower_edge": True, "on_upper_edge": False}
+    assert merged_regions([]) is None and merged_regions([{"target_region": None}]) is None
 
 
 def test_a_written_report_names_no_place_on_the_machine(tmp_path: Path) -> None:
