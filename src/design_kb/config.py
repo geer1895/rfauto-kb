@@ -57,6 +57,13 @@ class IngestSettings:
     archive_max_hash_mb: int = 2048  # unpacked size of what is only hashed, per archive
     archive_depth: int = 2
     exclude_dirs: list[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDE_DIRS))
+    # Reading the text in pictures and scanned pages. Does nothing until the ocr extra is installed.
+    ocr: bool = True
+    ocr_max_pages: int = 200  # per PDF
+    ocr_max_pixels: int = 20_000_000  # a larger picture is scaled down before it is read
+    doc_budget_s: int = 300  # per document, for the slow passes: tables, recognition
+    # The program that converts DOC, PPT, XLS and RTF (LibreOffice's soffice). Found on the PATH when empty.
+    office_converter: str = ""
 
 
 @dataclass
@@ -99,6 +106,8 @@ class LibraryConfig:
                 lines.append(f"{key} = {'true' if value else 'false'}")
             elif isinstance(value, (int, float)):
                 lines.append(f"{key} = {value}")
+            elif isinstance(value, str):
+                lines.append(f"{key} = {quote(value)}")
             else:
                 lines.append(f"{key} = [{', '.join(quote(v) for v in value)}]")
         lines += ["", "[connectors]", f"disabled = [{', '.join(quote(v) for v in self.connectors_disabled)}]"]

@@ -7,7 +7,10 @@ from collections.abc import Iterable
 from ..registry import ConnectorRegistry, build_registry
 from .archive import ZipExpander
 from .catalog import CatalogConnector
+from .docbuilder import DocumentBuilder  # re-exported for third-party connectors
+from .images import ImageConnector, SvgConnector
 from .markup import EpubConnector, HtmlConnector
+from .office import DocxConnector, LegacyOfficeConnector, PptxConnector, XlsxConnector
 from .pdf import PdfConnector
 from .rfauto_knowledge import RfautoKnowledgeConnector
 from .rfauto_point import RfautoPointConnector
@@ -25,6 +28,12 @@ BUILTIN = (
     PdfConnector(),
     EpubConnector(),
     HtmlConnector(),
+    DocxConnector(),
+    PptxConnector(),
+    XlsxConnector(),
+    LegacyOfficeConnector(),
+    ImageConnector(),
+    SvgConnector(),
     TextConnector(),
     StructuredDataConnector(),
     ZipExpander(),
@@ -42,14 +51,21 @@ def default_registry(disabled: Iterable[str] = ()) -> ConnectorRegistry:
 __all__ = [
     "BUILTIN",
     "CatalogConnector",
+    "DocxConnector",
+    "DocumentBuilder",
     "EpubConnector",
     "HtmlConnector",
+    "ImageConnector",
+    "LegacyOfficeConnector",
     "PdfConnector",
+    "PptxConnector",
     "RfautoKnowledgeConnector",
     "RfautoPointConnector",
     "RfautoRunConnector",
     "StructuredDataConnector",
+    "SvgConnector",
     "TextConnector",
+    "XlsxConnector",
     "ZipExpander",
     "default_registry",
 ]

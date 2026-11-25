@@ -56,7 +56,7 @@ def build_tree(data: Path) -> None:
     )
     (folder / "result.json").write_text('{"s11_db": -18.5}', encoding="utf-8")
     (folder / "board.kicad_pcb").write_text("(kicad_pcb)", encoding="utf-8")
-    (folder / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 32)
+    (folder / "mesh.vtu").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 32)
     (folder / "empty.md").write_text("", encoding="utf-8")
     (folder / "broken.zip").write_bytes(b"PK\x03\x04not really a zip")
     (folder / "skipme.log").write_text("ignored by an exclude pattern\n", encoding="utf-8")

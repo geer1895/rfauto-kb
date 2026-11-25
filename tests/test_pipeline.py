@@ -44,7 +44,7 @@ def test_first_scan_understands_each_file_as_far_as_it_can(tmp_path: Path, home:
 
     assert file_row(store, "demo", FOLDER + "design.md")["level"] == 3  # headings understood
     assert file_row(store, "demo", FOLDER + "notes.txt")["level"] == 1  # parsed only
-    assert file_row(store, "demo", FOLDER + "photo.png")["level"] == 0  # cataloged, not rejected
+    assert file_row(store, "demo", FOLDER + "mesh.vtu")["level"] == 0  # cataloged, not rejected
     assert file_row(store, "demo", FOLDER + "empty.md")["status"] == "empty"
     broken = file_row(store, "demo", FOLDER + "broken.zip")
     assert broken["status"] == "degraded" and broken["level"] == 0 and broken["n_assets"] == 1
@@ -62,7 +62,7 @@ def test_first_scan_understands_each_file_as_far_as_it_can(tmp_path: Path, home:
     fields = store.conn.execute(
         "SELECT a.fields_json FROM assets a JOIN file_assets fa ON fa.asset_id = a.asset_id "
         "JOIN files f ON f.file_id = fa.file_id WHERE f.rel_path = ?",
-        (FOLDER + "photo.png",),
+        (FOLDER + "mesh.vtu",),
     ).fetchone()[0]
     assert '"siblings"' in fields and "2G4_wilkinson_v3" in fields
 
@@ -207,7 +207,7 @@ def test_newer_connector_reextracts_its_files_including_inside_unchanged_archive
     assert file_row(reopened, "demo", FOLDER + "notes.txt")["connector_version"] == "3"
     assert file_row(reopened, "demo", FOLDER + "bundle.zip#readme.md")["connector_version"] == "3"
     assert file_row(reopened, "demo", FOLDER + "bundle.zip#inner.zip#deep.txt")["connector_version"] == "3"
-    assert file_row(reopened, "demo", FOLDER + "photo.png")["connector_version"] == "1"
+    assert file_row(reopened, "demo", FOLDER + "mesh.vtu")["connector_version"] == "1"
     assert reopened.conn.execute(
         "SELECT COUNT(*) FROM files WHERE status NOT IN ('ok', 'empty', 'degraded')"
     ).fetchone()[0] == 0

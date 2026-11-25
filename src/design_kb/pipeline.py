@@ -391,6 +391,11 @@ class Ingestor:
                 "archive_max_members": self.settings.archive_max_members,
                 "archive_max_total_mb": self.settings.archive_max_total_mb,
                 "archive_max_hash_mb": self.settings.archive_max_hash_mb,
+                "ocr": self.settings.ocr,
+                "ocr_max_pages": self.settings.ocr_max_pages,
+                "ocr_max_pixels": self.settings.ocr_max_pixels,
+                "doc_budget_s": self.settings.doc_budget_s,
+                "office_converter": self.settings.office_converter,
             },
             logger=self.logger,
         )

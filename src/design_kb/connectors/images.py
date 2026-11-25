@@ -1,0 +1,259 @@
+"""Pictures: raster images and SVG.
+
+A raster image is read for what the file states: its size, its format, how
+many frames it has, the camera settings kept in its metadata. Where the
+picture was taken, and who took it, are not ours to index: those tags are
+dropped and the fact is recorded.
+
+What is written in the picture is read by the OCR engine when the ``ocr``
+extra is installed. The text comes back as it was read, with the engine's
+confidence for each line. Without the engine the picture is registered by its
+properties alone.
+
+An SVG is XML: its size, its title and description, the text set in it, its
+layers and what it is made of are read straight from the markup. Many a
+schematic and many a plot is an SVG whose labels are the useful part.
+"""
+
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ElementTree
+from collections import Counter
+from collections.abc import Iterable
+from importlib import import_module
+from typing import Any
+
+from .. import ocr
+from ..contracts import AssetDraft, ExtractContext, Level
+from .catalog import catalog_draft, catalog_fields
+
+MAX_SVG_MB = 16
+MIN_OCR_PIXELS = 64 * 64
+MAX_OCR_LINES_KEPT = 400
+# Metadata tags that describe the picture or the shot, not the person behind the camera.
+_KEPT_TAGS = {
+    271: "camera_make", 272: "camera_model", 274: "orientation", 305: "software", 306: "date_time",
+    36867: "date_time_original", 37386: "focal_length_mm", 33434: "exposure_time_s", 33437: "f_number",
+    34855: "iso", 37385: "exposure_bias_ev", 37383: "metering_mode", 37384: "light_source",
+    41989: "focal_length_35mm_mm", 42036: "lens_model",
+}
+# Tags that say where the photographer stood or who they are: noted, then dropped.
+_PRIVATE_TAGS = {
+    34853: "GPS", 315: "artist", 33432: "copyright", 0xA430: "camera_owner_name", 0xA431: "body_serial",
+    0xA432: "lens_serial", 0x42016: "image_unique_id", 0x9286: "user_comment", 0x9C9B: "xp_title",
+    0x9C9C: "xp_comment", 0x9C9D: "xp_author", 0x9C9E: "xp_keywords", 0x9C9F: "xp_subject",
+}
+_EXIF_IFD, _GPS_IFD = 0x8769, 0x8825
+_UNIT = re.compile(r"^\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*([a-z%]*)\s*$", re.IGNORECASE)
+_INKSCAPE_LABEL = "{http://www.inkscape.org/namespaces/inkscape}label"
+_HREF = ("{http://www.w3.org/1999/xlink}href", "href")
+_SHAPES = ("path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "tspan", "image", "use",
+           "g", "defs", "style", "script", "foreignObject", "filter", "linearGradient", "radialGradient", "clipPath",
+           "mask", "pattern", "marker", "symbol")
+
+
+def library(name: str):
+    try:
+        return import_module(name)
+    except ImportError:
+        return None
+
+
+def length_of(value: Any) -> list | None:
+    """A length as written in an SVG ("12mm", "100%") as ``[number, unit]``; None when it is not one."""
+    match = _UNIT.match(str(value or ""))
+    if not match:
+        return None
+    return [float(match.group(1)), match.group(2).lower() or "px"]
+
+
+class ImageConnector:
+    id = "image"
+    version = "1"
+    extensions = ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "gif", "webp")
+
+    def accepts(self, path) -> bool:
+        return library("PIL") is not None
+
+    def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
+        assert library("PIL") is not None
+        from PIL import Image
+
+        rec = ctx.file
+        try:
+            with Image.open(rec.path) as picture:
+                width, height = picture.size
+                fields: dict[str, Any] = {
+                    **catalog_fields(rec), "width": width, "height": height, "mode": picture.mode,
+                    "format": picture.format, "megapixels": round(width * height / 1e6, 3),
+                }
+                frames = getattr(picture, "n_frames", 1)
+                if frames and frames > 1:
+                    fields["frames"] = frames
+                if picture.info.get("dpi"):
+                    fields["dpi"] = [round(float(value), 1) for value in picture.info["dpi"][:2]]
+                fields.update(metadata_of(picture))
+        except Exception as exc:
+            raise ValueError(f"image could not be read: {type(exc).__name__}: {str(exc)[:160]}") from exc
+
+        text = " ".join([rec.name, *rec.siblings])
+        level, method = Level.PARSED, "deterministic"
+        if not ctx.settings.get("ocr", True):
+            fields["ocr"] = {"status": "off"}
+        elif width * height < MIN_OCR_PIXELS:
+            fields["ocr"] = {"status": "skipped", "reason": "smaller than 64 x 64 pixels"}
+        elif not ocr.available():
+            fields["ocr"] = {"status": "unavailable", "reason": ocr.unavailable_reason()[:160]}
+        else:
+            result = ocr.recognize(rec.path, max_pixels=int(ctx.settings.get("ocr_max_pixels", 20_000_000)))
+            fields["ocr"] = {
+                "status": "read", "lines": len(result.lines), "unsure_lines": result.unsure,
+                "seconds": result.seconds,
+                "mean_confidence": (round(sum(line.confidence for line in result.lines) / len(result.lines), 4)
+                                    if result.lines else None),
+            }
+            fields["ocr_text"] = [line.text for line in result.lines[:MAX_OCR_LINES_KEPT]]
+            if result.lines:
+                text = "\n".join([text, *(line.text for line in result.lines)])
+                level, method = Level.DOCUMENT, "ocr"
+        yield AssetDraft(
+            kind="image", title=f"{rec.name} ({width} x {height})", locator="root", text=text, fields=fields,
+            tags=["image", rec.ext, *(["ocr"] if method == "ocr" else [])], level=level, method=method,
+            evidence={"width": width, "height": height},
+        )
+
+
+def metadata_of(picture: Any) -> dict[str, Any]:
+    """The tags that describe the picture and the shot. The private ones are counted and dropped."""
+    out: dict[str, Any] = {}
+    try:
+        exif = picture.getexif()
+    except Exception:
+        return out
+    sources: list[dict] = [dict(exif)]
+    for ifd in (_EXIF_IFD, _GPS_IFD):
+        try:
+            sub = dict(exif.get_ifd(ifd))
+        except Exception:
+            sub = {}
+        if sub:
+            sources.append(sub)
+    dropped = {name for source in sources for tag, name in _PRIVATE_TAGS.items() if tag in source}
+    for source in sources:
+        for tag, value in source.items():
+            name = _KEPT_TAGS.get(tag)
+            if name and name not in out and not isinstance(value, bytes):
+                shown = _scalar(value)
+                if shown not in (None, "", []):
+                    out[name] = shown
+    if dropped:
+        out["tags_dropped"] = sorted(dropped)
+    return out
+
+
+def _scalar(value: Any) -> Any:
+    if isinstance(value, str):
+        return value[:200]
+    if isinstance(value, (int, float)) or value is None:
+        return value
+    try:
+        numbers = [float(item) for item in value]
+    except (TypeError, ValueError):
+        return str(value)[:200]
+    if len(numbers) == 2 and numbers[1]:
+        return numbers[0] / numbers[1]  # an IFD rational: exposure time, f-number
+    return numbers
+
+
+class SvgConnector:
+    id = "svg"
+    version = "1"
+    extensions = ("svg",)
+
+    def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
+        rec = ctx.file
+        if rec.size > MAX_SVG_MB << 20:
+            draft = catalog_draft(rec)
+            draft.fields["note"] = "larger than 16 MB: registered, not parsed"
+            yield draft
+            return
+        data = ctx.read_bytes()
+        if re.search(br"<!ENTITY", data, re.IGNORECASE):
+            # Entities can make a small file expand without end. A drawing has no need of them.
+            draft = catalog_draft(rec)
+            draft.fields["note"] = "declares XML entities: registered, not parsed"
+            yield draft
+            return
+        try:
+            root = ElementTree.fromstring(data)
+        except ElementTree.ParseError as exc:
+            raise ValueError(f"SVG could not be parsed: {str(exc)[:160]}") from exc
+
+        fields: dict[str, Any] = {**catalog_fields(rec)}
+        for name in ("width", "height"):
+            if length_of(root.get(name)):
+                fields[name] = length_of(root.get(name))
+        for source, target in (("viewBox", "view_box"), ("version", "svg_version")):
+            if root.get(source):
+                fields[target] = root.get(source).strip()[:120]
+        counts: Counter[str] = Counter()
+        texts: list[str] = []
+        ids: list[str] = []
+        layers: list[str] = []
+        links: set[str] = set()
+        embedded = 0
+        own = {id(child) for child in root}  # the drawing's title and description: reported apart
+        for element in root.iter():
+            name = element.tag.rsplit("}", 1)[-1] if isinstance(element.tag, str) else ""
+            if name in _SHAPES:
+                counts[name] += 1
+            if name in ("text", "tspan", "title") and element.text and id(element) not in own:
+                # A title inside the drawing names a part of it: a pin, a block. That is a label.
+                piece = " ".join(element.text.split())
+                if piece and piece not in texts:
+                    texts.append(piece)
+            if element.get("id"):
+                ids.append(element.get("id")[:120])
+            if name == "g" and element.get(_INKSCAPE_LABEL):
+                layers.append(element.get(_INKSCAPE_LABEL)[:120])
+            for attribute in _HREF:
+                reference = element.get(attribute)
+                if reference:
+                    if reference.startswith("data:"):
+                        embedded += len(reference)
+                    else:
+                        links.add(reference[:300])
+        if counts:
+            fields["elements"] = dict(counts.most_common())
+        for name, values, limit in (("texts", texts, 800), ("ids", ids, 800), ("layers", layers, 200),
+                                    ("references", sorted(links), 200)):
+            if values:
+                fields[name] = values[:limit]
+        if embedded:
+            fields["embedded_data_chars"] = embedded
+        title = _own_text(root, "title")
+        description = _own_text(root, "desc") or _own_text(root, "description")
+        if title:
+            fields["title"] = title[:300]
+        if description:
+            fields["description"] = description[:500]
+        shown = ""
+        if isinstance(fields.get("width"), list) and isinstance(fields.get("height"), list):
+            shown = f" ({fields['width'][0]:g} x {fields['height'][0]:g} {fields['height'][1]})"
+        yield AssetDraft(
+            kind="vector", title=rec.name + shown, locator="root",
+            text="\n".join([rec.name, *([title] if title else []), *([description] if description else []),
+                            *layers, *texts, *rec.siblings]),
+            fields=fields, tags=["image", "svg", *(["has-script"] if counts["script"] else [])],
+            level=Level.PARSED, method="deterministic",
+            evidence={"texts": len(texts), "elements": sum(counts.values())},
+        )
+
+
+def _own_text(root: ElementTree.Element, name: str) -> str:
+    """Text of the drawing's own title or description: one that sits directly under the root."""
+    for child in root:
+        if child.tag.rsplit("}", 1)[-1] == name:
+            return " ".join("".join(child.itertext()).split())
+    return ""

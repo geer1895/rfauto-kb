@@ -53,9 +53,9 @@ def test_full_workflow(tmp_path: Path, data: Path) -> None:
 
     coverage = _json(run(home, "coverage", "--json"))
     assert coverage["families"]["document"]["by_status"]["empty"] == 1
-    assert coverage["per_extension"]["png"]["max_level"] == 0
+    assert coverage["per_extension"]["vtu"]["max_level"] == 0
     text = run(home, "coverage").output
-    assert "no connector yet" in text and ".png" in text
+    assert "no connector yet" in text and ".vtu" in text
 
     found = _json(run(home, "search", "功分器", "--json"))
     assert found["total"] >= 1
