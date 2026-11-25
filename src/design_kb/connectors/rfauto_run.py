@@ -1,9 +1,11 @@
-"""rfauto standard run folders: what a finished run recorded.
+"""rfauto run folders: what a run recorded, in every shape seen in a real lake.
 
-A run folder is owned by its ``meta.json``. Next to it sit the recipe snapshot,
-the results (metrics, Touchstone files, figures), sometimes a manifest with
-fingerprints, and working folders for the solver. One asset describes the run;
-each Touchstone file gets its own asset.
+A run folder is owned by its ``meta.json``. Next to it may sit the recipe
+snapshot, a single result (metrics, Touchstone files, figures), a whole tuning
+study (``trials/trial_<n>.json``), a surrogate calibration (``calibration/``),
+solver working folders with raw curves, and sometimes a manifest with
+fingerprints. One asset describes the run; every trial, calibration sample and
+curve file gets its own asset, so a search lands on the exact record.
 
 What is recorded, and where it comes from:
 
@@ -14,11 +16,13 @@ What is recorded, and where it comes from:
 - ``outcome``, ``cost``, ``checks``, ``diagnosis``: copied under the names the
   producing tool used. No statistic is recomputed here.
 - ``verdict``: a run folder records that it finished, not whether the design
-  passed. It is stored as ``not_recorded`` and never upgraded.
+  passed. It is stored as ``not_recorded`` and never upgraded. Where a file
+  does carry a verdict (a calibration gate), it is kept under its own name.
 - ``integrity``: whether the files still match the fingerprints the tool wrote
   down. Folders without fingerprints say so; they are not dropped.
 - ``campaign``, ``study``, ``seed``: kept so that runs which happen to share a
-  design point are not folded into one.
+  design point are not folded into one. One study often continues across
+  several folders; the trial numbers carry over.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, FileRecord, Level
+from ..readers.sparams_csv import read_sparams_csv
 from ..readers.touchstone import read_touchstone
 from .rfauto_common import (
     check_integrity,
@@ -45,11 +50,15 @@ _ENTRY = "meta.json"
 _SIGNATURES = ("recipe.snapshot.yaml", "results/metrics.json", "manifest.json")
 _NUMBER = (int, float)
 _TOUCHSTONE_NAME = re.compile(r"\.s\d+p$|\.ts$")
+_MAX_CURVES = 200
+_MAX_POINTS = 2000  # trials or calibration samples turned into assets, per run
+_DEPTH = 4
+_SKIP_DIRS = (".aedtresults",)
 
 
 class RfautoRunConnector:
     id = "rfauto_run"
-    version = "1"
+    version = "2"
     extensions: tuple[str, ...] = ()  # found through its trigger, never by extension
     triggers = (_ENTRY,)
 
@@ -83,22 +92,28 @@ class RfautoRunConnector:
         band = _band(metrics, objectives)
         sweep = _sweep(recipe, metrics, meta)
 
-        touchstones = _touchstones(folder, results_only=True)
-        s_param_fields = []
-        for rel in touchstones:
-            try:
-                info = read_touchstone(folder / rel)
-            except (OSError, ValueError) as exc:
-                s_param_fields.append({"file": rel, "issues": [f"unreadable: {exc}"]})
-                continue
-            s_param_fields.append({"file": rel, **info.to_fields()})
+        listing = _list_folder(folder)
+        curves = _curves(folder)
+        trials = _trials(folder)
+        calibration = _calibration(folder)
+        extras = {
+            name: redact(payload)
+            for name, rel in (
+                ("gate", "gate.json"),
+                ("autotune", "autotune.json"),
+                ("fidelity_delta", "results/fidelity_delta.json"),
+            )
+            if (folder / rel).is_file()
+            for payload in (load_json(folder / rel)[0],)
+            if isinstance(payload, dict)
+        }
 
         diagnosis = redact(metrics.get("diagnosis")) if isinstance(metrics, dict) else None
         outcome = (
-            redact(metrics.get("metrics")) if isinstance(metrics, dict) and metrics.get("metrics") is not None
+            redact(metrics.get("metrics"))
+            if isinstance(metrics, dict) and metrics.get("metrics") is not None
             else redact(meta.get("metrics"))
         )
-        listing = _list_folder(folder)
 
         fields: dict[str, Any] = {
             "run_id": run_id,
@@ -137,7 +152,10 @@ class RfautoRunConnector:
             "export": redact(recipe.get("export")) if isinstance(recipe, dict) else None,
             "solver": _solver(recipe),
             "integrity": check_integrity(folder, manifest, manifest_error),
-            "touchstones": s_param_fields,
+            "curves": curves,
+            "trials": trials["summary"],
+            "calibration": calibration["summary"],
+            **extras,
             "figures": [entry["path"] for entry in listing["files"] if entry["path"].lower().endswith(".png")],
             "files": listing["files"],
             "n_files": listing["n_files"],
@@ -150,12 +168,14 @@ class RfautoRunConnector:
             "source": "rfauto run folder",
         }
         # The folder belongs to this run: list its files and watch them for change,
-        # so a new result re-reads the run even though meta.json itself never moved.
+        # so a new trial re-reads the run even though meta.json itself never moved.
         # Solver output folders with thousands of files are counted, not tracked.
         ctx.claim(*[entry["path"] for entry in listing["files"]])
         ctx.ignore_dir(*listing["folders_not_listed"])
 
-        title = " · ".join(part for part in (model or "unknown model", tier, _band_label(params, band, sweep)) if part)
+        title = " · ".join(
+            part for part in (model or "unknown model", tier, _band_label(params, band, sweep)) if part
+        )
         text = "\n".join(
             part for part in (
                 title,
@@ -172,34 +192,63 @@ class RfautoRunConnector:
             tags=["rfauto", "design_run", tier, model or "unknown"], level=Level.PARSED,
             method="deterministic",
         )
-        drafts = [run]
+        drafts: list[AssetDraft] = [run]
         common = {
             "run_id": run_id, "campaign": campaign, "study": fields["study"],
             "template_family": model, "channel": adapter, "fidelity_tier": tier,
         }
-        for entry in s_param_fields:
-            rel = entry["file"]
-            sidecar, _error = load_json(folder / f"{rel}.meta.json")
-            drafts.append(
-                AssetDraft(
-                    kind="s_param",
-                    title=f"{model or 'run'} {Path(rel).name}",
-                    locator=f"s_param:{rel}",
-                    text=f"{model or ''} {Path(rel).name} {tier} {run_id}",
-                    fields={
-                        **entry,
-                        **common,
-                        "sidecar": redact(sidecar) if isinstance(sidecar, dict) else None,
-                    },
-                    tags=["rfauto", "s_param", tier],
-                    level=Level.PARSED,
-                    parent="run",
-                )
-            )
+        for curve in curves:
+            drafts.append(_curve_asset(curve, common, folder))
+        for point in trials["points"]:
+            drafts.append(_point_asset(point, common, "trial"))
+        for point in calibration["points"]:
+            drafts.append(_point_asset(point, common, "calibration_sample"))
         return drafts
 
 
-# ---------------------------------------------------------------------- helpers
+# ------------------------------------------------------------------ child assets
+def _curve_asset(curve: dict, common: dict, folder: Path) -> AssetDraft:
+    rel = curve["file"]
+    name = Path(rel).name
+    fields = {**{key: value for key, value in curve.items() if key != "file"},
+              **common, "file": rel}
+    if curve.get("kind") == "touchstone":
+        sidecar, _error = load_json(folder / f"{rel}.meta.json")
+        fields["sidecar"] = redact(sidecar) if isinstance(sidecar, dict) else None
+    return AssetDraft(
+        kind="s_param",
+        title=f"{common['template_family'] or 'run'} {name}",
+        locator=f"s_param:{rel}",
+        text=f"{common['template_family'] or ''} {name} {Path(rel).parent.name} "
+             f"{common['fidelity_tier']} {common['run_id']}",
+        fields=fields,
+        tags=["rfauto", "s_param", common["fidelity_tier"], curve["kind"]],
+        level=Level.PARSED,
+        parent="run",
+    )
+
+
+def _point_asset(point: dict, common: dict, kind: str) -> AssetDraft:
+    label = "trial" if kind == "trial" else "calibration sample"
+    number = point.get("trial_number", point.get("sample_number"))
+    cost = point.get("cost")
+    title = f"{common['template_family'] or 'run'} · {label} {number}"
+    if isinstance(cost, _NUMBER):
+        title += f" · cost {cost:g}"
+    return AssetDraft(
+        kind="eval_point",
+        title=title,
+        locator=f"{kind}:{number}",
+        text=" ".join([title, *map(str, point.get("params") or {})]),
+        fields={**common, **point, "point_kind": kind},
+        tags=["rfauto", "eval_point", kind, common["fidelity_tier"]],
+        level=Level.PARSED,
+        evidence={"file": point.get("source_file")},
+        parent="run",
+    )
+
+
+# ----------------------------------------------------------------------- helpers
 def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
@@ -334,16 +383,150 @@ def _read_if_present(path: Path) -> str | None:
         return None
 
 
-def _touchstones(folder: Path, *, results_only: bool) -> list[str]:
-    """Touchstone files in the folder (or its ``results`` subfolder), by relative path."""
-    base = folder / "results" if results_only else folder
-    found = []
-    if base.is_dir():
-        for entry in os.scandir(base):
-            name = entry.name.lower()
-            if entry.is_file() and (_TOUCHSTONE_NAME.search(name)):
-                found.append(Path(entry.path).relative_to(folder).as_posix())
-    return sorted(found)
+def _walk(folder: Path):
+    """(relative posix path, path) for every file up to a bounded depth."""
+    stack = [(folder, 0, "")]
+    while stack:
+        directory, depth, rel = stack.pop()
+        try:
+            with os.scandir(directory) as entries:
+                listing = sorted(entries, key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in listing:
+            path = f"{rel}/{entry.name}" if rel else entry.name
+            if entry.is_dir(follow_symlinks=False):
+                if depth < _DEPTH and not entry.name.endswith(_SKIP_DIRS):
+                    stack.append((Path(entry.path), depth + 1, path))
+            elif entry.is_file(follow_symlinks=False):
+                yield path, Path(entry.path)
+
+
+def _curves(folder: Path) -> list[dict]:
+    """Touchstone and S-parameter CSV files anywhere in the run, each read once.
+
+    Raw curves sit in different places per solver: ``results/``, a calibration
+    point folder, or a ``fdtd/`` folder one level down. All are looked at.
+    """
+    found: list[dict] = []
+    for rel, path in _walk(folder):
+        if len(found) >= _MAX_CURVES:
+            found.append({"file": rel, "issues": ["curve limit for one run reached"]})
+            break
+        lower = rel.lower()
+        if _TOUCHSTONE_NAME.search(lower):
+            try:
+                info = read_touchstone(path)
+            except (OSError, ValueError) as exc:
+                found.append({"file": rel, "kind": "touchstone", "issues": [f"unreadable: {exc}"]})
+                continue
+            found.append({"file": rel, "kind": "touchstone", **info.to_fields()})
+        elif lower.endswith(".csv") and "sparam" in Path(lower).name:
+            try:
+                info = read_sparams_csv(path)
+            except (OSError, ValueError) as exc:
+                info = None
+                found.append({"file": rel, "kind": "sparams_csv", "issues": [f"unreadable: {exc}"]})
+            if info is not None:
+                mask, _error = load_json(path.parent / path.name.replace(".csv", ".mask.json"))
+                found.append({
+                    "file": rel, "kind": "sparams_csv", **info.to_fields(),
+                    "point": path.parent.name,
+                    # Which entries were measured and which were filled in is the
+                    # solver's own statement, kept as written.
+                    "mask": redact(mask) if isinstance(mask, dict) else None,
+                })
+    return found
+
+
+def _trials(folder: Path) -> dict:
+    """Every ``trials/trial_<n>.json``: one evaluated point of a tuning study."""
+    points: list[dict] = []
+    costs: list[float] = []
+    cache_hits = 0
+    numbers: list[int] = []
+    directory = folder / "trials"
+    if directory.is_dir():
+        files = sorted(
+            (entry for entry in os.scandir(directory)
+             if entry.is_file() and entry.name.lower().endswith(".json")),
+            key=lambda entry: _trial_key(entry.name),
+        )
+        for entry in files[:_MAX_POINTS]:
+            payload, error = load_json(Path(entry.path))
+            if not isinstance(payload, dict):
+                continue
+            point = redact(payload) or {}
+            point["source_file"] = f"trials/{entry.name}"
+            if not isinstance(point.get("trial_number"), int):
+                point["trial_number"] = _trial_key(entry.name)
+            if point.get("cache_hit") is True:
+                cache_hits += 1
+            if _finite(point.get("cost")):
+                costs.append(float(point["cost"]))
+            if isinstance(point.get("trial_number"), int):
+                numbers.append(point["trial_number"])
+            points.append(point)
+    best = None
+    if costs:
+        lowest = min(
+            (point for point in points if _finite(point.get("cost"))),
+            key=lambda point: float(point["cost"]),
+        )
+        best = {
+            "trial_number": lowest.get("trial_number"), "cost": lowest["cost"],
+            "params": lowest.get("params"), "metrics": lowest.get("metrics"),
+        }
+    summary = None
+    if points or numbers:
+        summary = {
+            "n": len(points),
+            "first": min(numbers) if numbers else None,
+            "last": max(numbers) if numbers else None,
+            "cost_min": min(costs) if costs else None,
+            "cost_max": max(costs) if costs else None,
+            "cache_hits": cache_hits,
+            "best_by_recorded_cost": best,
+        }
+    return {"points": points, "summary": summary}
+
+
+def _trial_key(name: str) -> int:
+    match = re.search(r"(\d+)", name)
+    return int(match.group(1)) if match else 0
+
+
+def _calibration(folder: Path) -> dict:
+    """``calibration/``: the gate's verdict, the samples and the surrogate, as written."""
+    directory = folder / "calibration"
+    if not directory.is_dir():
+        return {"points": [], "summary": None}
+    gate, _error = load_json(directory / "gate.json")
+    samples, _error = load_json(directory / "samples.json")
+    surrogate, _error = load_json(directory / "surrogate.json")
+    points: list[dict] = []
+    samples_block = samples.get("samples") if isinstance(samples, dict) else None
+    if isinstance(samples_block, list):
+        for number, sample in enumerate(samples_block[:_MAX_POINTS], start=1):
+            if isinstance(sample, dict):
+                points.append({
+                    "sample_number": number,
+                    **(redact(sample) or {}),
+                    "source_file": "calibration/samples.json",
+                })
+    summary = None
+    if any(isinstance(payload, dict) for payload in (gate, samples, surrogate)):
+        summary = {
+            "gate": redact(gate) if isinstance(gate, dict) else None,
+            "samples": {
+                "n": len(points),
+                "bounds": redact(samples.get("bounds")) if isinstance(samples, dict) else None,
+                "objectives": redact(samples.get("objectives")) if isinstance(samples, dict) else None,
+                "design": redact(samples.get("design")) if isinstance(samples, dict) else None,
+            } if isinstance(samples, dict) else None,
+            "surrogate": redact(surrogate) if isinstance(surrogate, dict) else None,
+        }
+    return {"points": points, "summary": summary}
 
 
 def _count_files(folder: Path) -> int:
@@ -396,7 +579,7 @@ def _list_folder(folder: Path, *, max_entries: int = 2000, max_depth: int = 4) -
 def describe(file: FileRecord) -> dict:
     """Folder-level facts for connectors that handle other run shapes."""
     return {
-        "folder": file.path.parent.name,
+        "folder": file.path.parent.name if file.path else "",
         "campaign": _campaign(file.rel_path),
         "rel_folder": Path(file.rel_path).parent.as_posix(),
     }

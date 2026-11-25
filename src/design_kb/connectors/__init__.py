@@ -8,6 +8,7 @@ from ..registry import ConnectorRegistry, build_registry
 from .archive import ZipExpander
 from .catalog import CatalogConnector
 from .rfauto_knowledge import RfautoKnowledgeConnector
+from .rfauto_point import RfautoPointConnector
 from .rfauto_run import RfautoRunConnector
 from .structured import StructuredDataConnector
 from .text import TextConnector
@@ -18,6 +19,7 @@ from .text import TextConnector
 BUILTIN = (
     RfautoRunConnector(),
     RfautoKnowledgeConnector(),
+    RfautoPointConnector(),
     TextConnector(),
     StructuredDataConnector(),
     ZipExpander(),
@@ -36,6 +38,7 @@ __all__ = [
     "BUILTIN",
     "CatalogConnector",
     "RfautoKnowledgeConnector",
+    "RfautoPointConnector",
     "RfautoRunConnector",
     "StructuredDataConnector",
     "TextConnector",
