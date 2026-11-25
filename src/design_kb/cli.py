@@ -1,0 +1,414 @@
+"""Command line interface: ``dkb``."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+
+from . import __version__
+from .config import LibraryConfig, RootConfig
+from .connectors import default_registry
+from .formats import FAMILY_ORDER, family_of
+from .logging import setup_logging
+from .pipeline import Ingestor
+from .search import SearchQuery, parse_where, rebuild_fts, run_search
+from .store import Store
+
+app = typer.Typer(
+    no_args_is_help=True,
+    add_completion=False,
+    help="design-kb: a local knowledge base for engineering design files.",
+)
+roots_app = typer.Typer(no_args_is_help=True, help="Manage the folders that get scanned.")
+app.add_typer(roots_app, name="root")
+
+JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
+
+
+@dataclass
+class Session:
+    home: Path | None
+    quiet: bool
+    verbose: bool
+    _config: LibraryConfig | None = None
+    _store: Store | None = None
+
+    def config(self) -> LibraryConfig:
+        if self._config is None:
+            self._config = LibraryConfig.load(self.home)
+            setup_logging(self._config.home, "DEBUG" if self.verbose else "INFO", quiet=self.quiet)
+        return self._config
+
+    def store(self) -> Store:
+        if self._store is None:
+            config = self.config()
+            config.home.mkdir(parents=True, exist_ok=True)
+            self._store = Store.open(config.home / "dkb.sqlite3")
+        return self._store
+
+
+@app.callback()
+def options(
+    ctx: typer.Context,
+    home: Annotated[
+        Path | None,
+        typer.Option("--home", envvar="DKB_HOME", help="Library folder."),
+    ] = None,
+    quiet: Annotated[bool, typer.Option("--quiet", "-q", help="No progress output.")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Debug logging.")] = False,
+) -> None:
+    """Library folder defaults to $DKB_HOME, else ~/.design-kb."""
+    ctx.obj = Session(home, quiet, verbose)
+
+
+def _emit(data: Any, as_json: bool) -> None:
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2, default=str))
+    else:
+        typer.echo(data)
+
+
+def _print(data: Any) -> None:
+    typer.echo(json.dumps(data, ensure_ascii=False, indent=2, default=str))
+
+
+def _n(value: int) -> str:
+    return f"{value:,}"
+
+
+@app.command()
+def init(ctx: typer.Context) -> None:
+    """Create the library folder, its database and a default config file."""
+    session: Session = ctx.obj
+    config = session.config()
+    config.home.mkdir(parents=True, exist_ok=True)
+    session.store().close()
+    if not config.path.exists():
+        config.save()
+    typer.echo(f"library ready at {config.home}")
+
+
+@app.command()
+def doctor(ctx: typer.Context) -> None:
+    """Check that this Python can run design-kb, and list the loaded connectors."""
+    session: Session = ctx.obj
+    fts5 = False
+    try:
+        probe = sqlite3.connect(":memory:")
+        probe.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
+        fts5 = True
+    except sqlite3.OperationalError:
+        pass
+    registry = default_registry(session.config().connectors_disabled)
+    _print(
+        {
+            "design_kb": __version__,
+            "python": sys.version.split()[0],
+            "sqlite": sqlite3.sqlite_version,
+            "fts5": fts5,
+            "library": str(session.config().home),
+            "config_exists": session.config().path.is_file(),
+            "connectors": [
+                {"id": plugin.id, "version": plugin.version, "extensions": list(plugin.extensions)}
+                for plugin in registry.all()
+            ],
+        }
+    )
+    if not fts5:
+        typer.secho("FTS5 is missing: search will not work with this Python.", err=True)
+        raise typer.Exit(code=1)
+
+
+@roots_app.command("add")
+def root_add(
+    ctx: typer.Context,
+    name: Annotated[str, typer.Argument(help="Short name used in commands.")],
+    path: Annotated[Path, typer.Argument(help="Folder to scan. Only ever read.")],
+    exclude: Annotated[
+        list[str] | None,
+        typer.Option("--exclude", help="Glob to skip, relative to the root. Repeatable."),
+    ] = None,
+    nda: Annotated[bool, typer.Option("--nda", help="Mark as sensitive: never exported.")] = False,
+) -> None:
+    """Register a folder to scan."""
+    session: Session = ctx.obj
+    config = session.config()
+    if not path.is_dir():
+        typer.secho(f"not a folder: {path}", err=True)
+        raise typer.Exit(code=1)
+    root = RootConfig(name=name, path=path.resolve(), exclude=list(exclude or []), nda=nda)
+    config.roots = [r for r in config.roots if r.name != name] + [root]
+    config.save()
+    typer.echo(f"root '{name}' -> {root.path}")
+
+
+@roots_app.command("list")
+def root_list(ctx: typer.Context, json_output: JsonFlag = False) -> None:
+    """Show registered folders."""
+    config: LibraryConfig = ctx.obj.config()
+    roots = [root.to_dict() for root in config.roots]
+    if json_output:
+        _emit(roots, True)
+        return
+    if not roots:
+        typer.echo("no roots. add one with: dkb root add NAME PATH")
+    for root in roots:
+        marks = []
+        if root["nda"]:
+            marks.append("nda")
+        if root["exclude"]:
+            marks.append(f"exclude {len(root['exclude'])} pattern(s)")
+        typer.echo(f"{root['name']:24s} {root['path']}{'  [' + ', '.join(marks) + ']' if marks else ''}")
+
+
+@roots_app.command("remove")
+def root_remove(
+    ctx: typer.Context,
+    name: Annotated[str, typer.Argument(help="Root name.")],
+) -> None:
+    """Forget a folder and delete everything indexed from it."""
+    session: Session = ctx.obj
+    config = session.config()
+    if config.root(name) is None:
+        typer.secho(f"unknown root: {name}", err=True)
+        raise typer.Exit(code=1)
+    removed = session.store().delete_root(name)
+    session.store().close()
+    session._store = None
+    config.roots = [r for r in config.roots if r.name != name]
+    config.save()
+    typer.echo(f"removed root '{name}' and {_n(removed)} file records")
+
+
+@app.command()
+def scan(
+    ctx: typer.Context,
+    root: Annotated[str | None, typer.Argument(help="Root name; default: every root.")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Report what would change.")] = False,
+    limit: Annotated[int | None, typer.Option("--limit", help="Stop after N processed files.")] = None,
+    force: Annotated[bool, typer.Option("--force", help="Re-extract even unchanged files.")] = False,
+    json_output: JsonFlag = False,
+) -> None:
+    """Scan roots and update the library. Interrupting and re-running is safe."""
+    session: Session = ctx.obj
+    config = session.config()
+    registry = default_registry(config.connectors_disabled)
+    if root is not None and config.root(root) is None:
+        typer.secho(f"unknown root: {root}", err=True)
+        raise typer.Exit(code=1)
+    targets = [config.root(root)] if root else config.roots
+    store = session.store()
+    ingestor = Ingestor(store, registry, config.home, config.ingest)
+    reports = []
+    for target in targets:
+        report = ingestor.scan(target, dry_run=dry_run, limit=limit, force=force)
+        reports.append(report.to_dict())
+        if not json_output:
+            typer.echo(_format_scan(report.to_dict()), err=True)
+    if json_output:
+        _emit(reports if root is None else reports[0], True)
+
+
+def _format_scan(report: dict[str, Any]) -> str:
+    head = (
+        f"{report['root']}: seen {_n(report['seen'])}  skipped {_n(report['skipped'])}  "
+        f"ok {_n(report['ok'])}  empty {_n(report['empty'])}  "
+        f"degraded {_n(report.get('degraded', 0))}  failed {_n(report['failed'])}"
+    )
+    tail = (
+        f"  too_large {_n(report['too_large'])}  missing {_n(report['missing'])}  "
+        f"assets written {_n(report['assets_written'])}  "
+        f"hashed {report['bytes_hashed'] / 1e6:.1f} MB  in {report['seconds']} s"
+    )
+    note = "" if report["complete"] else "  (partial scan: missing files were not checked)"
+    if report["dry_run"]:
+        tail = f"  would process {_n(report['would_process'])}  in {report['seconds']} s"
+    return head + tail + note
+
+
+@app.command()
+def status(ctx: typer.Context, json_output: JsonFlag = False) -> None:
+    """Counts of what is in the library."""
+    session: Session = ctx.obj
+    data = session.store().status()
+    if json_output:
+        _emit(data, True)
+        return
+    typer.echo(f"files {_n(data['files'])}  assets {_n(data['assets'])}")
+    typer.echo("files by status: " + ", ".join(f"{k} {_n(v)}" for k, v in data["files_by_status"].items()))
+    typer.echo("files by level:  " + ", ".join(f"L{k} {_n(v)}" for k, v in data["files_by_level"].items()))
+    typer.echo("assets by kind:  " + ", ".join(f"{k} {_n(v)}" for k, v in data["assets_by_kind"].items()))
+
+
+@app.command()
+def coverage(
+    ctx: typer.Context,
+    root: Annotated[str | None, typer.Argument(help="Root name; default: every root.")] = None,
+    json_output: JsonFlag = False,
+) -> None:
+    """How far each kind of file was understood, and which kinds still have no connector."""
+    session: Session = ctx.obj
+    store = session.store()
+    if root is None:
+        per_ext: dict[str, dict[str, Any]] = {}
+        for row in store.list_roots():
+            for ext, stat in store.coverage(row["id"])["per_ext"].items():
+                merged = per_ext.setdefault(
+                    ext, {"ext": ext, "count": 0, "max_level": 0, "by_status": {},
+                          "by_level": {}},
+                )
+                merged["count"] += stat["count"]
+                merged["max_level"] = max(merged["max_level"], stat["max_level"])
+                for key in ("by_status", "by_level"):
+                    for name, count in stat[key].items():
+                        merged[key][name] = merged[key].get(name, 0) + count
+    else:
+        record = store.get_root(root)
+        if record is None:
+            typer.secho(f"unknown root: {root}", err=True)
+            raise typer.Exit(code=1)
+        per_ext = store.coverage(record["id"])["per_ext"]
+    families: dict[str, dict[str, Any]] = {}
+    for ext, stat in per_ext.items():
+        family = family_of(ext)
+        bucket = families.setdefault(
+            family, {"files": 0, "by_level": defaultdict(int), "by_status": defaultdict(int)},
+        )
+        bucket["files"] += stat["count"]
+        for key in ("by_level", "by_status"):
+            for name, count in stat[key].items():
+                bucket[key][name] += count
+    if json_output:
+        _emit(
+            {
+                "families": {
+                    name: {"files": bucket["files"], "by_level": dict(bucket["by_level"]),
+                           "by_status": dict(bucket["by_status"])}
+                    for name, bucket in families.items()
+                },
+                "per_extension": per_ext,
+            },
+            True,
+        )
+        return
+    typer.echo(f"{'family':12s} {'files':>8s}  levels (ok files)            status")
+    for name in (*FAMILY_ORDER, *(f for f in families if f not in FAMILY_ORDER)):
+        bucket = families.get(name)
+        if not bucket:
+            continue
+        levels = "  ".join(f"L{level} {_n(bucket['by_level'].get(level, 0))}" for level in "01234")
+        state = ", ".join(f"{k} {_n(v)}" for k, v in sorted(bucket["by_status"].items()))
+        typer.echo(f"{name:12s} {_n(bucket['files']):>8s}  {levels}  {state}")
+    waiting = sorted(
+        ((ext, stat["count"]) for ext, stat in per_ext.items() if stat["max_level"] == 0),
+        key=lambda item: -item[1],
+    )
+    if waiting:
+        shown = ", ".join(f".{ext or '(none)'} {count}" for ext, count in waiting[:25])
+        more = "" if len(waiting) <= 25 else f"  … and {len(waiting) - 25} more"
+        typer.echo(f"\nno connector yet (level 0): {shown}{more}")
+
+
+@app.command()
+def search(
+    ctx: typer.Context,
+    query: Annotated[str | None, typer.Argument(help="Free text. Omit to filter only.")] = None,
+    kind: Annotated[list[str] | None, typer.Option("--kind", help="Asset kind. Repeatable.")] = None,
+    root: Annotated[list[str] | None, typer.Option("--root", help="Root name. Repeatable.")] = None,
+    ext: Annotated[list[str] | None, typer.Option("--ext", help="File extension. Repeatable.")] = None,
+    where: Annotated[
+        list[str] | None,
+        typer.Option("--where", help="Field condition, e.g. template=wilkinson or f0_ghz>=2. Repeatable."),
+    ] = None,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+    offset: Annotated[int, typer.Option("--offset")] = 0,
+    json_output: JsonFlag = False,
+) -> None:
+    """Search the library."""
+    session: Session = ctx.obj
+    try:
+        conditions = [parse_where(item) for item in (where or [])]
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    hits, total = run_search(
+        session.store(),
+        SearchQuery(
+            text=query,
+            kinds=list(kind or []),
+            roots=list(root or []),
+            exts=list(ext or []),
+            where=conditions,
+            limit=limit,
+            offset=offset,
+        ),
+    )
+    if json_output:
+        _emit({"total": total, "hits": hits}, True)
+        return
+    typer.echo(f"{_n(total)} hit(s); showing {len(hits)}")
+    for index, hit in enumerate(hits, start=offset + 1):
+        where_ = hit["files"][0] if hit["files"] else {}
+        location = f"{where_.get('root', '?')}:{where_.get('rel_path', '?')}"
+        typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']})")
+        typer.echo(f"   {location}  {hit['locator']}  id={hit['asset_id']}")
+        if hit["snippet"]:
+            typer.echo(f"   {hit['snippet']}")
+
+
+@app.command()
+def get(
+    ctx: typer.Context,
+    asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`.")],
+    json_output: JsonFlag = False,
+) -> None:
+    """Show one asset in full."""
+    session: Session = ctx.obj
+    asset = session.store().get_asset(asset_id)
+    if asset is None:
+        typer.secho(f"no such asset: {asset_id}", err=True)
+        raise typer.Exit(code=1)
+    if json_output:
+        _emit(asset, True)
+        return
+    typer.echo(f"[{asset['kind']}] {asset['title']}  level L{asset['level']}  method {asset['method']}")
+    for item in asset["files"]:
+        typer.echo(f"  file: {item['root']}:{item['rel_path']}")
+    if asset["locator"]:
+        typer.echo(f"  locator: {asset['locator']}")
+    if asset["tags"]:
+        typer.echo(f"  tags: {', '.join(asset['tags'])}")
+    typer.echo("  fields:")
+    typer.echo(_indent(asset["fields"]))
+    if asset["text"]:
+        typer.echo("  text:")
+        typer.echo(_indent(asset["text"], limit=4000))
+
+
+def _indent(value: Any, limit: int | None = None) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+    if limit and len(text) > limit:
+        text = text[:limit] + f"\n… ({len(text) - limit} more characters)"
+    return "\n".join("    " + line for line in text.splitlines())
+
+
+@app.command("reindex")
+def reindex(ctx: typer.Context) -> None:
+    """Rebuild the full-text index from the assets table."""
+    session: Session = ctx.obj
+    typer.echo(f"indexed {_n(rebuild_fts(session.store()))} assets")
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

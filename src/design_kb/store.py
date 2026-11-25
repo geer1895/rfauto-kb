@@ -1,0 +1,457 @@
+"""The SQLite library: roots, the file catalog, assets, and the full-text index.
+
+Design rules that come from other people's painful experience:
+
+- The file hash and the hash of the extracted text are different things and
+  never stand in for each other.
+- Assets are keyed by content, so two identical files share one set of assets
+  and a re-scan of an unchanged file writes nothing.
+- Deleting a file's assets only removes rows no other file still points to.
+- The full-text index is derived data. It can be rebuilt from ``assets`` at any
+  time, and nothing else depends on it.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from .contracts import AssetDraft, FileRecord
+from .ids import short_id
+from .textutil import token_string
+
+SCHEMA_VERSION = 1
+
+STATUS_OK = "ok"
+STATUS_EMPTY = "empty"  # a connector ran and reported nothing: not a success
+STATUS_FAILED = "failed"
+STATUS_MISSING = "missing"  # seen before, gone from disk now
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS roots (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL,
+    nda INTEGER NOT NULL DEFAULT 0,
+    options_json TEXT NOT NULL DEFAULT '{}',
+    added_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS files (
+    file_id TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    name TEXT NOT NULL,
+    ext TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    content_sha256 TEXT,
+    container TEXT,
+    depth INTEGER NOT NULL DEFAULT 0,
+    connector_id TEXT,
+    connector_version TEXT,
+    level INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    n_assets INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    scanned_at TEXT NOT NULL,
+    extracted_at TEXT,
+    UNIQUE (root_id, rel_path)
+);
+CREATE INDEX IF NOT EXISTS files_root_ext ON files (root_id, ext);
+CREATE INDEX IF NOT EXISTS files_hash ON files (content_sha256);
+CREATE TABLE IF NOT EXISTS assets (
+    asset_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    fields_json TEXT NOT NULL DEFAULT '{}',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    locator TEXT NOT NULL DEFAULT '',
+    level INTEGER NOT NULL,
+    method TEXT NOT NULL,
+    evidence_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS assets_kind ON assets (kind);
+CREATE TABLE IF NOT EXISTS file_assets (
+    file_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    parent_asset_id TEXT,
+    PRIMARY KEY (file_id, asset_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS file_assets_asset ON file_assets (asset_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
+    asset_id UNINDEXED, title, body, tags
+);
+"""
+
+
+def utcnow() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def file_id_for(root_id: str, rel_path: str) -> str:
+    return short_id("file", root_id, rel_path)
+
+
+def asset_id_for(
+    draft: AssetDraft,
+    connector_id: str,
+    connector_version: str,
+    content_sha256: str,
+    ordinal: int = 0,
+) -> str:
+    """Content-keyed id. Two drafts with no locator are told apart by their order."""
+    if draft.asset_id:
+        return draft.asset_id
+    return short_id(
+        "asset", draft.kind, connector_id, connector_version, content_sha256,
+        draft.locator or f"#{ordinal}", draft.method,
+    )
+
+
+class Store:
+    """Thin, explicit data access. All SQL lives here."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        conn.row_factory = sqlite3.Row
+        self.conn = conn
+
+    @classmethod
+    def open(cls, db_path: str | Path) -> Store:
+        path = Path(db_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(path), isolation_level="DEFERRED")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        store = cls(conn)
+        store._migrate()
+        return store
+
+    def _migrate(self) -> None:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"library was written by a newer design-kb (schema {version}, "
+                f"this build understands {SCHEMA_VERSION})"
+            )
+        try:
+            self.conn.executescript(_SCHEMA)
+        except sqlite3.OperationalError as exc:
+            raise RuntimeError(
+                "this Python's SQLite lacks FTS5, which design-kb needs for search"
+            ) from exc
+        self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        self.conn.commit()
+
+    def commit(self) -> None:
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.commit()
+        self.conn.close()
+
+    # ------------------------------------------------------------------ roots
+    def upsert_root(self, root_id: str, name: str, path: str, nda: bool, options: dict) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO roots (id, name, path, nda, options_json, added_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, path = excluded.path, nda = excluded.nda,
+                options_json = excluded.options_json
+            """,
+            (root_id, name, path, int(nda), json.dumps(options, ensure_ascii=False), utcnow()),
+        )
+
+    def get_root(self, name_or_id: str) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM roots WHERE name = ? OR id = ?", (name_or_id, name_or_id)
+        ).fetchone()
+
+    def list_roots(self) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM roots ORDER BY name").fetchall()
+
+    def delete_root(self, name: str) -> int:
+        row = self.get_root(name)
+        if row is None:
+            return 0
+        file_ids = [
+            r[0] for r in self.conn.execute(
+                "SELECT file_id FROM files WHERE root_id = ?", (row["id"],)
+            )
+        ]
+        for file_id in file_ids:
+            self._detach(file_id)
+        self.conn.execute("DELETE FROM files WHERE root_id = ?", (row["id"],))
+        self.conn.execute("DELETE FROM roots WHERE id = ?", (row["id"],))
+        return len(file_ids)
+
+    # ------------------------------------------------------------------ files
+    def get_file(self, root_id: str, rel_path: str) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM files WHERE root_id = ? AND rel_path = ?", (root_id, rel_path)
+        ).fetchone()
+
+    def upsert_file(self, rec: FileRecord) -> str:
+        file_id = file_id_for(rec.root_id, rec.rel_path)
+        self.conn.execute(
+            """
+            INSERT INTO files (file_id, root_id, rel_path, name, ext, size, mtime_ns,
+                               content_sha256, container, depth, status, scanned_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+            ON CONFLICT(root_id, rel_path) DO UPDATE SET
+                size = excluded.size, mtime_ns = excluded.mtime_ns,
+                content_sha256 = excluded.content_sha256, container = excluded.container,
+                depth = excluded.depth, status = 'pending', error = NULL,
+                scanned_at = excluded.scanned_at
+            """,
+            (file_id, rec.root_id, rec.rel_path, rec.name, rec.ext, rec.size,
+             rec.mtime_ns, rec.content_sha256, rec.container, rec.depth, utcnow()),
+        )
+        return file_id
+
+    def touch_file(self, file_id: str, size: int, mtime_ns: int) -> None:
+        self.conn.execute(
+            "UPDATE files SET size = ?, mtime_ns = ?, scanned_at = ? WHERE file_id = ?",
+            (size, mtime_ns, utcnow(), file_id),
+        )
+
+    def contained_file_ids(self, root_id: str, rel_path: str) -> list[str]:
+        """Ids of every file that was unpacked from ``rel_path`` at any depth."""
+        return [row["file_id"] for row in self.contained(root_id, rel_path)]
+
+    def contained(self, root_id: str, rel_path: str) -> list[sqlite3.Row]:
+        """Every file unpacked from ``rel_path`` at any depth, at any nesting."""
+        pattern = (
+            rel_path.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "#%"
+        )
+        return self.conn.execute(
+            "SELECT * FROM files WHERE root_id = ? AND rel_path LIKE ? ESCAPE '\\'",
+            (root_id, pattern),
+        ).fetchall()
+
+    def finish_file(
+        self,
+        file_id: str,
+        *,
+        status: str,
+        connector_id: str | None,
+        connector_version: str | None,
+        level: int,
+        n_assets: int = 0,
+        error: str | None = None,
+    ) -> None:
+        self.conn.execute(
+            """
+            UPDATE files SET status = ?, connector_id = ?, connector_version = ?,
+                             level = ?, n_assets = ?, error = ?,
+                             extracted_at = COALESCE(?, extracted_at)
+            WHERE file_id = ?
+            """,
+            (status, connector_id, connector_version, int(level), n_assets,
+             error[:2000] if error else None,
+             utcnow() if status == STATUS_OK else None, file_id),
+        )
+
+    def mark_missing(self, root_id: str, seen_file_ids: Iterable[str]) -> int:
+        """Flag files that vanished from disk and drop the assets they owned."""
+        self.conn.execute("DROP TABLE IF EXISTS temp.seen")
+        self.conn.execute("CREATE TEMP TABLE seen (file_id TEXT PRIMARY KEY)")
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO seen (file_id) VALUES (?)",
+            ((file_id,) for file_id in seen_file_ids),
+        )
+        gone = [
+            r[0] for r in self.conn.execute(
+                "SELECT file_id FROM files WHERE root_id = ? AND status != ? "
+                "AND file_id NOT IN (SELECT file_id FROM seen)",
+                (root_id, STATUS_MISSING),
+            )
+        ]
+        for file_id in gone:
+            self._detach(file_id)
+            self.conn.execute(
+                "UPDATE files SET status = ?, n_assets = 0, error = NULL WHERE file_id = ?",
+                (STATUS_MISSING, file_id),
+            )
+        self.conn.execute("DROP TABLE IF EXISTS temp.seen")
+        return len(gone)
+
+    # ---------------------------------------------------------------- assets
+    def _detach(self, file_id: str) -> list[str]:
+        """Remove one file's links and delete assets nobody else references."""
+        old = [
+            r[0] for r in self.conn.execute(
+                "SELECT asset_id FROM file_assets WHERE file_id = ?", (file_id,)
+            )
+        ]
+        self.conn.execute("DELETE FROM file_assets WHERE file_id = ?", (file_id,))
+        orphaned: list[str] = []
+        for asset_id in old:
+            still_used = self.conn.execute(
+                "SELECT 1 FROM file_assets WHERE asset_id = ? LIMIT 1", (asset_id,)
+            ).fetchone()
+            if still_used is None:
+                orphaned.append(asset_id)
+        self._delete_assets(orphaned)
+        return orphaned
+
+    def _delete_assets(self, asset_ids: Iterable[str]) -> None:
+        for asset_id in asset_ids:
+            self.conn.execute("DELETE FROM assets_fts WHERE asset_id = ?", (asset_id,))
+            self.conn.execute("DELETE FROM assets WHERE asset_id = ?", (asset_id,))
+
+    def replace_assets(
+        self,
+        file_id: str,
+        drafts: Iterable[AssetDraft],
+        *,
+        content_sha256: str,
+        connector_id: str,
+        connector_version: str,
+    ) -> list[str]:
+        """Swap in a fresh set of assets for a file. Returns the asset ids."""
+        self._detach(file_id)
+        now = utcnow()
+        written: list[str] = []
+        by_locator: dict[str, str] = {}
+        drafts = list(drafts)
+        ids = [
+            asset_id_for(draft, connector_id, connector_version, content_sha256, ordinal)
+            for ordinal, draft in enumerate(drafts)
+        ]
+        for draft, asset_id in zip(drafts, ids, strict=True):
+            by_locator.setdefault(draft.locator, asset_id)
+        for ordinal, (draft, asset_id) in enumerate(zip(drafts, ids, strict=True)):
+            parent_id = by_locator.get(draft.parent) if draft.parent else None
+            self.conn.execute(
+                """
+                INSERT INTO assets (asset_id, kind, title, text, fields_json, tags_json,
+                                    locator, level, method, evidence_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(asset_id) DO UPDATE SET
+                    kind = excluded.kind, title = excluded.title, text = excluded.text,
+                    fields_json = excluded.fields_json, tags_json = excluded.tags_json,
+                    locator = excluded.locator, level = excluded.level,
+                    method = excluded.method, evidence_json = excluded.evidence_json
+                """,
+                (asset_id, draft.kind, draft.title, draft.text,
+                 json.dumps(draft.fields, ensure_ascii=False, default=str),
+                 json.dumps(draft.tags, ensure_ascii=False), draft.locator,
+                 int(draft.level), draft.method,
+                 json.dumps(draft.evidence, ensure_ascii=False, default=str), now),
+            )
+            # Virtual tables are not guaranteed to support UPSERT: delete, then insert.
+            self.conn.execute("DELETE FROM assets_fts WHERE asset_id = ?", (asset_id,))
+            self.conn.execute(
+                "INSERT INTO assets_fts (asset_id, title, body, tags) VALUES (?, ?, ?, ?)",
+                (asset_id, token_string(draft.title), token_string(draft.text),
+                 token_string(" ".join(draft.tags))),
+            )
+            self.conn.execute(
+                "INSERT OR IGNORE INTO file_assets (file_id, asset_id, ordinal, parent_asset_id) "
+                "VALUES (?, ?, ?, ?)",
+                (file_id, asset_id, ordinal, parent_id),
+            )
+            written.append(asset_id)
+        return written
+
+    def get_asset(self, asset_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM assets WHERE asset_id = ?", (asset_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        asset = dict(row)
+        asset["fields"] = json.loads(asset.pop("fields_json") or "{}")
+        asset["tags"] = json.loads(asset.pop("tags_json") or "[]")
+        asset["evidence"] = json.loads(asset.pop("evidence_json") or "{}")
+        asset["files"] = self.asset_files([asset_id]).get(asset_id, [])
+        return asset
+
+    def asset_files(self, asset_ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+        out: dict[str, list[dict[str, Any]]] = {}
+        ids = list(asset_ids)
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            for row in self.conn.execute(
+                "SELECT fa.asset_id, f.root_id, r.name AS root_name, f.rel_path, f.name "
+                "FROM file_assets fa "
+                "JOIN files f ON f.file_id = fa.file_id "
+                "JOIN roots r ON r.id = f.root_id "
+                f"WHERE fa.asset_id IN ({marks}) AND f.status != ? "
+                "ORDER BY f.rel_path",
+                (*chunk, STATUS_MISSING),
+            ):
+                out.setdefault(row["asset_id"], []).append(
+                    {
+                        "root": row["root_name"],
+                        "rel_path": row["rel_path"],
+                        "name": row["name"],
+                    }
+                )
+        return out
+
+    # ------------------------------------------------------------ aggregates
+    def status(self) -> dict[str, Any]:
+        one = lambda sql, *p: self.conn.execute(sql, p).fetchone()[0]  # noqa: E731
+        by_status = {
+            r["status"]: r["n"] for r in self.conn.execute(
+                "SELECT status, COUNT(*) AS n FROM files GROUP BY status"
+            )
+        }
+        by_kind = {
+            r["kind"]: r["n"] for r in self.conn.execute(
+                "SELECT kind, COUNT(*) AS n FROM assets GROUP BY kind ORDER BY n DESC"
+            )
+        }
+        by_level = {
+            r["level"]: r["n"] for r in self.conn.execute(
+                "SELECT level, COUNT(*) AS n FROM files WHERE status = ? GROUP BY level",
+                (STATUS_OK,),
+            )
+        }
+        return {
+            "roots": [dict(r) for r in self.list_roots()],
+            "files": one("SELECT COUNT(*) FROM files"),
+            "files_by_status": by_status,
+            "files_by_level": {str(k): v for k, v in sorted(by_level.items())},
+            "assets": one("SELECT COUNT(*) FROM assets"),
+            "assets_by_kind": by_kind,
+        }
+
+    def coverage(self, root_id: str | None = None) -> dict[str, Any]:
+        where, params = ("WHERE root_id = ?", [root_id]) if root_id else ("", [])
+        ext_rows = self.conn.execute(
+            f"SELECT ext, level, status, COUNT(*) AS n FROM files {where} "
+            "GROUP BY ext, level, status",
+            params,
+        ).fetchall()
+        per_ext: dict[str, dict[str, Any]] = {}
+        for row in ext_rows:
+            entry = per_ext.setdefault(
+                row["ext"] or "(none)",
+                {"ext": row["ext"] or "(none)", "count": 0, "max_level": 0,
+                 "by_status": {}, "by_level": {}},
+            )
+            entry["count"] += row["n"]
+            entry["max_level"] = max(entry["max_level"], row["level"])
+            entry["by_status"][row["status"]] = (
+                entry["by_status"].get(row["status"], 0) + row["n"]
+            )
+            entry["by_level"][str(row["level"])] = (
+                entry["by_level"].get(str(row["level"]), 0) + row["n"]
+            )
+        return {"per_ext": per_ext}

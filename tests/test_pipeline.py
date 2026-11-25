@@ -1,0 +1,304 @@
+from __future__ import annotations
+
+import os
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from conftest import build_tree, file_row, make_ingestor, rows, snapshot
+from design_kb.config import IngestSettings, RootConfig
+from design_kb.connectors.archive import ZipExpander
+from design_kb.connectors.catalog import CatalogConnector
+from design_kb.connectors.text import TextConnector
+from design_kb.pipeline import Ingestor
+from design_kb.registry import build_registry
+from design_kb.store import Store
+
+FOLDER = "2G4_wilkinson_v3/"
+# Files that reach a connector and succeed: five text files, one archive, five catalog-only.
+OK_FIRST_SCAN = 11
+# Top-level files seen per scan (skipme.log is excluded), plus four archive members.
+TOP_LEVEL, MEMBERS = 9, 4
+
+
+def _root(data: Path, **kwargs) -> RootConfig:
+    return RootConfig(name="demo", path=data, **kwargs)
+
+
+def _bump_mtime(path: Path) -> None:
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+
+
+def test_first_scan_understands_each_file_as_far_as_it_can(tmp_path: Path, home: Path, data: Path) -> None:
+    build_tree(data)
+    before = snapshot(data)
+    store, ingestor = make_ingestor(home)
+    report = ingestor.scan(_root(data, exclude=["skipme.*"]))
+
+    assert report.ok == OK_FIRST_SCAN and report.seen == TOP_LEVEL + MEMBERS
+    assert report.empty == 1 and report.degraded == 1 and report.failed == 0
+    assert report.complete and report.missing == 0
+
+    assert file_row(store, "demo", FOLDER + "design.md")["level"] == 3  # headings understood
+    assert file_row(store, "demo", FOLDER + "notes.txt")["level"] == 1  # parsed only
+    assert file_row(store, "demo", FOLDER + "photo.png")["level"] == 0  # cataloged, not rejected
+    assert file_row(store, "demo", FOLDER + "empty.md")["status"] == "empty"
+    broken = file_row(store, "demo", FOLDER + "broken.zip")
+    assert broken["status"] == "degraded" and broken["level"] == 0 and broken["n_assets"] == 1
+    assert "BadZipFile" in broken["error"]
+    assert store.get_file("demo", FOLDER + "skipme.log") is None
+
+    member = file_row(store, "demo", FOLDER + "bundle.zip#readme.md")
+    assert member["container"] == FOLDER + "bundle.zip" and member["depth"] == 1
+    deep = file_row(store, "demo", FOLDER + "bundle.zip#inner.zip#deep.txt")
+    assert deep["status"] == "ok" and deep["depth"] == 2
+    assert store.get_file("demo", FOLDER + "bundle.zip#../evil.txt") is None
+    assert not (home.parent / "evil.txt").exists()
+
+    # A catalog entry carries the folder context and the neighbouring file names.
+    fields = store.conn.execute(
+        "SELECT a.fields_json FROM assets a JOIN file_assets fa ON fa.asset_id = a.asset_id "
+        "JOIN files f ON f.file_id = fa.file_id WHERE f.rel_path = ?",
+        (FOLDER + "photo.png",),
+    ).fetchone()[0]
+    assert '"siblings"' in fields and "2G4_wilkinson_v3" in fields
+
+    assert snapshot(data) == before  # the source tree was only read
+    assert not (home / "tmp").exists() or not any((home / "tmp").iterdir())
+
+
+def test_rescan_of_an_unchanged_tree_writes_nothing_and_loses_nothing(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data, exclude=["skipme.*"]))
+    assets_before = rows(store, "SELECT asset_id FROM assets ORDER BY asset_id")
+    links_before = rows(store, "SELECT file_id, asset_id FROM file_assets ORDER BY 1, 2")
+
+    again = ingestor.scan(_root(data, exclude=["skipme.*"]))
+
+    assert again.ok == 0 and again.empty == 0 and again.degraded == 0
+    assert again.skipped == again.seen == TOP_LEVEL + MEMBERS
+    assert again.missing == 0  # regression: members of a skipped archive are not "gone"
+    assert again.assets_written == 0 and again.bytes_hashed == 0
+    assert rows(store, "SELECT asset_id FROM assets ORDER BY asset_id") == assets_before
+    assert rows(store, "SELECT file_id, asset_id FROM file_assets ORDER BY 1, 2") == links_before
+    # empty.md ("empty") and broken.zip ("degraded") are settled states, not leftovers.
+    assert store.conn.execute("SELECT COUNT(*) FROM files WHERE status = 'pending'").fetchone()[0] == 0
+    assert store.conn.execute("SELECT COUNT(*) FROM files WHERE status = 'ok'").fetchone()[0] == 11
+
+
+def test_identical_files_share_one_set_of_assets(tmp_path: Path, home: Path, data: Path) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data, exclude=["skipme.*"]))
+    first = file_row(store, "demo", FOLDER + "notes.txt")
+    copy = file_row(store, "demo", FOLDER + "copy_of_notes.txt")
+    assert first["content_sha256"] == copy["content_sha256"]
+    linked = store.conn.execute(
+        "SELECT COUNT(DISTINCT asset_id) FROM file_assets WHERE file_id IN (?, ?)",
+        (first["file_id"], copy["file_id"]),
+    ).fetchone()[0]
+    assert linked == first["n_assets"] == copy["n_assets"]
+
+
+def test_changed_file_is_reextracted_and_old_assets_removed(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data, exclude=["skipme.*"]))
+    notes = data / FOLDER / "notes.txt"
+    notes.write_text("Completely different content about a rat-race coupler.\n", encoding="utf-8")
+    _bump_mtime(notes)
+
+    report = ingestor.scan(_root(data, exclude=["skipme.*"]))
+
+    assert report.ok == 1 and report.skipped == TOP_LEVEL + MEMBERS - 1
+    # One section asset plus the document asset, both showing only the new paragraph.
+    texts = [
+        r[0] for r in store.conn.execute(
+            "SELECT a.text FROM assets a JOIN file_assets fa ON fa.asset_id = a.asset_id "
+            "JOIN files f ON f.file_id = fa.file_id WHERE f.rel_path = ?",
+            (FOLDER + "notes.txt",),
+        )
+    ]
+    assert texts == ["Completely different content about a rat-race coupler."] * 2
+
+
+def test_same_content_with_new_timestamp_is_not_reextracted(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data, exclude=["skipme.*"]))
+    _bump_mtime(data / FOLDER / "notes.txt")
+
+    report = ingestor.scan(_root(data, exclude=["skipme.*"]))
+
+    assert report.ok == 0 and report.skipped == TOP_LEVEL + MEMBERS
+
+
+def test_deleted_file_is_flagged_and_its_assets_dropped(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data, exclude=["skipme.*"]))
+    (data / FOLDER / "result.json").unlink()
+
+    report = ingestor.scan(_root(data, exclude=["skipme.*"]))
+
+    assert report.missing == 1
+    gone = file_row(store, "demo", FOLDER + "result.json")
+    assert gone["status"] == "missing" and gone["n_assets"] == 0
+    assert store.conn.execute(
+        "SELECT COUNT(*) FROM file_assets WHERE file_id = ?", (gone["file_id"],)
+    ).fetchone()[0] == 0
+
+
+def test_partial_scan_never_declares_files_missing(tmp_path: Path, home: Path, data: Path) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home)
+    first = ingestor.scan(_root(data, exclude=["skipme.*"]), limit=1)
+    assert not first.complete and first.ok == 1
+    (data / FOLDER / "result.json").unlink()  # gone from disk, but never indexed so far
+
+    second = ingestor.scan(_root(data, exclude=["skipme.*"]), limit=2)
+    assert not second.complete and second.missing == 0
+    assert store.conn.execute("SELECT COUNT(*) FROM files WHERE status = 'missing'").fetchone()[0] == 0
+
+    full = ingestor.scan(_root(data, exclude=["skipme.*"]))
+    assert full.complete and full.missing == 0  # result.json was never in the library
+
+
+def test_dry_run_reports_without_writing(tmp_path: Path, home: Path, data: Path) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home)
+    report = ingestor.scan(_root(data, exclude=["skipme.*"]), dry_run=True)
+    assert report.dry_run and report.would_process == TOP_LEVEL
+    assert store.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0
+    assert store.list_roots() == []
+
+
+def test_newer_connector_reextracts_its_files_including_inside_unchanged_archives(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data, exclude=["skipme.*"]))
+    store.close()
+
+    class NewTextConnector(TextConnector):
+        version = "2"
+
+    reopened = Store.open(home / "dkb.sqlite3")
+    registry = build_registry((NewTextConnector(), ZipExpander(), CatalogConnector()))
+    report = Ingestor(reopened, registry, home).scan(_root(data, exclude=["skipme.*"]))
+
+    # Redone: three top-level text files, the outer archive, the bundled readme,
+    # the nested archive and the text file inside it.
+    assert (report.ok, report.empty, report.degraded, report.skipped) == (7, 1, 0, 5)
+    assert report.seen == TOP_LEVEL + MEMBERS and report.missing == 0
+    assert file_row(reopened, "demo", FOLDER + "notes.txt")["connector_version"] == "2"
+    assert file_row(reopened, "demo", FOLDER + "bundle.zip#readme.md")["connector_version"] == "2"
+    assert file_row(reopened, "demo", FOLDER + "bundle.zip#inner.zip#deep.txt")["connector_version"] == "2"
+    assert file_row(reopened, "demo", FOLDER + "photo.png")["connector_version"] == "1"
+    assert reopened.conn.execute(
+        "SELECT COUNT(*) FROM files WHERE status NOT IN ('ok', 'empty', 'degraded')"
+    ).fetchone()[0] == 0
+
+
+def test_library_inside_the_root_is_skipped_and_root_inside_library_is_refused(
+    tmp_path: Path, data: Path
+) -> None:
+    build_tree(data)
+    home = data / "lib"
+    store, ingestor = make_ingestor(home)
+    report = ingestor.scan(_root(data, exclude=["skipme.*"]))
+    assert store.get_file("demo", "lib/dkb.sqlite3") is None
+    assert report.seen == TOP_LEVEL + MEMBERS
+
+    with pytest.raises(ValueError, match="library folder"):
+        ingestor.scan(RootConfig(name="bad", path=home))  # the library itself
+    with pytest.raises(ValueError, match="library folder"):
+        (home / "nested").mkdir()
+        ingestor.scan(RootConfig(name="bad", path=home / "nested"))
+
+
+def test_oversized_file_is_cataloged_by_name_only(tmp_path: Path, home: Path, data: Path) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home, settings=IngestSettings(max_file_mb=0))
+    report = ingestor.scan(_root(data, exclude=["skipme.*"]))
+    assert report.too_large == TOP_LEVEL - 1  # everything except the empty file
+    assert report.seen == TOP_LEVEL  # archives are not unpacked
+    big = file_row(store, "demo", FOLDER + "design.md")
+    assert big["status"] == "too_large" and big["level"] == 0 and big["n_assets"] == 1
+    assert big["content_sha256"] == "" and report.bytes_hashed == 0
+
+
+def test_connector_crash_degrades_to_catalog_and_is_not_retried_unchanged(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    data.mkdir()
+    (data / "a.md").write_text("hello", encoding="utf-8")
+
+    class Angry(TextConnector):
+        def extract(self, ctx):  # type: ignore[override]
+            raise RuntimeError("parser exploded")
+            yield  # pragma: no cover
+
+    registry = build_registry((Angry(), ZipExpander(), CatalogConnector()))
+    store, ingestor = make_ingestor(home, registry=registry)
+    first = ingestor.scan(_root(data))
+    assert (first.degraded, first.ok) == (1, 0)
+    row = file_row(store, "demo", "a.md")
+    assert row["status"] == "degraded" and "parser exploded" in row["error"]
+    assert row["n_assets"] == 1  # still findable
+
+    second = ingestor.scan(_root(data))
+    assert (second.skipped, second.degraded) == (1, 0)
+
+
+def test_empty_extraction_is_recorded_and_not_retried(tmp_path: Path, home: Path, data: Path) -> None:
+    data.mkdir()
+    (data / "a.md").write_text("", encoding="utf-8")
+    store, ingestor = make_ingestor(home)
+    first = ingestor.scan(_root(data))
+    second = ingestor.scan(_root(data))
+    assert (first.empty, first.ok) == (1, 0)
+    assert (second.skipped, second.empty) == (1, 0)
+    assert store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0] == 0
+
+
+def test_force_reextracts_unchanged_files(tmp_path: Path, home: Path, data: Path) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data, exclude=["skipme.*"]))
+    forced = ingestor.scan(_root(data, exclude=["skipme.*"]), force=True)
+    assert forced.skipped == 0 and forced.ok == OK_FIRST_SCAN and forced.missing == 0
+    assert store.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == TOP_LEVEL + MEMBERS
+
+
+def test_member_removed_from_a_changed_archive_is_flagged(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    data.mkdir()
+    with zipfile.ZipFile(data / "b.zip", "w") as archive:
+        archive.writestr("one.txt", "one")
+        archive.writestr("two.txt", "two")
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data))
+    time.sleep(0.01)
+    with zipfile.ZipFile(data / "b.zip", "w") as archive:
+        archive.writestr("one.txt", "one changed")
+
+    report = ingestor.scan(_root(data))
+
+    assert report.missing == 1
+    assert file_row(store, "demo", "b.zip#two.txt")["status"] == "missing"
+    assert file_row(store, "demo", "b.zip#one.txt")["status"] == "ok"

@@ -1,0 +1,114 @@
+"""Library configuration: where the roots are and how ingestion behaves."""
+
+from __future__ import annotations
+
+import json
+import os
+import tomllib
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+HOME_ENV = "DKB_HOME"
+CONFIG_NAME = "dkb.toml"
+
+DEFAULT_EXCLUDE_DIRS = (
+    ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
+    ".ruff_cache", ".pytest_cache",
+)
+
+
+def default_home() -> Path:
+    value = os.environ.get(HOME_ENV)
+    if value:
+        return Path(value).expanduser()
+    return Path.home() / ".design-kb"
+
+
+@dataclass
+class RootConfig:
+    """A folder on disk that gets scanned. Never written to."""
+
+    name: str
+    path: Path
+    exclude: list[str] = field(default_factory=list)  # glob patterns, posix separators
+    nda: bool = False  # sensitive: its contents are never exported
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "path": str(self.path), "exclude": list(self.exclude),
+                "nda": self.nda}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RootConfig:
+        return cls(
+            name=str(data["name"]),
+            path=Path(str(data["path"])),
+            exclude=[str(p) for p in data.get("exclude", [])],
+            nda=bool(data.get("nda", False)),
+        )
+
+
+@dataclass
+class IngestSettings:
+    batch_size: int = 50
+    max_file_mb: int = 512
+    archive_max_members: int = 5000
+    archive_max_total_mb: int = 4096
+    archive_depth: int = 2
+    exclude_dirs: list[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDE_DIRS))
+
+
+@dataclass
+class LibraryConfig:
+    home: Path
+    roots: list[RootConfig] = field(default_factory=list)
+    ingest: IngestSettings = field(default_factory=IngestSettings)
+    connectors_disabled: list[str] = field(default_factory=list)
+
+    @property
+    def path(self) -> Path:
+        return self.home / CONFIG_NAME
+
+    @classmethod
+    def load(cls, home: str | Path | None = None) -> LibraryConfig:
+        home_path = Path(home).expanduser() if home else default_home()
+        config = cls(home=home_path)
+        if config.path.is_file():
+            raw = tomllib.loads(config.path.read_text(encoding="utf-8"))
+            config.roots = [RootConfig.from_dict(r) for r in raw.get("roots", [])]
+            ingest = raw.get("ingest", {})
+            for key in IngestSettings.__dataclass_fields__:
+                if key in ingest:
+                    setattr(config.ingest, key, ingest[key])
+            config.connectors_disabled = list(raw.get("connectors", {}).get("disabled", []))
+        return config
+
+    def save(self) -> None:
+        self.home.mkdir(parents=True, exist_ok=True)
+
+        def quote(value: Any) -> str:
+            # JSON string syntax is valid TOML basic-string syntax for these values.
+            return json.dumps(str(value), ensure_ascii=False)
+
+        lines = ["# design-kb library configuration. Written by `dkb`; edit freely.", ""]
+        ingest = asdict(self.ingest)
+        lines.append("[ingest]")
+        for key, value in ingest.items():
+            if isinstance(value, bool):
+                lines.append(f"{key} = {'true' if value else 'false'}")
+            elif isinstance(value, (int, float)):
+                lines.append(f"{key} = {value}")
+            else:
+                lines.append(f"{key} = [{', '.join(quote(v) for v in value)}]")
+        lines += ["", "[connectors]", f"disabled = [{', '.join(quote(v) for v in self.connectors_disabled)}]"]
+        for root in self.roots:
+            lines += ["", "[[roots]]", f"name = {quote(root.name)}",
+                      f"path = {quote(root.path)}", f"nda = {'true' if root.nda else 'false'}",
+                      f"exclude = [{', '.join(quote(p) for p in root.exclude)}]"]
+        self.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def root(self, name: str) -> RootConfig | None:
+        for candidate in self.roots:
+            if candidate.name == name:
+                return candidate
+        return None
