@@ -24,7 +24,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 STATUS_OK = "ok"
 STATUS_EMPTY = "empty"  # a connector ran and reported nothing: not a success
@@ -94,6 +94,13 @@ CREATE TABLE IF NOT EXISTS file_assets (
 CREATE INDEX IF NOT EXISTS file_assets_asset ON file_assets (asset_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
     asset_id UNINDEXED, title, body, tags
+);
+-- Where each asset's row of the full-text index is. Asked for a row by asset id,
+-- that index has to be read whole; asked by row id, it is a lookup. Re-indexing
+-- a library file by file was quadratic before this table existed.
+CREATE TABLE IF NOT EXISTS fts_rows (
+    asset_id TEXT PRIMARY KEY,
+    rowid INTEGER NOT NULL
 );
 """
 
@@ -172,6 +179,13 @@ class Store:
         for column, declaration in (("claimed_by", "TEXT"), ("claims_json", "TEXT")):
             if column not in present:
                 self.conn.execute(f"ALTER TABLE files ADD COLUMN {column} {declaration}")
+        if version < 3:
+            # One pass over the full-text index to learn where its rows are.
+            self.conn.execute("DELETE FROM fts_rows")
+            self.conn.execute(
+                "INSERT OR IGNORE INTO fts_rows (asset_id, rowid) "
+                "SELECT asset_id, rowid FROM assets_fts WHERE asset_id IS NOT NULL"
+            )
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 
@@ -391,9 +405,28 @@ class Store:
         self._delete_assets(orphaned)
         return orphaned
 
+    # -------------------------------------------------------------------- index
+    def fts_add(self, asset_id: str, title: str, body: str, tags: str) -> None:
+        """Index one asset. Its row id in the index is remembered, so that it can be cut out again."""
+        cursor = self.conn.execute(
+            "INSERT INTO assets_fts (asset_id, title, body, tags) VALUES (?, ?, ?, ?)",
+            (asset_id, title, body, tags),
+        )
+        self.conn.execute(
+            "INSERT OR REPLACE INTO fts_rows (asset_id, rowid) VALUES (?, ?)", (asset_id, cursor.lastrowid)
+        )
+
+    def fts_remove(self, asset_id: str) -> None:
+        """Take one asset out of the full-text index. An asset never indexed is left alone."""
+        row = self.conn.execute("SELECT rowid FROM fts_rows WHERE asset_id = ?", (asset_id,)).fetchone()
+        if row is None:
+            return
+        self.conn.execute("DELETE FROM assets_fts WHERE rowid = ?", (row[0],))
+        self.conn.execute("DELETE FROM fts_rows WHERE asset_id = ?", (asset_id,))
+
     def _delete_assets(self, asset_ids: Iterable[str]) -> None:
         for asset_id in asset_ids:
-            self.conn.execute("DELETE FROM assets_fts WHERE asset_id = ?", (asset_id,))
+            self.fts_remove(asset_id)
             self.conn.execute("DELETE FROM assets WHERE asset_id = ?", (asset_id,))
 
     def replace_assets(
@@ -436,12 +469,11 @@ class Store:
                  int(draft.level), draft.method,
                  json.dumps(draft.evidence, ensure_ascii=False, default=str), now),
             )
-            # Virtual tables are not guaranteed to support UPSERT: delete, then insert.
-            self.conn.execute("DELETE FROM assets_fts WHERE asset_id = ?", (asset_id,))
-            self.conn.execute(
-                "INSERT INTO assets_fts (asset_id, title, body, tags) VALUES (?, ?, ?, ?)",
-                (asset_id, token_string(draft.title), token_string(draft.text),
-                 token_string(" ".join(draft.tags))),
+            # Virtual tables are not guaranteed to support UPSERT: take the old row out, then add one.
+            self.fts_remove(asset_id)
+            self.fts_add(
+                asset_id, token_string(draft.title), token_string(draft.text),
+                token_string(" ".join(draft.tags)),
             )
             self.conn.execute(
                 "INSERT OR IGNORE INTO file_assets (file_id, asset_id, ordinal, parent_asset_id) "

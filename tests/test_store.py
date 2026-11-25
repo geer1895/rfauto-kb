@@ -51,6 +51,41 @@ def test_get_asset_joins_back_to_every_file_that_holds_it(tmp_path: Path) -> Non
     assert asset["fields"] == {} and asset["tags"] == []
 
 
+def test_the_index_is_cut_by_row_id_never_by_reading_it(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "lib.sqlite3")
+    first = store.replace_assets("f1", _drafts("alpha"), content_sha256="h1", connector_id="c", connector_version="1")
+    assert [tuple(row) for row in store.conn.execute("SELECT asset_id, rowid FROM fts_rows")] == [(first[0], 1)]
+    second = store.replace_assets("f1", _drafts("beta"), content_sha256="h2", connector_id="c", connector_version="1")
+    assert second != first
+    assert [row[0] for row in store.conn.execute("SELECT asset_id FROM assets_fts")] == second  # alpha is out
+    assert store.conn.execute("SELECT COUNT(*) FROM fts_rows").fetchone()[0] == 1
+    # Asking the index for an asset by id makes it read every row it has: with a library of any
+    # size that turned re-indexing into a quadratic job. Every statement must go by row id.
+    statements: list[str] = []
+    store.conn.set_trace_callback(statements.append)
+    store._delete_assets(second)
+    store.conn.set_trace_callback(None)
+    assert any("assets_fts WHERE rowid" in statement for statement in statements)
+    assert not any("assets_fts WHERE asset_id" in statement for statement in statements)
+    assert store.conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0] == 0
+    assert store.conn.execute("SELECT COUNT(*) FROM fts_rows").fetchone()[0] == 0
+
+
+def test_a_library_from_before_the_row_id_table_is_brought_up_to_date(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite3"
+    store = Store.open(path)
+    ids = store.replace_assets("f1", _drafts("alpha", "beta"), content_sha256="h", connector_id="c",
+                               connector_version="1")
+    store.conn.execute("DROP TABLE fts_rows")
+    store.conn.execute("PRAGMA user_version = 2")
+    store.close()
+    store = Store.open(path)
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert sorted(row[0] for row in store.conn.execute("SELECT asset_id FROM fts_rows")) == sorted(ids)
+    store._delete_assets(ids[:1])
+    assert [row[0] for row in store.conn.execute("SELECT asset_id FROM assets_fts")] == [ids[1]]
+
+
 def test_contained_file_ids_matches_members_at_any_depth(tmp_path: Path) -> None:
     store = Store.open(tmp_path / "lib.sqlite3")
     store.upsert_root("r", "r", "/somewhere", False, {})

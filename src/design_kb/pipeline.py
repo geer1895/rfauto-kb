@@ -16,6 +16,7 @@ import fnmatch
 import json
 import logging
 import os
+import sqlite3
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -206,6 +207,7 @@ class Ingestor:
         self.catalog = CatalogConnector()
         self.guard = guard  # make the process unable to write into the roots it scans
         self._since_commit = 0
+        self._commits = 0
         self._claims: dict[tuple[str, str], _Claim] = {}
 
     # ------------------------------------------------------------------ public
@@ -228,11 +230,16 @@ class Ingestor:
             write_guard.install([str(root_path)], [str(home)])
             report.guarded = True
         if not dry_run:
+            # Bulk loading. Left to itself the database folds its log back into the file every
+            # few megabytes, a few random page writes each time, which on a slow disk is most of
+            # the scan. The log is left to grow and folded back in every so many batches instead.
+            self.store.conn.execute("PRAGMA wal_autocheckpoint = 0")
             self.store.upsert_root(root.name, root.name, str(root_path), root.nda,
                                    {"exclude": list(root.exclude)})
         skip_inside = [home] if is_within(home, root_path) else []
         seen: set[str] = set()
         self._since_commit = 0
+        self._commits = 0
         self._claims = {}
         try:
             for path, rel, siblings in iter_dir(
@@ -246,6 +253,9 @@ class Ingestor:
                     break
         finally:
             self.store.commit()
+            if not dry_run:
+                self._fold_log()
+                self.store.conn.execute("PRAGMA wal_autocheckpoint = 1000")
         if report.complete and not dry_run:
             gone = self.store.mark_missing(root.name, seen)
             # A record under a new exclusion rule is dropped, not left as "missing".
@@ -359,6 +369,16 @@ class Ingestor:
         if self._since_commit >= self.settings.batch_size:
             self.store.commit()
             self._since_commit = 0
+            self._commits += 1
+            if self._commits % 200 == 0:
+                self._fold_log()  # keeps the log from growing without bound on a long scan
+
+    def _fold_log(self) -> None:
+        """Write the database's log back into its file. A reader in the way just makes it wait for the next time."""
+        try:
+            self.store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.OperationalError:
+            pass
 
     def _context(self, rec: FileRecord, file_id: str | None = None) -> ExtractContext:
         """A context whose scratch folder is created only if a connector asks for it."""

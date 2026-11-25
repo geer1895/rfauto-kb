@@ -227,15 +227,14 @@ def rebuild_fts(store: Store) -> int:
     """Recreate the full-text index from the assets table. Returns rows indexed."""
     conn = store.conn
     conn.execute("DELETE FROM assets_fts")
+    conn.execute("DELETE FROM fts_rows")
     rows = conn.execute("SELECT asset_id, title, text, tags_json FROM assets").fetchall()
     from .textutil import token_string
 
     for row in rows:
-        conn.execute(
-            "INSERT INTO assets_fts (asset_id, title, body, tags) VALUES (?, ?, ?, ?)",
-            (row["asset_id"], token_string(row["title"] or ""),
-             token_string(row["text"] or ""),
-             token_string(" ".join(json.loads(row["tags_json"] or "[]")))),
+        store.fts_add(
+            row["asset_id"], token_string(row["title"] or ""), token_string(row["text"] or ""),
+            token_string(" ".join(json.loads(row["tags_json"] or "[]"))),
         )
     conn.commit()
     return len(rows)
