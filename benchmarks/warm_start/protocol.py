@@ -82,17 +82,28 @@ def select_prior(
     *,
     target: float,
     k: int,
+    margin: float = 0.0,
 ) -> tuple[list[Point], dict[str, int]]:
     """The k cheapest in-box points that have not reached the target, or fewer.
 
     One entry per distinct parameter vector: the same point evaluated by two
     runs is one piece of information.
+
+    ``margin`` keeps out points recorded just above the target as well. The
+    channel's answer for a point moves a little from one evaluation to the
+    next, so a point recorded just above the target can come out at or below
+    it when it is evaluated again. Reaching the target that way would look
+    like a saving and carry no information.
     """
-    report = {"given": len(points), "at_or_below_target": 0, "out_of_box": 0, "duplicate": 0}
+    report = {"given": len(points), "at_or_below_target": 0, "within_margin": 0, "out_of_box": 0,
+              "duplicate": 0}
     kept: dict[tuple[float, ...], Point] = {}
     for point in sorted(points, key=lambda item: (item.cost, item.run_id, item.trial_number)):
         if point.cost <= target:
             report["at_or_below_target"] += 1
+            continue
+        if point.cost <= target + margin:
+            report["within_margin"] += 1
             continue
         if not _in_box(point.params, bounds):
             report["out_of_box"] += 1

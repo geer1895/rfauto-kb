@@ -46,9 +46,18 @@ def test_prior_never_contains_a_point_that_already_reached_the_target() -> None:
     ]
     offered, report = select_prior(history, BOUNDS, target=1.0, k=3)
     assert [(round(p.params["a"], 1), p.cost) for p in offered] == [(0.3, 1.2), (0.5, 2.0)]
-    assert report == {"given": 8, "at_or_below_target": 4, "out_of_box": 1, "duplicate": 1, "selected": 2}
+    assert report == {"given": 8, "at_or_below_target": 4, "within_margin": 0, "out_of_box": 1, "duplicate": 1,
+                      "selected": 2}
     # Every offered point is worse than the target: the answer is never handed over.
     assert all(p.cost > 1.0 for p in offered)
+
+
+def test_a_margin_keeps_out_points_recorded_just_above_the_target() -> None:
+    history = [point(0.1, 0.1, 1.01), point(0.2, 0.2, 1.05), point(0.3, 0.3, 1.2), point(0.4, 0.4, 1.5)]
+    offered, report = select_prior(history, BOUNDS, target=1.0, k=3, margin=0.1)
+    # 1.01 and 1.05 are above the target as recorded, but within the channel's movement of it.
+    assert [p.cost for p in offered] == [1.2, 1.5]
+    assert report["at_or_below_target"] == 0 and report["within_margin"] == 2
 
 
 def test_random_points_lie_inside_the_box_and_follow_the_seed() -> None:

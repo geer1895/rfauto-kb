@@ -90,11 +90,13 @@ _LOCAL_PATH = re.compile(r"[A-Za-z]:[\\/]")
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="warm-start benchmark", description=__doc__.split("\n\n")[0])
-    parser.add_argument("--rfauto-python", required=True, help="Interpreter that has rfauto installed.")
-    parser.add_argument("--rfauto-home", required=True, help="The rfauto repository. It is only read.")
-    parser.add_argument("--work", required=True, help="Scratch folder for rfauto's run folders.")
-    parser.add_argument("--out", required=True, help="Where the results are written.")
-    parser.add_argument("--recipe", required=True, help="The tuning task.")
+    parser.add_argument("--rfauto-python", help="Interpreter that has rfauto installed.")
+    parser.add_argument("--rfauto-home", help="The rfauto repository. It is only read.")
+    parser.add_argument("--work", help="Scratch folder for rfauto's run folders.")
+    parser.add_argument("--out", help="Where the results are written.")
+    parser.add_argument("--recipe", help="The tuning task.")
+    parser.add_argument("--rerender", help="A finished run's JSON: rebuild its Markdown from the recorded trial "
+                                           "costs with this version of the code. rfauto is not called.")
     parser.add_argument("--tag", default="wilkinson_2g4_fake", help="Prefix for study and result names.")
     parser.add_argument("--pairs", type=int, default=20)
     parser.add_argument("--budget", type=int, default=30, help="Evaluations per run, a warm start's first ones included.")
@@ -103,6 +105,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--k", type=int, default=3, help="Points a warm start begins with. rfauto's takes at most 3.")
     parser.add_argument("--target", type=float, default=0.0,
                         help="A cost at or below this has reached the target. History points at or below it are never offered.")
+    parser.add_argument("--margin", type=float, default=0.0,
+                        help="History points recorded within this much above the target are not offered either. The "
+                             "channel's answer for a point moves from one evaluation to the next, so such a point can "
+                             "come out at or below the target when evaluated again, which is no saving.")
     parser.add_argument("--seed", type=int, default=20261125)
     parser.add_argument("--adapter", default="fake", help="Solver channel.")
     parser.add_argument("--spread-points", type=int, default=8,
@@ -111,9 +117,32 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Only run this many long cold runs and report how fast the cost falls: for sizing the experiment.")
     parser.add_argument("--pilot-trials", type=int, default=150)
     args = parser.parse_args(argv)
+    if not args.rerender and not all((args.rfauto_python, args.rfauto_home, args.work, args.out, args.recipe)):
+        parser.error("--rfauto-python, --rfauto-home, --work, --out and --recipe are required unless --rerender is given")
     if not 1 <= args.k <= 3:
         parser.error("--k must be between 1 and 3: rfauto's warm start takes at most three points")
     return args
+
+
+def rerender(path: Path) -> int:
+    """Rebuild a finished run's report with this version of the code, from what was recorded."""
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report["settings"].setdefault("margin", 0.0)
+    report.setdefault("summary", {})
+    both = [(pair["random"], pair["prior"]) for pair in report.get("pairs", [])
+            if pair.get("random") and pair.get("prior")]
+
+    def record(saved: dict[str, Any]) -> ArmRecord:
+        return ArmRecord(saved["study"], saved["run_id"], saved["costs"])
+
+    if both and "prior_against_random" not in report["summary"]:
+        report["summary"]["prior_against_random"] = paired_summary(
+            [record(random) for random, _ in both], [record(prior) for _, prior in both],
+            target=float(report["settings"]["target"]), budget=int(report["settings"]["budget"]),
+        )
+    write(path.parent, path.stem, report)
+    print(markdown(report))
+    return 0
 
 
 @dataclass
@@ -132,6 +161,8 @@ class Pair:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.rerender:
+        return rerender(Path(args.rerender))
     # rfauto runs from a scratch folder, so the recipe has to be an absolute path.
     args.recipe = str(Path(args.recipe).resolve())
     work = Path(args.work)
@@ -212,6 +243,14 @@ def finish(report: dict[str, Any], args: argparse.Namespace, cli: RfautoCLI, pai
                 1 for _, arm in present
                 if any(cost is not None and cost <= args.target for cost in arm.start_check.get("costs", []))
             )
+    both = [(pair.random, pair.prior) for pair in pairs if pair.prior is not None and pair.random is not None]
+    if both:
+        # The control: history is worth something only if it beats the same warm start from points
+        # that carry nothing.
+        summary["prior_against_random"] = paired_summary(
+            [random_record for random_record, _ in both], [prior for _, prior in both],
+            target=args.target, budget=args.budget,
+        )
     report["summary"] = summary
     report["shared_trials"] = shared_trials(pairs, args.k)
     histories = [pair.history for pair in pairs]
@@ -219,6 +258,7 @@ def finish(report: dict[str, Any], args: argparse.Namespace, cli: RfautoCLI, pai
         "pairs": len(histories),
         "points": sum(item["points"] for item in histories),
         "at_or_below_target": sum(item["at_or_below_target"] for item in histories),
+        "within_margin": sum(item.get("within_margin", 0) for item in histories),
         "best_above_target_median": median(
             [item["best_above_target"] for item in histories if item["best_above_target"] is not None]),
     }
@@ -340,7 +380,10 @@ def run_pair(
             study=f"{args.tag}_cold_{index:02d}", seed=args.seed + 2000 + index, where=f"cold_{index:02d}",
         ), expect=args.budget),
     )
-    offer, pair.prior_selection = select_prior(history, bounds, target=args.target, k=args.k)
+    offer, pair.prior_selection = select_prior(
+        history, bounds, target=args.target, k=args.k, margin=args.margin
+    )
+    pair.history["within_margin"] = pair.prior_selection["within_margin"]
     pair.offered_costs = [point.cost for point in offer]
     pair.history["best_above_target"] = offer[0].cost if offer else None
     if offer:
@@ -409,7 +452,7 @@ def measure_spread(
     (third). Nothing else differs between these runs. The largest difference
     between two recordings of one point is the channel's movement.
     """
-    points, _ = select_prior(history, bounds, target=args.target, k=args.spread_points)
+    points, _ = select_prior(history, bounds, target=args.target, k=args.spread_points, margin=args.margin)
     windows: list[tuple[int, int]] = []
     for last in range(1, len(points)):
         windows.append((last, last + 1))  # alone: first evaluation
@@ -569,7 +612,9 @@ def markdown(report: dict[str, Any]) -> str:
             " This is the analytic stand-in: it shows whether the pipeline works, not what a full-wave solver would do."
             if channel == "fake" else ""),
         f"- Budget per run: {budget} evaluations, the {settings['k']} a warm start begins with included. "
-        f"Target: cost <= {target}.",
+        f"Target: cost <= {target}." + (
+            f" History points recorded at up to {settings['margin']} above the target are not offered either."
+            if settings.get("margin") else ""),
         f"- Pairs: {settings['pairs']} planned, {history.get('pairs', 0)} run. Each has its own history: "
         f"{settings['history_runs']} tuning runs of {settings['history_trials']} evaluations, made just before by the "
         "same rfauto.",
@@ -603,7 +648,8 @@ def markdown(report: dict[str, Any]) -> str:
             f"{cold['missed_target']} of {cold['pairs']} never did. Median best cost {fmt(cold['best_cost_median'])}.",
             f"The best point history had above the target, median over the pairs: cost "
             f"{fmt(history.get('best_above_target_median'))}. {history.get('at_or_below_target', '?')} of "
-            f"{history.get('points', '?')} history points were at or below the target and were never offered.",
+            f"{history.get('points', '?')} history points were at or below the target and were never offered"
+            + (f"; {history['within_margin']} more were within the margin." if history.get("within_margin") else "."),
             "",
             "| Arm | Evaluations to the target: median (missed) | Saving vs cold: median (mean) | Better / same / worse "
             "| Sign test p | To the paired cold run's best: median | Saving: median (mean) | Better / same / worse "
@@ -636,6 +682,17 @@ def markdown(report: dict[str, Any]) -> str:
             "evaluated again.",
             "",
         ]
+        against = summary.get("prior_against_random")
+        if against:
+            to_r = against["trials_to_target"]
+            lines += [
+                "**History against the control.** Warm from history compared with warm from random points, "
+                f"pair by pair: saving to the target, median {fmt(to_r['saving_median'])} and mean "
+                f"{fmt(to_r['saving_mean'])} evaluations (positive means history got there sooner); history "
+                f"sooner / same / later in {to_r['wins']} / {to_r['ties']} / {to_r['losses']} pairs; sign test "
+                f"p {fmt(to_r['sign_test_p'])}.",
+                "",
+            ]
     shared = report.get("shared_trials", {})
     if shared.get("runs"):
         reaches = shared.get("best_cost") is not None and shared["best_cost"] <= target
