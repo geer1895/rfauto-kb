@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from ..registry import ConnectorRegistry, build_registry
 from .archive import ZipExpander
 from .catalog import CatalogConnector
+from .markup import EpubConnector, HtmlConnector
 from .pdf import PdfConnector
 from .rfauto_knowledge import RfautoKnowledgeConnector
 from .rfauto_point import RfautoPointConnector
@@ -22,6 +23,8 @@ BUILTIN = (
     RfautoKnowledgeConnector(),
     RfautoPointConnector(),
     PdfConnector(),
+    EpubConnector(),
+    HtmlConnector(),
     TextConnector(),
     StructuredDataConnector(),
     ZipExpander(),
@@ -39,6 +42,8 @@ def default_registry(disabled: Iterable[str] = ()) -> ConnectorRegistry:
 __all__ = [
     "BUILTIN",
     "CatalogConnector",
+    "EpubConnector",
+    "HtmlConnector",
     "PdfConnector",
     "RfautoKnowledgeConnector",
     "RfautoPointConnector",
