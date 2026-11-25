@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from importlib import metadata
+from pathlib import Path
 
 from .contracts import Connector, ContainerExpander, accepts, triggers_of
 
@@ -32,11 +33,19 @@ class ConnectorRegistry:
         for name in triggers_of(plugin):
             self._triggers.setdefault(name, plugin)  # type: ignore[arg-type]
 
-    def resolve(self, ext: str) -> Connector | None:
+    def resolve(self, ext: str, path: Path | None = None) -> Connector | None:
+        """The connector for this extension; with ``path``, the first one that accepts it.
+
+        Connectors share extensions (every YAML file, say). One that only wants a
+        particular shape implements ``accepts`` to say which files are really its
+        own; the others fall through to the next connector, and finally to the
+        catalog.
+        """
         ext = ext.lstrip(".").lower()
         for connector in self._connectors:
             if ext in connector.extensions:
-                return connector
+                if path is None or not hasattr(connector, "accepts") or accepts(connector, path):
+                    return connector
         return None
 
     def trigger_for(self, file_name: str) -> Connector | None:

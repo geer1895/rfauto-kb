@@ -419,7 +419,7 @@ class Ingestor:
         expander = (
             None if trigger else self.registry.expander_for(ext)
         ) if depth < self.settings.archive_depth else None
-        connector = trigger or (None if expander else self.registry.resolve(ext))
+        connector = trigger or (None if expander else self.registry.resolve(ext, path))
         plugin: Connector | ContainerExpander = expander or connector or self.catalog
 
         settled = (

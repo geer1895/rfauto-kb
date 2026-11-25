@@ -369,9 +369,9 @@ def test_folders_that_are_not_finished_runs_are_left_to_other_connectors(lake) -
     store, _ingestor, _report = lake
     assert _run_assets(store, kind="design_run") and len(_run_assets(store)) == 4
     bare = file_row(store, "lake", "not_a_run/meta.json")
-    assert bare["status"] == "ok" and bare["connector_id"] == "catalog"
+    assert bare["status"] == "ok" and bare["connector_id"] == "structured"
     trial = file_row(store, "lake", "in_flight/trials/1.json")
-    assert trial["status"] == "ok" and trial["connector_id"] == "catalog"
+    assert trial["status"] == "ok" and trial["connector_id"] == "structured"
 
 
 def test_search_by_text_and_by_structured_fields(lake) -> None:

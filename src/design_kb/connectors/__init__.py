@@ -7,12 +7,22 @@ from collections.abc import Iterable
 from ..registry import ConnectorRegistry, build_registry
 from .archive import ZipExpander
 from .catalog import CatalogConnector
+from .rfauto_knowledge import RfautoKnowledgeConnector
 from .rfauto_run import RfautoRunConnector
+from .structured import StructuredDataConnector
 from .text import TextConnector
 
-# Trigger connectors come first: they get the chance to claim a folder before
-# anything else looks at the files in it.
-BUILTIN = (RfautoRunConnector(), TextConnector(), ZipExpander(), CatalogConnector())
+# Order matters twice over. Trigger connectors come first: they get the chance to
+# claim a folder before anything else looks at the files in it. Connectors that
+# share an extension are tried top to bottom, each able to pass on a file.
+BUILTIN = (
+    RfautoRunConnector(),
+    RfautoKnowledgeConnector(),
+    TextConnector(),
+    StructuredDataConnector(),
+    ZipExpander(),
+    CatalogConnector(),
+)
 
 
 def default_registry(disabled: Iterable[str] = ()) -> ConnectorRegistry:
@@ -25,7 +35,9 @@ def default_registry(disabled: Iterable[str] = ()) -> ConnectorRegistry:
 __all__ = [
     "BUILTIN",
     "CatalogConnector",
+    "RfautoKnowledgeConnector",
     "RfautoRunConnector",
+    "StructuredDataConnector",
     "TextConnector",
     "ZipExpander",
     "default_registry",
