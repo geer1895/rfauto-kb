@@ -1,0 +1,105 @@
+"""Text recognition for images and scanned pages.
+
+Optional. The engine comes with the ``ocr`` extra, and its models travel
+inside the package: nothing is downloaded, ever, and an offline machine is no
+handicap. Until the extra is installed every caller sees ``available()`` as
+False and says so in its record instead of pretending to have read the page.
+
+What comes back is what the engine read, with the confidence it assigned. A
+line the engine was unsure about is marked as such and not corrected: the
+library reports, it does not guess.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+
+LOW_CONFIDENCE = 0.8
+logger = logging.getLogger("design_kb.ocr")
+
+
+@dataclass(frozen=True)
+class OcrLine:
+    text: str
+    confidence: float
+    box: tuple[float, float, float, float]  # x0, y0, x1, y1 in pixels, y counted from the top
+
+
+@dataclass
+class OcrResult:
+    lines: list[OcrLine]
+    seconds: float
+
+    @property
+    def text(self) -> str:
+        return "\n".join(line.text for line in self.lines if line.text.strip())
+
+    @property
+    def unsure(self) -> int:
+        return sum(1 for line in self.lines if line.confidence < LOW_CONFIDENCE)
+
+
+_engine: Any = None
+_failure: str | None = None
+_tried = False
+
+
+def engine() -> Any:
+    """The recognition engine, loaded on first use; None when it cannot be loaded."""
+    global _engine, _failure, _tried
+    if not _tried:
+        _tried = True
+        try:
+            _engine = import_module("rapidocr_onnxruntime").RapidOCR()
+        except Exception as exc:  # a half-installed extra must not break a scan
+            _engine = None
+            _failure = f"{type(exc).__name__}: {str(exc)[:200]}"
+            logger.warning("text recognition is unavailable: %s", _failure)
+    return _engine
+
+
+def available() -> bool:
+    return engine() is not None
+
+
+def unavailable_reason() -> str:
+    if not _tried:
+        engine()
+    return _failure or "the ocr extra is not installed (pip install design-kb[ocr])"
+
+
+def fit(image, max_pixels: int):
+    """The image, scaled down when it has more pixels than the engine should be given."""
+    if image.width * image.height <= max_pixels:
+        return image
+    ratio = (max_pixels / (image.width * image.height)) ** 0.5
+    return image.resize((max(1, int(image.width * ratio)), max(1, int(image.height * ratio))))
+
+
+def recognize(source, *, max_pixels: int = 20_000_000) -> OcrResult:
+    """Read the text in an image. ``source`` is a path or a Pillow image."""
+    import io
+
+    started = time.perf_counter()
+    if isinstance(source, (str, Path)):
+        data: Any = str(source)
+    else:
+        buffer = io.BytesIO()
+        fit(source.convert("RGB"), max_pixels).save(buffer, format="PNG")
+        data = buffer.getvalue()
+    found, _elapsed = engine()(data)
+    lines = [
+        OcrLine(
+            text=str(text).strip(), confidence=float(confidence),
+            box=(float(box[0][0]), float(box[0][1]), float(box[2][0]), float(box[2][1])),
+        )
+        for box, text, confidence in (found or [])
+        if str(text).strip()
+    ]
+    lines.sort(key=lambda line: (round(line.box[1] / 12), line.box[0]))
+    return OcrResult(lines=lines, seconds=round(time.perf_counter() - started, 2))

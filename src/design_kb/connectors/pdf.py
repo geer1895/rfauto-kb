@@ -1,0 +1,526 @@
+"""PDF: pages, headings, tables, figures and captions, with the page each one is on.
+
+PDFium does the reading: it is fast, it reports every character's font size and
+box, and it renders a page when the page has to be looked at instead of read.
+From that, four things are found, each the plain way:
+
+- **Headings.** A short line of prose set in a larger or bolder font than the
+  body of the document is a heading. Its size decides its level.
+- **Tables.** Ruled tables, on pages that have a text layer, read from the
+  lines that rule them (``pdfplumber``).
+- **Figures.** The images a page holds, each with the caption next to it when
+  there is one ("Figure 3", "表 2-1").
+- **Running heads and folios.** A line repeated at the top or bottom of many
+  pages is a running head; it is left out of the text and counted.
+
+A page with no text layer is a scan. It is rendered and read by the OCR engine
+when the ``ocr`` extra is installed, and its text is marked as read that way.
+Without the engine the page is recorded as unread: said, not hidden.
+
+Nothing here decides what the document means. An unread page, a caption with no
+figure: both are noted in the document's record.
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import re
+import statistics
+import time
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+
+from .. import ocr
+from ..contracts import AssetDraft, ExtractContext, Level
+from .docbuilder import DocumentBuilder, clean_space, clip
+
+MIN_TEXT_CHARS = 24  # fewer than this on a page and the page has no text layer
+MIN_FIGURE_PT = 24.0  # smaller images are icons and bullets
+CAPTION_REACH = 70.0  # points between a figure or table and its caption
+MAX_HEADING_CHARS = 60  # a longer line set in display type is a lead-in or a table row, not a heading
+MIN_UNDER_HEADING = 30  # characters of running text a heading needs under it, unless it is numbered
+MAX_SAVED_FIGURES = 120
+MAX_IMAGE_PIXELS = 25_000_000  # a larger image is described, not saved
+OCR_SCALE = 2.0  # pixels per point when a page is rendered to be read
+RUNNING_BAND = 0.075  # the top and bottom shares of a page where running heads sit
+RUNNING_SHARE = 0.2
+IMAGE_OBJECT = 3  # PDFium's FPDF_PAGEOBJ_IMAGE
+
+_CAPTION = re.compile(
+    r"^\s*(图|表|Fig\.?|Figure|Table|Tab\.|FIGURE|TABLE|Abb\.|Scheme|Eq\.|Equation)\s*\.?\s*\d", re.IGNORECASE
+)
+_SENTENCE_END = re.compile(r"[.,;:，。；：]$")
+_FOLIO = re.compile(r"^[\divxlcIVXLC]+\s*$")
+_NUMBERED = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)*[.)]?|[（(]\d+[)）]|[一二三四五六七八九十]+[、.．]|第[一二三四五六七八九十百\d]+[章节部分]"
+    r"|Chapter\s+\d+|Section\s+\d+|[IVXLC]+[.)])\s*\S",
+    re.IGNORECASE,
+)
+# Punctuation that prose titles do not carry: a line with it is code, a path or a command.
+_CODEY = re.compile(r'''[={}\[\]|\\;<>]|://|"{2,}|["“”'].+["“”']|\b(?:def|class|import|from|return|function|const|var|let)\s''')
+_MONOSPACE = re.compile(r"mono|courier|consol|typewriter|code", re.IGNORECASE)
+_DATE = re.compile(r"D?:?(\d{4})(\d{2})(\d{2})")
+
+
+def library(name: str):
+    """One of the PDF libraries, or None when its extra is not installed."""
+    try:
+        return import_module(name)
+    except ImportError:
+        return None
+
+
+@dataclass
+class Line:
+    text: str
+    box: tuple[float, float, float, float]  # left, bottom, right, top; points from the page's bottom left
+    size: float  # font size in points
+    bold: bool = False
+    spaced: bool = False  # column-wide gaps inside the line: a table row, not prose
+    code: bool = False  # set in a monospaced font
+    page: int = 1
+    running: bool = False
+    confidence: float | None = None  # when the line was read by text recognition
+
+
+@dataclass
+class Picture:
+    box: tuple[float, float, float, float]
+    pixels: tuple[int, int]
+    obj: Any  # PDFium's image object; it lives as long as the document is open
+
+
+@dataclass
+class Page:
+    number: int
+    width: float
+    height: float
+    lines: list[Line] = field(default_factory=list)
+    method: str = "deterministic"  # deterministic | ocr | none
+    pictures: list[Picture] = field(default_factory=list)
+    error: str | None = None
+
+    @property
+    def text(self) -> str:
+        return "\n".join(line.text for line in self.lines if not line.running)
+
+
+def read_lines(textpage, number: int) -> list[Line]:
+    """The lines of a page in reading order, with box, size and weight for each."""
+    count = textpage.count_chars()
+    whole = textpage.get_text_range()
+    aligned = len(whole) == count
+    groups: list[tuple[list[tuple[str, tuple[float, float, float, float], float, bool]], int]] = []
+    current: list[tuple[str, tuple[float, float, float, float], float, bool]] = []
+    bold_chars = 0
+
+    def flush() -> None:
+        nonlocal current, bold_chars
+        if any(char.strip() for char, _box, _size, _bold, _mono in current):
+            groups.append((current[:], bold_chars))
+        current, bold_chars = [], 0
+
+    for index in range(count):
+        char = whole[index] if aligned else textpage.get_text_range(index, 1)
+        item = textpage.get_textobj(index)  # None for the line breaks the engine inserts
+        if item is None:
+            if char == "\r":
+                flush()
+            continue
+        size = float(item.get_font_size()) or 10.0
+        box = textpage.get_charbox(index)
+        font = item.get_font()
+        name = font.get_base_name() or ""
+        bold = "bold" in name.lower() or (font.get_weight() or 0) >= 600
+        if char.strip() and bold:
+            bold_chars += 1
+        if current and abs(box[1] - current[-1][1][1]) > 0.45 * size:
+            flush()  # a new baseline where the engine wrote no line break
+        current.append((char, box, size, bold, bool(_MONOSPACE.search(name))))
+    flush()
+
+    lines: list[Line] = []
+    for group, bold_chars in groups:
+        left = min(box[0] for _char, box, _size, _bold, _mono in group)
+        bottom = min(box[1] for _char, box, _size, _bold, _mono in group)
+        right = max(box[2] for _char, box, _size, _bold, _mono in group)
+        top = max(box[3] for _char, box, _size, _bold, _mono in group)
+        shown = [item for item in group if item[0].strip()]
+        sizes = [item[2] for item in shown]
+        pieces: list[str] = []
+        wide_gaps = 0
+        for index, (char, box, size, _bold, _mono) in enumerate(group):
+            pieces.append(char)
+            if index + 1 < len(group):
+                next_char, next_box = group[index + 1][0], group[index + 1][1]
+                if char.strip() and next_char.strip() and next_box[0] - box[2] > 1.2 * size:
+                    pieces.append(" ")  # table cells set with nothing between them
+                    wide_gaps += 1
+        lines.append(Line(
+            text=clean_space("".join(pieces)),
+            box=(left, bottom, right, top), size=statistics.median(sizes) if sizes else 10.0,
+            bold=bold_chars * 2 >= max(1, len(sizes)), spaced=wide_gaps >= 2,
+            code=sum(1 for item in shown if item[4]) * 2 >= max(1, len(sizes)), page=number,
+        ))
+    return [line for line in lines if line.text]
+
+
+def ocr_lines(result: ocr.OcrResult, page: Page) -> list[Line]:
+    """What text recognition read on a page, as lines in page coordinates."""
+    return [
+        Line(
+            text=line.text, box=(line.box[0] / OCR_SCALE, page.height - line.box[3] / OCR_SCALE,
+                                 line.box[2] / OCR_SCALE, page.height - line.box[1] / OCR_SCALE),
+            size=max(4.0, (line.box[3] - line.box[1]) / OCR_SCALE * 0.72), page=page.number,
+            confidence=line.confidence,
+        )
+        for line in result.lines
+    ]
+
+
+def body_size(pages: list[Page]) -> float:
+    """The font size the running text of a document is set in."""
+    sizes = [line.size for page in pages for line in page.lines if len(line.text) >= 40]
+    return statistics.median(sizes) if sizes else 10.0
+
+
+def mark_running_heads(pages: list[Page]) -> int:
+    """Flag the lines that repeat at the top or bottom of many pages. Returns how many."""
+    seen: Counter[str] = Counter()
+    for page in pages:
+        top_band, bottom_band = page.height * (1 - RUNNING_BAND), page.height * RUNNING_BAND
+        keys: set[str] = set()
+        for index, line in enumerate(page.lines):
+            edge = line.box[3] >= top_band or line.box[1] <= bottom_band
+            first_or_last = index == 0 or index == len(page.lines) - 1
+            if edge and first_or_last and len(line.text) <= 90:
+                line.running = True
+                keys.add(re.sub(r"\d+", "#", line.text.lower()))
+        seen.update(keys)
+    # Repeated on at least a fifth of the pages, and on at least two: on a single page nothing repeats.
+    enough = max(2, math.ceil(len(pages) * RUNNING_SHARE)) if len(pages) > 1 else 10**6
+    kept = 0
+    for page in pages:
+        for line in page.lines:
+            if not line.running:
+                continue
+            key = re.sub(r"\d+", "#", line.text.lower())
+            line.running = seen[key] >= enough or (bool(_FOLIO.match(line.text)) and len(pages) > 1)
+            kept += line.running
+    return kept
+
+
+def heading_levels(pages: list[Page], body: float) -> dict[int, int]:
+    """Which lines are headings (by ``id``), and at what level; 1 is the top.
+
+    A heading is a short line of prose set larger than the body (or bold at
+    body size, when the font is known). A line that looks like that but has
+    only a line or two under it before the next such line is text set in
+    display type: a table cell, a label. It is not made a heading, unless it
+    is numbered ("1.2", "第三章", "Chapter 3") or it opens the document.
+    """
+    flow = [(page, line) for page in pages for line in page.lines if not line.running]
+    candidates: list[Line] = []
+    for _page, line in flow:
+        text = line.text
+        if (line.spaced or line.code or _CODEY.search(text) or not 2 <= len(text) <= MAX_HEADING_CHARS
+                or _FOLIO.match(text)):
+            continue
+        read = line.confidence is not None  # recognised, not read from fonts: sizes are rougher
+        if line.size < body - 0.5 or line.size < body * (1.2 if read else 1.15):
+            continue
+        if _SENTENCE_END.search(text) and not re.search(r"\d\.$", text):
+            continue
+        candidates.append(line)
+    wanted = {id(line) for line in candidates}
+    places = {id(line): index for index, (_page, line) in enumerate(flow) if id(line) in wanted}
+    # Walk back from the end. What follows a heading until the next heading that stays decides it;
+    # a line that is demoted adds nothing of its own, so a run of display-type lines (a code block,
+    # a table set large) leaves at most its first line, and that one only if text follows it.
+    kept: list[Line] = []
+    following = sum(len(line.text) for _page, line in flow[max(places.values(), default=-1) + 1:])
+    for number in range(len(candidates) - 1, -1, -1):
+        line = candidates[number]
+        start = places[id(line)]
+        end = places[id(candidates[number + 1])] if number + 1 < len(candidates) else len(flow)
+        between = sum(len(item.text) for _page, item in flow[start + 1:end])
+        before = flow[start - 1][1] if start else None
+        same_run = before is not None and id(before) in wanted and abs(before.size - line.size) < 0.3
+        if (following + between >= MIN_UNDER_HEADING or _NUMBERED.match(line.text) or number == 0) and not same_run:
+            kept.append(line)
+            following = 0 if between else following  # under a heading that opens with a smaller one:
+            # the text is under both
+        else:
+            following = between
+    ratios = sorted({round(line.size / body, 1) for line in kept if line.size >= body * 1.04}, reverse=True)
+    levels: dict[int, int] = {}
+    for line in kept:
+        # Larger type is a higher level; bold at body size is the deepest level there is.
+        ratio = round(line.size / body, 1)
+        levels[id(line)] = min(ratios.index(ratio) + 1 if ratio in ratios else len(ratios) + 1, 6)
+    return levels
+
+
+class PdfConnector:
+    id = "pdf"
+    version = "1"
+    extensions = ("pdf",)
+
+    def accepts(self, path: Path) -> bool:
+        return library("pypdfium2") is not None
+
+    def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
+        pdfium = library("pypdfium2")
+        if pdfium is None:
+            raise RuntimeError("the pdf engine is not installed (pip install design-kb[docs])")
+        rec = ctx.file
+        try:
+            pdf = pdfium.PdfDocument(str(rec.path))
+            count = len(pdf)
+        except Exception as exc:
+            raise ValueError(f"PDF could not be opened: {type(exc).__name__}: {str(exc)[:160]}") from exc
+        budget = float(ctx.settings.get("doc_budget_s", 300))
+        deadline = time.monotonic() + budget
+        ocr_left = int(ctx.settings.get("ocr_max_pages", 200)) if ctx.settings.get("ocr", True) else 0
+        recognize = ocr.available() if ocr_left else False
+
+        pages: list[Page] = []
+        for index in range(count):
+            number = index + 1
+            try:
+                handle = pdf[index]
+                page = Page(number, float(handle.get_width()), float(handle.get_height()))
+                page.lines = read_lines(handle.get_textpage(), number)
+                if sum(len(line.text) for line in page.lines) < MIN_TEXT_CHARS:
+                    page.lines = []
+                    page.method = "none"
+                    if recognize and ocr_left > 0 and time.monotonic() < deadline + budget:
+                        ocr_left -= 1
+                        result = ocr.recognize(handle.render(scale=OCR_SCALE).to_pil())
+                        page.lines = ocr_lines(result, page)
+                        page.method = "ocr" if page.lines else "none"
+                for obj in handle.get_objects(filter=(IMAGE_OBJECT,), max_depth=3):
+                    left, bottom, right, top = obj.get_bounds()
+                    if right - left >= MIN_FIGURE_PT and top - bottom >= MIN_FIGURE_PT:
+                        width, height = obj.get_px_size()
+                        page.pictures.append(Picture((left, bottom, right, top), (int(width), int(height)), obj))
+            except Exception as exc:
+                page = Page(number, 595.0, 842.0, error=f"{type(exc).__name__}: {clip(str(exc), 160)}")
+            pages.append(page)
+
+        builder = DocumentBuilder(rec, fmt="pdf")
+        unread = sum(1 for page in pages if page.method == "none")
+        running = mark_running_heads(pages)
+        levels = heading_levels(pages, body_size(pages))
+        _sections(builder, pages, levels)
+        tables, figures, saved, ruled = _rich(ctx, builder, pages, rec.path, time.monotonic() < deadline)
+
+        info = _metadata(pdf, rec.path)
+        info.update({
+            "n_pages": count,
+            "pages_with_text": sum(1 for page in pages if page.method == "deterministic"),
+            "pages_ocr": sum(1 for page in pages if page.method == "ocr"),
+            "pages_unread": unread,
+            "pages_failed": [page.number for page in pages if page.error][:50],
+            "running_heads": running,
+            "tables_read": ruled,
+            "figures_saved": saved,
+        })
+        if unread and not recognize:
+            builder.note(f"{unread} page(s) have no text layer and were not read: "
+                         f"{clip(ocr.unavailable_reason() if ocr_left else 'text recognition is switched off', 160)}")
+        elif unread:
+            builder.note(f"{unread} page(s) have no text layer and nothing was read in their picture")
+        if info["pages_failed"]:
+            builder.note(f"{len(info['pages_failed'])} page(s) could not be read")
+        if not ruled:
+            builder.note("tables were not looked for: no time budget was left for it")
+        builder.info = info
+        read = [page for page in pages if page.lines]
+        yield from builder.drafts(
+            ctx,
+            level=Level.DOCUMENT if read else Level.PARSED,
+            method="deterministic" if any(page.method == "deterministic" for page in read) else "ocr",
+            tags=["scanned" if any(page.method == "ocr" for page in read) else "text"],
+        )
+
+
+# ------------------------------------------------------------------ structure
+def _sections(builder: DocumentBuilder, pages: list[Page], levels: dict[int, int]) -> None:
+    """Running text between headings, cut where the page changes so each part knows its page."""
+    stack: list[tuple[int, str]] = []
+    for page in pages:
+        block: list[Line] = []
+        for line in page.lines:
+            if line.running:
+                continue
+            level = levels.get(id(line))
+            if level is None:
+                block.append(line)
+                continue
+            _flush(builder, page, block, stack)
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, line.text))
+        _flush(builder, page, block, stack)
+
+
+def _flush(builder: DocumentBuilder, page: Page, block: list[Line], stack: list[tuple[int, str]]) -> None:
+    """End the running text of one page as a section that knows its page and heading path."""
+    if not block:
+        return
+    sure = [line.confidence for line in block if line.confidence is not None]
+    extra = ({"ocr_mean_confidence": round(statistics.fmean(sure), 4),
+              "ocr_unsure_lines": sum(1 for value in sure if value < ocr.LOW_CONFIDENCE)}
+             if sure else {})
+    builder.add_section(
+        f"p{page.number}", [title for _level, title in stack], "\n".join(line.text for line in block),
+        page=page.number, method=page.method, extra=extra,
+    )
+    block.clear()
+
+
+def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path: Path,
+          ruled: bool) -> tuple[int, int, int, bool]:
+    """Tables from their rulings and figures from the page's pictures. Returns the counts."""
+    plumb = library("pdfplumber") if ruled else None
+    tables = 0
+    table_boxes: dict[int, list[tuple[float, float, float, float]]] = {}
+    if plumb is not None:
+        with plumb.open(str(path)) as document:
+            for page in pages:
+                if page.error or page.method != "deterministic" or page.number > len(document.pages):
+                    continue
+                try:
+                    found = document.pages[page.number - 1].find_tables()
+                except Exception as exc:
+                    builder.note(f"tables on page {page.number} could not be read: {type(exc).__name__}")
+                    continue
+                for order, table in enumerate(found, start=1):
+                    rows = [[cell for cell in row] for row in (table.extract() or []) if any(cell for cell in row)]
+                    if len(rows) < 2 or max((len(row) for row in rows), default=0) < 2:
+                        continue
+                    filled = sum(1 for row in rows for cell in row if cell is not None and str(cell).strip())
+                    if filled < 0.4 * sum(len(row) for row in rows):
+                        continue  # a ruled box, not a table
+                    x0, top, x1, bottom = table.bbox
+                    box = (x0, page.height - bottom, x1, page.height - top)
+                    table_boxes.setdefault(page.number, []).append(box)
+                    builder.add_table(f"p{page.number}:t{order}", rows, page=page.number,
+                                      caption=_caption_near(page, box),
+                                      fields={"bbox": [round(value, 1) for value in box]})
+                    tables += 1
+
+    figures = saved = 0
+    for page in pages:
+        order = 0
+        for picture in page.pictures:
+            box, (width, height) = picture.box, picture.pixels
+            area = (box[2] - box[0]) * (box[3] - box[1])
+            if area > 0.9 * page.width * page.height:
+                continue  # the page itself is a picture: it was read as text, or left unread
+            if any(_overlap(box, ruled_box) > 0.8 for ruled_box in table_boxes.get(page.number, [])):
+                continue
+            order += 1
+            kept = None
+            if saved < MAX_SAVED_FIGURES and 0 < width * height <= MAX_IMAGE_PIXELS:
+                kept = _save_picture(ctx, page.number, order, picture)
+                saved += kept is not None
+            builder.add_figure(
+                f"p{page.number}:f{order}", caption=_caption_near(page, box), page=page.number,
+                fields={"bbox": [round(value, 1) for value in box], "pixels": [width, height], "image": kept},
+            )
+            figures += 1
+    return tables, figures, saved, plumb is not None
+
+
+def _caption_near(page: Page, box: tuple[float, float, float, float]) -> str | None:
+    """The caption-like line just above or below a box on the same page, the nearest one."""
+    best: tuple[float, str] | None = None
+    for line in page.lines:
+        left, bottom, right, top = line.box
+        if not _CAPTION.match(line.text) or len(line.text) > 400:
+            continue
+        if right < box[0] - 20 or left > box[2] + 20:
+            continue
+        gap = max(box[1] - top, bottom - box[3], 0.0)
+        if gap <= CAPTION_REACH and (best is None or gap < best[0]):
+            best = (gap, line.text)
+    return best[1] if best else None
+
+
+def _overlap(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    """How much of the first box lies inside the second."""
+    width = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    height = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    area = (a[2] - a[0]) * (a[3] - a[1])
+    return width * height / area if area > 0 else 0.0
+
+
+def _save_picture(ctx: ExtractContext, number: int, order: int, picture: Picture) -> str | None:
+    """Keep a copy of a figure under the library, as it was stored when that is possible."""
+    try:
+        filters = [str(name) for name in (picture.obj.get_filters() or [])]
+        if len(filters) == 1 and filters[0] in ("DCTDecode", "JPXDecode"):
+            suffix = ".jpg" if filters[0] == "DCTDecode" else ".jp2"
+            return ctx.save_derived(f"figures/p{number}-{order}{suffix}", picture.obj.get_data())
+        buffer = io.BytesIO()
+        picture.obj.get_bitmap().to_pil().save(buffer, format="PNG")
+        return ctx.save_derived(f"figures/p{number}-{order}.png", buffer.getvalue())
+    except Exception:
+        return None
+
+
+def _metadata(pdf, path: Path) -> dict[str, Any]:
+    try:
+        raw = dict(pdf.get_metadata_dict())
+    except Exception:
+        raw = {}
+    out: dict[str, Any] = {}
+    for source, target in (("Title", "title"), ("Author", "author"), ("Subject", "subject"),
+                           ("Creator", "creator"), ("Producer", "producer")):
+        value = clean_space(str(raw.get(source) or ""))
+        if value and not re.search(r"[\x00-\x08\x0e-\x1f]", value):
+            out[target] = value[:300]
+    keywords = [item.strip() for item in re.split(r"[;,]", str(raw.get("Keywords") or "")) if item.strip()]
+    if keywords:
+        out["keywords"] = keywords[:40]
+    for source, target in (("CreationDate", "created"), ("ModDate", "modified")):
+        match = _DATE.search(str(raw.get(source) or ""))
+        if match:
+            out[target] = "-".join(match.groups())
+    bookmarks = _bookmarks(path)
+    if bookmarks:
+        out["bookmarks"] = bookmarks
+    return out
+
+
+def _bookmarks(path: Path) -> list[dict[str, Any]]:
+    """The document's own bookmarks and the pages they point to, when it has any."""
+    pypdf = library("pypdf")
+    if pypdf is None:
+        return []
+    try:
+        reader = pypdf.PdfReader(str(path))
+        entries: list[dict[str, Any]] = []
+
+        def walk(items: Any, depth: int) -> None:
+            for item in items:
+                if isinstance(item, list):
+                    walk(item, depth + 1)
+                elif len(entries) < 400:
+                    try:
+                        page = reader.get_destination_page_number(item) + 1
+                    except Exception:
+                        page = None
+                    entries.append({"title": clip(item.get("/Title", ""), 200), "level": depth, "page": page})
+
+        walk(reader.outline, 0)
+        return entries
+    except Exception:
+        return []

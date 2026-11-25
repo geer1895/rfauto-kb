@@ -74,8 +74,7 @@ def build_pdf(path: Path, pages: list[PdfPage], *, title: str = "Untitled", auth
             picture = Image.open(io.BytesIO(_png(data, width, height)))
             sheet.drawImage(ImageReader(picture), x0, y0, x1 - x0, y1 - y0)
         for item in page.texts():
-            sheet.fontName = "Helvetica-Bold" if item.bold else "Helvetica"
-            sheet.fontSize = item.size
+            sheet.setFont("Helvetica-Bold" if item.bold else "Helvetica", item.size)
             sheet.drawString(item.x, item.y, item.string)
         sheet.showPage()
     sheet.save()
@@ -100,4 +99,17 @@ def text_image(lines: list[str], *, width: int = 900, scale: int = 4) -> tuple[b
     draw = ImageDraw.Draw(picture)
     for number, line in enumerate(lines):
         draw.text((16 * scale, 4 * scale + number * 14 * scale), line, fill="black", font=font)
+    return picture.tobytes(), width, height
+
+
+def page_image(lines: list[str]) -> tuple[bytes, int, int]:
+    """A scanned page: body-size text at the top of a white page with a US Letter's shape."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    width, height = 1224, 1584  # two pixels per point
+    picture = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(picture)
+    font = ImageFont.load_default(size=22)  # 11 points
+    for number, line in enumerate(lines):
+        draw.text((72 * 2, 72 * 2 + number * 30), line, fill="black", font=font)
     return picture.tobytes(), width, height
