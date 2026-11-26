@@ -463,3 +463,59 @@ def test_the_stamp_follows_a_program_named_in_the_settings(tmp_path: Path) -> No
         store.close()
         assert ingestor._stamp(legacy, "doc") == expected
         assert ingestor._stamp(ingestor.catalog, "doc") == "1"  # the catalog reads nothing through it
+
+
+def test_root_anchored_exclusions_and_directory_pruning(
+    tmp_path: Path, home: Path, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from design_kb import pipeline as pipeline_module
+
+    data.mkdir()
+    (data / "top.json").write_text('{"a": 1}\n', encoding="utf-8")
+    (data / "_top_scratch.txt").write_text("scratch\n", encoding="utf-8")
+    (data / "keep.log").write_text("keep root log when not matched\n", encoding="utf-8")
+    run_dir = data / "run_01"
+    run_dir.mkdir()
+    (run_dir / "meta.json").write_text('{"run_id": "r1"}\n', encoding="utf-8")
+    (run_dir / "_rfauto_runner.py").write_text("# runner\n", encoding="utf-8")
+    noise_dir = data / "noise_dir" / "deep"
+    noise_dir.mkdir(parents=True)
+    (noise_dir / "junk.txt").write_text("noise\n", encoding="utf-8")
+    nested_noise = run_dir / "noise_dir"
+    nested_noise.mkdir()
+    (nested_noise / "ok.txt").write_text("not top-level noise\n", encoding="utf-8")
+    blob_dir = data / ".blob_store" / "sub"
+    blob_dir.mkdir(parents=True)
+    (blob_dir / "blob.bin").write_text("blob\n", encoding="utf-8")
+
+    # First scan without /noise_dir/** so noise_dir/deep/junk.txt enters the library.
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data, exclude=["/*.json", "/_*", ".blob_store/**"]))
+    assert store.get_file("demo", "top.json") is None
+    assert store.get_file("demo", "_top_scratch.txt") is None
+    assert store.get_file("demo", ".blob_store/sub/blob.bin") is None
+    assert store.get_file("demo", "run_01/meta.json")["status"] == "ok"
+    assert store.get_file("demo", "run_01/_rfauto_runner.py")["status"] == "ok"
+    assert store.get_file("demo", "noise_dir/deep/junk.txt")["status"] == "ok"
+    assert store.get_file("demo", "run_01/noise_dir/ok.txt")["status"] == "ok"
+
+    # Second scan adds /noise_dir/**: iter_dir must prune noise_dir without descending into it,
+    # and _forget_left_out must drop the previously indexed record rather than mark it missing.
+    scandir_calls: list[Path] = []
+    real_scandir = os.scandir
+
+    def spy_scandir(path):
+        scandir_calls.append(Path(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(pipeline_module.os, "scandir", spy_scandir)
+    report = ingestor.scan(_root(data, exclude=["/*.json", "/_*", ".blob_store/**", "/noise_dir/**"]))
+
+    assert not any(p.name == "noise_dir" for p in scandir_calls if p.parent == data)
+    assert not any(p.name == ".blob_store" for p in scandir_calls if p.parent == data)
+    assert report.forgotten == 1
+    assert report.missing == 0
+    assert store.get_file("demo", "noise_dir/deep/junk.txt") is None
+    assert store.get_file("demo", "run_01/noise_dir/ok.txt")["status"] == "ok"
+    assert store.get_file("demo", "run_01/meta.json")["status"] == "ok"
+    assert store.get_file("demo", "run_01/_rfauto_runner.py")["status"] == "ok"

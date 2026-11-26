@@ -36,7 +36,9 @@ extensions no connector reached (level 0).
 ### `dkb root add NAME PATH [--exclude GLOB]... [--nda]`
 Register a folder to scan. It is only ever read. Re-adding a name replaces
 it. `--nda` marks the root's contents as never exported. `exclude` patterns
-are globs relative to the root (`*.log`, `snapshots/*`).
+are globs relative to the root (`*.log`, `snapshots/*`); prefix `/` to anchor
+at the root's top level (`/*.log`, `/noise/**`) and end with `/**` to skip
+matching folders without descending into them.
 
 ### `dkb root list [--json]`
 Show registered folders, with their marks.

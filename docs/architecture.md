@@ -27,7 +27,7 @@ connector, not by a library a connector calls into.
 A root is a named folder plus options:
 
 - `path`: the folder; must exist; must not be the library folder or inside it.
-- `exclude`: glob patterns relative to the root (`"*.log"`, `"snapshots/*"`).
+- `exclude`: glob patterns relative to the root (`"*.log"`, `"snapshots/*"`). A leading `/` anchors the pattern to the root's top level (`"/*.log"`, `"/scratch/**"`), and a trailing `/**` prunes matching folders without descending into them.
 - `nda`: the root's contents are never exported.
 
 On top of a root's own exclusions, some folders are always skipped:

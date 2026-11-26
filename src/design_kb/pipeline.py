@@ -77,17 +77,49 @@ def dir_excluded(name: str, exclude_dirs: set[str]) -> bool:
     return lowered in exclude_dirs or lowered == "site-packages" or lowered.endswith("venv")
 
 
+def _any_parent_matches(posix: PurePosixPath, pattern: str) -> bool:
+    parent = posix.parent
+    while str(parent) not in (".", ""):
+        if fnmatch.fnmatchcase(str(parent), pattern):
+            return True
+        parent = parent.parent
+    return False
+
+
 def _excluded(rel: str, patterns: list[str]) -> bool:
     posix = PurePosixPath(rel)
     for pattern in patterns:
+        if pattern.startswith("/"):
+            anchored = pattern[1:]
+            if not anchored:
+                continue
+            if anchored.endswith("/**"):
+                prefix = anchored[:-3]
+                if prefix and (
+                    fnmatch.fnmatchcase(rel, prefix)
+                    or fnmatch.fnmatchcase(rel, anchored)
+                    or rel.startswith(prefix + "/")
+                    or _any_parent_matches(posix, prefix)
+                ):
+                    return True
+            elif "/" not in anchored:
+                if "/" not in rel and fnmatch.fnmatchcase(rel, anchored):
+                    return True
+            elif fnmatch.fnmatchcase(rel, anchored) or _any_parent_matches(posix, anchored):
+                return True
+            continue
+        if pattern.endswith("/**"):
+            prefix = pattern[:-3]
+            if prefix and (
+                fnmatch.fnmatchcase(rel, prefix)
+                or fnmatch.fnmatchcase(posix.name, prefix)
+                or _any_parent_matches(posix, prefix)
+            ):
+                return True
         if fnmatch.fnmatchcase(rel, pattern) or fnmatch.fnmatchcase(posix.name, pattern):
             return True
-        if "/" in pattern:
-            parent = posix.parent
-            while str(parent) not in (".", ""):
-                if fnmatch.fnmatchcase(str(parent), pattern):
-                    return True
-                parent = parent.parent
+        if "/" in pattern and _any_parent_matches(posix, pattern):
+            return True
     return False
 
 
