@@ -113,6 +113,11 @@ List the queue (pending, approved, rejected, failed), or settle one item.
 Approving turns the checked content into an asset of its own at level 4,
 marked as the model's, with the review as evidence.
 
+### `dkb verify --file CLAIMS.json [--json]`
+Check a list of answer-level citations (`asset_id`, verbatim `quote`, optional
+`claim` and `expected_path`) against the recorded text and structured fields
+in the library. Exits 1 when any citation fails verification.
+
 ### `dkb embed [--encoder hashing|MODEL_DIR] [--kind KIND]... [--root NAME]... [--exclude-ext EXT]... [--max-file-assets N] [--limit N]`
 Vectorise the library's text (title + body across `EMBED_KINDS`, including
 figures). `hashing` is the built-in word-hashing encoder; `MODEL_DIR` is a

@@ -462,3 +462,10 @@ def _pack_point(item: dict[str, Any]) -> dict[str, Any]:
         "integrity": run.get("integrity"),
         "asset_id": record["asset_id"],
     }
+
+
+def verify_answer_citations(store: Store, claims: list[dict[str, Any]]) -> dict[str, Any]:
+    """Verify answer citations and quotes against stored assets and structured fields."""
+    from .citations import verify_citations
+
+    return verify_citations(store, claims)

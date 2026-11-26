@@ -18,7 +18,7 @@ pytest.importorskip("mcp")
 
 TOOLS = {
     "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
-    "dkb_prior_pack", "dkb_context", "dkb_graph", "dkb_scan",
+    "dkb_prior_pack", "dkb_context", "dkb_graph", "dkb_scan", "dkb_verify_citations",
 }
 
 
@@ -166,6 +166,24 @@ async def test_scan_tool_is_read_only_unless_asked(library: Path) -> None:
     assert live["guarded"] is True and live["ok"] == 0 and live["missing"] == 0
     unknown = await call(server, "dkb_scan", {"root": "elsewhere"})
     assert "unknown root" in unknown["error"] and unknown["roots"] == ["lake"]
+
+
+async def test_verify_citations_tool_checks_quotes_and_fields(library: Path) -> None:
+    server = build_server(library)
+    hits = await call(server, "dkb_search", {"query": "wilkinson", "kinds": ["design_run"], "where": ["fidelity_tier=hfss"]})
+    run_id = hits["hits"][0]["asset_id"]
+    res = await call(
+        server,
+        "dkb_verify_citations",
+        {
+            "citations": [
+                {"claim": "substrate", "asset_id": run_id, "quote": "rogers4350b_h0.508", "expected_path": "meta.json"},
+                {"claim": "forged value", "asset_id": run_id, "quote": "999.999"},
+            ]
+        },
+    )
+    assert res["total"] == 2 and res["verified"] == 1 and res["failed"] == 1
+    assert res["items"][0]["ok"] is True and res["items"][1]["ok"] is False
 
 
 def test_client_registration_snippet() -> None:

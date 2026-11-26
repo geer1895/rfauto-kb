@@ -29,7 +29,8 @@ INSTRUCTIONS = (
     "hybrid word + vector ranking when local vectors are embedded) or structured filters, "
     "dkb_get to read one result in full, dkb_stats and dkb_coverage to see what the "
     "library holds, dkb_context to gather the runs, points and passages for one question in plain "
-    "words, and dkb_prior_pack for historical design points of one template family. "
+    "words, dkb_prior_pack for historical design points of one template family, and "
+    "dkb_verify_citations to check verbatim quotes and parameter provenance before citing them. "
     "Every result names the file it came from; quote that path when you cite it. The library "
     "reports what files record and never computes physics."
 )
@@ -60,6 +61,7 @@ def build_server(home: str | Path | None = None) -> Any:
         library_coverage,
         prior_pack,
         search_assets,
+        verify_answer_citations,
     )
     from .store import Store
 
@@ -300,6 +302,17 @@ def build_server(home: str | Path | None = None) -> Any:
             ]
             # Structured output has to be an object, so never return a bare list.
             return scans[0] if root else {"scans": scans}
+
+    @server.tool()
+    def dkb_verify_citations(citations: list[dict[str, Any]]) -> dict[str, Any]:
+        """Verify answer-level quotes and numeric claims against recorded assets.
+
+        Each entry in ``citations`` should provide ``asset_id`` and ``quote``,
+        plus optional ``claim`` and ``expected_path``. Every quote is checked
+        verbatim (case- and whitespace-normalized) against the asset's text or
+        structured fields. Use this before stating design recommendations or values."""
+        with _LOCK:
+            return verify_answer_citations(store, citations)
 
     @server.resource("dkb://status")
     def status_resource() -> str:

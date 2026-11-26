@@ -39,7 +39,7 @@ class _Answer:
 
 
 def library(tmp_path: Path) -> tuple[Store, dict[str, str]]:
-    store = Store.open(tmp_path / "lib.sqlite3")
+    store = Store.open(tmp_path / "dkb.sqlite3")
     (tmp_path / "docs").mkdir(exist_ok=True)
     store.upsert_root("r", "r", str(tmp_path / "docs"), False, {})
     ids = {}
@@ -183,7 +183,7 @@ def _point(asset_id: str, cost: float, family: str = "wilkinson_power_divider", 
 
 
 def test_a_promoted_design_comes_first_in_the_pack_and_is_marked(tmp_path: Path) -> None:
-    store = Store.open(tmp_path / "lib.sqlite3")
+    store = Store.open(tmp_path / "dkb.sqlite3")
     record = FileRecord(path=tmp_path / "x.json", rel_path="x.json", name="x.json", ext="json", size=1, mtime_ns=1,
                         content_sha256="0" * 64, root_id="r", root_path=tmp_path)
     file_id = store.upsert_file(record)
@@ -382,7 +382,7 @@ def test_onnx_encoder_checks_missing_folder_and_e5_prefixes(tmp_path: Path) -> N
 def test_coverage_weighted_rrf_prioritizes_full_lexical_and_cross_lingual_hits(tmp_path: Path) -> None:
     from design_kb.search import SearchQuery, hybrid_search
 
-    store = Store.open(tmp_path / "lib.sqlite3")
+    store = Store.open(tmp_path / "dkb.sqlite3")
     (tmp_path / "docs").mkdir()
     store.upsert_root("r", "r", str(tmp_path / "docs"), False, {})
     # 1. Exact lexical match for "alpha beta gamma" (cov=1.0).
@@ -439,7 +439,7 @@ def test_embed_includes_title_figures_dedup_cache_and_max_file_assets(tmp_path: 
     assert embed_text("Title A", "Title A already leads") == "Title A already leads"
     assert embed_text("", "Only body") == "Only body"
 
-    store = Store.open(tmp_path / "lib.sqlite3")
+    store = Store.open(tmp_path / "dkb.sqlite3")
     (tmp_path / "docs").mkdir()
     store.upsert_root("r", "r", str(tmp_path / "docs"), False, {})
     shared_text = "Exact duplicated section text that spans more than eighty characters to verify hash caching."
@@ -517,7 +517,7 @@ def test_clone_dedup_and_reranker_wiring(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="reranker"):
         OnnxReranker(empty)
 
-    store = Store.open(tmp_path / "lib.sqlite3")
+    store = Store.open(tmp_path / "dkb.sqlite3")
     (tmp_path / "docs").mkdir()
     store.upsert_root("r", "r", str(tmp_path / "docs"), False, {})
     clone_body = (
@@ -590,3 +590,71 @@ def test_clone_dedup_and_reranker_wiring(tmp_path: Path) -> None:
     assert ev["recall_at_k"] == 1.0 and ev["reranker"] == "mock-rr"
     pack = context_pack(store, "impedance guidance", encoder=enc, reranker=rr)
     assert pack["items"] and pack["items"][0]["source"]["path"] == "target.md"
+
+
+def test_verify_citations_checks_verbatim_text_fields_and_paths(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from design_kb.cli import app
+    from design_kb.service import verify_answer_citations
+
+    store = Store.open(tmp_path / "dkb.sqlite3")
+    (tmp_path / "docs").mkdir()
+    store.upsert_root("r", "r", str(tmp_path / "docs"), False, {})
+    fid = store.upsert_file(
+        FileRecord(path=tmp_path / "docs" / "rules.yaml", rel_path="knowledge/rules.yaml", name="rules.yaml",
+                   ext="yaml", size=10, mtime_ns=1, content_sha256="r" * 64, root_id="r", root_path=tmp_path / "docs")
+    )
+    ids = store.replace_assets(
+        fid,
+        [
+            AssetDraft(
+                kind="rule", title="rule R002 · S11 谐振频率偏高", locator="rules.R002",
+                text="检查馈电位置是否过短、变量值是否被意外缩小",
+                fields={"params": {"arm_len_mm": 18.29, "substrate": "rogers4350b_h0.508"}, "cost": 0.0},
+            )
+        ],
+        content_sha256="r", connector_id="t", connector_version="1",
+    )
+    store.finish_file(fid, status="ok", connector_id="t", connector_version="1", level=3, n_assets=1)
+    store.commit()
+    aid = ids[0]
+    store.close()
+
+    # Open again via service & verify positive + negative cases
+    s2 = Store.open(tmp_path / "dkb.sqlite3")
+    rep = verify_answer_citations(
+        s2,
+        [
+            {"claim": "check feed", "asset_id": aid, "quote": "检查馈电位置是否过短", "expected_path": "rules.yaml"},
+            {"claim": "arm length", "asset_id": aid, "quote": "arm_len_mm: 18.29"},
+            {"claim": "forged number", "asset_id": aid, "quote": "arm_len_mm: 19.99"},
+            {"claim": "wrong path", "asset_id": aid, "quote": "检查馈电位置是否过短", "expected_path": "other.md"},
+            {"claim": "missing asset", "asset_id": "missing_id", "quote": "anything"},
+        ],
+    )
+    assert rep["total"] == 5 and rep["verified"] == 2 and rep["failed"] == 3
+    assert rep["items"][0]["matched_in"] == "text"
+    assert rep["items"][1]["matched_in"] == "fields"
+    assert "quote not found" in rep["items"][2]["reason"]
+    assert "path mismatch" in rep["items"][3]["reason"]
+    assert "asset not found" in rep["items"][4]["reason"]
+    s2.close()
+
+    # CLI dkb verify --file
+    claims_file = tmp_path / "claims.json"
+    claims_file.write_text(
+        json.dumps([{"claim": "ok", "asset_id": aid, "quote": "检查馈电位置是否过短"}]),
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    res_ok = runner.invoke(app, ["--home", str(tmp_path), "verify", "--file", str(claims_file), "--json"])
+    assert res_ok.exit_code == 0 and json.loads(res_ok.stdout)["verified"] == 1
+
+    claims_bad = tmp_path / "claims_bad.json"
+    claims_bad.write_text(
+        json.dumps([{"claim": "bad", "asset_id": aid, "quote": "999.99"}]),
+        encoding="utf-8",
+    )
+    res_bad = runner.invoke(app, ["--home", str(tmp_path), "verify", "--file", str(claims_bad), "--json"])
+    assert res_bad.exit_code == 1 and json.loads(res_bad.stdout)["failed"] == 1

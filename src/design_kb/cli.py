@@ -969,6 +969,37 @@ def reindex(ctx: typer.Context) -> None:
     typer.echo(f"indexed {_n(rebuild_fts(session.store()))} assets")
 
 
+@app.command()
+def verify(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Option("--file", help="JSON file holding a list of citation objects.")],
+    json_output: JsonFlag = False,
+) -> None:
+    """Verify answer citations (asset_id, verbatim quote, optional expected_path) against the library."""
+    from .service import verify_answer_citations
+
+    session: Session = ctx.obj
+    try:
+        raw = json.loads(Path(file).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        typer.secho(f"cannot read citation list {file}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if not isinstance(raw, list):
+        typer.secho("citation file must contain a JSON list of objects", err=True)
+        raise typer.Exit(code=2)
+    report = verify_answer_citations(session.store(), raw)
+    if json_output:
+        _emit(report, True)
+    else:
+        for item in report["items"]:
+            tag = "OK  " if item["ok"] else "FAIL"
+            where_ = f" ({item['matched_in']})" if item["matched_in"] else f" — {item['reason']}"
+            typer.echo(f"{item['index']:3d}. [{tag}] {item['asset_id']}{where_}")
+        typer.echo(f"\nverified {report['verified']} of {report['total']} (failed {report['failed']})")
+    if report["failed"] > 0:
+        raise typer.Exit(code=1)
+
+
 def main() -> None:
     app()
 

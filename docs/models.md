@@ -44,6 +44,11 @@ checked content into an asset of its own — level 4, method `llm`, with the
 review (prompt hash, model, evidence, rejections) attached as provenance. A
 wrong answer costs a glance, never a search result.
 
+The same verbatim-quote rule extends to whole synthesized answers via
+`dkb verify --file CLAIMS.json` and MCP's `dkb_verify_citations` tool: every
+cited `asset_id` and `quote` (and optional `expected_path`) is checked against
+the asset's text or structured fields before numbers or rules are relied upon.
+
 ## Vectors
 
 `dkb embed` gives every text asset a vector; `dkb similar "..."` returns the
