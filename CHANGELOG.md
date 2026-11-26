@@ -81,6 +81,28 @@ behind a review queue.
   history saved nothing.
 - **Documentation** under `docs/`, and this changelog.
 
+### Hardening
+
+- An adversarial suite (`tests/test_hostile.py`, 64 tests, all fixtures built
+  in code) attacks every reader with hostile files: zip bombs and lying sizes,
+  path traversal, empty and NUL-bearing member names, nested archives, XML
+  entity expansion and billion-laughs payloads, scripts and event handlers in
+  HTML and SVG, decompression bombs, private EXIF, non-numeric and huge CAD
+  coordinates, encrypted and malformed PDFs, Office files with macros and
+  sheets that claim a million rows, JSON and YAML bombs, recursive aliases,
+  object-construction tags, trigger files that claim paths outside their
+  folder, files that vanish mid-scan, and a connector that tries to write into
+  the source. Each must end as a recorded failure or a truthful note, inside
+  the time and size caps, with the source tree unchanged.
+- What the suite found and this release fixes: one file's failure could stop a
+  whole scan; the size an archive's directory claims was trusted for hashing
+  and for scratch writes; a member whose hash had been skipped degraded its
+  whole archive; non-numeric CAD coordinates crashed the reader; a YAML alias
+  bomb was serialised before anyone looked at its size; PDF reading had no
+  time budget and scanned pages were rendered without a pixel budget; macros
+  in Office files went unreported; the OCR pixel budget did not apply to
+  pictures given by path; `.aedtz` projects were unpacked with `extractall`.
+
 ### Changed
 
 - Since the first internal commits: ranking by query-word coverage with
