@@ -43,11 +43,16 @@ def library():
             return None
 
 
-def run_probe(project_copy, out_json, *, version: str, timeout_s: int) -> dict[str, Any]:
-    """Read the copy in a process of its own. Raises ``TimeoutError`` when AEDT takes too long."""
+def run_probe(project_copy, out_json, *, version: str, timeout_s: int, cwd) -> dict[str, Any]:
+    """Read the copy in a process of its own. Raises ``TimeoutError`` when AEDT takes too long.
+
+    The process runs in ``cwd``, the scratch folder: AEDT drops a ``batch.log``
+    (with the machine's name and the user's on it) into whatever folder it was
+    started from, and that must not be the user's own working folder.
+    """
     command = [sys.executable, "-m", "design_kb.ansys_probe", str(project_copy), "--out", str(out_json),
                "--version", version]
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(cwd))
     try:
         process.wait(timeout=timeout_s)
     except subprocess.TimeoutExpired:
@@ -98,7 +103,7 @@ class AnsysConnector:
         result_path = ctx.work_dir / "ansys_probe.json"
         try:
             result = run_probe(copied, result_path, version=str(ctx.settings.get("ansys_version") or ""),
-                               timeout_s=int(ctx.settings.get("ansys_timeout_s", 900)))
+                               timeout_s=int(ctx.settings.get("ansys_timeout_s", 900)), cwd=ctx.work_dir)
         except TimeoutError as exc:
             result = {"project": copied.stem, "error": f"timeout: {exc}"}
         except (OSError, RuntimeError) as exc:

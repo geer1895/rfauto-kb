@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .test-tmp/
+.test-tmp-*/
 .ruff_cache/
 .coverage
 htmlcov/
@@ -20,3 +21,6 @@ venv/
 *.sqlite3-shm
 dkb.toml
 .env
+
+# Left behind by a tool that was started from the wrong folder
+batch.log

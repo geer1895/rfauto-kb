@@ -153,8 +153,8 @@ def test_when_asked_the_project_is_read_from_a_copy(tmp_path: Path, monkeypatch:
     before = source.read_bytes(), source.stat().st_mtime_ns
     seen = {}
 
-    def probe(project_copy, out_json, *, version, timeout_s):
-        seen.update(copy=Path(project_copy), version=version, timeout=timeout_s)
+    def probe(project_copy, out_json, *, version, timeout_s, cwd):
+        seen.update(copy=Path(project_copy), version=version, timeout=timeout_s, cwd=Path(cwd))
         out_json.write_text(__import__("json").dumps(PROBE_RESULT), encoding="utf-8")
         return PROBE_RESULT
 
@@ -166,6 +166,7 @@ def test_when_asked_the_project_is_read_from_a_copy(tmp_path: Path, monkeypatch:
     assert seen["copy"] == tmp_path / "tmp" / "w" / "patch.aedt" and (seen["copy"].parent / "patch.aedtresults").is_dir()
     assert (source.read_bytes(), source.stat().st_mtime_ns) == before
     assert (seen["version"], seen["timeout"]) == ("2025.1", 120)
+    assert seen["cwd"] == seen["copy"].parent  # AEDT litters its working folder: that is the scratch one
 
     whole, design = drafts
     assert whole.kind == "em_project" and whole.level == Level.TOOL and whole.method == "tool"
