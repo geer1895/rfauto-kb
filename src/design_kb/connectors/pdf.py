@@ -44,6 +44,12 @@ MIN_FIGURE_PT = 24.0  # smaller images are icons and bullets
 CAPTION_REACH = 70.0  # points between a figure or table and its caption
 MAX_HEADING_CHARS = 60  # a longer line set in display type is a lead-in or a table row, not a heading
 MIN_UNDER_HEADING = 30  # characters of running text a heading needs under it, unless it is numbered
+MIN_TABULAR_GAPS = 3  # column-wide gaps on a page before columns without rulings are looked for
+_UNRULED = {  # pdfplumber's table settings for finding columns where the words line up
+    "vertical_strategy": "text", "horizontal_strategy": "text", "min_words_vertical": 2,
+    "min_words_horizontal": 1, "text_x_tolerance": 4.0, "text_y_tolerance": 3.0, "snap_tolerance": 3,
+    "join_tolerance": 3, "intersection_tolerance": 3,
+}
 MAX_SAVED_FIGURES = 120
 MAX_IMAGE_PIXELS = 25_000_000  # a larger image is described, not saved
 OCR_SCALE = 2.0  # pixels per point when a page is rendered to be read
@@ -82,6 +88,7 @@ class Line:
     size: float  # font size in points
     bold: bool = False
     spaced: bool = False  # column-wide gaps inside the line: a table row, not prose
+    gaps: int = 0  # how many such gaps
     code: bool = False  # set in a monospaced font
     page: int = 1
     running: bool = False
@@ -104,6 +111,7 @@ class Page:
     method: str = "deterministic"  # deterministic | ocr | none
     pictures: list[Picture] = field(default_factory=list)
     error: str | None = None
+    blocks: int = 0  # sections of running text closed on this page so far
 
     @property
     def text(self) -> str:
@@ -164,7 +172,7 @@ def read_lines(textpage, number: int) -> list[Line]:
         lines.append(Line(
             text=clean_space("".join(pieces)),
             box=(left, bottom, right, top), size=statistics.median(sizes) if sizes else 10.0,
-            bold=bold_chars * 2 >= max(1, len(sizes)), spaced=wide_gaps >= 2,
+            bold=bold_chars * 2 >= max(1, len(sizes)), spaced=wide_gaps >= 2, gaps=wide_gaps,
             code=sum(1 for item in shown if item[4]) * 2 >= max(1, len(sizes)), page=number,
         ))
     return [line for line in lines if line.text]
@@ -268,7 +276,7 @@ def heading_levels(pages: list[Page], body: float) -> dict[int, int]:
 
 class PdfConnector:
     id = "pdf"
-    version = "1"
+    version = "2"
     extensions = ("pdf",)
 
     def accepts(self, path: Path) -> bool:
@@ -371,15 +379,21 @@ def _sections(builder: DocumentBuilder, pages: list[Page], levels: dict[int, int
 
 
 def _flush(builder: DocumentBuilder, page: Page, block: list[Line], stack: list[tuple[int, str]]) -> None:
-    """End the running text of one page as a section that knows its page and heading path."""
+    """End the running text under one heading as a section that knows its page and heading path.
+
+    A page can hold several sections. The first is ``p12``; the others are ``p12.2``, ``p12.3``:
+    a locator has to tell sections apart, or the later one would replace the earlier one.
+    """
     if not block:
         return
+    page.blocks += 1
     sure = [line.confidence for line in block if line.confidence is not None]
     extra = ({"ocr_mean_confidence": round(statistics.fmean(sure), 4),
               "ocr_unsure_lines": sum(1 for value in sure if value < ocr.LOW_CONFIDENCE)}
              if sure else {})
+    locator = f"p{page.number}" if page.blocks == 1 else f"p{page.number}.{page.blocks}"
     builder.add_section(
-        f"p{page.number}", [title for _level, title in stack], "\n".join(line.text for line in block),
+        locator, [title for _level, title in stack], "\n".join(line.text for line in block),
         page=page.number, method=page.method, extra=extra,
     )
     block.clear()
@@ -387,9 +401,9 @@ def _flush(builder: DocumentBuilder, page: Page, block: list[Line], stack: list[
 
 def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path: Path,
           ruled: bool) -> tuple[int, int, int, bool]:
-    """Tables from their rulings and figures from the page's pictures. Returns the counts."""
+    """Tables, ruled and unruled, and figures. Returns the counts."""
     plumb = library("pdfplumber") if ruled else None
-    tables = 0
+    tables = figures = saved = 0
     table_boxes: dict[int, list[tuple[float, float, float, float]]] = {}
     if plumb is not None:
         with plumb.open(str(path)) as document:
@@ -397,23 +411,28 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
                 if page.error or page.method != "deterministic" or page.number > len(document.pages):
                     continue
                 try:
-                    found = document.pages[page.number - 1].find_tables()
+                    sheet = document.pages[page.number - 1]
+                    found = [(table, False) for table in sheet.find_tables()]
+                    if sum(line.gaps for line in page.lines) >= MIN_TABULAR_GAPS:
+                        # Columns set with nothing drawn around them: found where the words line up.
+                        found += [(table, True) for table in sheet.find_tables(table_settings=_UNRULED)]
                 except Exception as exc:
                     builder.note(f"tables on page {page.number} could not be read: {type(exc).__name__}")
                     continue
-                for order, table in enumerate(found, start=1):
+                order = 0
+                for table, unruled in found:
                     rows = [[cell for cell in row] for row in (table.extract() or []) if any(cell for cell in row)]
-                    if len(rows) < 2 or max((len(row) for row in rows), default=0) < 2:
+                    if not _is_table(rows, unruled):
                         continue
-                    filled = sum(1 for row in rows for cell in row if cell is not None and str(cell).strip())
-                    if filled < 0.4 * sum(len(row) for row in rows):
-                        continue  # a ruled box, not a table
                     x0, top, x1, bottom = table.bbox
                     box = (x0, page.height - bottom, x1, page.height - top)
+                    if any(_overlap(box, known) > 0.5 for known in table_boxes.get(page.number, [])):
+                        continue  # the same table, found again another way
+                    order += 1
                     table_boxes.setdefault(page.number, []).append(box)
                     builder.add_table(f"p{page.number}:t{order}", rows, page=page.number,
                                       caption=_caption_near(page, box),
-                                      fields={"bbox": [round(value, 1) for value in box]})
+                                      fields={"bbox": [round(value, 1) for value in box], "ruled": not unruled})
                     tables += 1
 
     figures = saved = 0
@@ -437,6 +456,24 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
             )
             figures += 1
     return tables, figures, saved, plumb is not None
+
+
+def _is_table(rows: list[list[Any]], unruled: bool) -> bool:
+    """Whether rows of cells are a table, and not a ruled box or a two-column page mistaken for one."""
+    width = max((len(row) for row in rows), default=0)
+    cells = [str(cell).strip() if cell is not None else "" for row in rows for cell in row]
+    if len(rows) < (3 if unruled else 2) or not 2 <= width <= (12 if unruled else 60):
+        return False
+    if sum(1 for cell in cells if cell) < (0.7 if unruled else 0.5) * len(cells):
+        return False
+    if unruled:
+        lengths = sorted(len(cell) for cell in cells if cell)
+        widths = [sum(1 for cell in row if cell is not None and str(cell).strip()) for row in rows]
+        # Columns found where words line up can be a two-column page, or a page of broken words. A
+        # table has short cells, about as many in every row, and more than one in each row.
+        if not lengths or lengths[len(lengths) // 2] > 40 or min(widths) < 2 or max(widths) - min(widths) > 1:
+            return False
+    return True
 
 
 def _caption_near(page: Page, box: tuple[float, float, float, float]) -> str | None:

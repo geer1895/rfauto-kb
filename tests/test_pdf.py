@@ -181,3 +181,43 @@ def test_a_ruled_box_with_little_text_is_not_a_table(tmp_path: Path) -> None:
     kinds = read(build_pdf(tmp_path / "box.pdf", [page]), tmp_path, ocr=False)
     assert "table" not in kinds and kinds["document"][0].fields["n_tables"] == 0
     assert "Name" in "\n".join(section.text for section in kinds["section"])  # its text is still there
+
+
+def test_two_sections_on_one_page_are_kept_apart(tmp_path: Path) -> None:
+    page = PdfPage(text=[
+        Text(72, 720, "Even and odd modes", 14, bold=True), Text(72, 690, LONG),
+        Text(72, 650, "The isolation resistor", 14, bold=True),
+        Text(72, 620, "A resistor of twice the port impedance absorbs the odd mode and leaves the even mode alone."),
+    ])
+    kinds = read(build_pdf(tmp_path / "two.pdf", [page]), tmp_path, ocr=False)
+    sections = kinds["section"]
+    # The second section must not replace the first: a page can hold several, so the locator says which.
+    assert [section.locator for section in sections] == ["p1", "p1.2"]
+    assert sections[0].fields["heading_path"] == ["Even and odd modes"] and "splits the input" in sections[0].text
+    # Two headings of one level: the second opens a section of its own, it does not nest under the first.
+    assert sections[1].fields["heading_path"] == ["The isolation resistor"]
+    assert "twice the port impedance" in sections[1].text
+    assert all(section.fields["page"] == 1 for section in sections)
+
+
+def test_a_table_with_nothing_drawn_around_it_is_found_where_its_words_line_up(tmp_path: Path) -> None:
+    page = PdfPage(text=[
+        Text(72, 700, "Table 2. Electrical specifications"), Text(80, 660, "Parameter"), Text(250, 660, "Min"),
+        Text(400, 660, "Max"), Text(80, 640, "Frequency (GHz)"), Text(250, 640, "2.3"), Text(400, 640, "2.5"),
+        Text(80, 620, "Isolation (dB)"), Text(250, 620, "20"), Text(400, 620, "30"),
+    ])
+    kinds = read(build_pdf(tmp_path / "plain.pdf", [page]), tmp_path, ocr=False)
+    (table,) = kinds["table"]
+    assert table.fields["ruled"] is False and table.fields["caption"] == "Table 2. Electrical specifications"
+    assert table.fields["rows"] == [["Parameter", "Min", "Max"], ["Frequency (GHz)", "2.3", "2.5"],
+                                    ["Isolation (dB)", "20", "30"]]
+
+
+def test_two_columns_of_running_text_are_not_mistaken_for_a_table(tmp_path: Path) -> None:
+    left, right = LONG[:58], LONG[58:]
+    page = PdfPage(text=[item for row in range(8)
+                         for item in (Text(72, 700 - 14 * row, left), Text(320, 700 - 14 * row, right))])
+    kinds = read(build_pdf(tmp_path / "columns.pdf", [page]), tmp_path, ocr=False)
+    assert "table" not in kinds
+    assert kinds["document"][0].fields["n_tables"] == 0
+    assert len(kinds["section"]) == 1 and "splits the input signal" in kinds["section"][0].text

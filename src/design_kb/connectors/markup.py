@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import warnings
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -61,8 +62,17 @@ def library():
 
 
 def parse(data: bytes, bs4) -> Any:
-    text = data.decode("utf-8", "replace") if not data.startswith(b"\xff\xfe") else data.decode("utf-16", "replace")
-    return bs4.BeautifulSoup(text, "lxml" if _has("lxml") else "html.parser")
+    """One page as a tree. XHTML (an EPUB chapter) is read as XML when that is possible."""
+    text = data.decode("utf-8", "replace") if not data.startswith((b"\xff\xfe", b"\xfe\xff")) else data.decode(
+        "utf-16", "replace")
+    if text.lstrip().startswith("<?xml") and _has("lxml") and not _ENTITY.search(text):
+        try:
+            return bs4.BeautifulSoup(text, "xml")
+        except Exception:
+            pass  # not well-formed after all: read it as HTML
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # an XML declaration read by the HTML parser only warns
+        return bs4.BeautifulSoup(text, "lxml" if _has("lxml") else "html.parser")
 
 
 def _has(name: str) -> bool:
@@ -264,7 +274,7 @@ def _keep_picture(ctx: ExtractContext, locator: str, src: Any,
 
 class HtmlConnector:
     id = "html"
-    version = "1"
+    version = "2"
     extensions = ("html", "htm")
 
     def accepts(self, path) -> bool:
@@ -278,7 +288,7 @@ class HtmlConnector:
 
 class EpubConnector:
     id = "epub"
-    version = "1"
+    version = "2"
     extensions = ("epub",)
 
     def accepts(self, path) -> bool:
