@@ -156,3 +156,14 @@ Serve the library over MCP. stdio for IDEs and agents; `--transport http`
 binds the loopback interface by default (a warning is printed for any other
 address). `--print-config` prints a client registration snippet and exits.
 See [MCP integration](mcp.md).
+
+### `dkb watch [--root NAME] [--interval SEC] [--embed] [--once] [--json]`
+Poll configured roots with write protection and incrementally ingest changed
+files (`--embed` also vectors newly ingested assets). Pass `--once` as a
+post-run hook after simulation workflows complete (for example:
+`rfauto run ... && dkb --home /path/to/lib watch --once`).
+
+### `dkb serve [--host HOST] [--port N]`
+Start a read-only local web UI over HTTP (loopback by default, warns if bound
+to a non-loopback host) backed by hybrid search, `context_pack`, and full
+asset inspection.

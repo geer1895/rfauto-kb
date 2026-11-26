@@ -34,6 +34,10 @@ from .textutil import tokenize
 
 HASH_SLOTS = 256
 MAX_EMBED_CHARS = 4000
+DEFAULT_EMBED_KINDS = (
+    "section", "document", "table", "figure", "image", "vector", "description", "extraction",
+    "rule", "template", "recipe", "sensitivity_ranking", "verified_design", "design_run", "design_point",
+)
 _ONNX_CANDIDATES = (
     "model.onnx",
     "model_quantized.onnx",

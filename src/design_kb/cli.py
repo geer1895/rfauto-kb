@@ -20,6 +20,7 @@ from .logging import setup_logging
 from .pipeline import Ingestor
 from .search import SearchQuery, parse_where, rebuild_fts, run_stats
 from .store import Store
+from .vectors import DEFAULT_EMBED_KINDS
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -667,10 +668,7 @@ def review(
         raise typer.Exit(code=2)
 
 
-EMBED_KINDS = [
-    "section", "document", "table", "figure", "image", "vector", "description", "extraction",
-    "rule", "template", "recipe", "sensitivity_ranking", "verified_design", "design_run", "design_point",
-]
+EMBED_KINDS = list(DEFAULT_EMBED_KINDS)
 
 
 @app.command()
@@ -998,6 +996,55 @@ def verify(
         typer.echo(f"\nverified {report['verified']} of {report['total']} (failed {report['failed']})")
     if report["failed"] > 0:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def watch(
+    ctx: typer.Context,
+    root: Annotated[str | None, typer.Option("--root", help="Watch one root by name; omit for all.")] = None,
+    interval: Annotated[float, typer.Option("--interval", help="Polling interval in seconds.")] = 5.0,
+    embed: Annotated[bool, typer.Option("--embed", help="Incrementally embed changed assets too.")] = False,
+    once: Annotated[bool, typer.Option("--once", help="Run one cycle and exit (good as a post-run hook).")] = False,
+    json_output: JsonFlag = False,
+) -> None:
+    """Watch roots for changes and ingest incrementally (read-only on roots)."""
+    from .watch import watch_roots
+
+    session: Session = ctx.obj
+    try:
+        history = watch_roots(
+            session.config(),
+            session.store(),
+            root_name=root,
+            interval_s=interval,
+            embed_new=embed,
+            max_cycles=1 if once else None,
+            on_cycle=(
+                None
+                if json_output
+                else lambda s: typer.echo(
+                    f"cycle {s['cycle']}: scanned {len(s['scanned'])} root(s), embedded {s['embedded']}"
+                )
+            ),
+        )
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    if json_output:
+        _emit(history, True)
+
+
+@app.command()
+def serve(
+    ctx: typer.Context,
+    host: Annotated[str, typer.Option("--host", help="Bind host. Loopback by default.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="HTTP port.")] = 8780,
+) -> None:
+    """Serve a minimal read-only local web UI for search and inspection."""
+    from .web import serve_http
+
+    session: Session = ctx.obj
+    serve_http(session.config().home, host=host, port=port)
 
 
 def main() -> None:
