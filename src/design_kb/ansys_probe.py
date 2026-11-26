@@ -3,14 +3,18 @@
     python -m design_kb.ansys_probe <copy of the project> --out <result.json> [--version 2025.1]
 
 The connector (``design_kb.connectors.ansys``) copies a project into the
-library's scratch folder and starts this script on the copy, with a time limit.
-Starting AEDT takes minutes and has its own idea of when it is done, so it is
-kept away from the process that is scanning.
+library's scratch folder and starts this script on the copy, with a time
+limit. Starting AEDT has its own idea of how long it takes, so it is kept away
+from the process that is scanning.
 
 Every read below is tried on its own. What AEDT would not tell is written down
-under ``unread``; nothing is filled in by guessing. The names are the ones of
-AEDT's own scripting interface, called through PyAEDT; they were stable across
-releases long before this file existed.
+under ``unread``; nothing is filled in by guessing. The reads go through
+PyAEDT's own properties rather than AEDT's scripting calls, because on a
+release that talks over gRPC (2025 R1 here) several of the scripting calls
+are not available.
+
+Variables come back as they were written in the design ("L_free / 2"), not as
+numbers: a value computed from an expression is AEDT's business, not ours.
 """
 
 from __future__ import annotations
@@ -21,22 +25,34 @@ import sys
 from pathlib import Path
 from typing import Any
 
+MAX_LIST = 2000
 
-def read_project(project: Path, version: str | None) -> dict[str, Any]:
-    """Open the copy without a window, read what each design states, and close AEDT again."""
+
+def _open(project: str, version: str | None) -> Any:
+    """Start AEDT without a window and open the project. Imported here: PyAEDT is an optional extra."""
     from ansys.aedt.core import Hfss
 
-    app = Hfss(project=str(project), version=version or None, non_graphical=True, new_desktop=True,
-               close_on_exit=False)
+    return Hfss(project=project, version=version or None, non_graphical=True, new_desktop=True, close_on_exit=False)
+
+
+def read_project(project: Path, version: str | None, opener=None) -> dict[str, Any]:
+    """Open the copy without a window, read what each design states, and close AEDT again."""
+    app = (opener or _open)(str(project), version)
     try:
-        desktop = app.odesktop
-        opened = desktop.GetActiveProject()
+        desktop_version = getattr(getattr(app, "desktop_class", None), "aedt_version_string", None)
         report: dict[str, Any] = {
-            "project": str(opened.GetName()), "aedt_version": str(app.aedt_version_string), "designs": [],
+            "project": str(app.project_name), "aedt_version": str(desktop_version or app.aedt_version_id or ""),
+            "designs": [],
         }
-        for design in list(opened.GetTopDesignList()):
-            report["designs"].append(_read_design(design))
-        app.close_project(report["project"], save=False)
+        for name in list(app.design_list):
+            try:
+                app.set_active_design(str(name))
+            except Exception as exc:
+                report["designs"].append({"name": str(name), "unread": [
+                    f"the design: {type(exc).__name__}: {str(exc)[:120]}"]})
+                continue
+            report["designs"].append(read_design(app, str(name)))
+        app.close_project(app.project_name, save=False)
         return report
     finally:
         try:
@@ -45,21 +61,21 @@ def read_project(project: Path, version: str | None) -> dict[str, Any]:
             pass
 
 
-def _read_design(design: Any) -> dict[str, Any]:
-    """One design: everything from its scripting object, each read on its own."""
-    entry: dict[str, Any] = {"name": str(design.GetName()), "unread": []}
+def read_design(app: Any, name: str) -> dict[str, Any]:
+    """One design: everything PyAEDT states about it, each read on its own."""
+    entry: dict[str, Any] = {"name": name, "unread": []}
     reads = (
-        ("type", lambda: str(design.GetDesignType())),
-        ("solution_type", lambda: str(design.GetSolutionType())),
-        ("variables", lambda: {str(name): str(design.GetVariableValue(name))[:200]
-                               for name in _names(design.GetVariables())}),
-        ("setups", lambda: {str(setup): _names(design.GetSweeps(setup)) for setup in _names(design.GetSetups())}),
-        ("excitations", lambda: _names(design.GetExcitations())),
-        ("boundaries", lambda: _names(design.GetBoundaries())),
-        ("optimetrics", lambda: _names(design.GetModule("Optimetrics").GetSetupList())),
-        ("mesh_setups", lambda: _names(design.SetActiveModule("MeshSetup").GetSetupList())),
-        ("reports", lambda: _names(design.GetModule("ReportSetup").GetAllReportNames())),
-        ("objects", lambda: _objects(design)),
+        ("type", lambda: str(app.design_type)),
+        ("solution_type", lambda: str(app.solution_type)),
+        ("variables", lambda: {str(key): str(value.expression)[:200]
+                               for key, value in app.variable_manager.variables.items()}),
+        ("setups", lambda: {str(setup): _names(sweeps) for setup, sweeps in app.setup_sweeps_names.items()}),
+        ("excitations", lambda: _names(app.excitation_names)),
+        ("boundaries", lambda: _names(app.boundaries)),
+        ("objects", lambda: {str(obj): str(app.modeler[obj].material_name) for obj in _names(app.modeler.object_names)}),
+        ("reports", lambda: _names(app.post.all_report_names)),
+        ("optimizations", lambda: _names(list(app.optimizations.design_setups))),
+        ("mesh_operations", lambda: _names(list(app.mesh.meshoperations))),
     )
     for target, call in reads:
         try:
@@ -70,19 +86,7 @@ def _read_design(design: Any) -> dict[str, Any]:
 
 
 def _names(sequence: Any) -> list[str]:
-    return [str(item) for item in list(sequence)][:2000]
-
-
-def _objects(design: Any) -> dict[str, str]:
-    """The model's objects and the material each one is given."""
-    editor = design.SetActiveEditor("3D Modeler")
-    materials = {}
-    for name in _names(editor.GetMatchedObjectName("*"))[:2000]:
-        try:
-            materials[name] = str(editor.GetPropertyValue("Geometry3DAttributeTab", name, "Material"))
-        except Exception:
-            materials[name] = ""
-    return materials
+    return [str(item) for item in list(sequence)][:MAX_LIST]
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -5,64 +5,81 @@ from pathlib import Path
 
 import pytest
 
+from design_kb.ansys_probe import read_project
 from design_kb.connectors import ansys
 from design_kb.connectors.ansys import AnsysConnector
 from design_kb.contracts import ExtractContext, FileRecord, Level
 
 PROBE_RESULT = {
-    "project": "patch", "aedt_version": "2025.1.0",
+    "project": "patch", "aedt_version": "Ansoft.ElectronicsDesktop.2025.1",
     "designs": [{
-        "name": "HFSSModel", "type": "HFSS Modal Network", "solution_type": "Modal",
+        "name": "HFSSModel", "type": "HFSS", "solution_type": "Modal",
         "variables": {"patch_len": "L_free / 2", "substrate_h": "0.8mm"},
-        "setups": {"Setup1": ["Sweep"]}, "excitations": ["Port1"], "boundaries": ["Radiation"],
-        "optimetrics": ["OptimetricsSetup"], "mesh_setups": ["Length"], "reports": ["S Parameter Plot 1"],
-        "objects": {"Patch": "copper", "Substrate": "Rogers RO4350B (tm)"}, "unread": [],
+        "setups": {"Setup1": ["Sweep"]}, "excitations": ["PortInput:1"], "boundaries": ["Radiation"],
+        "optimizations": ["OptimetricsSetup"], "mesh_operations": ["Length"], "reports": ["S Parameter Plot 1"],
+        "objects": {"Patch": "copper", "Substrate": "rogers ro4350 (tm)"}, "unread": [],
     }],
 }
-PROBE_SCRIPTING = """from design_kb.ansys_probe import _read_design
-import json, sys
 
 
-class Design:
-    def GetName(self):
-        return "Antenna"
-
-    def GetDesignType(self):
-        return "HFSS Modal Network"
-
-    def GetSolutionType(self):
-        raise RuntimeError("no solution type here")
-
-    def GetVariables(self):
-        return ["h", "w"]
-
-    def GetVariableValue(self, name):
-        return {"h": "1.6mm", "w": "30mm"}[name]
-
-    def GetSetups(self):
-        return ["Setup1"]
-
-    def GetSweeps(self, setup):
-        return ["Sweep", "LastAdaptive"]
-
-    def GetExcitations(self):
-        return ["Port1"]
-
-    def GetBoundaries(self):
-        return []
-
-    def GetModule(self, name):
-        raise AttributeError("no modules in a stand-in")
-
-    def SetActiveModule(self, name):
-        raise AttributeError("no modules in a stand-in")
-
-    def SetActiveEditor(self, name):
-        raise AttributeError("no editor in a stand-in")
+class _Variable:
+    def __init__(self, expression: str) -> None:
+        self.expression = expression
 
 
-print(json.dumps(_read_design(Design())))
-"""
+class _Object:
+    def __init__(self, material: str) -> None:
+        self.material_name = material
+
+
+class _Broken:
+    def __getattr__(self, name: str):
+        raise RuntimeError(f"{name} is not available in this stand-in")
+
+
+class _DesktopApp:
+    """Stands in for PyAEDT's Hfss object: the same attributes, none of AEDT."""
+
+    project_name = "antenna"
+    aedt_version_id = "2025.1"
+    design_list = ["Antenna", "Broken design"]
+    design_type = "HFSS"
+    solution_type = "Modal"
+    excitation_names = ["PortInput:1"]
+    boundaries = ["RadiationBoundary"]
+    setup_sweeps_names = {"Setup1": ["Nominal", "Sweep"]}
+    variable_manager = type("V", (), {"variables": {"h": _Variable("1.6mm"), "w": _Variable("30mm")}})()
+    post = type("P", (), {"all_report_names": []})()
+    optimizations = type("O", (), {"design_setups": {"Optim1": object()}})()
+    desktop_class = type("D", (), {"aedt_version_string": "Ansoft.ElectronicsDesktop.2025.1"})()
+    mesh = type("Mesh", (), {"meshoperations": ["Length"]})()
+    closed: list[str] = []
+
+    def set_active_design(self, name: str) -> None:
+        if name == "Broken design":
+            self.design_type = _Broken()
+            self.solution_type = _Broken()
+
+    def close_project(self, name: str, save: bool = True) -> None:
+        self.closed.append(f"close {name} save={save}")
+
+    def release_desktop(self, close_projects: bool = True, close_desktop: bool = True) -> None:
+        self.closed.append("release")
+
+
+class _Modeler:
+    def __init__(self) -> None:
+        self.object_names = ["Patch", "Ground"]
+        self._objects = {"Patch": _Object("copper"), "Ground": _Object("")}
+
+    def __getitem__(self, name: str):
+        return self._objects[name]
+
+
+def stand_in() -> _DesktopApp:
+    app = _DesktopApp()
+    app.modeler = _Modeler()
+    return app
 
 
 def context(path: Path, home: Path, **settings) -> ExtractContext:
@@ -123,14 +140,15 @@ def test_when_asked_the_project_is_read_from_a_copy(tmp_path: Path, monkeypatch:
 
     whole, design = drafts
     assert whole.kind == "em_project" and whole.level == Level.TOOL and whole.method == "tool"
-    assert whole.fields["project"] == "patch" and whole.fields["aedt_version"] == "2025.1.0"
-    assert whole.fields["n_designs"] == 1 and whole.fields["unread"] == {} and "HFSSModel" in whole.text
+    assert whole.fields["project"] == "patch" and whole.fields["unread"] == {} and "HFSSModel" in whole.text
+    assert whole.evidence == {"tool": "AEDT Ansoft.ElectronicsDesktop.2025.1", "copied_as": "patch.aedt"}
     assert design.kind == "design" and design.locator == "design:HFSSModel" and design.parent == "root"
-    assert (design.fields["type"], design.fields["solution_type"]) == ("HFSS Modal Network", "Modal")
+    assert (design.fields["type"], design.fields["solution_type"]) == ("HFSS", "Modal")
     assert design.fields["variables"] == {"patch_len": "L_free / 2", "substrate_h": "0.8mm"}  # as written
-    assert design.fields["setups"] == {"Setup1": ["Sweep"]} and design.fields["excitations"] == ["Port1"]
-    assert design.fields["materials"] == ["Rogers RO4350B (tm)", "copper"] and design.fields["n_objects"] == 2
-    assert "Port1" in design.text and "Radiation" in design.text and "copper" in design.text
+    assert design.fields["setups"] == {"Setup1": ["Sweep"]} and design.fields["excitations"] == ["PortInput:1"]
+    assert design.fields["materials"] == ["copper", "rogers ro4350 (tm)"] and design.fields["n_objects"] == 2
+    assert design.fields["optimizations"] == ["OptimetricsSetup"] and design.fields["mesh_operations"] == ["Length"]
+    assert "patch_len = L_free / 2" in design.text and "PortInput:1" in design.text and "Patch: copper" in design.text
     assert design.level == Level.TOOL
 
 
@@ -147,7 +165,8 @@ def test_when_aedt_takes_too_long_the_project_is_recorded_as_not_read(tmp_path: 
     assert draft.level == Level.CATALOG and "not read: timeout" in draft.fields["note"]
 
 
-def test_a_project_too_large_to_copy_is_registered_with_the_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_project_too_large_to_copy_is_registered_with_the_reason(tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     source = project(tmp_path)
     monkeypatch.setattr(ansys, "library", lambda: object())
     monkeypatch.setattr(ansys, "run_probe", lambda *a, **k: pytest.fail("must not start AEDT"))
@@ -156,7 +175,7 @@ def test_a_project_too_large_to_copy_is_registered_with_the_reason(tmp_path: Pat
 
 
 def test_an_archive_project_is_unpacked_into_the_scratch_folder_only(tmp_path: Path,
-                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     source = tmp_path / "bundle.aedtz"
     with zipfile.ZipFile(source, "w") as box:
         box.writestr("design/patch.aedt", b"\xd0\xcf\x11\xe0project")
@@ -183,24 +202,31 @@ def test_an_archive_project_is_unpacked_into_the_scratch_folder_only(tmp_path: P
 
 
 def test_the_probe_reports_what_aedt_told_and_what_it_did_not(tmp_path: Path) -> None:
-    import json
-    import subprocess
-    import sys
+    app = stand_in()
+    report = read_project(Path("copy.aedt"), "2025.1", opener=lambda path, version: app)
 
-    script = tmp_path / "probe_stand_in.py"
-    script.write_text(PROBE_SCRIPTING, encoding="utf-8")
-    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, encoding="utf-8",
-                          cwd=tmp_path)
-    assert done.returncode == 0, done.stderr
-    entry = json.loads(done.stdout)
-    assert entry["name"] == "Antenna" and entry["type"] == "HFSS Modal Network"
-    assert "solution_type" not in entry  # AEDT would not say: it is not guessed
-    assert entry["variables"] == {"h": "1.6mm", "w": "30mm"} and entry["setups"] == {"Setup1": ["Sweep", "LastAdaptive"]}
-    assert entry["excitations"] == ["Port1"] and entry["boundaries"] == []
-    assert entry["unread"] == [
-        "solution_type: RuntimeError: no solution type here",
-        "optimetrics: AttributeError: no modules in a stand-in",
-        "mesh_setups: AttributeError: no modules in a stand-in",
-        "reports: AttributeError: no modules in a stand-in",
-        "objects: AttributeError: no editor in a stand-in",
+    assert (report["project"], report["aedt_version"]) == ("antenna", "Ansoft.ElectronicsDesktop.2025.1")
+    antenna, broken = report["designs"]
+    assert antenna["unread"] == []
+    assert (antenna["type"], antenna["solution_type"]) == ("HFSS", "Modal")
+    assert antenna["variables"] == {"h": "1.6mm", "w": "30mm"}  # as written, with their units
+    assert antenna["setups"] == {"Setup1": ["Nominal", "Sweep"]} and antenna["excitations"] == ["PortInput:1"]
+    assert antenna["objects"] == {"Patch": "copper", "Ground": ""}
+    assert antenna["optimizations"] == ["Optim1"] and antenna["reports"] == [] \
+        and antenna["mesh_operations"] == ["Length"]
+    # A design AEDT would not tell about is listed with what went missing; nothing is guessed for it.
+    assert broken["name"] == "Broken design" and "type" not in broken
+    assert [item.split(":")[0] for item in broken["unread"]] == [
+        "type", "solution_type", "variables", "setups", "excitations", "boundaries", "objects", "reports",
+        "optimizations", "mesh_operations",
     ]
+    assert app.closed == ["close antenna save=False", "release"]  # closed without saving the copy
+
+
+def test_a_probe_that_cannot_open_the_project_says_so() -> None:
+    def opener(path, version):
+        raise RuntimeError("licence not available")
+
+    # The probe lets it out; the script that wraps the probe turns it into the project's error record.
+    with pytest.raises(RuntimeError, match="licence not available"):
+        read_project(Path("copy.aedt"), None, opener=opener)
