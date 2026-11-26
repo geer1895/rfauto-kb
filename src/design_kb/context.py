@@ -312,6 +312,7 @@ def _text_item(store: Store, hit: dict[str, Any]) -> dict[str, Any]:
     return {
         "kind": hit["kind"], "title": hit["title"], "text": text, "full_text": text,
         "score": round(float(hit["score"]), 4) if isinstance(hit["score"], (int, float)) else 0.0,
+        "coverage": hit.get("coverage"),  # the share of the question's words this passage holds
         "source": {"asset_id": hit["asset_id"], "locator": hit["locator"],
                    "root": files[0]["root"] if files else None, "path": files[0]["rel_path"] if files else None},
         "fields": fields,

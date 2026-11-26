@@ -95,8 +95,12 @@ def build_server(home: str | Path | None = None) -> Any:
         root: list[str] | None = None,
         limit: int = 10,
         offset: int = 0,
+        min_coverage: float = 0.0,
     ) -> dict[str, Any]:
         """Search the library and get ranked results with their sources.
+
+        Results are ranked by how many of the query's words each holds; each hit
+        says so under "coverage".
 
         Args:
             query: Free text, any language; numbers like 2.4 are matched whole.
@@ -111,9 +115,11 @@ def build_server(home: str | Path | None = None) -> Any:
             root: Limit to these roots by name.
             limit: Maximum results (default 10).
             offset: Skip this many results.
+            min_coverage: Drop hits holding less than this share of the query's
+                words (1 = every word must appear).
 
         Returns total count and hits. Each hit has an asset_id for dkb_get, the
-        file path and root it came from, a snippet, and its main fields.
+        file path and root it came from, a snippet, its coverage, and its main fields.
         """
         with _LOCK:
             try:
@@ -122,7 +128,7 @@ def build_server(home: str | Path | None = None) -> Any:
                 return {"error": str(exc), "total": 0, "hits": [], "where": where}
             return search_assets(
                 store, text=query or None, kinds=kinds, roots=root, where=conditions,
-                limit=limit, offset=offset,
+                limit=limit, offset=offset, min_coverage=min_coverage,
             )
 
     @server.tool()

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from design_kb.contracts import AssetDraft
+from design_kb.search import SearchQuery, run_search
 from design_kb.store import SCHEMA_VERSION, Store
 
 
@@ -80,7 +81,7 @@ def test_a_library_from_before_the_row_id_table_is_brought_up_to_date(tmp_path: 
     store.conn.execute("PRAGMA user_version = 2")
     store.close()
     store = Store.open(path)
-    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 4  # and one more since, for annotations
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION  # and more since, see below
     assert sorted(row[0] for row in store.conn.execute("SELECT asset_id FROM fts_rows")) == sorted(ids)
     store._delete_assets(ids[:1])
     assert [row[0] for row in store.conn.execute("SELECT asset_id FROM assets_fts")] == [ids[1]]
@@ -118,7 +119,6 @@ def test_an_asset_can_be_added_to_a_file_without_disturbing_the_others(tmp_path:
     assert store.get_asset(extra)["files"][0]["rel_path"] == "a.md"
     assert store.conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0] == 3
     assert store.conn.execute("SELECT COUNT(*) FROM fts_rows").fetchone()[0] == 3
-    assert SCHEMA_VERSION == 4
 
 
 def test_promotions_are_a_persons_mark_and_survive_rescans(tmp_path: Path) -> None:
@@ -174,3 +174,31 @@ def test_one_vector_per_asset_and_encoder(tmp_path: Path) -> None:
                          connector_id="c", connector_version="1")
     assert store.vectors("e1") == [] and store.vectors("e2") == []
     assert len(store.assets_without_vector("e1", ["section"])) == 1
+
+
+def test_an_index_made_without_stemming_is_made_again_and_keeps_working(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite3"
+    store = Store.open(path)
+    ids = store.replace_assets(
+        "f1", [AssetDraft(kind="section", title="how it is placed", text="Place the resistor near the ports.")],
+        content_sha256="h", connector_id="c", connector_version="1",
+    )
+    # The index as schema 4 made it: no stemming.
+    store.conn.executescript(
+        "DROP TABLE assets_fts;"
+        "CREATE VIRTUAL TABLE assets_fts USING fts5(asset_id UNINDEXED, title, body, tags);"
+    )
+    store.conn.execute("DELETE FROM fts_rows")
+    store.conn.execute("PRAGMA user_version = 4")
+    store.close()
+
+    store = Store.open(path)
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert "porter" in store.conn.execute("SELECT sql FROM sqlite_master WHERE name = 'assets_fts'").fetchone()[0]
+    assert [row[0] for row in store.conn.execute("SELECT asset_id FROM assets_fts")] == ids
+    assert [row[0] for row in store.conn.execute("SELECT asset_id FROM fts_rows")] == ids
+    hits, total = run_search(store, SearchQuery(text="placed"))  # other words than the passage's
+    assert total == 1 and hits[0]["coverage"] == 1.0
+    store._delete_assets(ids)  # and the remembered row ids are those of the new index
+    assert store.conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0] == 0
+    assert store.conn.execute("SELECT COUNT(*) FROM fts_rows").fetchone()[0] == 0

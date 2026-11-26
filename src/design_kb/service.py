@@ -59,6 +59,7 @@ def summarize(hit: dict[str, Any]) -> dict[str, Any]:
         "locator": hit["locator"],
         "snippet": hit["snippet"],
         "score": round(hit["score"], 4) if isinstance(hit["score"], float) and math.isfinite(hit["score"]) else hit["score"],
+        "coverage": hit.get("coverage"),  # the share of the query's words the asset holds; None without a text
         "files": files,
         "fields": fields,
     }
@@ -75,12 +76,14 @@ def search_assets(
     limit: int = 20,
     offset: int = 0,
     full: bool = False,
+    min_coverage: float = 0.0,
 ) -> dict[str, Any]:
     hits, total = run_search(
         store,
         SearchQuery(
             text=text, kinds=list(kinds or []), roots=list(roots or []),
             exts=list(exts or []), where=list(where or []), limit=limit, offset=offset,
+            min_coverage=min_coverage,
         ),
     )
     return {

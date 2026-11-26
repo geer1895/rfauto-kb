@@ -191,7 +191,7 @@ def test_files_it_does_not_recognise_fall_through_to_the_generic_record(knowledg
 
 def test_search_across_kinds(knowledge) -> None:
     hits, total = run_search(knowledge, SearchQuery(text="臂长初值估算"))
-    assert total == 1 and hits[0]["kind"] == "rule"
+    assert hits[0]["kind"] == "rule" and hits[0]["coverage"] == 1.0  # others share a character or two
     hits, total = run_search(
         knowledge, SearchQuery(kinds=["verified_design"], where=[("fidelity_tier", "eq", "hfss")])
     )

@@ -1,18 +1,29 @@
-"""Search: full text, structured fields, and any combination of the two."""
+"""Search: full text, structured fields, and any combination of the two.
+
+A free-text query asks for every word at once, but a question put in plain words
+almost never repeats the wording of the passage that answers it ("placement"
+against "place it", "isolated" against "isolation"). So nothing is refused for a
+missing word. Every asset is ranked by how many of the query's words it holds,
+and among those with the same count by bm25, and each hit says how much of the
+query it covers. A caller who needs every word asks for ``min_coverage`` 1.
+"""
 
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from .store import Store
-from .textutil import fts_query, make_snippet
+from .textutil import make_snippet, match_terms
 
 # Column weights for bm25: asset_id is UNINDEXED (weight 0), title counts most,
 # then tags, then body.
 _RANK = "bm25(assets_fts, 0.0, 5.0, 1.0, 3.0)"
+_RANKED = f"ranked AS MATERIALIZED (SELECT asset_id, {_RANK} AS rank FROM assets_fts WHERE assets_fts MATCH ?)"
+_COVERED = "JOIN coverage cov ON cov.asset_id = a.asset_id"
 
 _SYMBOLS = (">=", "<=", "!=", "==", "=", ">", "<", ":", "~")
 _OP_NAMES = {">=": "ge", "<=": "le", "!=": "ne", "==": "eq", "=": "eq", ">": "gt", "<": "lt",
@@ -80,6 +91,7 @@ class SearchQuery:
     where: list[tuple[str, str, str]] = field(default_factory=list)
     limit: int = 20
     offset: int = 0
+    min_coverage: float = 0.0  # the share of the query's words a hit must hold; 1.0: every word
 
 
 def _field_condition(key: str, op: str, value: str) -> tuple[str, list[Any]]:
@@ -133,51 +145,84 @@ def _file_filter(query: SearchQuery) -> tuple[str, list[Any]]:
     )
 
 
-def build_query(store: Store, query: SearchQuery) -> tuple[str, list[Any], str | None]:
-    """Return (WHERE sql without the keyword, params, FTS match expression or None)."""
+@dataclass
+class _Sql:
+    """A query in pieces: the text index part comes first as a WITH clause, the rest is a plain select."""
+
+    ctes: list[str] = field(default_factory=list)
+    expression: str = ""  # the query's terms joined with OR, for ranking
+    terms: list[str] = field(default_factory=list)
+    where: str = "1 = 1"
+    params: list[Any] = field(default_factory=list)  # for the where clause, after the WITH clause's
+    order: str = "a.asset_id"
+
+    @property
+    def has_text(self) -> bool:
+        return bool(self.terms)
+
+    def with_clause(self, *, ranked: bool = False) -> str:
+        parts = [*self.ctes, *([_RANKED] if ranked and self.has_text else [])]
+        return f"WITH {', '.join(parts)} " if parts else ""
+
+    def params_for(self, *, ranked: bool = False) -> list[Any]:
+        return [*self.terms, *([self.expression] if ranked and self.has_text else []), *self.params]
+
+
+def build_query(store: Store, query: SearchQuery) -> _Sql:
+    sql = _Sql()
     clauses: list[str] = []
     params: list[Any] = []
-    match = None
     if query.text:
-        match = fts_query(query.text) or None
-        if match:
-            clauses.append("a.asset_id IN (SELECT asset_id FROM assets_fts WHERE assets_fts MATCH ?)")
-            params.append(match)
+        terms = match_terms(query.text)
+        if terms:
+            # For every asset, how many of the query's terms it holds: one pass per term over the index.
+            values = ", ".join(f"({index}, ?)" for index in range(len(terms)))
+            sql.ctes = [
+                f"query_terms(ord, token) AS (VALUES {values})",
+                "coverage AS MATERIALIZED (SELECT f.asset_id, COUNT(*) AS covered FROM query_terms "
+                "JOIN assets_fts f ON assets_fts MATCH query_terms.token GROUP BY f.asset_id)",
+            ]
+            sql.terms = terms
+            sql.expression = " OR ".join(terms)
+            sql.order = "cov.covered DESC, r.rank, a.asset_id"
+            needed = math.ceil(query.min_coverage * len(terms) - 1e-9)
+            if needed > 1:
+                clauses.append("cov.covered >= ?")
+                params.append(needed)
     if query.kinds:
         clauses.append(f"a.kind IN ({','.join('?' * len(query.kinds))})")
         params.extend(query.kinds)
     for condition in query.where:
-        sql, values = _field_condition(*condition)
-        clauses.append(sql)
+        condition_sql, values = _field_condition(*condition)
+        clauses.append(condition_sql)
         params.extend(values)
     file_sql, file_params = _file_filter(query)
     if file_sql:
         clauses.append(file_sql)
         params.extend(file_params)
-    return (" AND ".join(clauses) if clauses else "1 = 1"), params, match
+    sql.where = " AND ".join(clauses) if clauses else "1 = 1"
+    sql.params = params
+    return sql
 
 
 def run_search(store: Store, query: SearchQuery) -> tuple[list[dict[str, Any]], int]:
-    """Run a query. Returns (hits, total count)."""
-    where, params, match = build_query(store, query)
-    has_text = match is not None
-    score = (
-        f"(SELECT {_RANK} FROM assets_fts WHERE assets_fts MATCH ? "
-        "AND assets_fts.asset_id = a.asset_id)"
-        if has_text else "0.0"
-    )
+    """Run a query. Returns (hits, total count). The hits come best first and each says how much of the query it covers."""
+    sql = build_query(store, query)
+    covered = _COVERED if sql.has_text else ""
     conn = store.conn
-    total = conn.execute(f"SELECT COUNT(*) FROM assets a WHERE {where}", params).fetchone()[0]
-    # The score subquery sits in the SELECT list, so its placeholder binds first.
-    leading = [match] if has_text else []
+    total = conn.execute(
+        f"{sql.with_clause()}SELECT COUNT(*) FROM assets a {covered} WHERE {sql.where}", sql.params_for()
+    ).fetchone()[0]
     rows = conn.execute(
-        "SELECT a.asset_id, a.kind, a.title, a.level, a.method, a.locator, a.text, "
+        f"{sql.with_clause(ranked=True)}SELECT a.asset_id, a.kind, a.title, a.level, a.method, a.locator, a.text, "
         "a.fields_json, a.tags_json, a.evidence_json, "
-        f"{score} AS score FROM assets a WHERE {where} "
-        f"ORDER BY {'score ASC, ' if has_text else ''}a.asset_id LIMIT ? OFFSET ?",
-        (*leading, *params, int(query.limit), int(query.offset)),
+        f"{'r.rank' if sql.has_text else '0.0'} AS score, "
+        f"{'cov.covered' if sql.has_text else '0'} AS covered "
+        f"FROM assets a {covered}{' JOIN ranked r ON r.asset_id = a.asset_id' if sql.has_text else ''} "
+        f"WHERE {sql.where} ORDER BY {sql.order} LIMIT ? OFFSET ?",
+        (*sql.params_for(ranked=True), int(query.limit), int(query.offset)),
     ).fetchall()
-    hits = [_hit(row, query.text) for row in rows]
+    hits = [_hit(row, query.text, len(sql.terms)) for row in rows]
     for asset_id, files in store.asset_files([hit["asset_id"] for hit in hits]).items():
         for hit in hits:
             if hit["asset_id"] == asset_id:
@@ -191,12 +236,12 @@ def run_stats(store: Store, query: SearchQuery, by: str) -> list[dict[str, Any]]
     The counts add up to the query's total: assets where the field is missing
     are reported under ``None`` instead of being dropped.
     """
-    where, params, _match = build_query(store, query)
-    path = _json_path(by)
+    sql = build_query(store, query)
+    covered = _COVERED if sql.has_text else ""
     rows = store.conn.execute(
-        "SELECT json_extract(a.fields_json, ?) AS value, COUNT(*) AS n "
-        f"FROM assets a WHERE {where} GROUP BY value ORDER BY n DESC, value",
-        (path, *params),
+        f"{sql.with_clause()}SELECT json_extract(a.fields_json, ?) AS value, COUNT(*) AS n "
+        f"FROM assets a {covered} WHERE {sql.where} GROUP BY value ORDER BY n DESC, value",
+        (*sql.terms, _json_path(by), *sql.params),
     ).fetchall()
     return [
         {"value": (json.loads(row["value"]) if isinstance(row["value"], str) and row["value"][:1] in "[{" else row["value"]),
@@ -205,8 +250,9 @@ def run_stats(store: Store, query: SearchQuery, by: str) -> list[dict[str, Any]]
     ]
 
 
-def _hit(row: Any, query_text: str | None) -> dict[str, Any]:
+def _hit(row: Any, query_text: str | None, terms: int) -> dict[str, Any]:
     text = row["text"] or ""
+    covered = int(row["covered"]) if terms else 0
     return {
         "asset_id": row["asset_id"],
         "kind": row["kind"],
@@ -215,6 +261,8 @@ def _hit(row: Any, query_text: str | None) -> dict[str, Any]:
         "method": row["method"],
         "locator": row["locator"],
         "score": -row["score"] if row["score"] else row["score"],
+        "coverage": round(covered / terms, 2) if terms else None,
+        "covered": {"terms": covered, "of": terms} if terms else None,
         "tags": json.loads(row["tags_json"] or "[]"),
         "fields": json.loads(row["fields_json"] or "{}"),
         "evidence": json.loads(row["evidence_json"] or "{}"),

@@ -170,7 +170,7 @@ def _scalar(value: Any) -> Any:
 
 class SvgConnector:
     id = "svg"
-    version = "1"
+    version = "2"
     extensions = ("svg",)
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
@@ -205,12 +205,15 @@ class SvgConnector:
         layers: list[str] = []
         links: set[str] = set()
         embedded = 0
-        own = {id(child) for child in root}  # the drawing's title and description: reported apart
+        # The drawing's own title and description are reported apart; a text that says the same thing
+        # inside the drawing is still a label.
+        own = {piece for piece in (_own_text(root, "title"), _own_text(root, "desc"),
+                                  _own_text(root, "description")) if piece}
         for element in root.iter():
             name = element.tag.rsplit("}", 1)[-1] if isinstance(element.tag, str) else ""
             if name in _SHAPES:
                 counts[name] += 1
-            if name in ("text", "tspan", "title") and element.text and id(element) not in own:
+            if name in ("text", "tspan", "title") and element.text and piece_of(element) not in own:
                 # A title inside the drawing names a part of it: a pin, a block. That is a label.
                 piece = " ".join(element.text.split())
                 if piece and piece not in texts:
@@ -251,6 +254,10 @@ class SvgConnector:
             level=Level.PARSED, method="deterministic",
             evidence={"texts": len(texts), "elements": sum(counts.values())},
         )
+
+
+def piece_of(element: ElementTree.Element) -> str:
+    return " ".join(element.text.split())
 
 
 def _own_text(root: ElementTree.Element, name: str) -> str:

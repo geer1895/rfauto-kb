@@ -42,10 +42,33 @@ def test_trailing_word_matches_by_prefix_and_unknown_terms_match_nothing(store) 
     assert total == 0 and hits == []
 
 
-def test_two_terms_must_both_appear(store) -> None:
-    _hits, both = run_search(store, SearchQuery(text="arm_len_mm"))
-    _hits, mixed = run_search(store, SearchQuery(text="arm_len_mm isolation"))
-    assert both >= 1 and mixed == 0  # no asset holds both words
+def test_a_missing_word_lowers_a_hit_it_does_not_remove_it(store) -> None:
+    _hits, one = run_search(store, SearchQuery(text="arm_len_mm isolation"))
+    hits, every = run_search(store, SearchQuery(text="arm_len_mm isolation", min_coverage=1.0))
+    assert one > 0 and every == 0 and hits == []  # no asset holds both words, but the ones holding one stay
+    hits, _total = run_search(store, SearchQuery(text="arm_len_mm isolation"))
+    assert all(hit["covered"]["of"] == 4 and hit["covered"]["terms"] <= 3 for hit in hits)  # arm, len, mm, isolation
+    assert [hit["coverage"] for hit in hits] == sorted((hit["coverage"] for hit in hits), reverse=True)
+
+
+def test_what_holds_more_of_the_question_comes_first_and_words_are_stemmed(store) -> None:
+    hits, total = run_search(store, SearchQuery(text="matching isolation"))
+    assert total == 2 and all(hit["covered"] == {"terms": 2, "of": 2} for hit in hits)  # notes and its one section
+    assert all(path.endswith("notes.txt") for path in _paths(hits[:1]))  # one asset, two identical files
+
+    # A passage holding one of the words comes after anything holding two, and says so.
+    hits, _total = run_search(store, SearchQuery(text="isolation matching below"))
+    assert [hit["covered"]["terms"] for hit in hits] == [2, 2, 1] and hits[0]["covered"]["of"] == 3
+    assert all(path.endswith("notes.txt") for path in _paths(hits[:1]))
+    assert any(path.endswith("design.md") for path in _paths(hits[1:]))
+
+    # Stop words are not looked for, so they neither add to the count nor rank anything.
+    hits, _total = run_search(store, SearchQuery(text="the isolation of the matching"))
+    assert hits[0]["covered"] == {"terms": 2, "of": 2} and all(path.endswith("notes.txt") for path in _paths(hits[:1]))
+
+    # Other words than the passage's: the index stems, "bundle" finds "Bundled" (and the file's own name).
+    hits, total = run_search(store, SearchQuery(text="bundle"))
+    assert total >= 2 and any(path.endswith("bundle.zip#readme.md") for path in _paths(hits[:1]))
 
 
 def test_structured_filters_on_fields(store) -> None:

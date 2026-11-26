@@ -46,7 +46,8 @@ def select(store: Store, *, root: str | None = None, query: str | None = None, a
     if asset_ids:
         chosen = [store.get_asset(asset_id) for asset_id in asset_ids]
     else:
-        hits, _total = run_search(store, SearchQuery(text=query, roots=[root] if root else [], limit=limit))
+        hits, _total = run_search(store, SearchQuery(text=query, roots=[root] if root else [], limit=limit,
+                                                      min_coverage=1.0 if query else 0.0))  # every word, or nothing
         chosen = [store.get_asset(hit["asset_id"]) for hit in hits]
     out = []
     nda = {row["name"] for row in store.list_roots() if row["nda"]}

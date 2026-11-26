@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from design_kb.textutil import fts_query, make_snippet, token_string, tokenize
+from design_kb.textutil import fts_query, make_snippet, match_terms, token_string, tokenize
 
 
 @pytest.mark.parametrize(
@@ -21,20 +21,22 @@ def test_tokenize(text: str, expected: list[str]) -> None:
     assert tokenize(text) == expected
 
 
-def test_query_is_a_conjunction_of_tokens() -> None:
-    assert fts_query("2.4 GHz") == '"2.4" AND "ghz"*'
-    assert fts_query("wilkinson ") == '"wilkinson"'
-    assert fts_query("   ") == ""
-
-
-def test_query_tokens_are_never_unquoted_syntax() -> None:
+def test_query_terms_are_never_unquoted_syntax_and_stop_words_are_left_out() -> None:
     # Operators in the user's text must not be able to change the MATCH grammar:
     # they are tokenized like any other word and quoted.
-    assert fts_query("NEAR(a b) OR NOT x ") == '"near" AND "a" AND "b" AND "or" AND "not" AND "x"'
+    assert fts_query("NEAR(a b) OR NOT x ") == '"near" OR "b" OR "x"'
     assert fts_query('"unbalanced ') == '"unbalanced"'
+
+    # A question in plain words asks for what its words mean, not for "the" and "of".
+    assert match_terms("What is the width of the arm?") == ['"width"', '"arm"']
+    assert match_terms("the width of the arm ") == ['"width"', '"arm"']  # closed with a space: no prefix
+    assert match_terms("功分器的隔离度") == ['"功"', '"分"', '"器"', '"隔"', '"离"', '"度"', '"功分"', '"分器"', '"隔离"', '"离度"']
+    assert match_terms("what is it") == ['"what"', '"is"', '"it"*']  # nothing else to look for: the words stay
+    assert fts_query("2.4 GHz") == '"2.4" OR "ghz"*'  # the last word still matches by prefix
+    assert fts_query("   ") == ""
+    assert fts_query("滤波") == '"滤" OR "波" OR "滤波"'
     # A prefix only when the user may have stopped mid-word, not after punctuation.
     assert fts_query("wilkinson)") == '"wilkinson"'
-    assert fts_query("滤波") == '"滤" AND "波" AND "滤波"'
 
 
 def test_snippet_centres_on_the_match_and_marks_cuts() -> None:

@@ -24,12 +24,19 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 STATUS_OK = "ok"
 STATUS_EMPTY = "empty"  # a connector ran and reported nothing: not a success
 STATUS_FAILED = "failed"
 STATUS_MISSING = "missing"  # seen before, gone from disk now
+
+# The full-text index stems English words: "place", "placed" and "placement" are one term
+# there, so a question in other words than the passage still finds it. The text is cut
+# into tokens before it reaches the index (see textutil), so the tokenizer only stems.
+_FTS = """CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
+    asset_id UNINDEXED, title, body, tags, tokenize='porter unicode61'
+);"""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -92,9 +99,7 @@ CREATE TABLE IF NOT EXISTS file_assets (
     PRIMARY KEY (file_id, asset_id, ordinal)
 );
 CREATE INDEX IF NOT EXISTS file_assets_asset ON file_assets (asset_id);
-CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
-    asset_id UNINDEXED, title, body, tags
-);
+""" + _FTS + """
 -- Where each asset's row of the full-text index is. Asked for a row by asset id,
 -- that index has to be read whole; asked by row id, it is a lookup. Re-indexing
 -- a library file by file was quadratic before this table existed.
@@ -200,6 +205,9 @@ class Store:
             raise RuntimeError(
                 "this Python's SQLite lacks FTS5, which design-kb needs for search"
             ) from exc
+        made = self.conn.execute("SELECT sql FROM sqlite_master WHERE name = 'assets_fts'").fetchone()
+        if made and "porter" not in made[0]:
+            self._restem()
         # Additive migrations: a library made by an older build keeps working.
         present = {row[1] for row in self.conn.execute("PRAGMA table_info(files)")}
         for column, declaration in (("claimed_by", "TEXT"), ("claims_json", "TEXT")):
@@ -213,6 +221,28 @@ class Store:
                 "SELECT asset_id, rowid FROM assets_fts WHERE asset_id IS NOT NULL"
             )
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        self.conn.commit()
+
+    def _restem(self) -> None:
+        """Make the full-text index again with the stemming tokenizer, from the assets table.
+
+        All of it in one transaction: interrupted, nothing has changed and the
+        next start makes it again.
+        """
+        self.conn.execute("BEGIN")
+        try:
+            self.conn.execute("DROP TABLE assets_fts")
+            self.conn.execute(_FTS)
+            self.conn.execute("DELETE FROM fts_rows")
+            rows = self.conn.execute("SELECT asset_id, title, text, tags_json FROM assets").fetchall()
+            for row in rows:
+                self.fts_add(
+                    row["asset_id"], token_string(row["title"] or ""), token_string(row["text"] or ""),
+                    token_string(" ".join(json.loads(row["tags_json"] or "[]"))),
+                )
+        except BaseException:
+            self.conn.rollback()
+            raise
         self.conn.commit()
 
     def commit(self) -> None:

@@ -50,27 +50,50 @@ def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def fts_query(text: str, *, prefix_last: bool = True) -> str:
-    """Build an FTS5 MATCH expression: every token must appear.
+# Words of a question that say nothing about what is looked for. Left out of a query, so
+# that "the width of the arm" asks for two things and not five, and a passage holding
+# "of" and "the" three times over does not rank above one holding the width and the arm.
+_STOP_WORDS = frozenset(
+    """a an the and or of to in on for with at by from as is are was were be been being it its this that
+    these those into about over under between than then has have had not no nor but if so such can could
+    should would will shall may might must do does did i you he she we they me him her us them my your his
+    our their theirs what which who whom whose how when where why""".split()
+)
+_STOP_CJK = frozenset("的了在是我有和就都不也一你上到说要以其这那与呢吧吗啊之还为于及把被让从向对着个们它他她")
+
+
+def meaningful(tokens: list[str]) -> list[str]:
+    """The tokens that carry what is looked for, each once, in order."""
+    kept: list[str] = []
+    for token in tokens:
+        if _CJK_START.match(token):
+            if any(character in _STOP_CJK for character in token):
+                continue
+        elif token in _STOP_WORDS:
+            continue
+        if token not in kept:
+            kept.append(token)
+    return kept
+
+
+def match_terms(text: str, *, prefix_last: bool = True) -> list[str]:
+    """The index terms of a query as quoted FTS5 expressions, stop words left out.
 
     A trailing ASCII word gets a prefix match unless the query ends with
-    whitespace, so "wilkins" still finds "wilkinson".
+    whitespace, so "wilkins" still finds "wilkinson". A query made of stop
+    words alone keeps them: it is better to search for something than for nothing.
     """
     raw = text.strip()
     if not raw:
-        return ""
-    tokens = tokenize(raw)
-    if not tokens:
-        return ""
-    parts: list[str] = []
-    last_index = len(tokens) - 1
+        return []
+    tokens = meaningful(tokenize(raw)) or tokenize(raw)
     # A prefix match only makes sense when the user may have stopped mid-word.
     open_ended = text[-1:].isalnum()
+    parts: list[str] = []
     for index, token in enumerate(tokens):
-        is_last = index == last_index
         if (
             prefix_last
-            and is_last
+            and index == len(tokens) - 1
             and open_ended
             and token.isascii()
             and token.isalpha()
@@ -79,7 +102,12 @@ def fts_query(text: str, *, prefix_last: bool = True) -> str:
             parts.append(f'"{token}"*')
         else:
             parts.append(f'"{token}"')
-    return " AND ".join(parts)
+    return parts
+
+
+def fts_query(text: str, *, prefix_last: bool = True) -> str:
+    """An FTS5 MATCH expression for a query: any of its terms, so that what is found is ranked, not refused."""
+    return " OR ".join(match_terms(text, prefix_last=prefix_last))
 
 
 def make_snippet(text: str, query: str | None, width: int = 180) -> str:
