@@ -49,6 +49,7 @@ def build_server(home: str | Path | None = None) -> Any:
     """Build the server. Split out from ``main`` so tests can drive it directly."""
     from .config import LibraryConfig
     from .connectors import default_registry
+    from .context import context_pack, neighborhood
     from .pipeline import Ingestor
     from .search import SearchQuery
     from .service import (
@@ -202,6 +203,48 @@ def build_server(home: str | Path | None = None) -> Any:
                 store, template_family, band_ghz=band_ghz, f0_ghz=f0_ghz, substrate=substrate,
                 top_k=top_k, fidelity=fidelity, allow_fake=allow_fake,
             )
+
+    @server.tool()
+    def dkb_context(query: str, budget_chars: int = 6000, max_items: int = 14,
+                    allow_fake: bool = False) -> dict[str, Any]:
+        """Gather the material for one question, within a budget, each item with its origin.
+
+        The question is read for a template family ("wilkinson", "功分器"), a
+        frequency ("2.4GHz"), a substrate ("FR-4", "RO4350B") and whether
+        real-solver evidence is wanted ("hfss", "measured"). The pack brings
+        together the runs of that family, the best points recorded for it and
+        the passages that speak to what was not recognised, and it says which
+        facets it used.
+
+        Args:
+            query: The question in plain words.
+            budget_chars: How much text to gather in all (default 6000).
+            max_items: At most this many items.
+            allow_fake: Include points from the analytic stand-in channel.
+
+        Use this before dkb_search when the question is about a design; use
+        dkb_search to page through everything that matches."""
+        with _LOCK:
+            return context_pack(store, query, budget_chars=budget_chars, max_items=max_items,
+                                allow_fake=allow_fake)
+
+    @server.tool()
+    def dkb_graph(asset_id: str, hops: int = 1) -> dict[str, Any]:
+        """What one asset is linked to, from what the library states.
+
+        A design run links to its points and curves and to its template family;
+        a point links back to its run; a passage links to the document it sits
+        in. With hops=2 a run also links to other runs of the same family.
+
+        Args:
+            asset_id: An asset id from dkb_search or dkb_context.
+            hops: 1 for what the asset itself states, 2 to add runs of the
+                same template family."""
+        with _LOCK:
+            try:
+                return neighborhood(store, asset_id, hops=max(1, min(hops, 2)))
+            except ValueError as exc:
+                return {"error": str(exc), "asset_id": asset_id, "nodes": [], "edges": []}
 
     @server.tool()
     def dkb_scan(root: str | None = None, dry_run: bool = True) -> dict[str, Any]:

@@ -18,7 +18,7 @@ pytest.importorskip("mcp")
 
 TOOLS = {
     "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
-    "dkb_prior_pack", "dkb_scan",
+    "dkb_prior_pack", "dkb_context", "dkb_graph", "dkb_scan",
 }
 
 
@@ -133,6 +133,26 @@ async def test_prior_pack_tool_ranks_real_solver_points_and_says_what_it_left_ou
     assert smoke["excluded"]["fake_channel"] == 0
     # A stand-in cost is tied to the version of the tool that produced it, and the pack says so.
     assert any("abc1234" in note and "another commit" in note for note in smoke["notes"])
+
+
+async def test_context_and_graph_tools_answer_a_design_question_with_origins(library: Path) -> None:
+    server = build_server(library)
+    pack = await call(server, "dkb_context", {"query": "wilkinson @2.4GHz HFSS", "budget_chars": 2000})
+    assert pack["facets"]["template"] == "wilkinson_power_divider" and pack["facets"]["real_only"] is True
+    kinds = [item["kind"] for item in pack["items"]]
+    assert "design_run" in kinds and "point" in kinds  # the library holds an HFSS Wilkinson run with trials
+    run = next(item for item in pack["items"] if item["kind"] == "design_run")
+    assert run["source"]["root"] == "lake" and run["source"]["path"].endswith("meta.json")
+    assert run["fields"]["fidelity_tier"] == "hfss"
+    assert sum(len(item["text"]) for item in pack["items"]) <= 2000
+
+    graph = await call(server, "dkb_graph", {"asset_id": run["source"]["asset_id"], "hops": 2})
+    assert graph["center"]["kind"] == "design_run"
+    # Its S-parameter file and its family are linked; the stand-in run of the family too at two hops.
+    assert {edge["relation"] for edge in graph["edges"]} >= {"same_file", "of_family", "same_family"}
+    assert any(node["kind"] == "template_family" for node in graph["nodes"])
+    missing = await call(server, "dkb_graph", {"asset_id": "nope"})
+    assert "no such asset" in missing["error"] and missing["nodes"] == []
 
 
 async def test_scan_tool_is_read_only_unless_asked(library: Path) -> None:

@@ -420,7 +420,7 @@ def prior(
     f0: Annotated[float | None, typer.Option("--f0", help="Centre frequency in GHz.")] = None,
     substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name as recorded.")] = None,
     top: Annotated[int, typer.Option("--top", help="Points to return.")] = 5,
-    fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | mixed | unknown")] = None,
+    fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | fake | mixed | unknown")] = None,
     allow_fake: Annotated[
         bool, typer.Option("--allow-fake", help="Include stand-in channel points (smoke tests only).")
     ] = False,
@@ -440,6 +440,46 @@ def prior(
         top_k=top, fidelity=fidelity, allow_fake=allow_fake,
     )
     _emit(pack, json_output)
+
+
+@app.command()
+def context(
+    ctx: typer.Context,
+    query: Annotated[str, typer.Argument(help="A question in plain words, e.g. 'wilkinson @2.4GHz FR-4 hfss'.")],
+    budget: Annotated[int, typer.Option("--budget", help="Characters of material to gather.")] = 6000,
+    items: Annotated[int, typer.Option("--items", help="At most this many items.")] = 14,
+    allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Print the pack as JSON.")] = True,
+) -> None:
+    """Gather the material for one question: runs, recorded points and passages, each with its origin.
+
+    The question is read for a template family, a frequency, a substrate and
+    whether real-solver evidence is wanted. What is not recognised is searched
+    as free text. The pack says which facets it used.
+    """
+    from .context import context_pack
+
+    session: Session = ctx.obj
+    pack = context_pack(session.store(), query, budget_chars=budget, max_items=items, allow_fake=allow_fake)
+    _emit(pack, json_output)
+
+
+@app.command()
+def graph(
+    ctx: typer.Context,
+    asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`.")],
+    hops: Annotated[int, typer.Option("--hops", help="2 also lists runs of the same template family.")] = 1,
+    json_output: Annotated[bool, typer.Option("--json", help="Print the links as JSON.")] = True,
+) -> None:
+    """What an asset is linked to: its points, its family, the document it sits in."""
+    from .context import neighborhood
+
+    session: Session = ctx.obj
+    try:
+        _emit(neighborhood(session.store(), asset_id, hops=max(1, min(hops, 2))), json_output)
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
 
 
 @app.command()

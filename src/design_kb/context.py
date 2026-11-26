@@ -1,0 +1,372 @@
+"""Context packs, and the links between assets: the smart layer that needs no model.
+
+A search answers "where is it written". A context pack answers "what should I
+read, and what was tried", for one question, within a budget: the runs of the
+family the question names, the best points recorded for it, the passages that
+speak to it, each with where it came from.
+
+The question is read for what it names: a template family ("wilkinson",
+"功分器"), a frequency ("2.4GHz", "@2.4 GHz"), a substrate ("FR-4", "RO4350B"),
+and whether real-solver evidence is wanted ("hfss", "实测"). Anything that is
+not recognised stays as free text for the full-text search. Nothing here
+infers beyond matching names, and a facet that was not recognised is not
+pretended: the pack says which facets it used.
+
+The links (``neighborhood``) are the relations a library already states: a
+run has points and curves, belongs to a template family, sits on a substrate,
+was made in a study; a passage belongs to a document. They are computed when
+asked for, from the recorded fields, never stored apart from them.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from .search import SearchQuery, run_search
+from .service import prior_pack
+from .store import Store
+
+_FREQ = re.compile(r"(\d+(?:\.\d+)?)\s*(ghz|mhz|khz|hz|g)\b", re.IGNORECASE)
+_TO_GHZ = {"ghz": 1.0, "g": 1.0, "mhz": 1e-3, "khz": 1e-6, "hz": 1e-9}
+_REAL = {"hfss", "openems", "ads", "comsol", "elmer", "cst", "mixed"}
+_SUBSTRATES = (
+    ("fr4", r"\bfr[-_ ]?4\b"),
+    ("ro4350b", r"\brogers\s*4350\s*b?\b|\bro4350b?\b|\b4350\s*b\b"),
+    ("ro4003c", r"\brogers\s*4003\s*c?\b|\bro4003c?\b"),
+    ("rt5880", r"\b(?:rt[/ -]?duroid|duroid)\s*5880\b|\b5880\b"),
+    ("tlx", r"\btaconic\s*(?:tlx|tlm)[- ]?\d*\b|\btlx-\d+\b"),
+)
+# How families are named in libraries, and what people call them.
+_ALIASES = {
+    "mline": ("mline", "microstrip", "微带", "传输线"),
+    "wilkinson_power_divider": ("wilkinson", "功分器", "功率分配器", "power divider", "divider"),
+    "patch_antenna": ("patch", "贴片", "antenna", "天线"),
+    "branchline_coupler": ("branchline", "branch-line", "分支线", "coupler", "耦合器"),
+    "cpw": ("cpw", "coplanar", "共面"),
+    "pifa": ("pifa",),
+}
+_EDGE = 0.02  # within this share of a range's width from the bound counts as against it
+_ITEM_CHARS = 1200
+_SHOW_FIELDS = (
+    "page", "anchor", "heading_path", "caption", "n_rows", "template_family", "fidelity_tier", "channel",
+    "band_ghz", "substrate", "cost", "verdict", "run_id", "trial_number", "params", "slide", "sheet",
+    "text", "texts", "layers", "camera_make", "ocr", "format",
+)
+
+
+@dataclass(frozen=True)
+class Facets:
+    template: str | None
+    f0_ghz: float | None
+    substrate: str | None
+    real_only: bool
+    fake_only: bool
+    rest: str
+    matched: tuple[str, ...]  # the words that were understood, in the order they were read
+
+    def summary(self) -> str:
+        parts = []
+        if self.template:
+            parts.append(f"template {self.template}")
+        if self.f0_ghz is not None:
+            parts.append(f"{self.f0_ghz:g} GHz")
+        if self.substrate:
+            parts.append(f"substrate {self.substrate}")
+        if self.real_only:
+            parts.append("real solver only")
+        if self.fake_only:
+            parts.append("stand-in channel only")
+        return ", ".join(parts) or "no facet recognised"
+
+
+def parse_query(text: str, templates: list[str] | tuple[str, ...] = ()) -> Facets:
+    """What a question names, out of the families the library knows and a few words."""
+    lowered = text.lower()
+    understood: list[tuple[int, int]] = []  # spans of the question that were read as a facet
+
+    def take(word: str) -> None:
+        found = lowered.find(word.lower())
+        if found >= 0:
+            understood.append((found, found + len(word)))
+
+    best: tuple[int, str, list[str]] | None = None
+    for family in sorted(set(templates)):
+        tokens = {piece for piece in re.split(r"[^a-z0-9\u4e00-\u9fff]+", family.lower()) if len(piece) > 2}
+        words = set(_ALIASES.get(family, ())) | tokens | {family.lower()}
+        hits = [word for word in words if word and word in lowered]
+        if hits and (best is None or len(hits) > best[0]):
+            best = (len(hits), family, hits)
+    template = best[1] if best else None
+    frequency = _FREQ.search(lowered)
+    f0 = None
+    if frequency:
+        f0 = float(frequency.group(1)) * _TO_GHZ[frequency.group(2).lower()]
+        understood.append(frequency.span())
+    substrate = next((name for name, pattern in _SUBSTRATES if re.search(pattern, lowered)), None)
+    if substrate:
+        found = re.search(dict(_SUBSTRATES)[substrate], lowered)
+        understood.append(found.span())
+    real_words = [word for word in ("hfss", "openems", "实测", "全波", "real solver", "measured") if word in lowered]
+    fake_words = [word for word in ("fake", "替代通道", "stand-in") if word in lowered]
+    if best:
+        for word in best[2]:
+            take(word)
+    for word in real_words + fake_words:
+        take(word)
+    rest = list(text)
+    for start_at, stop_at in understood:
+        rest[start_at:stop_at] = [" "] * (stop_at - start_at)
+    matched = [text[start_at:stop_at] for start_at, stop_at in sorted(set(understood))]
+    left = [piece for piece in "".join(rest).split() if re.search(r"[\w\u4e00-\u9fff]", piece)]
+    return Facets(template, round(f0, 6) if f0 is not None else None, substrate, bool(real_words), bool(fake_words),
+                  " ".join(left), tuple(matched))
+
+
+def substrate_key(name: Any) -> str:
+    """A substrate name reduced to what tells one laminate from another: "rogers RO4350B" -> "4350b"."""
+    text = re.sub(r"[\s\-_]+", "", str(name or "").lower())
+    return re.sub(r"^(?:rogers|ro)(?=\d)", "", text)
+
+def _fields(store: Store, kind: str, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    columns = ", ".join(f"json_extract(a.fields_json, '$.{key}') AS \"{key}\"" for key in keys)
+    rows = store.conn.execute(f"SELECT a.asset_id, a.title, a.text, {columns} FROM assets a WHERE a.kind = ?",
+                              (kind,)).fetchall()
+    out = []
+    for row in rows:
+        record: dict[str, Any] = {"asset_id": row["asset_id"], "title": row["title"], "text": row["text"]}
+        for key in keys:
+            value = row[key]
+            if isinstance(value, str) and value[:1] in "[{":
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    pass
+            record[key] = value
+        out.append(record)
+    return out
+
+
+def _origin(store: Store, asset_id: str) -> dict[str, Any]:
+    row = store.conn.execute(
+        "SELECT r.name AS root, f.rel_path AS rel_path FROM file_assets fa "
+        "JOIN files f ON f.file_id = fa.file_id JOIN roots r ON r.id = f.root_id "
+        "WHERE fa.asset_id = ? ORDER BY fa.ordinal LIMIT 1", (asset_id,)
+    ).fetchone()
+    return {"root": row["root"], "path": row["rel_path"]} if row else {}
+
+
+def context_pack(
+    store: Store, query: str, *, budget_chars: int = 6000, max_items: int = 14, allow_fake: bool = False
+) -> dict[str, Any]:
+    """The material for one question, ranked, each item with where it came from, within a budget."""
+    templates = sorted({row[0] for row in store.conn.execute(
+        "SELECT DISTINCT json_extract(fields_json, '$.template_family') FROM assets "
+        "WHERE kind IN ('design_run', 'eval_point', 'template') AND json_extract(fields_json, '$.template_family') IS NOT NULL"
+    )})
+    facets = parse_query(query, templates)
+    notes: list[str] = []
+    items: list[dict[str, Any]] = []
+
+    looked_up = bool(facets.template or facets.f0_ghz is not None or facets.substrate)
+    runs = _runs(store, facets) if looked_up else []
+    for run in runs[:6]:
+        items.append(_run_item(store, run, 3.0 if facets.template else 2.0))
+    if facets.template:
+        pack = prior_pack(store, facets.template, f0_ghz=facets.f0_ghz, substrate=facets.substrate, top_k=5,
+                          allow_fake=allow_fake or facets.fake_only)
+        if pack["points"]:
+            items.extend(_point_items(store, pack["points"]))
+        edge = _against_the_edge(pack)
+        if edge:
+            notes.append(edge)
+        notes.extend(f"prior pack: {note}" for note in pack["notes"])
+    elif facets.f0_ghz is not None or facets.substrate:
+        notes.append("no template family in the question: runs were looked up by frequency and substrate only, "
+                     "points not at all")
+    if facets.real_only:
+        items = [item for item in items if item["fields"].get("fidelity_tier") in _REAL] + \
+            [item for item in items if "fidelity_tier" not in item["fields"]]
+        notes.append("real solver only: points from the stand-in channel are left out")
+    if facets.template and not runs and not any(item["kind"] == "point" for item in items):
+        notes.append(f"no run and no point recorded for the template family {facets.template}")
+    # What was recognised is not looked up as words: "wilkinson" would only find the family's own pages again.
+    for hit in _text_hits(store, facets.rest if facets.matched else query):
+        items.append(_text_item(store, hit))
+
+    chosen: list[dict[str, Any]] = []
+    left = budget_chars
+    for item in items:
+        if len(chosen) >= max_items or left <= 0:
+            break
+        room = min(_ITEM_CHARS, left)
+        item["text"] = item["text"][:room]
+        item["truncated"] = len(item["text"]) < len(item.pop("full_text", ""))
+        left -= len(item["text"]) + len(item["title"])
+        chosen.append(item)
+    return {
+        "query": query,
+        "facets": {**asdict(facets), "summary": facets.summary()},
+        "items": chosen,
+        "budget_chars": budget_chars,
+        "candidates": len(items),
+        "omitted": max(0, len(items) - len(chosen)),
+        "notes": notes,
+    }
+
+
+def _runs(store: Store, facets: Facets) -> list[dict[str, Any]]:
+    keys = ("run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "channel", "fidelity_tier",
+            "cost", "verdict", "study", "commit", "campaign")
+    out = []
+    for run in _fields(store, "design_run", keys):
+        if facets.template and run.get("template_family") != facets.template:
+            continue
+        if facets.substrate and substrate_key(facets.substrate) not in substrate_key(run.get("substrate")):
+            continue
+        if facets.f0_ghz is not None:
+            band = run.get("band_ghz") or run.get("freq_range_ghz")
+            if not (isinstance(band, list) and len(band) == 2 and min(band) <= facets.f0_ghz <= max(band)):
+                continue
+        tier = str(run.get("fidelity_tier") or "")
+        if facets.real_only and tier not in _REAL:
+            continue
+        if facets.fake_only and tier != "fake":
+            continue
+        run["_order"] = (0 if tier in _REAL else 1 if tier else 2, str(run.get("run_id") or "")[::-1])
+        out.append(run)
+    out.sort(key=lambda run: run["_order"])
+    return out
+
+
+def _run_item(store: Store, run: dict[str, Any], score: float) -> dict[str, Any]:
+    band = run.get("band_ghz") or run.get("freq_range_ghz")
+    parts = [str(run.get("template_family") or ""), str(run.get("fidelity_tier") or run.get("channel") or ""),
+             f"{band[0]:g}-{band[1]:g} GHz" if isinstance(band, list) and len(band) == 2 else "",
+             str(run.get("substrate") or ""), f"cost {run['cost']}" if run.get("cost") is not None else "",
+             f"verdict {run['verdict']}" if run.get("verdict") else ""]
+    return {
+        "kind": "design_run", "title": run["title"], "text": " · ".join(part for part in parts if part),
+        "full_text": "", "source": {"asset_id": run["asset_id"], "locator": "run", **_origin(store, run["asset_id"])},
+        "score": score, "fields": {key: run.get(key) for key in ("template_family", "fidelity_tier", "band_ghz",
+                                                                  "substrate", "cost", "verdict", "study", "run_id")},
+    }
+
+
+def _point_items(store: Store, points: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for order, point in enumerate(points):
+        where = point.get("band_ghz") or ""
+        out.append({
+            "kind": "point", "title": f"{point.get('fidelity_tier')} point, cost {point.get('cost')}",
+            "text": f"{json.dumps(point.get('params'))} · band {where} · substrate {point.get('substrate')}",
+            "full_text": "", "score": 2.6 - 0.05 * order,
+            "source": {"asset_id": point.get("asset_id"), "locator": f"trial {point.get('trial_number')}",
+                       **_origin(store, point.get("asset_id"))},
+            "fields": {key: point.get(key) for key in ("params", "cost", "fidelity_tier", "band_ghz", "substrate",
+                                                       "run_id", "trial_number")},
+        })
+    return out
+
+
+def _against_the_edge(pack: dict[str, Any]) -> str:
+    """The best points sit against a bound of the recorded search box: the box may cut them off."""
+    bounds = pack.get("recorded_bounds") or {}
+    for name, span in bounds.items():
+        low, high = span["low"], span["high"]
+        width = high - low
+        values = [point["params"].get(name) for point in pack["points"] if isinstance(point.get("params"), dict)]
+        values = [value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool)]
+        if width > 0 and values and all(min(abs(value - low), abs(high - value)) <= _EDGE * width for value in values):
+            return (f"the best points of {name} all lie against a bound of the recorded range "
+                    f"({low:g} to {high:g}): that range may cut off the optimum")
+    return ""
+
+
+def _text_hits(store: Store, text: str) -> list[dict[str, Any]]:
+    kinds = ["section", "table", "figure", "document", "template", "rule", "verified_design", "sensitivity_ranking",
+             "vector", "image", "cad", "part", "record"]
+    hits, _total = run_search(store, SearchQuery(text=text or None, kinds=kinds, limit=24))
+    return hits
+
+
+def _text_item(store: Store, hit: dict[str, Any]) -> dict[str, Any]:
+    files = hit.get("files") or []
+    fields = {key: hit["fields"][key] for key in _SHOW_FIELDS if key in hit["fields"]}
+    row = store.conn.execute("SELECT text FROM assets WHERE asset_id = ?", (hit["asset_id"],)).fetchone()
+    text = row["text"] if row else hit.get("snippet", "")
+    return {
+        "kind": hit["kind"], "title": hit["title"], "text": text, "full_text": text,
+        "score": round(float(hit["score"]), 4) if isinstance(hit["score"], (int, float)) else 0.0,
+        "source": {"asset_id": hit["asset_id"], "locator": hit["locator"],
+                   "root": files[0]["root"] if files else None, "path": files[0]["rel_path"] if files else None},
+        "fields": fields,
+    }
+
+
+# ------------------------------------------------------------------ the links
+def neighborhood(store: Store, asset_id: str, *, hops: int = 1) -> dict[str, Any]:
+    """What an asset is linked to, from the relations the library states."""
+    center = store.get_asset(asset_id)
+    if center is None:
+        raise ValueError(f"no such asset: {asset_id}")
+    fields = center["fields"]
+    kind = center["kind"]
+    nodes: dict[str, dict[str, Any]] = {}
+    edges: list[dict[str, str]] = []
+
+    def add(other: dict[str, Any], relation: str, forward: bool = True) -> None:
+        nodes[other["asset_id"]] = _node(other)
+        edges.append({"from": asset_id if forward else other["asset_id"],
+                      "to": other["asset_id"] if forward else asset_id, "relation": relation})
+
+    files = center.get("files") or []
+    if files:
+        same_file = store.conn.execute(
+            "SELECT a.asset_id FROM file_assets fa JOIN assets a ON a.asset_id = fa.asset_id "
+            "WHERE fa.file_id = ? AND a.asset_id != ? ORDER BY fa.ordinal LIMIT 40",
+            (files[0]["file_id"] if "file_id" in files[0] else _file_id(store, files), asset_id)).fetchall()
+        for row in same_file:
+            other = store.get_asset(row["asset_id"])
+            if other is not None:
+                add(other, "same_file")
+    family = fields.get("template_family")
+    if family:
+        node = f"template:{family}"
+        nodes[node] = {"id": node, "kind": "template_family", "title": str(family), "fields": {}}
+        edges.append({"from": asset_id, "to": node, "relation": "of_family"})
+    if kind == "eval_point" and fields.get("run_id"):
+        for run in _fields(store, "design_run", ("run_id", "template_family", "fidelity_tier", "cost", "verdict")):
+            if run.get("run_id") == fields["run_id"]:
+                add(store.get_asset(run["asset_id"]), "point_of", forward=False)
+    if kind == "design_run" and fields.get("run_id"):
+        for point in _fields(store, "eval_point", ("run_id", "cost", "trial_number", "params")):
+            if point.get("run_id") == fields["run_id"]:
+                add(store.get_asset(point["asset_id"]), "has_point")
+    if hops >= 2 and kind in ("design_run", "eval_point", "template") and family:
+        shown = 0
+        for other in _fields(store, "design_run", ("run_id", "template_family", "fidelity_tier", "cost")):
+            if other.get("template_family") == family and other["asset_id"] != asset_id and shown < 12:
+                add(store.get_asset(other["asset_id"]), "same_family")
+                shown += 1
+    return {
+        "center": {**_node(center), "fields": {key: fields[key] for key in _SHOW_FIELDS if key in fields}},
+        "nodes": list(nodes.values()),
+        "edges": edges,
+        "relations": sorted({edge["relation"] for edge in edges}),
+        "hops": hops,
+    }
+
+
+def _file_id(store: Store, files: list[dict[str, Any]]) -> str:
+    row = store.conn.execute(
+        "SELECT file_id FROM files WHERE root_id = ? AND rel_path = ?",
+        (files[0]["root"], files[0]["rel_path"])).fetchone()
+    return row["file_id"] if row else ""
+
+
+def _node(asset: dict[str, Any]) -> dict[str, Any]:
+    return {"id": asset["asset_id"], "kind": asset["kind"], "title": asset["title"],
+            "fields": {key: asset["fields"][key] for key in _SHOW_FIELDS if key in asset["fields"]}}
