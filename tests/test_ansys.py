@@ -32,54 +32,83 @@ class _Object:
         self.material_name = material
 
 
-class _Broken:
-    def __getattr__(self, name: str):
-        raise RuntimeError(f"{name} is not available in this stand-in")
+class _Modeler:
+    object_names = ["Patch", "Ground"]
+    _objects = {"Patch": _Object("copper"), "Ground": _Object("")}
+
+    def __getitem__(self, name: str):
+        return self._objects[name]
 
 
 class _DesktopApp:
-    """Stands in for PyAEDT's Hfss object: the same attributes, none of AEDT."""
+    """Stands in for PyAEDT's Hfss object: the same attributes, none of AEDT.
+
+    Its second design is there to show what happens when AEDT will not say:
+    every read of it fails, and the probe writes that down.
+    """
 
     project_name = "antenna"
     aedt_version_id = "2025.1"
     design_list = ["Antenna", "Broken design"]
-    design_type = "HFSS"
-    solution_type = "Modal"
-    excitation_names = ["PortInput:1"]
-    boundaries = ["RadiationBoundary"]
-    setup_sweeps_names = {"Setup1": ["Nominal", "Sweep"]}
-    variable_manager = type("V", (), {"variables": {"h": _Variable("1.6mm"), "w": _Variable("30mm")}})()
-    post = type("P", (), {"all_report_names": []})()
-    optimizations = type("O", (), {"design_setups": {"Optim1": object()}})()
     desktop_class = type("D", (), {"aedt_version_string": "Ansoft.ElectronicsDesktop.2025.1"})()
-    mesh = type("Mesh", (), {"meshoperations": ["Length"]})()
     closed: list[str] = []
 
+    def __init__(self) -> None:
+        self.active = "Antenna"
+
+    def _read(self, value):
+        if self.active == "Broken design":
+            raise RuntimeError("not available in this stand-in")
+        return value
+
+    @property
+    def design_type(self):
+        return self._read("HFSS")
+
+    @property
+    def solution_type(self):
+        return self._read("Modal")
+
+    @property
+    def excitation_names(self):
+        return self._read(["PortInput:1"])
+
+    @property
+    def boundaries(self):
+        return self._read(["RadiationBoundary"])
+
+    @property
+    def setup_sweeps_names(self):
+        return self._read({"Setup1": ["Nominal", "Sweep"]})
+
+    @property
+    def variable_manager(self):
+        return self._read(type("V", (), {"variables": {"h": _Variable("1.6mm"), "w": _Variable("30mm")}})())
+
+    @property
+    def modeler(self):
+        return self._read(_Modeler())
+
+    @property
+    def post(self):
+        return self._read(type("P", (), {"all_report_names": []})())
+
+    @property
+    def optimizations(self):
+        return self._read(type("O", (), {"design_setups": {"Optim1": object()}})())
+
+    @property
+    def mesh(self):
+        return self._read(type("Mesh", (), {"meshoperations": ["Length"]})())
+
     def set_active_design(self, name: str) -> None:
-        if name == "Broken design":
-            self.design_type = _Broken()
-            self.solution_type = _Broken()
+        self.active = name
 
     def close_project(self, name: str, save: bool = True) -> None:
         self.closed.append(f"close {name} save={save}")
 
     def release_desktop(self, close_projects: bool = True, close_desktop: bool = True) -> None:
         self.closed.append("release")
-
-
-class _Modeler:
-    def __init__(self) -> None:
-        self.object_names = ["Patch", "Ground"]
-        self._objects = {"Patch": _Object("copper"), "Ground": _Object("")}
-
-    def __getitem__(self, name: str):
-        return self._objects[name]
-
-
-def stand_in() -> _DesktopApp:
-    app = _DesktopApp()
-    app.modeler = _Modeler()
-    return app
 
 
 def context(path: Path, home: Path, **settings) -> ExtractContext:
@@ -202,7 +231,7 @@ def test_an_archive_project_is_unpacked_into_the_scratch_folder_only(tmp_path: P
 
 
 def test_the_probe_reports_what_aedt_told_and_what_it_did_not(tmp_path: Path) -> None:
-    app = stand_in()
+    app = _DesktopApp()
     report = read_project(Path("copy.aedt"), "2025.1", opener=lambda path, version: app)
 
     assert (report["project"], report["aedt_version"]) == ("antenna", "Ansoft.ElectronicsDesktop.2025.1")
