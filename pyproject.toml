@@ -44,15 +44,18 @@ ocr = [
   "pypdfium2>=4",
   "rapidocr-onnxruntime>=1.4,<2; python_version<'3.13'",
 ]
+# Reading Ansys projects starts Ansys Electronics Desktop; it also needs a licence for it.
+ansys = ["pyaedt>=1.10,<2"]
 dev = [
   "pytest>=8",
   "pytest-cov>=5",
   "ruff>=0.6",
   "mcp>=2.3,<3",
   "pytest-asyncio>=0.23",
+  "reportlab>=4",
   "design-kb[docs,ocr]",
 ]
-all = ["design-kb[docs,ocr,mcp]"]
+all = ["design-kb[docs,ocr,mcp,ansys]"]
 
 [project.scripts]
 dkb = "design_kb.cli:main"

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from ..registry import ConnectorRegistry, build_registry
+from .ansys import AnsysConnector
 from .archive import ZipExpander
 from .cad import CadConnector
 from .catalog import CatalogConnector
@@ -36,6 +37,7 @@ BUILTIN = (
     ImageConnector(),
     SvgConnector(),
     CadConnector(),
+    AnsysConnector(),
     TextConnector(),
     StructuredDataConnector(),
     ZipExpander(),

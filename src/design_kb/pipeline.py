@@ -396,6 +396,10 @@ class Ingestor:
                 "ocr_max_pixels": self.settings.ocr_max_pixels,
                 "doc_budget_s": self.settings.doc_budget_s,
                 "office_converter": self.settings.office_converter,
+                "ansys_read": self.settings.ansys_read,
+                "ansys_version": self.settings.ansys_version,
+                "ansys_timeout_s": self.settings.ansys_timeout_s,
+                "ansys_copy_mb": self.settings.ansys_copy_mb,
             },
             logger=self.logger,
         )

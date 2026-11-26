@@ -64,6 +64,11 @@ class IngestSettings:
     doc_budget_s: int = 300  # per document, for the slow passes: tables, recognition
     # The program that converts DOC, PPT, XLS and RTF (LibreOffice's soffice). Found on the PATH when empty.
     office_converter: str = ""
+    # Reading Ansys projects through AEDT (needs PyAEDT and Ansys Electronics Desktop). Off: it starts AEDT.
+    ansys_read: bool = False
+    ansys_version: str = ""  # e.g. "2025.1"; the newest installed when empty
+    ansys_timeout_s: int = 900
+    ansys_copy_mb: int = 500  # a project with larger results is not copied for reading
 
 
 @dataclass
