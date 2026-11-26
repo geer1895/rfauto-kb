@@ -242,3 +242,66 @@ async def test_the_streamable_http_transport_serves_the_same_tools(library: Path
     finally:
         server_process.kill()
         server_process.wait()
+
+
+def _rpc(text: str) -> dict:
+    """A Streamable HTTP answer is JSON, or server-sent events whose data lines hold the JSON."""
+    text = text.strip()
+    if text.startswith("{"):
+        return json.loads(text)
+    data = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]
+    assert data, text[:200]
+    return json.loads(data[-1])
+
+
+def test_a_plain_json_rpc_client_gets_the_same_answers_over_http(library: Path) -> None:
+    """What a web front end does: POST JSON-RPC to /mcp, with no client library behind it."""
+    import subprocess
+    import urllib.request
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}/mcp"
+    server_process = subprocess.Popen(
+        [sys.executable, "-m", "design_kb", "mcp", "--home", str(library),
+         "--transport", "http", "--port", str(port)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+    def post(payload: dict, session: str | None = None) -> tuple[int, str | None, str]:
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if session:
+            headers["Mcp-Session-Id"] = session
+        request = urllib.request.Request(url, json.dumps(payload).encode("utf-8"), headers, method="POST")
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return response.status, response.headers.get("Mcp-Session-Id"), response.read().decode("utf-8")
+
+    try:
+        deadline = time.monotonic() + 40
+        while True:
+            try:
+                status, session, body = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "a-web-front-end", "version": "0"}}})
+                break
+            except OSError as exc:
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"MCP HTTP server never answered: {exc!r}") from exc
+                time.sleep(0.5)
+        hello = _rpc(body)
+        assert status == 200 and hello["result"]["serverInfo"]["name"] == "design-kb"
+        assert session  # the session the server hands out, to be sent back from now on
+        post({"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
+        _status, _session, body = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, session)
+        assert {tool["name"] for tool in _rpc(body)["result"]["tools"]} == TOOLS
+        _status, _session, body = post({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "dkb_search", "arguments": {"query": "谐振频率偏高", "kinds": ["design_run"]}}}, session)
+        result = _rpc(body)["result"]
+        assert result["structuredContent"]["total"] == 2 and result["isError"] is False
+        _status, _session, body = post({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+            "name": "dkb_context", "arguments": {"query": "wilkinson @2.4GHz HFSS"}}}, session)
+        assert _rpc(body)["result"]["structuredContent"]["facets"]["template"] == "wilkinson_power_divider"
+    finally:
+        server_process.kill()
+        server_process.wait()
