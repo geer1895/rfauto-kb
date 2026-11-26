@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, Level
+from .catalog import catalog_draft
 from .docbuilder import DocumentBuilder, clip
 from .pdf import _CAPTION
 
@@ -325,6 +326,7 @@ class DocxConnector:
     id = "docx"
     version = "1"
     extensions = ("docx",)
+    optional = ("docx",)  # the docs extra
 
     def accepts(self, path: Path) -> bool:
         return library("docx") is not None
@@ -342,6 +344,7 @@ class PptxConnector:
     id = "pptx"
     version = "1"
     extensions = ("pptx",)
+    optional = ("pptx",)
 
     def accepts(self, path: Path) -> bool:
         return library("pptx") is not None
@@ -359,6 +362,7 @@ class XlsxConnector:
     id = "xlsx"
     version = "1"
     extensions = ("xlsx",)
+    optional = ("openpyxl",)
 
     def accepts(self, path: Path) -> bool:
         return library("openpyxl") is not None
@@ -381,15 +385,20 @@ class LegacyOfficeConnector:
     id = "office_legacy"
     version = "1"
     extensions = tuple(_CONVERTS)
-
-    def accepts(self, path: Path) -> bool:
-        return converter({}) is not None
+    # LibreOffice is a program, not a library: where it is comes from the ingest settings, and
+    # setting that has the files read again.
+    settings = ("office_converter",)
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         target = _CONVERTS[ctx.file.ext]
         program = converter(ctx.settings)
         if program is None:
-            raise RuntimeError("no converter for old Office formats is available")
+            # Waiting at the catalog, with the reason where the coverage report shows it.
+            draft = catalog_draft(ctx.file)
+            draft.fields["note"] = ("no converter for old Office formats: install LibreOffice, or set "
+                                    "office_converter in the ingest settings")
+            yield draft
+            return
         try:
             converted = convert(ctx.file.path, ctx.work_dir, target, program)
         except (OSError, RuntimeError) as exc:
@@ -405,4 +414,4 @@ class LegacyOfficeConnector:
         for draft in drafts:
             draft.tags = ["converted", *draft.tags]
             draft.evidence = {**draft.evidence, "converted_from": ctx.file.ext, "converted_with": "LibreOffice"}
-        return drafts
+        yield from drafts

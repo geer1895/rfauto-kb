@@ -8,12 +8,14 @@ from pathlib import Path
 import pytest
 
 from conftest import build_tree, file_row, make_ingestor, rows, snapshot
+from design_kb import registry as registry_module
 from design_kb.config import IngestSettings, RootConfig
 from design_kb.connectors.archive import ZipExpander
 from design_kb.connectors.catalog import CatalogConnector
 from design_kb.connectors.text import TextConnector
+from design_kb.contracts import AssetDraft
 from design_kb.pipeline import Ingestor
-from design_kb.registry import build_registry
+from design_kb.registry import ConnectorRegistry, build_registry
 from design_kb.store import Store
 
 FOLDER = "2G4_wilkinson_v3/"
@@ -339,3 +341,124 @@ def test_records_under_a_new_exclusion_rule_are_forgotten_not_left_missing(
     assert store.conn.execute(
         "SELECT COUNT(*) FROM assets WHERE text = 'temporary'"
     ).fetchone()[0] == 0
+
+
+# ------------------------------------------------- optional libraries and settings
+class ReadsBetterWithALibrary(TextConnector):
+    """A text connector that names a library it can do without, and a setting its output follows."""
+
+    id = "text_with_library"
+    optional = ("some_optional_library",)
+    settings = ("ocr",)
+
+
+def _scan(home: Path, registry: ConnectorRegistry, root: RootConfig, settings: IngestSettings | None = None):
+    store = Store.open(home / "dkb.sqlite3")
+    try:
+        return Ingestor(store, registry, home, settings).scan(root)
+    finally:
+        store.close()
+
+
+def _row(home: Path, rel: str, column: str = "*"):
+    store = Store.open(home / "dkb.sqlite3")
+    try:
+        return file_row(store, "demo", rel) if column == "*" else file_row(store, "demo", rel)[column]
+    finally:
+        store.close()
+
+
+def _text(home: Path, rel: str) -> str:
+    store = Store.open(home / "dkb.sqlite3")
+    try:
+        return store.conn.execute(
+            "SELECT a.text FROM assets a JOIN file_assets fa ON fa.asset_id = a.asset_id "
+            "JOIN files f ON f.file_id = fa.file_id WHERE f.rel_path = ?", (rel,)
+        ).fetchone()[0]
+    finally:
+        store.close()
+
+
+def test_a_library_installed_later_has_unchanged_files_read_again(
+    tmp_path: Path, home: Path, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_tree(data)
+    installed: set[str] = set()
+    monkeypatch.setattr(registry_module, "has_library", lambda name: name in installed)
+    make = lambda: build_registry((ReadsBetterWithALibrary(), ZipExpander(), CatalogConnector()))  # noqa: E731
+    root = _root(data, exclude=["skipme.*"])
+
+    # Without the library the files are read, and what there was to read them with is recorded with them.
+    first = _scan(home, make(), root)
+    assert (first.ok, first.empty, first.degraded) == (11, 1, 1)  # as with the built-in registry
+    assert _row(home, FOLDER + "notes.txt")["connector_version"] == "2+|ocr=True"
+
+    installed.add("some_optional_library")
+    second = _scan(home, make(), root)
+    # The four text files again, and the archive once more for the text file inside it. Nothing else.
+    assert (second.ok, second.empty, second.skipped) == (7, 1, 5)
+    assert _row(home, FOLDER + "notes.txt")["connector_version"] == "2+some_optional_library|ocr=True"
+
+    # Nothing has changed since: everything is left alone.
+    third = _scan(home, make(), root)
+    assert third.ok == 0 and third.skipped == TOP_LEVEL + MEMBERS
+
+    # A setting the connector reads was changed: its files are read once more.
+    fourth = _scan(home, make(), root, IngestSettings(ocr=False))
+    assert (fourth.ok, fourth.empty, fourth.skipped) == (7, 1, 5)
+    assert _row(home, FOLDER + "notes.txt")["connector_version"] == "2+some_optional_library|ocr=False"
+
+
+def test_a_file_that_waited_at_the_catalog_is_read_once_its_library_is_installed(
+    tmp_path: Path, home: Path, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_tree(data)
+
+    class NeedsLibrary(TextConnector):
+        id = "needs_library"
+        optional = ("some_optional_library",)
+
+        def accepts(self, path: Path) -> bool:
+            return registry_module.has_library("some_optional_library")
+
+        def extract(self, ctx) -> list[AssetDraft]:
+            return [AssetDraft(kind="document", title=ctx.file.name, locator="root", text="read with the library")]
+
+    installed: set[str] = set()
+    monkeypatch.setattr(registry_module, "has_library", lambda name: name in installed)
+    make = lambda: build_registry((NeedsLibrary(), ZipExpander(), CatalogConnector()))  # noqa: E731
+    root = _root(data, exclude=["skipme.*"])
+
+    _scan(home, make(), root)
+    for rel in ("notes.txt", "bundle.zip#readme.md"):  # top level and inside the archive
+        assert _row(home, FOLDER + rel)["connector_id"] == "catalog"
+        assert _row(home, FOLDER + rel)["connector_version"] == "1+"
+    # A file no optional library has a say on keeps the plain version.
+    assert _row(home, FOLDER + "result.json")["connector_version"] == "1"
+
+    # An unchanged scan leaves the waiting files and the archive alone.
+    again = _scan(home, make(), root)
+    assert again.ok == 0 and again.skipped == TOP_LEVEL + MEMBERS
+
+    installed.add("some_optional_library")
+    after = _scan(home, make(), root)
+    assert after.degraded == 0 and after.failed == 0
+    for rel in ("notes.txt", "bundle.zip#readme.md"):
+        assert _row(home, FOLDER + rel)["connector_id"] == "needs_library"
+        assert _text(home, FOLDER + rel) == "read with the library"
+    assert _row(home, FOLDER + "result.json")["connector_version"] == "1"  # still nothing to read it with
+
+
+def test_the_stamp_follows_a_program_named_in_the_settings(tmp_path: Path) -> None:
+    from design_kb.connectors.office import LegacyOfficeConnector
+
+    legacy = LegacyOfficeConnector()
+    for settings, expected in (
+        (IngestSettings(), "1|office_converter="),
+        (IngestSettings(office_converter="/opt/office/soffice"), "1|office_converter=/opt/office/soffice"),
+    ):
+        # Naming the program has the old Office formats read again, whichever way they went before.
+        store, ingestor = make_ingestor(tmp_path / "lib", build_registry((legacy, CatalogConnector())), settings)
+        store.close()
+        assert ingestor._stamp(legacy, "doc") == expected
+        assert ingestor._stamp(ingestor.catalog, "doc") == "1"  # the catalog reads nothing through it

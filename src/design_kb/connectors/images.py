@@ -72,6 +72,8 @@ class ImageConnector:
     id = "image"
     version = "1"
     extensions = ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "gif", "webp")
+    optional = ("PIL", "rapidocr_onnxruntime")  # the docs and ocr extras
+    settings = ("ocr", "ocr_max_pixels")
 
     def accepts(self, path) -> bool:
         return library("PIL") is not None

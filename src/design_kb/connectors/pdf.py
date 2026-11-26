@@ -278,6 +278,8 @@ class PdfConnector:
     id = "pdf"
     version = "2"
     extensions = ("pdf",)
+    optional = ("pypdfium2", "pdfplumber", "pypdf", "rapidocr_onnxruntime")  # the docs and ocr extras
+    settings = ("ocr", "ocr_max_pages", "ocr_max_pixels")
 
     def accepts(self, path: Path) -> bool:
         return library("pypdfium2") is not None

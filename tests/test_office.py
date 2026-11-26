@@ -206,11 +206,28 @@ def test_an_old_format_is_converted_on_a_copy_and_says_so(tmp_path: Path) -> Non
     assert sorted(path.name for path in old.parent.iterdir()) == ["datasheet.doc"]
 
 
-def test_without_a_converter_old_formats_wait_at_the_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_a_converter_old_formats_wait_at_the_catalog_and_say_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     source = tmp_path / "old.doc"
     source.write_bytes(b"\xd0\xcf\x11\xe0not really")
     registry = default_registry()
-    monkeypatch.setattr(office, "converter", lambda settings: None)
-    assert registry.resolve("doc", source) is None
-    monkeypatch.setattr(office, "converter", lambda settings: "/somewhere/soffice")
-    assert registry.resolve("doc", source).__class__ is office.LegacyOfficeConnector
+    monkeypatch.setattr(office, "converter", lambda settings: settings.get("office_converter"))
+    connector = registry.resolve("doc", source)
+    assert connector.__class__ is office.LegacyOfficeConnector  # chosen either way: the record says what happened
+
+    waiting = list(connector.extract(context(source, tmp_path)))
+    assert len(waiting) == 1 and waiting[0].level == Level.CATALOG
+    assert "no converter" in waiting[0].fields["note"] and "office_converter" in waiting[0].fields["note"]
+    # A converter named in the settings is the one used, though none is on the PATH.
+    modern = build_docx(tmp_path / "modern.docx", picture(tmp_path / "fig.png"))
+    used = {}
+
+    def stand_in(source, work, target, program):
+        used["program"] = program
+        return modern  # stands in for what LibreOffice would have made
+
+    monkeypatch.setattr(office, "convert", stand_in)
+    drafts = list(connector.extract(context(source, tmp_path, office_converter="/somewhere/soffice")))
+    assert used["program"] == "/somewhere/soffice"
+    assert drafts[0].level > Level.CATALOG and drafts[0].method == "tool" and drafts[0].tags[0] == "converted"

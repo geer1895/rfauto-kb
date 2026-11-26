@@ -350,9 +350,22 @@ class Ingestor:
             ext = row["ext"]
             expander = self.registry.expander_for(ext)
             plugin = expander or self.registry.resolve(ext) or self.catalog
-            if row["connector_version"] != plugin.version:
+            # A member can have been read by the connector for its extension or, when that one
+            # could not take it, by the catalog. It is stale when neither would record today
+            # the version that was recorded then.
+            if row["connector_version"] not in (
+                self._stamp(plugin, ext), self._stamp(self.catalog, ext)
+            ):
                 return True
         return False
+
+    def _stamp(self, plugin: Any, ext: str) -> str:
+        """The version recorded for a file: the plugin's, the optional parts it has, the settings it reads."""
+        version = self.registry.stamp(plugin, ext, fallback=plugin is self.catalog)
+        keys = getattr(plugin, "settings", ())
+        if keys:
+            version += "|" + ",".join(f"{key}={getattr(self.settings, key)}" for key in keys)
+        return version
 
     def _note(self, report: ScanReport, rel: str, status: str, level: int) -> None:
         stat = report.per_ext.setdefault(PurePosixPath(rel).suffix.lstrip("."), ExtStat())
@@ -516,10 +529,11 @@ class Ingestor:
         connector = trigger or (None if expander else self.registry.resolve(record.ext, record.path))
         plugin: Connector | ContainerExpander = expander or connector or self.catalog
 
+        stamp = self._stamp(plugin, record.ext)
         settled = (
             existing is not None
             and existing["status"] in _SETTLED
-            and existing["connector_version"] == plugin.version
+            and existing["connector_version"] == stamp
             and not force
         )
         if settled:
@@ -567,7 +581,7 @@ class Ingestor:
             self._expand(root, root_path, rec, file_id, expander, report, seen, force)
         else:
             assert connector is not None or plugin is self.catalog
-            self._extract(rec, file_id, plugin, report)  # type: ignore[arg-type]
+            self._extract(rec, file_id, plugin, report, stamp)  # type: ignore[arg-type]
 
     def _record_claimed(
         self, root_name: str, record: FileRecord, claim: _Claim, report: ScanReport,
@@ -630,6 +644,7 @@ class Ingestor:
         file_id: str,
         connector: Connector,
         report: ScanReport,
+        stamp: str,
     ) -> None:
         ctx = self._context(rec, file_id)
         try:
@@ -639,19 +654,19 @@ class Ingestor:
             ]
         except Exception as exc:  # a broken file must not stop the scan
             ctx.cleanup()
-            self._degrade(rec, file_id, connector.id, connector.version,
+            self._degrade(rec, file_id, connector.id, stamp,
                           f"{type(exc).__name__}: {exc}", report)
             return
         ctx.cleanup()
         if not drafts:
             self.store.finish_file(file_id, status="empty", connector_id=connector.id,
-                                   connector_version=connector.version, level=0)
+                                   connector_version=stamp, level=0)
             report.empty += 1
             self._note(report, rec.rel_path, "empty", 0)
             return
         ids = self.store.replace_assets(
             file_id, drafts, content_sha256=rec.content_sha256,
-            connector_id=connector.id, connector_version=connector.version,
+            connector_id=connector.id, connector_version=stamp,
         )
         level = max(int(draft.level) for draft in drafts)
         has_claims = bool(ctx.claims or ctx.ignore_dirs)
@@ -661,12 +676,12 @@ class Ingestor:
         )
         try:
             self.store.finish_file(file_id, status=STATUS_OK, connector_id=connector.id,
-                                   connector_version=connector.version, level=level,
+                                   connector_version=stamp, level=level,
                                    n_assets=len(ids), claims=claims)
             if has_claims:
                 self._register_claims(self.store.get_file_by_id(file_id), claims)
         except ValueError as exc:  # the connector claimed a path outside its folder
-            self._degrade(rec, file_id, connector.id, connector.version, str(exc), report)
+            self._degrade(rec, file_id, connector.id, stamp, str(exc), report)
             return
         report.ok += 1
         report.assets_written += len(ids)
@@ -687,11 +702,12 @@ class Ingestor:
         ctx = self._context(rec, file_id)
         ctx.settings["interesting"] = self._interesting_extensions()
         ctx.settings["triggers"] = set(self.registry.trigger_names)
+        stamp = self._stamp(expander, rec.ext)
         try:
             members = list(expander.expand(ctx))
         except Exception as exc:
             ctx.cleanup()
-            self._degrade(rec, file_id, expander.id, expander.version,
+            self._degrade(rec, file_id, expander.id, stamp,
                           f"{type(exc).__name__}: {exc}", report)
             return
         listed = []
@@ -714,10 +730,10 @@ class Ingestor:
         )
         ids = self.store.replace_assets(
             file_id, [draft], content_sha256=rec.content_sha256,
-            connector_id=expander.id, connector_version=expander.version,
+            connector_id=expander.id, connector_version=stamp,
         )
         self.store.finish_file(file_id, status=STATUS_OK, connector_id=expander.id,
-                               connector_version=expander.version, level=Level.PARSED,
+                               connector_version=stamp, level=Level.PARSED,
                                n_assets=len(ids))
         report.ok += 1
         report.assets_written += len(ids)

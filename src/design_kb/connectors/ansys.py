@@ -76,6 +76,8 @@ class AnsysConnector:
     id = "ansys"
     version = "1"
     extensions = ("aedt", "aedtz")
+    optional = ("pyaedt", "ansys.aedt.core")  # the ansys extra
+    settings = ("ansys_read", "ansys_version")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file

@@ -153,7 +153,17 @@ class Connector(Protocol):
         as a run directory that happens to contain a ``meta.json``.
     ``accepts(path)``
         For a trigger file: whether this connector really handles that folder.
-        When it says no, the file is processed like any other.
+        When it says no, the file is processed like any other. A connector
+        whose library is an optional extra says no while the extra is missing.
+    ``optional``
+        Names of the libraries the connector reads through. The pipeline appends
+        the ones it finds to the version it records for each file, so that
+        installing one later has the files read again by an ordinary scan. A
+        program the connector may call instead of a library is named through
+        an ingest setting, so that setting it has the same effect.
+    ``settings``
+        Names of the ingest settings the output depends on. Changing one of
+        them has the files read again.
     """
 
     id: str

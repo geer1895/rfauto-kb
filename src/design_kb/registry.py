@@ -4,13 +4,26 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from importlib import metadata
+from importlib import metadata, util
 from pathlib import Path
 
 from .contracts import Connector, ContainerExpander, accepts, triggers_of
 
 ENTRY_POINT_GROUP = "design_kb.connectors"
 EXPANDER_ATTR = "expand"
+
+
+def has_library(name: str) -> bool:
+    """Whether an optional library is installed, looked up without importing it."""
+    try:
+        return util.find_spec(name) is not None
+    except (ImportError, ValueError):  # not there, or a broken package above it
+        return False
+
+
+def optional_parts(plugin: object) -> frozenset[str]:
+    """Names of the optional libraries a plugin has on this machine, out of those it lists as ``optional``."""
+    return frozenset(name for name in getattr(plugin, "optional", ()) if has_library(name))
 
 
 class ConnectorRegistry:
@@ -21,6 +34,7 @@ class ConnectorRegistry:
         self._expanders: list[ContainerExpander] = []
         self._by_id: dict[str, Connector | ContainerExpander] = {}
         self._triggers: dict[str, Connector] = {}
+        self._stamps: dict[tuple[str, str, bool], str] = {}
 
     def register(self, plugin: Connector | ContainerExpander) -> None:
         if plugin.id in self._by_id:
@@ -47,6 +61,36 @@ class ConnectorRegistry:
                 if path is None or not hasattr(connector, "accepts") or plugin_accepts(connector, path):
                     return connector
         return None
+
+    def listing(self, ext: str) -> list[Connector]:
+        """The connectors that list this extension, in the order they are tried."""
+        ext = ext.lstrip(".").lower()
+        return [connector for connector in self._connectors if ext in connector.extensions]
+
+    def stamp(self, plugin: object, ext: str, *, fallback: bool = False) -> str:
+        """The version to record for ``plugin`` having read a file with this extension.
+
+        A connector that reads through an optional library gets the parts it has
+        on this machine appended to its version (``2+pypdfium2.pypdf``).
+        Installing one later changes the stamp, so the next ordinary scan reads
+        its files again instead of leaving them at the level they had. With
+        ``fallback`` the file went to the catalog because nothing could read it,
+        and the stamp carries the parts of every connector that lists the
+        extension: the file is worth another look once one of them has what it
+        needs. A file nothing optional has a say on keeps the plain version.
+        """
+        ext = ext.lstrip(".").lower()
+        key = (plugin.id, ext, fallback)  # type: ignore[attr-defined]
+        if key not in self._stamps:
+            plugins = self.listing(ext) if fallback else [plugin]  # type: ignore[list-item]
+            if not any(getattr(item, "optional", ()) for item in plugins):
+                self._stamps[key] = plugin.version  # type: ignore[attr-defined]
+            else:
+                parts: set[str] = set()
+                for item in plugins:
+                    parts.update(optional_parts(item))
+                self._stamps[key] = f"{plugin.version}+{'.'.join(sorted(parts))}"  # type: ignore[attr-defined]
+        return self._stamps[key]
 
     def trigger_for(self, file_name: str) -> Connector | None:
         """The connector that owns a folder through this file name, if it accepts it."""

@@ -276,6 +276,7 @@ class HtmlConnector:
     id = "html"
     version = "2"
     extensions = ("html", "htm")
+    optional = ("bs4", "lxml")  # the docs extra; lxml changes how a page is parsed
 
     def accepts(self, path) -> bool:
         return library() is not None
@@ -290,6 +291,7 @@ class EpubConnector:
     id = "epub"
     version = "2"
     extensions = ("epub",)
+    optional = ("bs4", "lxml")
 
     def accepts(self, path) -> bool:
         return library() is not None
