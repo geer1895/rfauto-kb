@@ -46,7 +46,7 @@ Show registered folders, with their marks.
 ### `dkb root remove NAME`
 Forget a folder and delete everything indexed from it.
 
-### `dkb scan [root] [--dry-run] [--limit N] [--force] [--no-guard] [--json]`
+### `dkb scan [root] [--dry-run] [--limit N] [--force] [--no-guard] [--embed] [--json]`
 Scan one root or every root. Unchanged files are skipped; interrupting and
 re-running is safe. Options:
 
@@ -56,6 +56,7 @@ re-running is safe. Options:
 | `--limit N` | Stop after N processed files (the report notes it is partial). |
 | `--force` | Re-extract even unchanged files. Not needed after installing an optional library or changing a followed setting — the version stamp notices. |
 | `--no-guard` | Do not install the write guard for this scan. |
+| `--embed` | After scanning, compute vectors for any newly added text assets. |
 
 While a root is scanned, this process cannot create, change, rename or delete
 anything inside it.
@@ -66,10 +67,11 @@ written by an older version is re-stemmed automatically on open.)
 
 ## Asking questions
 
-### `dkb search [query] [--kind KIND]... [--root NAME]... [--ext EXT]... [--where COND]... [--limit N] [--offset N] [--min-coverage F] [--json]`
+### `dkb search [query] [--kind KIND]... [--root NAME]... [--ext EXT]... [--where COND]... [--limit N] [--offset N] [--min-coverage F] [--mode auto|word|vector|hybrid] [--json]`
 Search. Ranking: hits that hold more of the query's words come first, then
-bm25. Without a query, filters alone. See [search](search.md) for the
-condition syntax.
+bm25 — or combined with vector similarity via RRF when vectors are available
+(`--mode auto`, default). Without a query, filters alone. See [search](search.md)
+for the condition syntax.
 
 ### `dkb get ASSET_ID [--json]`
 One asset in full: fields, text, every file that holds it.
@@ -111,7 +113,7 @@ List the queue (pending, approved, rejected, failed), or settle one item.
 Approving turns the checked content into an asset of its own at level 4,
 marked as the model's, with the review as evidence.
 
-### `dkb embed [--encoder hashing|MODEL_DIR] [--kind KIND]...`
+### `dkb embed [--encoder hashing|MODEL_DIR] [--kind KIND]... [--root NAME]... [--limit N]`
 Vectorise the library's text. `hashing` is the built-in word-hashing encoder;
 `MODEL_DIR` is a folder holding `model.onnx` and `tokenizer.json`. Nothing is
 downloaded.
@@ -131,8 +133,8 @@ manifest.
 
 ## Evaluation and demo
 
-### `dkb eval --set FILE.yaml [--k N] [--min-recall F] [--json]`
-Score the word search against an evaluation set. Exit 1 below the mark
+### `dkb eval --set FILE.yaml [--k N] [--min-recall F] [--mode auto|word|vector|hybrid] [--encoder SPEC] [--json]`
+Score search against an evaluation set. Exit 1 below the mark
 (default 0.9), 2 on an unreadable set. See [search](search.md#the-evaluation-set-dkb-eval).
 
 ### `dkb demo [--folder DIR] [--library DIR] [--k N] [--min-recall F] [--json]`

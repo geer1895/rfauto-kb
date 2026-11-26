@@ -78,10 +78,16 @@ XLSX, SVG and pictures scored recall@5 1.00 and MRR 0.79 on a library that
 also held simulation runs and logs — with the caveats in
 [Limits](limits.md).
 
-## Similar assets (optional)
+## Similar assets and hybrid search (optional)
 
 `dkb embed` gives every text asset a vector; `dkb similar "…"` returns the
 nearest by cosine. Without configuration this uses the built-in word-hashing
-encoder (no download, no model); a local ONNX sentence-embedding model can be
-used instead. See [the model layer](models.md). Word search and vector search
-are combined by reciprocal rank fusion where both are used.
+encoder (no download, no model); a local ONNX sentence-embedding model
+(`design-kb[vectors]`) can be configured under `[models] vector_encoder`. See
+[the model layer](models.md).
+
+When `[models] vector_encoder` is set and vectors are embedded, `dkb search`
+and `dkb eval` (under the default `--mode auto`) combine word search and
+vector search by reciprocal rank fusion (`--mode word` forces word-only search,
+and `--mode vector` searches vectors only). Passing `--min-coverage` above 0
+always enforces strict word coverage.

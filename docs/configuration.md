@@ -87,7 +87,7 @@ package talks to a model. OpenAI-compatible chat endpoints; see
 | `chat_api_key_env` | `""` | *Name* of the environment variable holding the key. The key itself is never stored in the library and never written to disk; it is read from the environment at the moment of a call. |
 | `vision_base_url` | `""` | A separate endpoint for pictures; empty means pictures go to the chat endpoint. |
 | `vision_model` | `""` | Model for pictures; empty means `chat_model`. |
-| `vector_encoder` | `""` | `"hashing"` (the built-in), or the folder of a local ONNX model (see [vectors](models.md#vectors)). Used by `dkb embed` and `dkb similar` when their `--encoder` is not given. |
+| `vector_encoder` | `""` | `"hashing"` (the built-in), or the folder of a local ONNX model (see [vectors](models.md#vectors)). Used by `dkb embed`, `dkb similar`, and automatic hybrid search/context when vectors are present. |
 
 ## Environment
 

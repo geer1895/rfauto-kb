@@ -22,8 +22,10 @@ Search by vector and search by words are combined by reciprocal rank fusion
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from collections.abc import Iterable, Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -32,6 +34,17 @@ from .textutil import tokenize
 
 HASH_SLOTS = 256
 MAX_EMBED_CHARS = 4000
+_ONNX_CANDIDATES = (
+    "model.onnx",
+    "model_quantized.onnx",
+    "model_int8.onnx",
+    "model_qint8_avx512_vnni.onnx",
+    "onnx/model.onnx",
+    "onnx/model_quantized.onnx",
+    "onnx/model_int8.onnx",
+    "onnx/model_qint8_avx512_vnni.onnx",
+)
+_TOKENIZER_CANDIDATES = ("tokenizer.json", "onnx/tokenizer.json")
 
 
 class Encoder(Protocol):
@@ -39,6 +52,10 @@ class Encoder(Protocol):
     dim: int
 
     def encode(self, texts: list[str]) -> list[list[float]]: ...
+
+    def encode_queries(self, texts: list[str]) -> list[list[float]]: ...
+
+    def encode_passages(self, texts: list[str]) -> list[list[float]]: ...
 
 
 class TokenHashingEncoder:
@@ -60,50 +77,124 @@ class TokenHashingEncoder:
             out.append(_unit(vector))
         return out
 
+    def encode_queries(self, texts: list[str]) -> list[list[float]]:
+        return self.encode(texts)
+
+    def encode_passages(self, texts: list[str]) -> list[list[float]]:
+        return self.encode(texts)
+
+
+def _find_first(folder: Path, candidates: tuple[str, ...]) -> Path | None:
+    for rel in candidates:
+        path = folder / rel
+        if path.is_file():
+            return path
+    return None
+
 
 class OnnxEncoder:
     """A sentence-embedding model in ONNX form, from a folder that holds ``model.onnx`` and ``tokenizer.json``."""
 
     def __init__(self, model_dir: Path) -> None:
         try:
+            import numpy as np
             import onnxruntime
             import tokenizers
         except ImportError as exc:
             raise RuntimeError(
-                "reading a local embedding model needs onnxruntime and tokenizers "
+                "reading a local embedding model needs onnxruntime, tokenizers and numpy "
                 "(pip install design-kb[vectors])"
             ) from exc
         folder = Path(model_dir)
-        if not (folder / "model.onnx").is_file() or not (folder / "tokenizer.json").is_file():
-            raise FileNotFoundError(f"not an embedding model folder (model.onnx and tokenizer.json): {folder}")
-        self._tokenizers = tokenizers
-        self.tokenizer = tokenizers.Tokenizer.from_file(str(folder / "tokenizer.json"))
+        model_path = _find_first(folder, _ONNX_CANDIDATES)
+        tokenizer_path = _find_first(folder, _TOKENIZER_CANDIDATES)
+        if model_path is None or tokenizer_path is None:
+            raise FileNotFoundError(
+                f"not an embedding model folder (model.onnx and tokenizer.json): {folder}"
+            )
+        meta: dict[str, Any] = {}
+        meta_path = folder / "dkb_encoder.json"
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        self._np = np
+        self.tokenizer = tokenizers.Tokenizer.from_file(str(tokenizer_path))
         self.session = onnxruntime.InferenceSession(
-            str(folder / "model.onnx"), providers=["CPUExecutionProvider"]
+            str(model_path), providers=["CPUExecutionProvider"]
         )
-        self.name = f"onnx:{folder.name}"
-        self.dim = int(self.session.get_outputs()[0].shape[-1])
+        self.name = str(meta.get("name") or f"onnx:{folder.name}")
+        self.max_length = int(meta.get("max_length") or 256)
+        self.pooling = str(meta.get("pooling") or "mean").lower()
+        is_e5 = "e5" in folder.name.lower()
+        self.query_prefix = str(meta.get("query_prefix") if "query_prefix" in meta else ("query: " if is_e5 else ""))
+        self.passage_prefix = str(
+            meta.get("passage_prefix") if "passage_prefix" in meta else ("passage: " if is_e5 else "")
+        )
+        self._pad_id = self._resolve_pad_id()
+        self.dim = self._resolve_dim(folder)
 
-    def encode(self, texts: list[str]) -> list[list[float]]:
-        import numpy as np
+    def _resolve_pad_id(self) -> int:
+        for tok in ("<pad>", "[PAD]"):
+            tid = self.tokenizer.token_to_id(tok)
+            if tid is not None:
+                return int(tid)
+        return 0
 
+    def _resolve_dim(self, folder: Path) -> int:
+        out_shape = self.session.get_outputs()[0].shape
+        if isinstance(out_shape[-1], int) and out_shape[-1] > 0:
+            return int(out_shape[-1])
+        for cfg_rel in ("config.json", "onnx/config.json"):
+            cfg = folder / cfg_rel
+            if cfg.is_file():
+                data = json.loads(cfg.read_text(encoding="utf-8"))
+                if isinstance(data.get("hidden_size"), int):
+                    return int(data["hidden_size"])
+        return len(self._encode_raw(["probe"])[0])
+
+    def _encode_raw(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        np = self._np
         encoded = self.tokenizer.encode_batch([text[:MAX_EMBED_CHARS] for text in texts])
-        pad_id = self.tokenizer.token_to_id("[PAD]") or 0
-        width = min(128, max(len(item.ids) for item in encoded) or 1)
-        ids = [item.ids[:width] + [pad_id] * (width - len(item.ids[:width])) for item in encoded]
-        mask = [[1.0] * min(len(item.ids), width) + [0.0] * (width - min(len(item.ids), width)) for item in encoded]
+        width = min(self.max_length, max((len(item.ids) for item in encoded), default=1) or 1)
+        ids = np.asarray(
+            [item.ids[:width] + [self._pad_id] * (width - len(item.ids[:width])) for item in encoded],
+            dtype=np.int64,
+        )
+        mask = np.asarray(
+            [[1] * min(len(item.ids), width) + [0] * (width - min(len(item.ids), width)) for item in encoded],
+            dtype=np.int64,
+        )
         feeds: dict[str, Any] = {}
         for given in self.session.get_inputs():
-            if given.name in ("input_ids",):
+            if given.name == "input_ids":
                 feeds[given.name] = ids
-            elif given.name in ("attention_mask",):
+            elif given.name == "attention_mask":
                 feeds[given.name] = mask
-            elif given.name in ("token_type_ids",):
-                feeds[given.name] = [[0] * width for _ in ids]
-        hidden = self.session.run(None, feeds)[0]
-        attention = np.asarray(mask)[:, :, None]
-        pooled = (hidden * attention).sum(axis=1) / np.maximum(attention.sum(axis=1), 1e-9)
-        return [_unit([float(value) for value in row]) for row in pooled]
+            elif given.name == "token_type_ids":
+                feeds[given.name] = np.zeros_like(ids, dtype=np.int64)
+        hidden = np.asarray(self.session.run(None, feeds)[0], dtype=np.float32)
+        if hidden.ndim == 2:
+            pooled = hidden
+        elif self.pooling == "cls":
+            pooled = hidden[:, 0, :]
+        else:
+            attention = mask.astype(np.float32)[:, :, None]
+            pooled = (hidden * attention).sum(axis=1) / np.maximum(attention.sum(axis=1), 1e-9)
+        norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+        normalized = pooled / np.maximum(norms, 1e-12)
+        return normalized.tolist()
+
+    def encode(self, texts: list[str]) -> list[list[float]]:
+        return self.encode_passages(texts)
+
+    def encode_queries(self, texts: list[str]) -> list[list[float]]:
+        prefixed = [self.query_prefix + t for t in texts] if self.query_prefix else texts
+        return self._encode_raw(prefixed)
+
+    def encode_passages(self, texts: list[str]) -> list[list[float]]:
+        prefixed = [self.passage_prefix + t for t in texts] if self.passage_prefix else texts
+        return self._encode_raw(prefixed)
 
 
 def encoder_from(spec: str) -> Encoder:
@@ -113,56 +204,133 @@ def encoder_from(spec: str) -> Encoder:
     return OnnxEncoder(Path(spec).expanduser())
 
 
-def embed(store: Store, encoder: Encoder, kinds: Sequence[str], *, batch: int = 64) -> int:
+@lru_cache(maxsize=4)
+def encoder_cached(spec: str) -> Encoder:
+    """Reuse a loaded encoder across queries within the same process."""
+    return encoder_from(spec)
+
+
+def _encode_queries(encoder: Encoder, texts: list[str]) -> list[list[float]]:
+    if hasattr(encoder, "encode_queries"):
+        return encoder.encode_queries(texts)
+    return encoder.encode(texts)
+
+
+def _encode_passages(encoder: Encoder, texts: list[str]) -> list[list[float]]:
+    if hasattr(encoder, "encode_passages"):
+        return encoder.encode_passages(texts)
+    return encoder.encode(texts)
+
+
+def embed(
+    store: Store,
+    encoder: Encoder,
+    kinds: Sequence[str],
+    *,
+    batch: int = 64,
+    roots: Sequence[str] | None = None,
+    limit: int | None = None,
+) -> int:
     """Give every asset of these kinds that has none a vector from this encoder. Returns how many were made."""
     done = 0
     while True:
-        pending = store.assets_without_vector(encoder.name, kinds, limit=500)
+        fetch = min(500, limit - done) if limit is not None else 500
+        if fetch <= 0:
+            return done
+        pending = store.assets_without_vector(encoder.name, kinds, limit=fetch, roots=roots)
         if not pending:
             return done
         for start in range(0, len(pending), batch):
             chunk = pending[start:start + batch]
-            for (asset_id, _text), vector in zip(chunk, encoder.encode([text for _id, text in chunk]), strict=True):
+            vectors = _encode_passages(encoder, [text for _id, text in chunk])
+            for (asset_id, _text), vector in zip(chunk, vectors, strict=True):
                 store.set_vector(asset_id, encoder.name, vector)
             done += len(chunk)
         store.commit()
 
 
-def similar(store: Store, encoder: Encoder, text: str, k: int = 10) -> list[dict[str, Any]]:
-    """The assets whose vectors lie closest to the question's. Vectors are stored unit-length."""
+def vector_rank(
+    store: Store,
+    encoder: Encoder,
+    text: str,
+    *,
+    k: int = 60,
+    allowed_ids: set[str] | None = None,
+) -> list[tuple[str, float]]:
+    """Return ``[(asset_id, similarity), ...]`` ordered nearest-first for positive cosine scores."""
+    if not text.strip():
+        return []
+    probe = _encode_queries(encoder, [text])[0]
+    mat_pair = store.vector_matrix(encoder.name)
+    if mat_pair is not None:
+        ids, matrix = mat_pair
+        if not ids:
+            return []
+        import numpy as np
+
+        scores = matrix @ np.asarray(probe, dtype=np.float32)
+        if allowed_ids is not None:
+            keep_indices = [idx for idx, aid in enumerate(ids) if aid in allowed_ids and float(scores[idx]) > 0.0]
+            keep_indices.sort(key=lambda idx: -float(scores[idx]))
+            return [(ids[idx], round(float(scores[idx]), 4)) for idx in keep_indices[:k]]
+        positive = np.flatnonzero(scores > 0.0)
+        if len(positive) == 0:
+            return []
+        if len(positive) > k:
+            top_local = np.argpartition(scores[positive], -k)[-k:]
+            chosen = positive[top_local]
+        else:
+            chosen = positive
+        order = sorted(chosen.tolist(), key=lambda idx: -float(scores[idx]))
+        return [(ids[idx], round(float(scores[idx]), 4)) for idx in order]
+
     stored = store.vectors(encoder.name)
     if not stored:
         return []
-    probe = encoder.encode([text])[0]
-    try:
-        import numpy as np
+    scored = []
+    for asset_id, vec in stored:
+        if allowed_ids is not None and asset_id not in allowed_ids:
+            continue
+        sim = float(sum(a * b for a, b in zip(probe, vec, strict=True)))
+        if sim > 0.0:
+            scored.append((asset_id, round(sim, 4)))
+    scored.sort(key=lambda item: -item[1])
+    return scored[:k]
 
-        matrix = np.asarray([vector for _id, vector in stored])
-        scores = matrix @ np.asarray(probe)
-        order = sorted(range(len(stored)), key=lambda index: -float(scores[index]))[:k]
-    except ImportError:
-        order = sorted(range(len(stored)), key=lambda index: -sum(a * b for a, b in zip(probe, stored[index][1], strict=True))
-                       )[:k]
+
+def similar(store: Store, encoder: Encoder, text: str, k: int = 10) -> list[dict[str, Any]]:
+    """The assets whose vectors lie closest to the question's. Vectors are stored unit-length."""
+    ranked = vector_rank(store, encoder, text, k=k)
     out = []
-    for index in order:
-        asset = store.get_asset(stored[index][0])
+    for asset_id, closeness in ranked:
+        asset = store.get_asset(asset_id)
         if asset is None:
             continue
-        closeness = round(float(sum(a * b for a, b in zip(probe, stored[index][1], strict=True))), 4)
-        if closeness <= 0:
-            break  # ranked by closeness: nothing after this is near the question at all
-        out.append({"asset_id": stored[index][0], "kind": asset["kind"], "title": asset["title"],
-                    "locator": asset["locator"], "similarity": closeness,
-                    "files": [{"root": item["root"], "path": item["rel_path"]} for item in asset["files"][:3]]})
+        out.append({
+            "asset_id": asset_id,
+            "kind": asset["kind"],
+            "title": asset["title"],
+            "locator": asset["locator"],
+            "similarity": closeness,
+            "files": [{"root": item["root"], "path": item["rel_path"]} for item in asset["files"][:3]],
+        })
     return out
 
 
-def fuse(rankings: Iterable[Sequence[str]], k: int = 10) -> list[tuple[str, float]]:
+def fuse(
+    rankings: Iterable[Sequence[str]],
+    k: int = 10,
+    *,
+    rrf_k: int = 60,
+    weights: Sequence[float] | None = None,
+) -> list[tuple[str, float]]:
     """Reciprocal rank fusion: every ranking votes for what it puts first; no score has to be comparable."""
+    ranking_list = list(rankings)
+    weight_list = list(weights) if weights is not None else [1.0] * len(ranking_list)
     votes: dict[str, float] = {}
-    for ranking in rankings:
+    for ranking, weight in zip(ranking_list, weight_list, strict=True):
         for position, item in enumerate(ranking):
-            votes[item] = votes.get(item, 0.0) + 1.0 / (60 + position + 1)
+            votes[item] = votes.get(item, 0.0) + float(weight) / (rrf_k + position + 1)
     return sorted(votes.items(), key=lambda item: -item[1])[:k]
 
 

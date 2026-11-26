@@ -25,7 +25,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .search import SearchQuery, run_search
+from .search import SearchQuery, hybrid_search
 from .service import prior_pack
 from .store import Store
 
@@ -159,7 +159,13 @@ def _origin(store: Store, asset_id: str) -> dict[str, Any]:
 
 
 def context_pack(
-    store: Store, query: str, *, budget_chars: int = 6000, max_items: int = 14, allow_fake: bool = False
+    store: Store,
+    query: str,
+    *,
+    budget_chars: int = 6000,
+    max_items: int = 14,
+    allow_fake: bool = False,
+    encoder: Any = None,
 ) -> dict[str, Any]:
     """The material for one question, ranked, each item with where it came from, within a budget."""
     templates = sorted({row[0] for row in store.conn.execute(
@@ -200,7 +206,7 @@ def context_pack(
     if facets.template and not runs and not any(item["kind"] == "point" for item in items):
         notes.append(f"no run and no point recorded for the template family {facets.template}")
     # What was recognised is not looked up as words: "wilkinson" would only find the family's own pages again.
-    for hit in _text_hits(store, facets.rest if facets.matched else query):
+    for hit in _text_hits(store, facets.rest if facets.matched else query, encoder=encoder):
         items.append(_text_item(store, hit))
     items.extend(later)
 
@@ -297,10 +303,10 @@ def _against_the_edge(pack: dict[str, Any]) -> str:
     return ""
 
 
-def _text_hits(store: Store, text: str) -> list[dict[str, Any]]:
+def _text_hits(store: Store, text: str, *, encoder: Any = None) -> list[dict[str, Any]]:
     kinds = ["section", "table", "figure", "document", "template", "rule", "verified_design", "sensitivity_ranking",
              "vector", "image", "cad", "part", "record"]
-    hits, _total = run_search(store, SearchQuery(text=text or None, kinds=kinds, limit=24))
+    hits, _total = hybrid_search(store, SearchQuery(text=text or None, kinds=kinds, limit=24), encoder=encoder)
     return hits
 
 

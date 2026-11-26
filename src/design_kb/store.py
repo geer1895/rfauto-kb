@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable
+from array import array
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -166,6 +167,7 @@ class Store:
     def __init__(self, conn: sqlite3.Connection) -> None:
         conn.row_factory = sqlite3.Row
         self.conn = conn
+        self._vec_cache: dict[str, tuple[list[str], Any]] = {}
 
     @classmethod
     def open(cls, db_path: str | Path, *, threaded: bool = False) -> Store:
@@ -481,12 +483,16 @@ class Store:
         self.conn.execute("DELETE FROM fts_rows WHERE asset_id = ?", (asset_id,))
 
     def _delete_assets(self, asset_ids: Iterable[str]) -> None:
+        deleted = False
         for asset_id in asset_ids:
+            deleted = True
             self.fts_remove(asset_id)
             self.conn.execute("DELETE FROM assets WHERE asset_id = ?", (asset_id,))
             # Reviews are kept: they are the record of what was asked and what came back.
             for table in ("asset_vectors", "promotions"):
                 self.conn.execute(f"DELETE FROM {table} WHERE asset_id = ?", (asset_id,))
+        if deleted:
+            self._vec_cache.clear()
 
     def replace_assets(
         self,
@@ -628,29 +634,95 @@ class Store:
 
     # ----------------------------------------------------------------- vectors
     def set_vector(self, asset_id: str, encoder: str, vector: list[float]) -> None:
+        blob = array("f", vector).tobytes()
         self.conn.execute(
             "INSERT INTO asset_vectors (asset_id, encoder, dim, vector) VALUES (?, ?, ?, ?) "
             "ON CONFLICT(asset_id, encoder) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
-            (asset_id, encoder, len(vector), json.dumps(vector).encode("ascii")),
+            (asset_id, encoder, len(vector), blob),
         )
+        self._vec_cache.pop(encoder, None)
+
+    def vector_count(self, encoder: str) -> int:
+        return int(self.conn.execute(
+            "SELECT COUNT(*) FROM asset_vectors WHERE encoder = ?", (encoder,),
+        ).fetchone()[0])
+
+    @staticmethod
+    def _decode_vector(raw: bytes | memoryview) -> list[float]:
+        buf = bytes(raw)
+        if buf[:1] == b"[":
+            return [float(x) for x in json.loads(buf)]
+        arr = array("f")
+        arr.frombytes(buf)
+        return list(arr)
 
     def vectors(self, encoder: str) -> list[tuple[str, list[float]]]:
         rows = self.conn.execute(
             "SELECT v.asset_id, v.vector FROM asset_vectors v JOIN assets a ON a.asset_id = v.asset_id "
             "WHERE v.encoder = ? ORDER BY v.rowid", (encoder,),
         ).fetchall()
-        return [(row["asset_id"], json.loads(bytes(row["vector"]))) for row in rows]
+        return [(row["asset_id"], self._decode_vector(row["vector"])) for row in rows]
 
-    def assets_without_vector(self, encoder: str, kinds: Iterable[str], limit: int = 500) -> list[tuple[str, str]]:
-        """(asset_id, text) of assets of these kinds that have no vector for this encoder yet."""
+    def vector_matrix(self, encoder: str) -> tuple[list[str], Any] | None:
+        """Return ``(asset_ids, float32 ndarray)`` when numpy is installed; cached per store."""
+        cached = self._vec_cache.get(encoder)
+        if cached is not None:
+            return cached
+        try:
+            import numpy as np
+        except ImportError:
+            return None
+        rows = self.conn.execute(
+            "SELECT v.asset_id, v.dim, v.vector FROM asset_vectors v JOIN assets a ON a.asset_id = v.asset_id "
+            "WHERE v.encoder = ? ORDER BY v.rowid", (encoder,),
+        ).fetchall()
+        if not rows:
+            empty = ([], np.empty((0, 0), dtype=np.float32))
+            self._vec_cache[encoder] = empty
+            return empty
+        ids: list[str] = []
+        vecs = []
+        for row in rows:
+            buf = bytes(row["vector"])
+            if buf[:1] == b"[":
+                vec = np.asarray(json.loads(buf), dtype=np.float32)
+            else:
+                vec = np.frombuffer(buf, dtype=np.float32)
+            ids.append(row["asset_id"])
+            vecs.append(vec)
+        matrix = np.vstack(vecs)
+        self._vec_cache[encoder] = (ids, matrix)
+        return ids, matrix
+
+    def assets_without_vector(
+        self,
+        encoder: str,
+        kinds: Iterable[str],
+        limit: int = 500,
+        *,
+        roots: Sequence[str] | None = None,
+    ) -> list[tuple[str, str]]:
+        """(asset_id, title+text) of assets of these kinds that have no vector for this encoder yet."""
         kinds = list(kinds)
         if not kinds:
             return []
         marks = ", ".join("?" * len(kinds))
+        params: list[Any] = [*kinds, encoder]
+        root_sql = ""
+        if roots:
+            root_marks = ", ".join("?" * len(roots))
+            root_sql = (
+                " AND EXISTS (SELECT 1 FROM file_assets fa JOIN files f ON f.file_id = fa.file_id "
+                f"JOIN roots r ON r.id = f.root_id WHERE fa.asset_id = a.asset_id "
+                f"AND f.status != 'missing' AND r.name IN ({root_marks}))"
+            )
+            params.extend(roots)
+        params.append(limit)
         rows = self.conn.execute(
             f"SELECT a.asset_id, a.text FROM assets a WHERE a.kind IN ({marks}) AND a.text != '' "
-            "AND NOT EXISTS (SELECT 1 FROM asset_vectors v WHERE v.asset_id = a.asset_id AND v.encoder = ?) "
-            "ORDER BY a.created_at DESC LIMIT ?", (*kinds, encoder, limit),
+            "AND NOT EXISTS (SELECT 1 FROM asset_vectors v WHERE v.asset_id = a.asset_id AND v.encoder = ?)"
+            f"{root_sql} ORDER BY a.created_at DESC LIMIT ?",
+            params,
         ).fetchall()
         return [(row["asset_id"], row["text"]) for row in rows]
 

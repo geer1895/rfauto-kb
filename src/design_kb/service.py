@@ -12,7 +12,7 @@ import math
 import statistics
 from typing import Any
 
-from .search import SearchQuery, run_search, run_stats
+from .search import SearchQuery, hybrid_search, run_stats
 from .store import Store
 
 # Field names that make a hit heavy without helping anyone choose it. They stay
@@ -60,6 +60,8 @@ def summarize(hit: dict[str, Any]) -> dict[str, Any]:
         "snippet": hit["snippet"],
         "score": round(hit["score"], 4) if isinstance(hit["score"], float) and math.isfinite(hit["score"]) else hit["score"],
         "coverage": hit.get("coverage"),  # the share of the query's words the asset holds; None without a text
+        **({"similarity": hit["similarity"]} if "similarity" in hit else {}),
+        **({"retrieval_mode": hit["retrieval_mode"]} if "retrieval_mode" in hit else {}),
         "files": files,
         "fields": fields,
     }
@@ -77,14 +79,18 @@ def search_assets(
     offset: int = 0,
     full: bool = False,
     min_coverage: float = 0.0,
+    encoder: Any = None,
+    mode: str = "auto",
 ) -> dict[str, Any]:
-    hits, total = run_search(
+    hits, total = hybrid_search(
         store,
         SearchQuery(
             text=text, kinds=list(kinds or []), roots=list(roots or []),
             exts=list(exts or []), where=list(where or []), limit=limit, offset=offset,
             min_coverage=min_coverage,
         ),
+        encoder=encoder,
+        mode=mode,
     )
     return {
         "total": total,

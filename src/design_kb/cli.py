@@ -18,7 +18,7 @@ from .connectors import default_registry
 from .formats import FAMILY_ORDER, family_of
 from .logging import setup_logging
 from .pipeline import Ingestor
-from .search import SearchQuery, parse_where, rebuild_fts, run_search, run_stats
+from .search import SearchQuery, parse_where, rebuild_fts, run_stats
 from .store import Store
 
 app = typer.Typer(
@@ -198,6 +198,10 @@ def scan(
         bool,
         typer.Option("--no-guard", help="Do not make this process unable to write into the roots."),
     ] = False,
+    embed_missing: Annotated[
+        bool,
+        typer.Option("--embed", help="After scanning, compute vectors for any newly added text assets."),
+    ] = False,
     json_output: JsonFlag = False,
 ) -> None:
     """Scan roots and update the library. Interrupting and re-running is safe.
@@ -220,6 +224,17 @@ def scan(
         reports.append(report.to_dict())
         if not json_output:
             typer.echo(_format_scan(report.to_dict()), err=True)
+    if embed_missing and not dry_run:
+        from .vectors import embed as embed_assets
+        from .vectors import encoder_cached
+
+        spec = config.models.vector_encoder or "hashing"
+        encoder = encoder_cached(spec)
+        roots_filter = [root] if root is not None else None
+        made = embed_assets(store, encoder, EMBED_KINDS, roots=roots_filter)
+        store.commit()
+        if not json_output:
+            typer.echo(f"embedded {made} asset(s) with {encoder.name}", err=True)
     if json_output:
         _emit(reports if root is None else reports[0], True)
 
@@ -362,6 +377,15 @@ def stats(
     typer.echo(f"{'total':{width}s}  {_n(total):>10s}")
 
 
+def _configured_encoder(config: LibraryConfig, override: str | None = None):
+    spec = override if override is not None else config.models.vector_encoder
+    if not spec:
+        return None
+    from .vectors import encoder_cached
+
+    return encoder_cached(spec)
+
+
 @app.command()
 def search(
     ctx: typer.Context,
@@ -379,28 +403,37 @@ def search(
         float,
         typer.Option("--min-coverage", help="Keep only hits holding at least this share of the words (1 = every word)."),
     ] = 0.0,
+    mode: Annotated[
+        str,
+        typer.Option("--mode", help="Retrieval mode: auto (hybrid when vectors exist), word, vector, or hybrid."),
+    ] = "auto",
     json_output: JsonFlag = False,
 ) -> None:
-    """Search the library. With free text, what holds the most of your words comes first."""
+    """Search the library. Uses hybrid word + vector ranking when vectors are available."""
+    from .search import hybrid_search
+
     session: Session = ctx.obj
     try:
         conditions = [parse_where(item) for item in (where or [])]
-    except ValueError as exc:
+        encoder = _configured_encoder(session.config()) if mode != "word" else None
+        hits, total = hybrid_search(
+            session.store(),
+            SearchQuery(
+                text=query,
+                kinds=list(kind or []),
+                roots=list(root or []),
+                exts=list(ext or []),
+                where=conditions,
+                limit=limit,
+                offset=offset,
+                min_coverage=min_coverage,
+            ),
+            encoder=encoder,
+            mode=mode,
+        )
+    except (ValueError, RuntimeError, OSError) as exc:
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=2) from exc
-    hits, total = run_search(
-        session.store(),
-        SearchQuery(
-            text=query,
-            kinds=list(kind or []),
-            roots=list(root or []),
-            exts=list(ext or []),
-            where=conditions,
-            limit=limit,
-            offset=offset,
-            min_coverage=min_coverage,
-        ),
-    )
     if json_output:
         _emit({"total": total, "hits": hits}, True)
         return
@@ -409,7 +442,8 @@ def search(
         where_ = hit["files"][0] if hit["files"] else {}
         location = f"{where_.get('root', '?')}:{where_.get('rel_path', '?')}"
         held = f", {hit['covered']['terms']}/{hit['covered']['of']} words" if hit["covered"] else ""
-        typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']}{held})")
+        sim = f", sim {hit['similarity']:.3f}" if "similarity" in hit else ""
+        typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']}{held}{sim})")
         typer.echo(f"   {location}  {hit['locator']}  id={hit['asset_id']}")
         if hit["snippet"]:
             typer.echo(f"   {hit['snippet']}")
@@ -466,7 +500,10 @@ def context(
     from .context import context_pack
 
     session: Session = ctx.obj
-    pack = context_pack(session.store(), query, budget_chars=budget, max_items=items, allow_fake=allow_fake)
+    encoder = _configured_encoder(session.config())
+    pack = context_pack(
+        session.store(), query, budget_chars=budget, max_items=items, allow_fake=allow_fake, encoder=encoder
+    )
     _emit(pack, json_output)
 
 
@@ -622,20 +659,29 @@ def embed(
     kind: Annotated[
         list[str] | None, typer.Option("--kind", help="Asset kinds to embed; repeatable.")
     ] = None,
+    root: Annotated[
+        list[str] | None, typer.Option("--root", help="Only embed assets belonging to these roots; repeatable.")
+    ] = None,
+    limit: Annotated[
+        int | None, typer.Option("--limit", help="Maximum assets to embed in this run.")
+    ] = None,
 ) -> None:
-    """Give the library's text a vector from an encoder, for `dkb similar`. Optional."""
+    """Give the library's text a vector from an encoder, for hybrid search and `dkb similar`. Optional."""
+    import time
+
     from .vectors import embed as embed_assets
-    from .vectors import encoder_from
+    from .vectors import encoder_cached
 
     session: Session = ctx.obj
+    t0 = time.perf_counter()
     try:
-        made = embed_assets(session.store(), encoder_from(session.config().models.vector_encoder or encoder),
-                            kind or EMBED_KINDS)
+        enc = encoder_cached(session.config().models.vector_encoder or encoder)
+        made = embed_assets(session.store(), enc, kind or EMBED_KINDS, roots=root or None, limit=limit)
     except (RuntimeError, OSError) as exc:
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=1) from exc
     session.store().commit()
-    typer.echo(f"{made} asset(s) embedded")
+    typer.echo(f"{made} asset(s) embedded with {enc.name} in {time.perf_counter() - t0:.2f} s")
 
 
 @app.command()
@@ -710,9 +756,15 @@ def eval_set(
     min_recall: Annotated[
         float, typer.Option("--min-recall", help="Exit with 1 when the share of answered cases is below this.")
     ] = 0.9,
+    mode: Annotated[
+        str, typer.Option("--mode", help="Retrieval mode: auto, word, vector, or hybrid.")
+    ] = "auto",
+    encoder: Annotated[
+        str | None, typer.Option("--encoder", help='Override [models].vector_encoder (e.g. "hashing" or a folder).')
+    ] = None,
     json_output: JsonFlag = False,
 ) -> None:
-    """Score the word search against an evaluation set: is what was expected among the first k hits?
+    """Score search against an evaluation set: is what was expected among the first k hits?
 
     A case is a query and what must come back for it (the file, the kind, a
     locator, a passage). `dkb demo` writes a set next to its sample files.
@@ -725,7 +777,12 @@ def eval_set(
     except (OSError, ValueError) as exc:
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=2) from exc
-    scored = evaluate(session.store(), cases, k=k)
+    try:
+        enc = _configured_encoder(session.config(), encoder) if mode != "word" else None
+        scored = evaluate(session.store(), cases, k=k, encoder=enc, mode=mode)
+    except (ValueError, RuntimeError, OSError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
     if json_output:
         _emit({"set": str(set_file), **scored}, True)
         return

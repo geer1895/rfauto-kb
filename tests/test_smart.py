@@ -293,3 +293,82 @@ def test_rankings_are_fused_by_rank_not_by_score() -> None:
     fused = fuse([["a", "b", "c"], ["c", "a"]], k=2)
     assert [item for item, _score in fused] == ["a", "c"]
     assert fuse([], k=3) == []
+
+
+def test_float32_vector_storage_and_legacy_json_compatibility(tmp_path: Path) -> None:
+    store, ids = library(tmp_path)
+    store.set_vector(ids["datasheet.md"], "test-enc", [0.6, 0.8])
+    # Legacy JSON blob inserted directly (e.g. from schema <=5 older build).
+    store.conn.execute(
+        "INSERT INTO asset_vectors (asset_id, encoder, dim, vector) VALUES (?, ?, ?, ?)",
+        (ids["board.png"], "test-enc", 2, b"[0.0, 1.0]"),
+    )
+    store.commit()
+    loaded = dict(store.vectors("test-enc"))
+    assert loaded[ids["datasheet.md"]] == pytest.approx([0.6, 0.8], abs=1e-5)
+    assert loaded[ids["board.png"]] == pytest.approx([0.0, 1.0], abs=1e-5)
+    mat = store.vector_matrix("test-enc")
+    if mat is not None:
+        m_ids, matrix = mat
+        assert set(m_ids) == {ids["datasheet.md"], ids["board.png"]}
+        assert matrix.shape == (2, 2)
+
+
+class _SemanticStandIn:
+    """Fake semantic encoder that maps Chinese synonyms/cross-lingual phrases near English text."""
+
+    name = "semantic-standin-v1"
+    dim = 3
+
+    def _vec(self, text: str) -> list[float]:
+        low = text.lower()
+        if any(k in low for k in ("rogers", "ro4350b", "板材", "介质基板", "substrate")):
+            return [1.0, 0.0, 0.0]
+        if any(k in low for k in ("board", "pcb", "照片")):
+            return [0.0, 1.0, 0.0]
+        return [0.0, 0.0, 1.0]
+
+    def encode(self, texts: list[str]) -> list[list[float]]:
+        return [self._vec(t) for t in texts]
+
+    def encode_queries(self, texts: list[str]) -> list[list[float]]:
+        return self.encode(texts)
+
+    def encode_passages(self, texts: list[str]) -> list[list[float]]:
+        return self.encode(texts)
+
+
+def test_hybrid_search_recovers_cross_lingual_hits_and_preserves_min_coverage(tmp_path: Path) -> None:
+    from design_kb.eval import evaluate
+    from design_kb.search import SearchQuery, hybrid_search
+
+    store, ids = library(tmp_path)
+    enc = _SemanticStandIn()
+    assert embed(store, enc, ["section", "image"]) == 2
+
+    # Cross-lingual paraphrase: lexical search finds nothing, hybrid finds datasheet.md via vectors.
+    word_hits, _ = hybrid_search(store, SearchQuery(text="介质基板厚度", limit=5), encoder=enc, mode="word")
+    assert word_hits == []
+    hybrid_hits, _ = hybrid_search(store, SearchQuery(text="介质基板厚度", limit=5), encoder=enc, mode="hybrid")
+    assert hybrid_hits and hybrid_hits[0]["asset_id"] == ids["datasheet.md"]
+    assert hybrid_hits[0]["retrieval_mode"] == "hybrid"
+
+    # Explicit min_coverage=1.0 keeps strict lexical semantics.
+    strict_hits, _ = hybrid_search(
+        store, SearchQuery(text="介质基板厚度", limit=5, min_coverage=1.0), encoder=enc, mode="auto"
+    )
+    assert strict_hits == []
+
+    # evaluate() compares word vs hybrid cleanly.
+    cases = [{"number": 1, "query": "介质基板厚度", "expect": {"file": "datasheet.md", "kind": "section"}}]
+    assert evaluate(store, cases, k=5, encoder=enc, mode="word")["recall_at_k"] == 0.0
+    assert evaluate(store, cases, k=5, encoder=enc, mode="hybrid")["recall_at_k"] == 1.0
+
+
+def test_onnx_encoder_checks_missing_folder_and_e5_prefixes(tmp_path: Path) -> None:
+    from design_kb.vectors import OnnxEncoder
+
+    empty = tmp_path / "empty-model"
+    empty.mkdir()
+    with pytest.raises(FileNotFoundError, match="model.onnx"):
+        OnnxEncoder(empty)

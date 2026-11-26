@@ -25,8 +25,9 @@ from typing import Any
 
 INSTRUCTIONS = (
     "design-kb is a local knowledge base of engineering design files: simulation runs, "
-    "measurements, netlists, datasheets, papers. Use dkb_search for free text or structured "
-    "filters, dkb_get to read one result in full, dkb_stats and dkb_coverage to see what the "
+    "measurements, netlists, datasheets, papers. Use dkb_search for free text (with automatic "
+    "hybrid word + vector ranking when local vectors are embedded) or structured filters, "
+    "dkb_get to read one result in full, dkb_stats and dkb_coverage to see what the "
     "library holds, dkb_context to gather the runs, points and passages for one question in plain "
     "words, and dkb_prior_pack for historical design points of one template family. "
     "Every result names the file it came from; quote that path when you cite it. The library "
@@ -66,6 +67,14 @@ def build_server(home: str | Path | None = None) -> Any:
     store = Store.open(config.home / "dkb.sqlite3", threaded=True)
     server = _load_mcp()(name="design-kb", version=__version__, instructions=INSTRUCTIONS)
 
+    def get_encoder():
+        spec = config.models.vector_encoder
+        if not spec:
+            return None
+        from .vectors import encoder_cached
+
+        return encoder_cached(spec)
+
     def parse(conditions: list[str] | None) -> list[tuple[str, str, str]]:
         from .search import parse_where
 
@@ -98,11 +107,13 @@ def build_server(home: str | Path | None = None) -> Any:
         limit: int = 10,
         offset: int = 0,
         min_coverage: float = 0.0,
+        mode: str = "auto",
     ) -> dict[str, Any]:
         """Search the library and get ranked results with their sources.
 
-        Results are ranked by how many of the query's words each holds; each hit
-        says so under "coverage".
+        Results use hybrid word + vector ranking by default when vectors exist
+        (pass mode="word" for strict lexical matching). Each hit states its word
+        coverage under "coverage".
 
         Args:
             query: Free text, any language; numbers like 2.4 are matched whole.
@@ -119,6 +130,7 @@ def build_server(home: str | Path | None = None) -> Any:
             offset: Skip this many results.
             min_coverage: Drop hits holding less than this share of the query's
                 words (1 = every word must appear).
+            mode: Retrieval mode: auto (default), word, vector, or hybrid.
 
         Returns total count and hits. Each hit has an asset_id for dkb_get, the
         file path and root it came from, a snippet, its coverage, and its main fields.
@@ -126,12 +138,14 @@ def build_server(home: str | Path | None = None) -> Any:
         with _LOCK:
             try:
                 conditions = parse(where)
-            except ValueError as exc:  # a malformed condition is an answer, not a crash
+                encoder = get_encoder() if mode != "word" else None
+                return search_assets(
+                    store, text=query or None, kinds=kinds, roots=root, where=conditions,
+                    limit=limit, offset=offset, min_coverage=min_coverage,
+                    encoder=encoder, mode=mode,
+                )
+            except (ValueError, RuntimeError, OSError) as exc:
                 return {"error": str(exc), "total": 0, "hits": [], "where": where}
-            return search_assets(
-                store, text=query or None, kinds=kinds, roots=root, where=conditions,
-                limit=limit, offset=offset, min_coverage=min_coverage,
-            )
 
     @server.tool()
     def dkb_get(asset_id: str) -> dict[str, Any]:
@@ -234,7 +248,7 @@ def build_server(home: str | Path | None = None) -> Any:
         dkb_search to page through everything that matches."""
         with _LOCK:
             return context_pack(store, query, budget_chars=budget_chars, max_items=max_items,
-                                allow_fake=allow_fake)
+                                allow_fake=allow_fake, encoder=get_encoder())
 
     @server.tool()
     def dkb_graph(asset_id: str, hops: int = 1) -> dict[str, Any]:

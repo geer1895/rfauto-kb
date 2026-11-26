@@ -55,22 +55,24 @@ nearest by cosine similarity. Two encoders:
   more. It is not semantic ("power divider" and "Wilkinson" are strangers to
   it); it earns its keep where word search is too strict.
 - **A local ONNX model**: a folder holding `model.onnx` and `tokenizer.json`
-  (a sentence-embedding model you exported yourself). Needs `onnxruntime` and
-  `tokenizers` on the machine; nothing is ever downloaded at run time — the
-  model is where you put it.
+  (or `onnx/model.onnx` and `onnx/tokenizer.json`, e.g. an exported
+  sentence-embedding model such as `multilingual-e5-small`). Needs the
+  `vectors` extra (`pip install 'design-kb[vectors]'`); nothing is ever
+  downloaded at run time — the model is where you put it.
 
 ```toml
 [models]
 vector_encoder = "hashing"          # or the model folder's path
 ```
 
-The encoder's name is stored with every vector, and `dkb similar` only
-compares vectors made by the same encoder — two encoders' outputs are never
-mixed. Texts are truncated to their first 4,000 characters before encoding.
+The encoder's name is stored with every vector (packed as float32), and
+vectors from different encoders are never mixed. Texts are truncated to their
+first 4,000 characters before encoding.
 
-Word search and vector search are combined by reciprocal rank fusion, which
-needs no scores to be comparable: every ranking votes for what it puts
-first.
+When vectors for `vector_encoder` are present in the library, `dkb search`,
+`dkb context`, and the MCP tools automatically run **hybrid retrieval**: word
+search and vector search are combined by reciprocal rank fusion (`--mode word`
+switches back to lexical matching alone, and `--mode vector` uses vectors only).
 
 ## Promotions
 

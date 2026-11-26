@@ -49,6 +49,8 @@ ansys = ["pyaedt>=1.10,<2"]
 # Arrays and science formats: NPY, HDF5, MAT, Parquet. Without the extra only the
 # header of an NPY or NPZ file is read.
 data = ["numpy>=1.26", "h5py>=3.10", "pyarrow>=15", "scipy>=1.11"]
+# Local ONNX sentence-embedding vectors (runs offline on a user-supplied model folder).
+vectors = ["onnxruntime>=1.18", "tokenizers>=0.19", "numpy>=1.26"]
 dev = [
   "pytest>=8",
   "pytest-cov>=5",
@@ -56,9 +58,9 @@ dev = [
   "mcp>=2.3,<3",
   "pytest-asyncio>=0.23",
   "reportlab>=4",
-  "design-kb[docs,ocr,data]",
+  "design-kb[docs,ocr,data,vectors]",
 ]
-all = ["design-kb[docs,ocr,mcp,ansys,data]"]
+all = ["design-kb[docs,ocr,mcp,ansys,data,vectors]"]
 
 [project.scripts]
 dkb = "design_kb.cli:main"

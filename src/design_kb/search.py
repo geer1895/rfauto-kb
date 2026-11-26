@@ -13,11 +13,14 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
 from .store import Store
 from .textutil import make_snippet, match_terms
+
+if TYPE_CHECKING:
+    from .vectors import Encoder
 
 # Column weights for bm25: asset_id is UNINDEXED (weight 0), title counts most,
 # then tags, then body.
@@ -269,6 +272,125 @@ def _hit(row: Any, query_text: str | None, terms: int) -> dict[str, Any]:
         "snippet": make_snippet(text, query_text),
         "files": [],
     }
+
+
+def matching_asset_ids(store: Store, query: SearchQuery) -> set[str] | None:
+    """Ids of assets matching the structured filters of ``query``, or None when unfiltered."""
+    if not (query.kinds or query.roots or query.exts or query.where):
+        return None
+    filtered = build_query(
+        store,
+        SearchQuery(text=None, kinds=query.kinds, roots=query.roots, exts=query.exts, where=query.where),
+    )
+    rows = store.conn.execute(
+        f"SELECT a.asset_id FROM assets a WHERE {filtered.where}", filtered.params
+    ).fetchall()
+    return {row["asset_id"] for row in rows}
+
+
+def _hit_from_asset(
+    store: Store,
+    asset_id: str,
+    query_text: str | None,
+    *,
+    score: float,
+    terms: int,
+    similarity: float | None = None,
+    mode: str = "vector",
+) -> dict[str, Any] | None:
+    asset = store.get_asset(asset_id)
+    if asset is None:
+        return None
+    text = asset.get("text") or ""
+    return {
+        "asset_id": asset["asset_id"],
+        "kind": asset["kind"],
+        "title": asset["title"],
+        "level": asset["level"],
+        "method": asset["method"],
+        "locator": asset["locator"],
+        "score": round(score, 6),
+        "coverage": 0.0 if (terms and mode == "hybrid") else None,
+        "covered": {"terms": 0, "of": terms} if (terms and mode == "hybrid") else None,
+        "tags": asset["tags"],
+        "fields": asset["fields"],
+        "evidence": asset["evidence"],
+        "snippet": make_snippet(text, query_text),
+        "files": asset["files"],
+        **({"similarity": similarity} if similarity is not None else {}),
+        "retrieval_mode": mode,
+    }
+
+
+def hybrid_search(
+    store: Store,
+    query: SearchQuery,
+    *,
+    encoder: Encoder | None = None,
+    mode: str = "auto",
+) -> tuple[list[dict[str, Any]], int]:
+    """Run word, vector, or RRF hybrid search depending on ``mode`` and available vectors."""
+    if mode not in ("auto", "word", "vector", "hybrid"):
+        raise ValueError(f"unknown search mode {mode!r}; expected auto, word, vector, or hybrid")
+    if not query.text or mode == "word" or query.min_coverage > 0:
+        return run_search(store, query)
+    has_vectors = encoder is not None and store.vector_count(encoder.name) > 0
+    if mode == "auto":
+        if not has_vectors:
+            return run_search(store, query)
+        effective = "hybrid"
+    else:
+        if encoder is None:
+            raise ValueError(f"search mode {mode!r} needs a vector encoder")
+        effective = mode
+
+    from .vectors import fuse, vector_rank
+
+    assert encoder is not None
+    need = max(query.limit + query.offset, 1)
+    allowed = matching_asset_ids(store, query)
+
+    if effective == "vector":
+        ranked = vector_rank(store, encoder, query.text, k=need, allowed_ids=allowed)
+        page = ranked[query.offset : query.offset + query.limit]
+        hits: list[dict[str, Any]] = []
+        for aid, sim in page:
+            hit = _hit_from_asset(store, aid, query.text, score=sim, terms=0, similarity=sim, mode="vector")
+            if hit is not None:
+                hits.append(hit)
+        return hits, len(ranked)
+
+    # Hybrid: combine word ranking and vector ranking by reciprocal rank fusion.
+    pool = max(need, 60)
+    word_hits, word_total = run_search(store, replace(query, limit=pool, offset=0))
+    vec_ranked = vector_rank(store, encoder, query.text, k=pool, allowed_ids=allowed)
+    if not vec_ranked:
+        return word_hits[query.offset : query.offset + query.limit], word_total
+
+    word_by_id = {hit["asset_id"]: hit for hit in word_hits}
+    sim_by_id = dict(vec_ranked)
+    fused = fuse(
+        [[hit["asset_id"] for hit in word_hits], [aid for aid, _sim in vec_ranked]],
+        k=max(need, len(word_hits) + len(vec_ranked)),
+    )
+    n_terms = len(match_terms(query.text))
+    combined: list[dict[str, Any]] = []
+    for aid, rrf_score in fused[query.offset : query.offset + query.limit]:
+        if aid in word_by_id:
+            item = dict(word_by_id[aid])
+            item["score"] = round(rrf_score, 6)
+            if aid in sim_by_id:
+                item["similarity"] = sim_by_id[aid]
+            item["retrieval_mode"] = "hybrid"
+            combined.append(item)
+        else:
+            item = _hit_from_asset(
+                store, aid, query.text, score=rrf_score, terms=n_terms,
+                similarity=sim_by_id.get(aid), mode="hybrid",
+            )
+            if item is not None:
+                combined.append(item)
+    return combined, max(word_total, len(fused))
 
 
 def rebuild_fts(store: Store) -> int:
