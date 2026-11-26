@@ -32,8 +32,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Install the core
-        run: uv pip install --system .
+      - name: Install the core and the test runner
+        run: uv pip install --system . pytest
       - name: Doctor
         run: python -m design_kb doctor
       - name: Test

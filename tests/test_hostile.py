@@ -13,12 +13,14 @@ Fixtures are built in code inside ``tmp_path``; nothing hostile is committed.
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import math
 import os
 import shutil
 import struct
+import sys
 import tarfile
 import time
 import zipfile
@@ -45,6 +47,12 @@ ROOT = "probe"
 
 
 # --------------------------------------------------------------------- helpers
+def needs(*modules: str) -> pytest.MarkDecorator:
+    """Skip a test or a class when an optional library the reader works through is not installed."""
+    missing = [name for name in modules if importlib.util.find_spec(name) is None]
+    return pytest.mark.skipif(bool(missing), reason=f"needs: {', '.join(missing)}")
+
+
 def hostile_settings(**over) -> IngestSettings:
     """Small caps and no text recognition, so every bomb stays tiny and quick."""
     defaults = {"ocr": False}
@@ -305,7 +313,8 @@ class TestHostileArchives:
     def test_empty_and_separator_only_names_are_skipped(self, tmp_path, home, data):
         data.mkdir()
         with zipfile.ZipFile(data / "weird.zip", "w") as archive:
-            archive.writestr("", "no name at all")
+            if sys.version_info >= (3, 12):  # 3.11's zipfile cannot write an empty name at all
+                archive.writestr("", "no name at all")
             archive.writestr("/", "only a separator")
             archive.writestr("real.txt", "genuine")
         before = snapshot(data)
@@ -425,6 +434,7 @@ class TestHostileArchives:
 
 
 # --------------------------------------------------------------------- markup
+@needs("bs4")  # the reader steps aside without its library
 class TestHostileMarkup:
     """Pages and books that want to run something, fetch something, or expand."""
 
@@ -560,6 +570,7 @@ class TestHostileMarkup:
 
 
 # --------------------------------------------------------------------- images
+@needs("PIL")  # the reader steps aside without its library
 class TestHostileImages:
     """Pictures that are bombs, lies, or carry more about their owner than we want."""
 
@@ -793,6 +804,7 @@ class TestHostileCad:
 
 
 # ------------------------------------------------------------------------- PDF
+@needs("pypdfium2")  # the reader steps aside without its library
 class TestHostilePdf:
     """Documents that lie about their pages, their size, or their locks."""
 
@@ -892,6 +904,7 @@ class TestHostilePdf:
 
 
 # ---------------------------------------------------------------------- office
+@needs("docx", "pptx", "openpyxl")  # the reader steps aside without its library
 class TestHostileOffice:
     """Packages that are not packages, carry macros, or claim a million rows."""
 
