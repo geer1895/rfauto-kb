@@ -375,9 +375,13 @@ def search(
     ] = None,
     limit: Annotated[int, typer.Option("--limit")] = 20,
     offset: Annotated[int, typer.Option("--offset")] = 0,
+    min_coverage: Annotated[
+        float,
+        typer.Option("--min-coverage", help="Keep only hits holding at least this share of the words (1 = every word)."),
+    ] = 0.0,
     json_output: JsonFlag = False,
 ) -> None:
-    """Search the library."""
+    """Search the library. With free text, what holds the most of your words comes first."""
     session: Session = ctx.obj
     try:
         conditions = [parse_where(item) for item in (where or [])]
@@ -394,6 +398,7 @@ def search(
             where=conditions,
             limit=limit,
             offset=offset,
+            min_coverage=min_coverage,
         ),
     )
     if json_output:
@@ -403,7 +408,8 @@ def search(
     for index, hit in enumerate(hits, start=offset + 1):
         where_ = hit["files"][0] if hit["files"] else {}
         location = f"{where_.get('root', '?')}:{where_.get('rel_path', '?')}"
-        typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']})")
+        held = f", {hit['covered']['terms']}/{hit['covered']['of']} words" if hit["covered"] else ""
+        typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']}{held})")
         typer.echo(f"   {location}  {hit['locator']}  id={hit['asset_id']}")
         if hit["snippet"]:
             typer.echo(f"   {hit['snippet']}")
@@ -694,6 +700,107 @@ def export(
         raise typer.Exit(code=1) from exc
     typer.echo(f"wrote {out}: {manifest['n_assets']} asset(s); check found {manifest['check']['findings']} left; "
                f"skipped {manifest['skipped']}")
+
+
+@app.command("eval")
+def eval_set(
+    ctx: typer.Context,
+    set_file: Annotated[Path, typer.Option("--set", help="The evaluation set: a YAML list of cases.")],
+    k: Annotated[int, typer.Option("--k", help="The expected hit must be among the first k.")] = 5,
+    min_recall: Annotated[
+        float, typer.Option("--min-recall", help="Exit with 1 when the share of answered cases is below this.")
+    ] = 0.9,
+    json_output: JsonFlag = False,
+) -> None:
+    """Score the word search against an evaluation set: is what was expected among the first k hits?
+
+    A case is a query and what must come back for it (the file, the kind, a
+    locator, a passage). `dkb demo` writes a set next to its sample files.
+    """
+    from .eval import evaluate, load_cases
+
+    session: Session = ctx.obj
+    try:
+        cases = load_cases(set_file)
+    except (OSError, ValueError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    scored = evaluate(session.store(), cases, k=k)
+    if json_output:
+        _emit({"set": str(set_file), **scored}, True)
+        return
+    for item in scored["results"]:
+        if item["status"] == "skipped":
+            typer.echo(f"{item['number']:3d}  skipped  {item['query']}   ({item['reason']})")
+            continue
+        where = item["top"][0] if item["top"] else {}
+        came = f"{where['kind']} '{where['title']}' in {where['file']}" if where else "nothing"
+        typer.echo(f"{item['number']:3d}  {item['status']:6s}  rank {item['rank'] or '-'}  {item['query']}")
+        if item["status"] == "failed":
+            typer.echo(f"           first back: {came}")
+    _emit_score(scored, min_recall)
+    if (scored["recall_at_k"] or 0) < min_recall:
+        raise typer.Exit(code=1)
+
+
+def _emit_score(scored: dict[str, Any], min_recall: float) -> None:
+    recall = scored["recall_at_k"]
+    if recall is None:
+        typer.echo("no case could be scored: every case needs an extra that is not installed")
+        return
+    answered = round(recall * scored["scored"])
+    verdict = "passed" if recall >= min_recall else "below the mark"
+    typer.echo(f"\nrecall@{scored['k']} {recall:.2f} ({answered} of {scored['scored']} scored, "
+               f"{scored['skipped']} skipped)  mrr {scored['mrr']:.2f}  {verdict} (mark {min_recall})")
+
+
+@app.command()
+def demo(
+    ctx: typer.Context,
+    folder: Annotated[
+        Path | None, typer.Option("--folder", help="Where to write the samples. Must be new or empty.")
+    ] = None,
+    library: Annotated[
+        Path | None, typer.Option("--library", help="A library for the demo alone. Default: <folder>-library.")
+    ] = None,
+    k: Annotated[int, typer.Option("--k", help="The expected hit must be among the first k.")] = 5,
+    min_recall: Annotated[float, typer.Option("--min-recall", help="The share of cases that must be answered.")] = 0.9,
+    json_output: JsonFlag = False,
+) -> None:
+    """Try the package in two commands: sample files, a library of their own, and a scored evaluation.
+
+    Nothing goes into your own library. Delete the two folders afterwards and
+    nothing is left.
+    """
+    from .demo import run_demo
+
+    folder = folder or Path("dkb-demo")
+    library = library or folder.with_name(folder.name + "-library")
+    config = LibraryConfig.load(library)
+    try:
+        result = run_demo(config, folder, k=k, min_recall=min_recall)
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    if json_output:
+        _emit(result, True)
+    else:
+        scan = result["scan"]
+        typer.echo(f"wrote {result['files_written']} sample files into {result['folder']}")
+        typer.echo(f"library: {result['library']}")
+        typer.echo(f"scan: {scan['seen']} seen, {scan['ok']} read, {scan['empty']} empty, "
+                   f"{scan['degraded']} unreadable, {scan['failed']} failed, in {scan['seconds']} s")
+        scored = result["evaluation"]
+        for item in scored["results"]:
+            if item["status"] == "skipped":
+                typer.echo(f"{item['number']:3d}  skipped  {item['query']}   ({item['reason']})")
+            else:
+                typer.echo(f"{item['number']:3d}  {item['status']:6s}  rank {item['rank'] or '-'}  {item['query']}")
+        _emit_score(scored, min_recall)
+        typer.echo(f"\ntry it:  dkb --home '{result['library']}' search \"isolation resistor\"")
+        typer.echo(f"         dkb --home '{result['library']}' context \"WD-2242 divider @2.4GHz\"")
+    if not result["passed"]:
+        raise typer.Exit(code=1)
 
 
 @app.command()
