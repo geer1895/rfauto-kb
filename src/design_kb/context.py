@@ -172,10 +172,15 @@ def context_pack(
 
     looked_up = bool(facets.template or facets.f0_ghz is not None or facets.substrate)
     runs = _runs(store, facets) if looked_up else []
-    for run in runs[:6]:
+    later: list[dict[str, Any]] = []  # more runs: after the passages, if room is left
+    for run in runs[:3]:
         items.append(_run_item(store, run, 3.0 if facets.template else 2.0))
+    for run in runs[3:6]:
+        later.append(_run_item(store, run, 1.5))
     if facets.template:
-        pack = prior_pack(store, facets.template, f0_ghz=facets.f0_ghz, substrate=facets.substrate, top_k=5,
+        # The substrate is not passed on: its spelling here and in the records rarely agree, and the
+        # pack would only say so. The runs above were already filtered by it.
+        pack = prior_pack(store, facets.template, f0_ghz=facets.f0_ghz, top_k=5,
                           allow_fake=allow_fake or facets.fake_only)
         if pack["points"]:
             items.extend(_point_items(store, pack["points"]))
@@ -187,14 +192,17 @@ def context_pack(
         notes.append("no template family in the question: runs were looked up by frequency and substrate only, "
                      "points not at all")
     if facets.real_only:
-        items = [item for item in items if item["fields"].get("fidelity_tier") in _REAL] + \
-            [item for item in items if "fidelity_tier" not in item["fields"]]
+        kept = [item for item in items if item["fields"].get("fidelity_tier") in _REAL
+                or "fidelity_tier" not in item["fields"]]
+        items[:] = kept
+        later[:] = [item for item in later if item in kept]
         notes.append("real solver only: points from the stand-in channel are left out")
     if facets.template and not runs and not any(item["kind"] == "point" for item in items):
         notes.append(f"no run and no point recorded for the template family {facets.template}")
     # What was recognised is not looked up as words: "wilkinson" would only find the family's own pages again.
     for hit in _text_hits(store, facets.rest if facets.matched else query):
         items.append(_text_item(store, hit))
+    items.extend(later)
 
     chosen: list[dict[str, Any]] = []
     left = budget_chars
