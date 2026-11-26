@@ -668,6 +668,35 @@ def _questions(fields: list[str]) -> dict[str, str]:
 
 
 @app.command()
+def export(
+    ctx: typer.Context,
+    out: Annotated[str, typer.Option("--out", help="The pack to write, a .zip.")],
+    root: Annotated[str | None, typer.Option("--root", help="One root by name.")] = None,
+    query: Annotated[str | None, typer.Option("--query", help="Only what a search returns.")] = None,
+    asset_id: Annotated[list[str] | None, typer.Option("--id", help="One asset id. Repeatable.")] = None,
+    limit: Annotated[int, typer.Option("--limit", help="At most this many assets.")] = 200000,
+    force: Annotated[bool, typer.Option("--force", help="Write even when the check still finds something.")] = False,
+) -> None:
+    """Write a shareable pack: the assets, scrubbed and checked, with a small library holding only them.
+
+    A root marked NDA never leaves. The pack is refused while the check still
+    recognises a user folder, an address, a mail address or a secret in it.
+    """
+    from .export import ExportRefused
+    from .export import export as export_pack
+
+    session: Session = ctx.obj
+    try:
+        manifest = export_pack(session.store(), Path(out), root=root, query=query, asset_ids=asset_id or None,
+                               limit=limit, force=force)
+    except (ExportRefused, ValueError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"wrote {out}: {manifest['n_assets']} asset(s); check found {manifest['check']['findings']} left; "
+               f"skipped {manifest['skipped']}")
+
+
+@app.command()
 def mcp(
     ctx: typer.Context,
     home: Annotated[Path | None, typer.Option("--home", help="Library folder.")] = None,
