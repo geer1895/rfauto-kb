@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from design_kb.contracts import AssetDraft
-from design_kb.store import Store
+from design_kb.store import SCHEMA_VERSION, Store
 
 
 def _drafts(*titles: str) -> list[AssetDraft]:
@@ -80,7 +80,7 @@ def test_a_library_from_before_the_row_id_table_is_brought_up_to_date(tmp_path: 
     store.conn.execute("PRAGMA user_version = 2")
     store.close()
     store = Store.open(path)
-    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 4  # and one more since, for annotations
     assert sorted(row[0] for row in store.conn.execute("SELECT asset_id FROM fts_rows")) == sorted(ids)
     store._delete_assets(ids[:1])
     assert [row[0] for row in store.conn.execute("SELECT asset_id FROM assets_fts")] == [ids[1]]
@@ -98,3 +98,79 @@ def test_contained_file_ids_matches_members_at_any_depth(tmp_path: Path) -> None
         )
     assert sorted(store.contained_file_ids("r", "b.zip")) == ["f1", "f2"]
     assert store.contained_file_ids("r", "100%.zip") == ["f5"]
+
+
+def test_an_asset_can_be_added_to_a_file_without_disturbing_the_others(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "lib.sqlite3")
+    store.upsert_root("r", "r", "/somewhere", False, {})
+    store.conn.execute(
+        "INSERT INTO files (file_id, root_id, rel_path, name, ext, size, mtime_ns, status, scanned_at)"
+        " VALUES ('f1', 'r', 'a.md', 'a.md', 'md', 1, 1, 'ok', 'now')"
+    )
+    first = store.replace_assets("f1", _drafts("a", "b"), content_sha256="h", connector_id="c", connector_version="1")
+    added = AssetDraft(kind="description", title="about a", text="said by a model", level=4, method="llm",
+                       locator="description", evidence={"review": "rev-1"})
+    extra = store.add_asset("f1", added, connector_id="review", connector_version="1", content_sha256="rev-1",
+                            parent_id=first[0])
+    assert len({*first, extra}) == 3
+    assert sorted(row[0] for row in store.conn.execute("SELECT title FROM assets")) == ["a", "about a", "b"]
+    assert store.conn.execute("SELECT n_assets FROM files WHERE file_id = 'f1'").fetchone()[0] == 3
+    assert store.get_asset(extra)["files"][0]["rel_path"] == "a.md"
+    assert store.conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0] == 3
+    assert store.conn.execute("SELECT COUNT(*) FROM fts_rows").fetchone()[0] == 3
+    assert SCHEMA_VERSION == 4
+
+
+def test_promotions_are_a_persons_mark_and_survive_rescans(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "lib.sqlite3")
+    ids = store.replace_assets("f1", _drafts("a", "b"), content_sha256="h", connector_id="c", connector_version="1")
+    assert store.promote(ids[0], "measured, matches the spec") is True
+    assert store.promote("no-such-asset") is False
+    assert store.promotions() == {ids[0]: {"note": "measured, matches the spec", "at": store.promotions()[ids[0]]["at"]}}
+    # The same content indexed again has the same asset ids: the mark stays on the design, not on a scan.
+    again = store.replace_assets("f1", _drafts("a", "b"), content_sha256="h", connector_id="c", connector_version="1")
+    assert again == ids and list(store.promotions()) == [ids[0]]
+    store.replace_assets("f1", _drafts("gone"), content_sha256="x", connector_id="c", connector_version="1")
+    assert store.promotions() == {}  # the design itself left the library
+    store.unpromote(ids[1])  # never promoted: nothing happens
+
+
+def test_reviews_hold_what_a_model_said_until_a_person_decides(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "lib.sqlite3")
+    ids = store.replace_assets("f1", _drafts("a"), content_sha256="h", connector_id="c", connector_version="1")
+    first = store.add_review("caption", ids[0], "m", {"caption": "a board"},
+                             {"prompt_sha256": "abc", "checked": ["quote found in text"]})
+    second = store.add_review("extraction", ids[0], "m", {"fields": {"substrate": "FR-4"}},
+                              {"prompt_sha256": "def"}, status="rejected", reason="evidence not found in the text")
+    assert store.conn.execute("SELECT status FROM reviews WHERE id IN (?, ?) ORDER BY created_at, id",
+                              (first, second)).fetchall()[0][0] in ("pending", "rejected")
+    pending = store.list_reviews(status="pending")
+    assert [item["id"] for item in pending] == [first]
+    assert pending[0]["content"] == {"caption": "a board"} and pending[0]["evidence"]["prompt_sha256"] == "abc"
+    assert store.get_review(second)["reason"] == "evidence not found in the text"
+    assert store.set_review_status(first, "approved") is True
+    assert store.set_review_status("nope", "approved") is False
+    assert [item["status"] for item in store.list_reviews()] == ["approved", "rejected"]
+    # The review outlives the asset it was about: it is the record of what was asked.
+    store.replace_assets("f1", [], content_sha256="h", connector_id="c", connector_version="1")
+    assert len(store.list_reviews()) == 2
+
+
+def test_one_vector_per_asset_and_encoder(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "lib.sqlite3")
+    ids = store.replace_assets("f1", _drafts("alpha", "beta", "gamma"), content_sha256="h", connector_id="c",
+                               connector_version="1")
+    store.set_vector(ids[0], "e1", [1.0, 0.0])
+    store.set_vector(ids[0], "e1", [0.0, 1.0])  # replaced, not doubled
+    store.set_vector(ids[1], "e1", [1.0, 1.0])
+    store.set_vector(ids[0], "e2", [0.5])
+    assert store.vectors("e1") == [(ids[0], [0.0, 1.0]), (ids[1], [1.0, 1.0])]
+    assert store.vectors("e2") == [(ids[0], [0.5])] and store.vectors("nope") == []
+    assert store.assets_without_vector("e1", ["section"]) == [(ids[2], "body of gamma")]
+    assert store.assets_without_vector("e1", ["table"]) == []
+    # Re-indexing the file with one changed asset drops the other two, and their vectors with them:
+    # a vector belongs to an asset that exists.
+    store.replace_assets("f1", [AssetDraft(kind="section", title="alpha", text="changed")], content_sha256="x",
+                         connector_id="c", connector_version="1")
+    assert store.vectors("e1") == [] and store.vectors("e2") == []
+    assert len(store.assets_without_vector("e1", ["section"])) == 1

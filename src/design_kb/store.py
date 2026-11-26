@@ -24,7 +24,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 STATUS_OK = "ok"
 STATUS_EMPTY = "empty"  # a connector ran and reported nothing: not a success
@@ -101,6 +101,32 @@ CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
 CREATE TABLE IF NOT EXISTS fts_rows (
     asset_id TEXT PRIMARY KEY,
     rowid INTEGER NOT NULL
+);
+-- Designs a person marked as good. The pack and the context pack put them first.
+CREATE TABLE IF NOT EXISTS promotions (
+    asset_id TEXT PRIMARY KEY,
+    note TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL
+);
+-- What a model said about an asset, held back until a person has looked at it.
+CREATE TABLE IF NOT EXISTS reviews (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+-- One vector per asset and per encoder.
+CREATE TABLE IF NOT EXISTS asset_vectors (
+    asset_id TEXT NOT NULL,
+    encoder TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vector BLOB NOT NULL,
+    PRIMARY KEY (asset_id, encoder)
 );
 """
 
@@ -428,6 +454,9 @@ class Store:
         for asset_id in asset_ids:
             self.fts_remove(asset_id)
             self.conn.execute("DELETE FROM assets WHERE asset_id = ?", (asset_id,))
+            # Reviews are kept: they are the record of what was asked and what came back.
+            for table in ("asset_vectors", "promotions"):
+                self.conn.execute(f"DELETE FROM {table} WHERE asset_id = ?", (asset_id,))
 
     def replace_assets(
         self,
@@ -439,7 +468,6 @@ class Store:
         connector_version: str,
     ) -> list[str]:
         """Swap in a fresh set of assets for a file. Returns the asset ids."""
-        self._detach(file_id)
         now = utcnow()
         written: list[str] = []
         by_locator: dict[str, str] = {}
@@ -448,27 +476,19 @@ class Store:
             asset_id_for(draft, connector_id, connector_version, content_sha256, ordinal)
             for ordinal, draft in enumerate(drafts)
         ]
+        # A mark a person put on a design belongs to the design, not to one scan of it: when the
+        # same asset comes back with the next scan, its promotion comes back with it.
+        marks = [tuple(row) for row in self.conn.execute(
+            f"SELECT asset_id, note, at FROM promotions WHERE asset_id IN ({', '.join('?' * len(ids))})", ids
+        )] if ids else []
+        self._detach(file_id)
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO promotions (asset_id, note, at) VALUES (?, ?, ?)", marks)
         for draft, asset_id in zip(drafts, ids, strict=True):
             by_locator.setdefault(draft.locator, asset_id)
         for ordinal, (draft, asset_id) in enumerate(zip(drafts, ids, strict=True)):
             parent_id = by_locator.get(draft.parent) if draft.parent else None
-            self.conn.execute(
-                """
-                INSERT INTO assets (asset_id, kind, title, text, fields_json, tags_json,
-                                    locator, level, method, evidence_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(asset_id) DO UPDATE SET
-                    kind = excluded.kind, title = excluded.title, text = excluded.text,
-                    fields_json = excluded.fields_json, tags_json = excluded.tags_json,
-                    locator = excluded.locator, level = excluded.level,
-                    method = excluded.method, evidence_json = excluded.evidence_json
-                """,
-                (asset_id, draft.kind, draft.title, draft.text,
-                 json.dumps(draft.fields, ensure_ascii=False, default=str),
-                 json.dumps(draft.tags, ensure_ascii=False), draft.locator,
-                 int(draft.level), draft.method,
-                 json.dumps(draft.evidence, ensure_ascii=False, default=str), now),
-            )
+            self._write_asset(asset_id, draft, now)
             # Virtual tables are not guaranteed to support UPSERT: take the old row out, then add one.
             self.fts_remove(asset_id)
             self.fts_add(
@@ -482,6 +502,127 @@ class Store:
             )
             written.append(asset_id)
         return written
+
+    def _write_asset(self, asset_id: str, draft: AssetDraft, now: str) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO assets (asset_id, kind, title, text, fields_json, tags_json,
+                                locator, level, method, evidence_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(asset_id) DO UPDATE SET
+                kind = excluded.kind, title = excluded.title, text = excluded.text,
+                fields_json = excluded.fields_json, tags_json = excluded.tags_json,
+                locator = excluded.locator, level = excluded.level,
+                method = excluded.method, evidence_json = excluded.evidence_json
+            """,
+            (asset_id, draft.kind, draft.title, draft.text,
+             json.dumps(draft.fields, ensure_ascii=False, default=str),
+             json.dumps(draft.tags, ensure_ascii=False), draft.locator,
+             int(draft.level), draft.method,
+             json.dumps(draft.evidence, ensure_ascii=False, default=str), now),
+        )
+
+    def add_asset(
+        self, file_id: str, draft: AssetDraft, *, connector_id: str, connector_version: str,
+        content_sha256: str, parent_id: str | None = None,
+    ) -> str:
+        """Put one more asset on a file and leave the file's other assets as they are.
+
+        For what is added after a scan: an approved description, an extraction.
+        """
+        asset_id = asset_id_for(draft, connector_id, connector_version, content_sha256)
+        self._write_asset(asset_id, draft, utcnow())
+        self.fts_remove(asset_id)
+        self.fts_add(asset_id, token_string(draft.title), token_string(draft.text),
+                     token_string(" ".join(draft.tags)))
+        ordinal = self.conn.execute(
+            "SELECT COALESCE(MAX(ordinal) + 1, 0) FROM file_assets WHERE file_id = ?", (file_id,)
+        ).fetchone()[0]
+        self.conn.execute(
+            "INSERT OR IGNORE INTO file_assets (file_id, asset_id, ordinal, parent_asset_id) VALUES (?, ?, ?, ?)",
+            (file_id, asset_id, ordinal, parent_id),
+        )
+        self.conn.execute(
+            "UPDATE files SET n_assets = (SELECT COUNT(*) FROM file_assets WHERE file_id = ?) WHERE file_id = ?",
+            (file_id, file_id),
+        )
+        return asset_id
+
+    # ------------------------------------------------------------- annotations
+    def promote(self, asset_id: str, note: str = "") -> bool:
+        """Mark a design as good. A person's judgement, recorded as theirs; the library makes none."""
+        if self.conn.execute("SELECT 1 FROM assets WHERE asset_id = ?", (asset_id,)).fetchone() is None:
+            return False
+        self.conn.execute(
+            "INSERT INTO promotions (asset_id, note, at) VALUES (?, ?, ?) "
+            "ON CONFLICT(asset_id) DO UPDATE SET note = excluded.note, at = excluded.at",
+            (asset_id, note, utcnow()),
+        )
+        return True
+
+    def unpromote(self, asset_id: str) -> None:
+        self.conn.execute("DELETE FROM promotions WHERE asset_id = ?", (asset_id,))
+
+    def promotions(self) -> dict[str, dict[str, str]]:
+        return {row["asset_id"]: {"note": row["note"], "at": row["at"]}
+                for row in self.conn.execute("SELECT asset_id, note, at FROM promotions")}
+
+    def add_review(
+        self, kind: str, asset_id: str, model: str, content: dict[str, Any], evidence: dict[str, Any],
+        *, status: str = "pending", reason: str = "",
+    ) -> str:
+        review_id = short_id("review", kind, asset_id, model, json.dumps(content, sort_keys=True), utcnow())
+        self.conn.execute(
+            "INSERT INTO reviews (id, kind, asset_id, model, content, evidence, status, reason, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (review_id, kind, asset_id, model, json.dumps(content, ensure_ascii=False),
+             json.dumps(evidence, ensure_ascii=False), status, reason, utcnow()),
+        )
+        return review_id
+
+    def get_review(self, review_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM reviews WHERE id = ?", (review_id,)).fetchone()
+        return _review(row) if row else None
+
+    def list_reviews(self, status: str | None = None) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM reviews" + (" WHERE status = ?" if status else "") + " ORDER BY created_at, rowid",
+            (status,) if status else (),
+        ).fetchall()
+        return [_review(row) for row in rows]
+
+    def set_review_status(self, review_id: str, status: str, reason: str = "") -> bool:
+        cursor = self.conn.execute("UPDATE reviews SET status = ?, reason = ? WHERE id = ?",
+                                   (status, reason, review_id))
+        return cursor.rowcount > 0
+
+    # ----------------------------------------------------------------- vectors
+    def set_vector(self, asset_id: str, encoder: str, vector: list[float]) -> None:
+        self.conn.execute(
+            "INSERT INTO asset_vectors (asset_id, encoder, dim, vector) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(asset_id, encoder) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
+            (asset_id, encoder, len(vector), json.dumps(vector).encode("ascii")),
+        )
+
+    def vectors(self, encoder: str) -> list[tuple[str, list[float]]]:
+        rows = self.conn.execute(
+            "SELECT v.asset_id, v.vector FROM asset_vectors v JOIN assets a ON a.asset_id = v.asset_id "
+            "WHERE v.encoder = ? ORDER BY v.rowid", (encoder,),
+        ).fetchall()
+        return [(row["asset_id"], json.loads(bytes(row["vector"]))) for row in rows]
+
+    def assets_without_vector(self, encoder: str, kinds: Iterable[str], limit: int = 500) -> list[tuple[str, str]]:
+        """(asset_id, text) of assets of these kinds that have no vector for this encoder yet."""
+        kinds = list(kinds)
+        if not kinds:
+            return []
+        marks = ", ".join("?" * len(kinds))
+        rows = self.conn.execute(
+            f"SELECT a.asset_id, a.text FROM assets a WHERE a.kind IN ({marks}) AND a.text != '' "
+            "AND NOT EXISTS (SELECT 1 FROM asset_vectors v WHERE v.asset_id = a.asset_id AND v.encoder = ?) "
+            "ORDER BY a.created_at DESC LIMIT ?", (*kinds, encoder, limit),
+        ).fetchall()
+        return [(row["asset_id"], row["text"]) for row in rows]
 
     def get_asset(self, asset_id: str) -> dict[str, Any] | None:
         row = self.conn.execute(
@@ -571,3 +712,10 @@ class Store:
                 entry["by_level"].get(str(row["level"]), 0) + row["n"]
             )
         return {"per_ext": per_ext}
+
+
+def _review(row: sqlite3.Row) -> dict[str, Any]:
+    review = dict(row)
+    review["content"] = json.loads(review.pop("content") or "{}")
+    review["evidence"] = json.loads(review.pop("evidence") or "{}")
+    return review
