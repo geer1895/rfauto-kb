@@ -296,8 +296,12 @@ def test_rankings_are_fused_by_rank_not_by_score() -> None:
 
 
 def test_float32_vector_storage_and_legacy_json_compatibility(tmp_path: Path) -> None:
+    import struct
+
     store, ids = library(tmp_path)
-    store.set_vector(ids["datasheet.md"], "test-enc", [0.6, 0.8])
+    # Regression: a float32 whose first little-endian byte is 0x5b ('[') must not be misread as JSON.
+    tricky_val = struct.unpack("<f", b"\x5b\xf7\x3d\x3e")[0]
+    store.set_vector(ids["datasheet.md"], "test-enc", [tricky_val, 0.8])
     # Legacy JSON blob inserted directly (e.g. from schema <=5 older build).
     store.conn.execute(
         "INSERT INTO asset_vectors (asset_id, encoder, dim, vector) VALUES (?, ?, ?, ?)",
@@ -305,7 +309,7 @@ def test_float32_vector_storage_and_legacy_json_compatibility(tmp_path: Path) ->
     )
     store.commit()
     loaded = dict(store.vectors("test-enc"))
-    assert loaded[ids["datasheet.md"]] == pytest.approx([0.6, 0.8], abs=1e-5)
+    assert loaded[ids["datasheet.md"]] == pytest.approx([tricky_val, 0.8], abs=1e-5)
     assert loaded[ids["board.png"]] == pytest.approx([0.0, 1.0], abs=1e-5)
     mat = store.vector_matrix("test-enc")
     if mat is not None:
@@ -372,3 +376,54 @@ def test_onnx_encoder_checks_missing_folder_and_e5_prefixes(tmp_path: Path) -> N
     empty.mkdir()
     with pytest.raises(FileNotFoundError, match="model.onnx"):
         OnnxEncoder(empty)
+
+
+def test_coverage_weighted_rrf_prioritizes_full_lexical_and_cross_lingual_hits(tmp_path: Path) -> None:
+    from design_kb.search import SearchQuery, hybrid_search
+
+    store = Store.open(tmp_path / "lib.sqlite3")
+    (tmp_path / "docs").mkdir()
+    store.upsert_root("r", "r", str(tmp_path / "docs"), False, {})
+    # 1. Exact lexical match for "alpha beta gamma" (cov=1.0).
+    # 2. Five noisy partial hits holding only "alpha" (cov=0.33), ranked high by bm25 when short.
+    # 3. One cross-lingual target with no English keywords ("中文语义文档"), found only by vector.
+    drafts = [
+        AssetDraft(kind="section", title="exact", locator="s1", text="alpha beta gamma exact specification"),
+        *[AssetDraft(kind="section", title=f"noise{i}", locator=f"n{i}", text="alpha") for i in range(5)],
+        AssetDraft(kind="section", title="zh", locator="z1", text="中文语义文档关于跨语言概念"),
+    ]
+    f = FileRecord(path=tmp_path / "docs" / "a.md", rel_path="a.md", name="a.md", ext="md",
+                   size=1, mtime_ns=1, content_sha256="1" * 64, root_id="r", root_path=tmp_path / "docs")
+    fid = store.upsert_file(f)
+    ids = store.replace_assets(fid, drafts, content_sha256="a", connector_id="test", connector_version="1")
+    store.commit()
+
+    class _Enc:
+        name = "weighted-test"
+        dim = 2
+        def encode(self, texts: list[str]) -> list[list[float]]:
+            return [self._v(t) for t in texts]
+        def encode_queries(self, texts: list[str]) -> list[list[float]]:
+            return self.encode(texts)
+        def encode_passages(self, texts: list[str]) -> list[list[float]]:
+            return self.encode(texts)
+        @staticmethod
+        def _v(t: str) -> list[float]:
+            if "中文" in t or "crosslingual" in t:
+                return [1.0, 0.0]
+            if "alpha" in t and "exact" not in t:
+                return [0.0, 0.1]
+            return [0.0, 1.0]
+
+    enc = _Enc()
+    assert embed(store, enc, ["section"]) == 7
+
+    # Cross-lingual query with one accidental English word ("alpha crosslingual"):
+    # five short "alpha" noise hits have cov=0.5 (weight 0.8), while vector #1 (weight 1.0) wins #1!
+    hits, _ = hybrid_search(store, SearchQuery(text="alpha crosslingual", limit=5), encoder=enc, mode="hybrid")
+    assert hits[0]["asset_id"] == ids[-1]
+
+    # Full-coverage lexical query ("alpha beta gamma"): exact hit (cov=1.0 -> weight 1.2) ranks #1
+    # ahead of any partial-coverage vector hit.
+    hits2, _ = hybrid_search(store, SearchQuery(text="alpha beta gamma", limit=5), encoder=enc, mode="hybrid")
+    assert hits2[0]["asset_id"] == ids[0]

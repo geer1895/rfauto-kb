@@ -344,7 +344,7 @@ def hybrid_search(
             raise ValueError(f"search mode {mode!r} needs a vector encoder")
         effective = mode
 
-    from .vectors import fuse, vector_rank
+    from .vectors import vector_rank
 
     assert encoder is not None
     need = max(query.limit + query.offset, 1)
@@ -360,7 +360,9 @@ def hybrid_search(
                 hits.append(hit)
         return hits, len(ranked)
 
-    # Hybrid: combine word ranking and vector ranking by reciprocal rank fusion.
+    # Hybrid: combine word ranking and vector ranking by coverage-weighted reciprocal rank fusion.
+    # Full-coverage lexical matches keep strong weight (1.2), while low-coverage partial matches
+    # automatically yield to high-similarity semantic/cross-lingual vector hits (1.0).
     pool = max(need, 60)
     word_hits, word_total = run_search(store, replace(query, limit=pool, offset=0))
     vec_ranked = vector_rank(store, encoder, query.text, k=pool, allowed_ids=allowed)
@@ -369,10 +371,13 @@ def hybrid_search(
 
     word_by_id = {hit["asset_id"]: hit for hit in word_hits}
     sim_by_id = dict(vec_ranked)
-    fused = fuse(
-        [[hit["asset_id"] for hit in word_hits], [aid for aid, _sim in vec_ranked]],
-        k=max(need, len(word_hits) + len(vec_ranked)),
-    )
+    votes: dict[str, float] = {}
+    for pos, hit in enumerate(word_hits):
+        cov = float(hit["coverage"]) if hit.get("coverage") is not None else 1.0
+        votes[hit["asset_id"]] = votes.get(hit["asset_id"], 0.0) + (0.4 + 0.8 * cov) / (60 + pos + 1)
+    for pos, (aid, _sim) in enumerate(vec_ranked):
+        votes[aid] = votes.get(aid, 0.0) + 1.0 / (60 + pos + 1)
+    fused = sorted(votes.items(), key=lambda item: -item[1])
     n_terms = len(match_terms(query.text))
     combined: list[dict[str, Any]] = []
     for aid, rrf_score in fused[query.offset : query.offset + query.limit]:

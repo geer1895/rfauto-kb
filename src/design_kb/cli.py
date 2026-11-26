@@ -647,7 +647,10 @@ def review(
         raise typer.Exit(code=2)
 
 
-EMBED_KINDS = ["section", "document", "table", "image", "vector", "description", "extraction"]
+EMBED_KINDS = [
+    "section", "document", "table", "image", "vector", "description", "extraction",
+    "rule", "template", "recipe", "sensitivity_ranking", "verified_design", "design_run", "design_point",
+]
 
 
 @app.command()
@@ -661,6 +664,9 @@ def embed(
     ] = None,
     root: Annotated[
         list[str] | None, typer.Option("--root", help="Only embed assets belonging to these roots; repeatable.")
+    ] = None,
+    exclude_ext: Annotated[
+        list[str] | None, typer.Option("--exclude-ext", help="Skip assets coming from these extensions; repeatable.")
     ] = None,
     limit: Annotated[
         int | None, typer.Option("--limit", help="Maximum assets to embed in this run.")
@@ -676,7 +682,10 @@ def embed(
     t0 = time.perf_counter()
     try:
         enc = encoder_cached(session.config().models.vector_encoder or encoder)
-        made = embed_assets(session.store(), enc, kind or EMBED_KINDS, roots=root or None, limit=limit)
+        made = embed_assets(
+            session.store(), enc, kind or EMBED_KINDS,
+            roots=root or None, exclude_exts=exclude_ext or None, limit=limit,
+        )
     except (RuntimeError, OSError) as exc:
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=1) from exc

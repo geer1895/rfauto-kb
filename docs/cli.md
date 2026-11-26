@@ -113,7 +113,7 @@ List the queue (pending, approved, rejected, failed), or settle one item.
 Approving turns the checked content into an asset of its own at level 4,
 marked as the model's, with the review as evidence.
 
-### `dkb embed [--encoder hashing|MODEL_DIR] [--kind KIND]... [--root NAME]... [--limit N]`
+### `dkb embed [--encoder hashing|MODEL_DIR] [--kind KIND]... [--root NAME]... [--exclude-ext EXT]... [--limit N]`
 Vectorise the library's text. `hashing` is the built-in word-hashing encoder;
 `MODEL_DIR` is a folder holding `model.onnx` and `tokenizer.json`. Nothing is
 downloaded.

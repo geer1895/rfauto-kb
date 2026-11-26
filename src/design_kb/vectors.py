@@ -229,6 +229,7 @@ def embed(
     *,
     batch: int = 64,
     roots: Sequence[str] | None = None,
+    exclude_exts: Sequence[str] | None = None,
     limit: int | None = None,
 ) -> int:
     """Give every asset of these kinds that has none a vector from this encoder. Returns how many were made."""
@@ -237,7 +238,9 @@ def embed(
         fetch = min(500, limit - done) if limit is not None else 500
         if fetch <= 0:
             return done
-        pending = store.assets_without_vector(encoder.name, kinds, limit=fetch, roots=roots)
+        pending = store.assets_without_vector(
+            encoder.name, kinds, limit=fetch, roots=roots, exclude_exts=exclude_exts
+        )
         if not pending:
             return done
         for start in range(0, len(pending), batch):

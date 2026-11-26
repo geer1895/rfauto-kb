@@ -648,9 +648,23 @@ class Store:
         ).fetchone()[0])
 
     @staticmethod
-    def _decode_vector(raw: bytes | memoryview) -> list[float]:
+    def _is_json_blob(buf: bytes, dim: int) -> bool:
+        if len(buf) == dim * 4:
+            if not (buf.startswith(b"[") and buf.endswith(b"]")):
+                return False
+            try:
+                parsed = json.loads(buf)
+                return isinstance(parsed, list) and len(parsed) == dim
+            except Exception:
+                return False
+        return buf.startswith(b"[")
+
+    @classmethod
+    def _decode_vector(cls, raw: bytes | memoryview, dim: int | None = None) -> list[float]:
         buf = bytes(raw)
-        if buf[:1] == b"[":
+        if (dim is None and buf.startswith(b"[") and buf.endswith(b"]")) or (
+            dim is not None and cls._is_json_blob(buf, dim)
+        ):
             return [float(x) for x in json.loads(buf)]
         arr = array("f")
         arr.frombytes(buf)
@@ -658,10 +672,10 @@ class Store:
 
     def vectors(self, encoder: str) -> list[tuple[str, list[float]]]:
         rows = self.conn.execute(
-            "SELECT v.asset_id, v.vector FROM asset_vectors v JOIN assets a ON a.asset_id = v.asset_id "
+            "SELECT v.asset_id, v.dim, v.vector FROM asset_vectors v JOIN assets a ON a.asset_id = v.asset_id "
             "WHERE v.encoder = ? ORDER BY v.rowid", (encoder,),
         ).fetchall()
-        return [(row["asset_id"], self._decode_vector(row["vector"])) for row in rows]
+        return [(row["asset_id"], self._decode_vector(row["vector"], int(row["dim"]))) for row in rows]
 
     def vector_matrix(self, encoder: str) -> tuple[list[str], Any] | None:
         """Return ``(asset_ids, float32 ndarray)`` when numpy is installed; cached per store."""
@@ -684,7 +698,8 @@ class Store:
         vecs = []
         for row in rows:
             buf = bytes(row["vector"])
-            if buf[:1] == b"[":
+            dim = int(row["dim"])
+            if self._is_json_blob(buf, dim):
                 vec = np.asarray(json.loads(buf), dtype=np.float32)
             else:
                 vec = np.frombuffer(buf, dtype=np.float32)
@@ -701,8 +716,9 @@ class Store:
         limit: int = 500,
         *,
         roots: Sequence[str] | None = None,
+        exclude_exts: Sequence[str] | None = None,
     ) -> list[tuple[str, str]]:
-        """(asset_id, title+text) of assets of these kinds that have no vector for this encoder yet."""
+        """(asset_id, text) of assets of these kinds that have no vector for this encoder yet."""
         kinds = list(kinds)
         if not kinds:
             return []
@@ -717,11 +733,20 @@ class Store:
                 f"AND f.status != 'missing' AND r.name IN ({root_marks}))"
             )
             params.extend(roots)
+        ext_sql = ""
+        cleaned_exts = [e.lstrip(".").lower() for e in (exclude_exts or []) if e]
+        if cleaned_exts:
+            ext_marks = ", ".join("?" * len(cleaned_exts))
+            ext_sql = (
+                " AND NOT EXISTS (SELECT 1 FROM file_assets fa JOIN files f ON f.file_id = fa.file_id "
+                f"WHERE fa.asset_id = a.asset_id AND f.status != 'missing' AND f.ext IN ({ext_marks}))"
+            )
+            params.extend(cleaned_exts)
         params.append(limit)
         rows = self.conn.execute(
             f"SELECT a.asset_id, a.text FROM assets a WHERE a.kind IN ({marks}) AND a.text != '' "
             "AND NOT EXISTS (SELECT 1 FROM asset_vectors v WHERE v.asset_id = a.asset_id AND v.encoder = ?)"
-            f"{root_sql} ORDER BY a.created_at DESC LIMIT ?",
+            f"{root_sql}{ext_sql} ORDER BY a.created_at DESC LIMIT ?",
             params,
         ).fetchall()
         return [(row["asset_id"], row["text"]) for row in rows]
