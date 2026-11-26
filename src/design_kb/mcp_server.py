@@ -27,7 +27,8 @@ INSTRUCTIONS = (
     "design-kb is a local knowledge base of engineering design files: simulation runs, "
     "measurements, netlists, datasheets, papers. Use dkb_search for free text or structured "
     "filters, dkb_get to read one result in full, dkb_stats and dkb_coverage to see what the "
-    "library holds, and dkb_prior_pack for historical design points of one template family. "
+    "library holds, dkb_context to gather the runs, points and passages for one question in plain "
+    "words, and dkb_prior_pack for historical design points of one template family. "
     "Every result names the file it came from; quote that path when you cite it. The library "
     "reports what files record and never computes physics."
 )
@@ -47,6 +48,7 @@ def _load_mcp():
 
 def build_server(home: str | Path | None = None) -> Any:
     """Build the server. Split out from ``main`` so tests can drive it directly."""
+    from . import __version__
     from .config import LibraryConfig
     from .connectors import default_registry
     from .context import context_pack, neighborhood
@@ -62,7 +64,7 @@ def build_server(home: str | Path | None = None) -> Any:
 
     config = LibraryConfig.load(home)
     store = Store.open(config.home / "dkb.sqlite3", threaded=True)
-    server = _load_mcp()(name="design-kb", instructions=INSTRUCTIONS)
+    server = _load_mcp()(name="design-kb", version=__version__, instructions=INSTRUCTIONS)
 
     def parse(conditions: list[str] | None) -> list[tuple[str, str, str]]:
         from .search import parse_where
