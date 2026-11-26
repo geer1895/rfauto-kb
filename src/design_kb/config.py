@@ -72,11 +72,28 @@ class IngestSettings:
 
 
 @dataclass
+class ModelSettings:
+    """Where a text model and a vision model can be reached, if anywhere. OpenAI-compatible endpoints.
+
+    There is no default: without these nothing in the package talks to a model.
+    The API key is never stored; the name of the environment variable that holds it is.
+    """
+
+    chat_base_url: str = ""
+    chat_model: str = ""
+    chat_api_key_env: str = ""
+    vision_base_url: str = ""  # empty: the chat endpoint is asked for pictures too
+    vision_model: str = ""
+    vector_encoder: str = ""  # empty: the built-in word-hashing encoder
+
+
+@dataclass
 class LibraryConfig:
     home: Path
     roots: list[RootConfig] = field(default_factory=list)
     ingest: IngestSettings = field(default_factory=IngestSettings)
     connectors_disabled: list[str] = field(default_factory=list)
+    models: ModelSettings = field(default_factory=ModelSettings)
 
     @property
     def path(self) -> Path:
@@ -94,6 +111,9 @@ class LibraryConfig:
                 if key in ingest:
                     setattr(config.ingest, key, ingest[key])
             config.connectors_disabled = list(raw.get("connectors", {}).get("disabled", []))
+            for key in ModelSettings.__dataclass_fields__:
+                if key in raw.get("models", {}):
+                    setattr(config.models, key, str(raw["models"][key]))
         return config
 
     def save(self) -> None:
@@ -116,6 +136,9 @@ class LibraryConfig:
             else:
                 lines.append(f"{key} = [{', '.join(quote(v) for v in value)}]")
         lines += ["", "[connectors]", f"disabled = [{', '.join(quote(v) for v in self.connectors_disabled)}]"]
+        if any(asdict(self.models).values()):
+            lines += ["", "[models]"]
+            lines += [f"{key} = {quote(value)}" for key, value in asdict(self.models).items() if value]
         for root in self.roots:
             lines += ["", "[[roots]]", f"name = {quote(root.name)}",
                       f"path = {quote(root.path)}", f"nda = {'true' if root.nda else 'false'}",

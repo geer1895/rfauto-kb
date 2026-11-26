@@ -1,0 +1,295 @@
+from __future__ import annotations
+
+import base64
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+from design_kb.config import LibraryConfig, ModelSettings
+from design_kb.contracts import AssetDraft, FileRecord
+from design_kb.models import ModelError, Provider, image_part, parse_json
+from design_kb.review import approve, request_caption, request_extraction
+from design_kb.service import prior_pack
+from design_kb.store import Store
+from design_kb.vectors import TokenHashingEncoder, embed, fuse, similar
+
+DOCUMENT = (
+    "WD-2242 Wilkinson Power Divider. The divider is built on Rogers RO4350B with a height of 0.508 mm. "
+    "The frequency range is 2.3 to 2.5 GHz. The 100 ohm chip resistor is external."
+)
+
+
+class _Answer:
+    """Stands in for a model: gives back what it was told to, and remembers what it was asked."""
+
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = list(replies)
+        self.asked: list[list[dict]] = []
+
+    @property
+    def described(self) -> str:
+        return "a stand-in model"
+
+    def complete(self, messages: list[dict], *, temperature: float = 0.0) -> str:
+        self.asked.append(messages)
+        return self.replies.pop(0)
+
+
+def library(tmp_path: Path) -> tuple[Store, dict[str, str]]:
+    store = Store.open(tmp_path / "lib.sqlite3")
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    store.upsert_root("r", "r", str(tmp_path / "docs"), False, {})
+    ids = {}
+    for name, ext, drafts in (
+        ("datasheet.md", "md", [
+            AssetDraft(kind="document", title="datasheet", locator="root", text=DOCUMENT[:40]),
+            AssetDraft(kind="section", title="specifications", locator="p1", parent="root", text=DOCUMENT,
+                       fields={"page": 1}),
+        ]),
+        ("board.png", "png", [AssetDraft(kind="image", title="board.png", locator="root", text="board.png",
+                                         fields={"width": 64, "height": 48})]),
+    ):
+        record = FileRecord(path=tmp_path / "docs" / name, rel_path=name, name=name, ext=ext, size=1, mtime_ns=1,
+                            content_sha256="0" * 64, root_id="r", root_path=tmp_path / "docs")
+        file_id = store.upsert_file(record)
+        made = store.replace_assets(file_id, drafts, content_sha256=name, connector_id="test", connector_version="1")
+        ids[name] = made[-1]
+    store.commit()
+    return store, ids
+
+
+@pytest.fixture
+def picture(tmp_path: Path) -> Path:
+    path = tmp_path / "docs" / "board.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 32)
+    return path
+
+
+# ------------------------------------------------------------------ extraction
+def test_an_extracted_value_is_kept_only_when_its_quote_is_in_the_document(tmp_path: Path) -> None:
+    store, ids = library(tmp_path)
+    model = _Answer([json.dumps({"fields": {
+        "substrate": {"value": "Rogers RO4350B", "evidence": "built on Rogers RO4350B with a height"},
+        "height_mm": {"value": "0.508", "evidence": "a height of 0.508 mm."},
+        "resistor": {"value": "50 ohm", "evidence": "the resistor is 50 ohm"},  # not what the document says
+        "cost": {"value": None, "evidence": None},
+    }})])
+    review = request_extraction(store, model, ids["datasheet.md"],
+                                {"substrate": "which substrate", "height_mm": "substrate height",
+                                 "resistor": "the resistor value", "cost": "the price"})
+    assert review["status"] == "pending" and review["kind"] == "extraction"
+    assert review["content"]["fields"] == {
+        "substrate": {"value": "Rogers RO4350B", "evidence": "built on Rogers RO4350B with a height"},
+        "height_mm": {"value": "0.508", "evidence": "a height of 0.508 mm."},
+    }
+    rejected = review["evidence"]["rejected"]
+    assert set(rejected) == {"resistor", "cost"}
+    assert "not in the document" in rejected["resistor"]["reason"]
+    assert review["evidence"]["asked"] == ["substrate", "height_mm", "resistor", "cost"]
+    # The model was given the document and the fields, and nothing it made up went anywhere near the index.
+    sent = model.asked[0][-1]["content"]
+    assert DOCUMENT in sent and "which substrate" in sent
+    assert "50 ohm" not in " ".join(item["text"] for item in store.conn.execute(
+        "SELECT text FROM assets").fetchall())
+
+
+def test_when_nothing_can_be_traced_the_review_is_rejected_at_once(tmp_path: Path) -> None:
+    store, ids = library(tmp_path)
+    model = _Answer(['{"fields": {"band": {"value": "5.8 GHz", "evidence": "the ISM band"}}}'])
+    review = request_extraction(store, model, ids["datasheet.md"], {"band": "which band"})
+    assert review["status"] == "rejected" and review["content"] == {"fields": {}}
+    assert review["reason"] == "nothing the model said could be traced to the document"
+    assert approve(store, review["id"]) is None  # there is nothing to let in
+    blank = tmp_path / "docs" / "blank.txt"
+    blank.write_text("", encoding="utf-8")
+    file_id = store.upsert_file(FileRecord(path=blank, rel_path="blank.txt", name="blank.txt", ext="txt", size=0,
+                                           mtime_ns=1, content_sha256="0" * 64, root_id="r", root_path=blank.parent))
+    (empty,) = store.replace_assets(file_id, [AssetDraft(kind="section", title="blank", text="")],
+                                    content_sha256="b", connector_id="test", connector_version="1")
+    with pytest.raises(ValueError, match="has no text to read"):
+        request_extraction(store, model, empty, {"x": "y"})
+
+
+def test_a_model_that_answers_rubbish_is_recorded_as_failed_not_guessed_at(tmp_path: Path) -> None:
+    store, ids = library(tmp_path)
+    model = _Answer(["Sure! The substrate is FR-4 and it costs $12."])
+    review = request_extraction(store, model, ids["datasheet.md"], {"substrate": "which substrate"})
+    assert review["status"] == "failed" and "did not answer with a JSON object" in review["reason"]
+
+
+def test_an_approved_review_becomes_an_asset_of_its_own_and_is_then_searchable(tmp_path: Path) -> None:
+    store, ids = library(tmp_path)
+    model = _Answer([json.dumps({"fields": {"substrate": {
+        "value": "Rogers RO4350B", "evidence": "built on Rogers RO4350B with a height"}}})])
+    review = request_extraction(store, model, ids["datasheet.md"], {"substrate": "which substrate"})
+    new_id = approve(store, review["id"])
+    assert new_id and approve(store, review["id"]) is None  # once; the second time it is no longer pending
+    asset = store.get_asset(new_id)
+    assert asset["kind"] == "extraction" and asset["level"] == 4 and asset["method"] == "llm"
+    assert asset["fields"]["fields"]["substrate"]["value"] == "Rogers RO4350B"
+    assert asset["evidence"]["review_id"] == review["id"] and asset["evidence"]["model"] == "a stand-in model"
+    assert asset["files"][0]["rel_path"] == "datasheet.md" and asset["locator"] == "extraction"
+    rows = store.conn.execute(
+        "SELECT COUNT(*) FROM assets_fts WHERE assets_fts MATCH ?", ("\"rogers\"",)).fetchall()
+    assert rows[0][0] >= 2  # the passage and the approved extraction
+    stored = store.get_review(review["id"])
+    assert stored["status"] == "approved" and stored["reason"] == f"asset {new_id}"
+    assert len(store.list_reviews()) == 1 and store.list_reviews(status="pending") == []
+
+
+# -------------------------------------------------------------------- captions
+def test_a_caption_waits_for_approval_and_says_it_could_not_be_checked(tmp_path: Path, picture: Path) -> None:
+    store, ids = library(tmp_path)
+    model = _Answer([json.dumps({"caption": "A green circuit board with two output connectors.",
+                                 "text": ["WD-2242 REV B"], "confidence": 0.82})])
+    review = request_caption(store, model, ids["board.png"])
+    assert review["status"] == "pending"
+    assert review["content"] == {"caption": "A green circuit board with two output connectors.",
+                                 "text": ["WD-2242 REV B"], "confidence": 0.82}
+    assert "nothing checks a caption" in review["evidence"]["checked_by"]
+    assert "prompt_sha256" in review["evidence"] and review["evidence"]["image"] == "board.png"
+    # The picture went with the question, as the bytes of the file, and so did the instruction.
+    sent = model.asked[0][-1]["content"]
+    assert sent[0]["type"] == "image_url" and sent[0]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert base64.b64decode(sent[0]["image_url"]["url"].split(",", 1)[1]).startswith(b"\x89PNG")
+    assert "JSON" in sent[1]["text"]
+    new_id = approve(store, review["id"])
+    asset = store.get_asset(new_id)
+    assert asset["kind"] == "description" and asset["text"].startswith("A green circuit board")
+    assert asset["fields"]["describes"] == ids["board.png"] and asset["level"] == 4
+
+
+def test_asking_for_a_caption_of_something_that_is_not_a_picture_is_refused(tmp_path: Path) -> None:
+    store, ids = library(tmp_path)
+    model = _Answer([])
+    with pytest.raises(ValueError, match="not a picture in a file on disk"):
+        request_caption(store, model, ids["datasheet.md"])
+    assert model.asked == []  # nothing was sent
+    with pytest.raises(ValueError, match="no such asset"):
+        request_caption(store, model, "missing")
+
+
+# ------------------------------------------------------- promoted designs
+def _point(asset_id: str, cost: float, family: str = "wilkinson_power_divider", params: dict | None = None):
+    return AssetDraft(kind="eval_point", title=f"point {cost}", locator=f"trial:{asset_id}",
+                      text=f"point {cost}", fields={
+                          "template_family": family, "params": params or {"arm_len_mm": 18.0 + cost},
+                          "cost": cost, "trial_number": 0, "channel": "hfss", "fidelity_tier": "hfss",
+                          "band_ghz": [2.3, 2.5], "substrate": "fr4", "run_id": "run"})
+
+
+def test_a_promoted_design_comes_first_in_the_pack_and_is_marked(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "lib.sqlite3")
+    record = FileRecord(path=tmp_path / "x.json", rel_path="x.json", name="x.json", ext="json", size=1, mtime_ns=1,
+                        content_sha256="0" * 64, root_id="r", root_path=tmp_path)
+    file_id = store.upsert_file(record)
+    ids = store.replace_assets(file_id, [_point("a", 0.9), _point("b", 0.2), _point("c", 0.5)],
+                              content_sha256="p", connector_id="test", connector_version="1")
+    assert [point["cost"] for point in prior_pack(store, "wilkinson_power_divider")["points"]] == [0.2, 0.5, 0.9]
+    assert store.promote(ids[2], "measured, it works")
+    pack = prior_pack(store, "wilkinson_power_divider")
+    assert [point["cost"] for point in pack["points"]] == [0.5, 0.2, 0.9]
+    assert [point["promoted"] for point in pack["points"]] == [True, False, False]
+    store.unpromote(ids[2])
+    assert [point["cost"] for point in prior_pack(store, "wilkinson_power_divider")["points"]] == [0.2, 0.5, 0.9]
+
+
+# ---------------------------------------------------------------- the client
+class _Endpoint(BaseHTTPRequestHandler):
+    replies: list[tuple[int, str]] = []
+    seen: list[dict] = []
+
+    def do_POST(self) -> None:  # noqa: N802  (the name is the base class's)
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
+        _Endpoint.seen.append({"path": self.path, "authorization": self.headers.get("Authorization"), "body": body})
+        status, text = _Endpoint.replies.pop(0)
+        payload = json.dumps({"choices": [{"message": {"content": text}}]}) if status == 200 else {"error": text}
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(payload.encode("utf-8"))
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def endpoint() -> str:
+    server = HTTPServer(("127.0.0.1", 0), _Endpoint)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    _Endpoint.replies, _Endpoint.seen = [], []
+    yield f"http://127.0.0.1:{server.server_port}/v1"
+    server.shutdown()
+
+
+def test_the_client_talks_to_an_openai_compatible_endpoint_and_reports_what_goes_wrong(endpoint: str) -> None:
+    provider = Provider(endpoint, "local-model", api_key="secret-token")
+    _Endpoint.replies.append((200, '<think>weighing options</think>{"caption": "a board"}'))
+    assert parse_json(provider.complete([{"role": "user", "content": "describe"}])) == {"caption": "a board"}
+    sent = _Endpoint.seen[0]
+    assert sent["path"] == "/v1/chat/completions" and sent["authorization"] == "Bearer secret-token"
+    assert sent["body"]["model"] == "local-model" and sent["body"]["temperature"] == 0.0
+    assert provider.described == "local-model at " + endpoint  # the key is not part of the record
+
+    _Endpoint.replies.append((401, "no key"))
+    with pytest.raises(ModelError, match="answered 401"):
+        provider.complete([{"role": "user", "content": "describe"}])
+    with pytest.raises(ModelError, match="could not be reached"):
+        Provider("http://127.0.0.1:9/v1", "m").complete([{"role": "user", "content": "x"}])
+    with pytest.raises(ModelError, match="did not answer with a JSON object"):
+        parse_json("Here you go: nothing structured.")
+    assert parse_json('```json\n{"a": 1}\n```') == {"a": 1}
+
+
+def test_an_image_becomes_a_data_url(tmp_path: Path) -> None:
+    picture = tmp_path / "shot.PNG"
+    picture.write_bytes(b"\x89PNG\r\n\x1a\n" + b"1" * 20)
+    part = image_part(picture)
+    assert part["image_url"]["url"].startswith("data:image/png;base64,")
+    big = tmp_path / "huge.png"
+    big.write_bytes(b"\0" * ((6 << 20) + 1))
+    with pytest.raises(ModelError, match="larger than 6 MB"):
+        image_part(big)
+
+
+def test_model_settings_are_the_users_and_round_trip(tmp_path: Path) -> None:
+    assert ModelSettings() == ModelSettings() and not any(ModelSettings().__dict__.values())
+    config = LibraryConfig(home=tmp_path)
+    config.models.chat_base_url, config.models.chat_model = "http://127.0.0.1:11434/v1", "qwen3:8b"
+    config.models.chat_api_key_env = "DKB_KEY"
+    config.save()
+    assert (tmp_path / "dkb.toml").read_text(encoding="utf-8").count("[models]") == 1
+    loaded = LibraryConfig.load(tmp_path).models
+    assert loaded.chat_model == "qwen3:8b" and loaded.chat_api_key_env == "DKB_KEY" and loaded.vision_model == ""
+    LibraryConfig(home=tmp_path).save()
+    assert "[models]" not in (tmp_path / "dkb.toml").read_text(encoding="utf-8")  # nothing set, nothing written
+
+
+# ------------------------------------------------------------------- vectors
+def test_the_word_hashing_encoder_is_deterministic_and_ranks_by_shared_words(tmp_path: Path) -> None:
+    store, ids = library(tmp_path)
+    encoder = TokenHashingEncoder()
+    assert encoder.name == "token-hashing-256-v1" and encoder.dim == 256
+    assert encoder.encode(["wilkinson divider"]) == encoder.encode(["wilkinson divider"])
+    assert embed(store, encoder, ["section", "document"]) == 2
+    assert embed(store, encoder, ["section", "document"]) == 0  # nothing left to do
+    found = similar(store, encoder, "Rogers RO4350B divider", k=5)
+    # The full passage ranks first; the document's short head line shares words too and follows.
+    assert found[0]["asset_id"] == ids["datasheet.md"] and all(item["similarity"] > 0 for item in found)
+    assert found[0]["similarity"] == pytest.approx(sum(
+        a * b for a, b in zip(encoder.encode(["Rogers RO4350B divider"])[0], encoder.encode([DOCUMENT])[0],
+                               strict=True)), abs=1e-3)
+    assert similar(store, encoder, "divider", k=5)[0]["files"][0]["path"] == "datasheet.md"
+    assert similar(store, encoder, "zzz qqq", k=5) == []  # not one word in common: nothing is near
+    assert embed(store, encoder, []) == 0  # no kinds given: nothing to do
+
+
+def test_rankings_are_fused_by_rank_not_by_score() -> None:
+    fused = fuse([["a", "b", "c"], ["c", "a"]], k=2)
+    assert [item for item, _score in fused] == ["a", "c"]
+    assert fuse([], k=3) == []

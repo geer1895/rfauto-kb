@@ -278,10 +278,14 @@ def prior_pack(
         if design.get("template_family") == template_family:
             consider(design, None)
 
-    # Rank, then keep one entry per distinct parameter vector.
+    # Rank, then keep one entry per distinct parameter vector. A design a person promoted comes
+    # before everything else: that is a judgement the library was given, not one it made.
+    promotions = store.promotions()
+    for item in candidates:
+        item["promoted"] = item["record"]["asset_id"] in promotions
     ranked = sorted(
         (item for item in candidates if not item["reference"]),
-        key=lambda item: _rank_key(item, request_span, substrate),
+        key=lambda item: (not item["promoted"], _rank_key(item, request_span, substrate)),
     )
     points: list[dict[str, Any]] = []
     seen_vectors: set[tuple[float, ...]] = set()
@@ -442,6 +446,7 @@ def _pack_point(item: dict[str, Any]) -> dict[str, Any]:
         "trial_number": record.get("trial_number", record.get("sample_number")),
         "source_file": record.get("source_file"),
         "tool_commit": run.get("commit") or record.get("commit"),
+        "promoted": bool(item.get("promoted")),
         "integrity": run.get("integrity"),
         "asset_id": record["asset_id"],
     }

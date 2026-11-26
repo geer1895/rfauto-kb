@@ -483,6 +483,191 @@ def graph(
 
 
 @app.command()
+def promote(
+    ctx: typer.Context,
+    asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`, a design or a point.")],
+    note: Annotated[str, typer.Option("--note", help="Why this design is good.")] = "",
+) -> None:
+    """Mark a design as good. It then comes first in the prior pack and in a context pack.
+
+    This is your judgement, recorded as yours. The library judges nothing itself.
+    """
+    session: Session = ctx.obj
+    if not session.store().promote(asset_id, note):
+        typer.secho(f"no such asset: {asset_id}", err=True)
+        raise typer.Exit(code=1)
+    session.store().commit()
+    typer.echo(f"promoted {asset_id}" + (f": {note}" if note else ""))
+
+
+@app.command()
+def unpromote(
+    ctx: typer.Context,
+    asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`.")],
+) -> None:
+    """Take the mark off a design."""
+    session: Session = ctx.obj
+    session.store().unpromote(asset_id)
+    session.store().commit()
+    typer.echo(f"unpromoted {asset_id}")
+
+
+@app.command()
+def caption(
+    ctx: typer.Context,
+    asset_id: Annotated[str, typer.Argument(help="An image asset id from `dkb search`.")],
+    json_output: JsonFlag = False,
+) -> None:
+    """Ask the configured vision model to describe a picture. The answer waits for `dkb review approve`.
+
+    Nothing is asked unless a model endpoint is set under [models] in dkb.toml.
+    """
+    from .models import ModelError, provider_from
+    from .review import request_caption
+
+    session: Session = ctx.obj
+    provider = provider_from(session.config(), "vision")
+    if provider is None:
+        typer.secho("no model is configured: set chat_base_url and chat_model under [models] in dkb.toml", err=True)
+        raise typer.Exit(code=1)
+    try:
+        review = request_caption(session.store(), provider, asset_id)
+    except (ValueError, ModelError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    session.store().commit()
+    _emit(review, json_output or True)
+
+
+@app.command()
+def extract(
+    ctx: typer.Context,
+    asset_id: Annotated[str, typer.Argument(help="An asset id from `dkb search`, a passage or a document.")],
+    field: Annotated[
+        list[str] | None, typer.Option("--field", help='"<name>: <what to find>", repeatable.')
+    ] = None,
+    json_output: JsonFlag = False,
+) -> None:
+    """Ask the configured model for named fields of a passage. The answer waits for `dkb review approve`.
+
+    A value is kept only if the quote the model gives for it is found in the
+    passage, word for word. Everything else is written down as rejected.
+    """
+    from .models import ModelError, provider_from
+    from .review import request_extraction
+
+    session: Session = ctx.obj
+    questions = _questions(field or [])
+    provider = provider_from(session.config(), "chat")
+    if provider is None:
+        typer.secho("no model is configured: set chat_base_url and chat_model under [models] in dkb.toml", err=True)
+        raise typer.Exit(code=1)
+    try:
+        review = request_extraction(session.store(), provider, asset_id, questions)
+    except (ValueError, ModelError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    session.store().commit()
+    _emit(review, True)
+
+
+@app.command()
+def review(
+    ctx: typer.Context,
+    action: Annotated[str, typer.Argument(help="list | approve | reject")],
+    review_id: Annotated[str, typer.Argument(help="A review id, for approve and reject.")] = "",
+    reason: Annotated[str, typer.Option("--reason", help="Why it was rejected.")] = "",
+    status: Annotated[str, typer.Option("--status", help="Only reviews in this state: pending, approved, rejected, failed.")] = "",
+) -> None:
+    """Look over what a model said: list it, let it into the library, or turn it down."""
+    from .review import approve
+
+    session: Session = ctx.obj
+    store = session.store()
+    if action == "list":
+        _emit(store.list_reviews(status or None), True)
+    elif action == "approve" and review_id:
+        new_id = approve(store, review_id)
+        store.commit()
+        if new_id is None:
+            typer.secho(f"nothing pending to approve: {review_id}", err=True)
+            raise typer.Exit(code=1)
+        typer.echo(f"approved {review_id}: it is now the asset {new_id}")
+    elif action == "reject" and review_id:
+        if not store.set_review_status(review_id, "rejected", reason):
+            typer.secho(f"no such review: {review_id}", err=True)
+            raise typer.Exit(code=1)
+        store.commit()
+        typer.echo(f"rejected {review_id}")
+    else:
+        typer.secho("usage: dkb review list | dkb review approve <id> | dkb review reject <id> [--reason ...]", err=True)
+        raise typer.Exit(code=2)
+
+
+EMBED_KINDS = ["section", "document", "table", "image", "vector", "description", "extraction"]
+
+
+@app.command()
+def embed(
+    ctx: typer.Context,
+    encoder: Annotated[
+        str, typer.Option("--encoder", help='"hashing", or a folder holding model.onnx and tokenizer.json.')
+    ] = "hashing",
+    kind: Annotated[
+        list[str] | None, typer.Option("--kind", help="Asset kinds to embed; repeatable.")
+    ] = None,
+) -> None:
+    """Give the library's text a vector from an encoder, for `dkb similar`. Optional."""
+    from .vectors import embed as embed_assets
+    from .vectors import encoder_from
+
+    session: Session = ctx.obj
+    try:
+        made = embed_assets(session.store(), encoder_from(session.config().models.vector_encoder or encoder),
+                            kind or EMBED_KINDS)
+    except (RuntimeError, OSError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    session.store().commit()
+    typer.echo(f"{made} asset(s) embedded")
+
+
+@app.command()
+def similar(
+    ctx: typer.Context,
+    query: Annotated[str, typer.Argument(help="What is looked for, in plain words.")],
+    k: Annotated[int, typer.Option("--k", help="How many to return.")] = 10,
+    encoder: Annotated[str, typer.Option("--encoder", help='"hashing", or a folder holding a model.')] = "hashing",
+    json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = True,
+) -> None:
+    """The assets nearest to a text by vector. Needs `dkb embed` first; never downloads a model."""
+    from .vectors import encoder_from
+    from .vectors import similar as nearest
+
+    session: Session = ctx.obj
+    try:
+        found = nearest(session.store(), encoder_from(session.config().models.vector_encoder or encoder), query, k)
+    except (RuntimeError, OSError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    _emit(found, json_output)
+
+
+def _questions(fields: list[str]) -> dict[str, str]:
+    questions: dict[str, str] = {}
+    for item in fields:
+        name, sep, question = item.partition(":")
+        if not sep or not name.strip() or not question.strip():
+            typer.secho(f'--field takes "<name>: <what to find>", got {item!r}', err=True)
+            raise typer.Exit(code=2)
+        questions[name.strip()] = question.strip()
+    if not questions:
+        typer.secho('give at least one --field "<name>: <what to find>"', err=True)
+        raise typer.Exit(code=2)
+    return questions
+
+
+@app.command()
 def mcp(
     ctx: typer.Context,
     home: Annotated[Path | None, typer.Option("--home", help="Library folder.")] = None,

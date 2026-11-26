@@ -227,7 +227,8 @@ def context_pack(
 
 def _runs(store: Store, facets: Facets) -> list[dict[str, Any]]:
     keys = ("run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "channel", "fidelity_tier",
-            "cost", "verdict", "study", "commit", "campaign")
+            "cost", "verdict", "study", "commit", "campaign", "timestamp")
+    promotions = store.promotions()
     out = []
     for run in _fields(store, "design_run", keys):
         if facets.template and run.get("template_family") != facets.template:
@@ -243,7 +244,9 @@ def _runs(store: Store, facets: Facets) -> list[dict[str, Any]]:
             continue
         if facets.fake_only and tier != "fake":
             continue
-        run["_order"] = (0 if tier in _REAL else 1 if tier else 2, str(run.get("run_id") or "")[::-1])
+        run["promoted"] = run["asset_id"] in promotions
+        run["_order"] = (not run["promoted"], 0 if tier in _REAL else 1 if tier else 2,
+                         str(run.get("timestamp") or run.get("run_id") or "")[::-1])
         out.append(run)
     out.sort(key=lambda run: run["_order"])
     return out
@@ -258,8 +261,9 @@ def _run_item(store: Store, run: dict[str, Any], score: float) -> dict[str, Any]
     return {
         "kind": "design_run", "title": run["title"], "text": " · ".join(part for part in parts if part),
         "full_text": "", "source": {"asset_id": run["asset_id"], "locator": "run", **_origin(store, run["asset_id"])},
-        "score": score, "fields": {key: run.get(key) for key in ("template_family", "fidelity_tier", "band_ghz",
-                                                                  "substrate", "cost", "verdict", "study", "run_id")},
+        "score": score, "fields": {key: run.get(key) for key in (
+            "template_family", "fidelity_tier", "band_ghz", "substrate", "cost", "verdict", "study", "run_id",
+            "promoted")},
     }
 
 
