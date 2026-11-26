@@ -129,7 +129,10 @@ class OnnxEncoder:
         self.passage_prefix = str(
             meta.get("passage_prefix") if "passage_prefix" in meta else ("passage: " if is_e5 else "")
         )
+        self.tokenizer.enable_truncation(max_length=self.max_length)
         self._pad_id = self._resolve_pad_id()
+        self._out_name = self.session.get_outputs()[0].name
+        self._input_names = {given.name for given in self.session.get_inputs()}
         self.dim = self._resolve_dim(folder)
 
     def _resolve_pad_id(self) -> int:
@@ -166,14 +169,13 @@ class OnnxEncoder:
             dtype=np.int64,
         )
         feeds: dict[str, Any] = {}
-        for given in self.session.get_inputs():
-            if given.name == "input_ids":
-                feeds[given.name] = ids
-            elif given.name == "attention_mask":
-                feeds[given.name] = mask
-            elif given.name == "token_type_ids":
-                feeds[given.name] = np.zeros_like(ids, dtype=np.int64)
-        hidden = np.asarray(self.session.run(None, feeds)[0], dtype=np.float32)
+        if "input_ids" in self._input_names:
+            feeds["input_ids"] = ids
+        if "attention_mask" in self._input_names:
+            feeds["attention_mask"] = mask
+        if "token_type_ids" in self._input_names:
+            feeds["token_type_ids"] = np.zeros_like(ids, dtype=np.int64)
+        hidden = np.asarray(self.session.run([self._out_name], feeds)[0], dtype=np.float32)
         if hidden.ndim == 2:
             pooled = hidden
         elif self.pooling == "cls":
@@ -210,6 +212,98 @@ def encoder_cached(spec: str) -> Encoder:
     return encoder_from(spec)
 
 
+class Reranker(Protocol):
+    name: str
+
+    def score(self, query: str, passages: list[str]) -> list[float]: ...
+
+
+class OnnxReranker:
+    """A cross-encoder reranker in ONNX form, loaded strictly from a local folder."""
+
+    def __init__(self, model_dir: Path) -> None:
+        try:
+            import numpy as np
+            import onnxruntime
+            import tokenizers
+        except ImportError as exc:
+            raise RuntimeError(
+                "reading a local reranker model needs onnxruntime, tokenizers and numpy "
+                "(pip install design-kb[vectors])"
+            ) from exc
+        folder = Path(model_dir)
+        model_path = _find_first(folder, _ONNX_CANDIDATES)
+        tokenizer_path = _find_first(folder, _TOKENIZER_CANDIDATES)
+        if model_path is None or tokenizer_path is None:
+            raise FileNotFoundError(
+                f"not a reranker model folder (model.onnx and tokenizer.json): {folder}"
+            )
+        meta: dict[str, Any] = {}
+        meta_path = folder / "dkb_reranker.json"
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        self._np = np
+        self.name = str(meta.get("name") or f"onnx:{folder.name}")
+        self.max_length = int(meta.get("max_length") or 256)
+        self.tokenizer = tokenizers.Tokenizer.from_file(str(tokenizer_path))
+        self.tokenizer.enable_truncation(max_length=self.max_length)
+        self.session = onnxruntime.InferenceSession(
+            str(model_path), providers=["CPUExecutionProvider"]
+        )
+        self._input_names = {given.name for given in self.session.get_inputs()}
+        self._out_name = self.session.get_outputs()[0].name
+        self._pad_id = 1
+        for tok in ("<pad>", "[PAD]"):
+            tid = self.tokenizer.token_to_id(tok)
+            if tid is not None:
+                self._pad_id = int(tid)
+                break
+
+    def score(self, query: str, passages: list[str], *, batch: int = 16) -> list[float]:
+        """Score ``(query, passage)`` pairs and return relevance probabilities in ``(0, 1)``."""
+        if not passages:
+            return []
+        np = self._np
+        out: list[float] = []
+        for start in range(0, len(passages), batch):
+            pairs = [(query, p[:MAX_EMBED_CHARS]) for p in passages[start : start + batch]]
+            encoded = self.tokenizer.encode_batch(pairs)
+            width = min(self.max_length, max((len(item.ids) for item in encoded), default=1) or 1)
+            ids = np.asarray(
+                [item.ids[:width] + [self._pad_id] * (width - len(item.ids[:width])) for item in encoded],
+                dtype=np.int64,
+            )
+            mask = np.asarray(
+                [[1] * min(len(item.ids), width) + [0] * (width - min(len(item.ids), width)) for item in encoded],
+                dtype=np.int64,
+            )
+            feeds: dict[str, Any] = {}
+            if "input_ids" in self._input_names:
+                feeds["input_ids"] = ids
+            if "attention_mask" in self._input_names:
+                feeds["attention_mask"] = mask
+            if "token_type_ids" in self._input_names:
+                feeds["token_type_ids"] = np.zeros_like(ids, dtype=np.int64)
+            logits = np.asarray(self.session.run([self._out_name], feeds)[0], dtype=np.float32).reshape(-1)
+            probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -30.0, 30.0)))
+            out.extend(float(val) for val in probs)
+        return out
+
+
+def reranker_from(spec: str) -> Reranker | None:
+    """Return a local ONNX cross-encoder reranker, or None when unconfigured."""
+    cleaned = (spec or "").strip()
+    if not cleaned:
+        return None
+    return OnnxReranker(Path(cleaned).expanduser())
+
+
+@lru_cache(maxsize=4)
+def reranker_cached(spec: str) -> Reranker | None:
+    """Reuse a loaded reranker across queries within the same process."""
+    return reranker_from(spec)
+
+
 def _encode_queries(encoder: Encoder, texts: list[str]) -> list[list[float]]:
     if hasattr(encoder, "encode_queries"):
         return encoder.encode_queries(texts)
@@ -227,28 +321,59 @@ def embed(
     encoder: Encoder,
     kinds: Sequence[str],
     *,
-    batch: int = 64,
+    batch: int = 16,
     roots: Sequence[str] | None = None,
     exclude_exts: Sequence[str] | None = None,
+    max_file_assets: int | None = None,
     limit: int | None = None,
 ) -> int:
     """Give every asset of these kinds that has none a vector from this encoder. Returns how many were made."""
     done = 0
+    cache: dict[bytes, list[float]] = {}
+    cache_cap = 50_000
     while True:
         fetch = min(500, limit - done) if limit is not None else 500
         if fetch <= 0:
             return done
         pending = store.assets_without_vector(
-            encoder.name, kinds, limit=fetch, roots=roots, exclude_exts=exclude_exts
+            encoder.name,
+            kinds,
+            limit=fetch,
+            roots=roots,
+            exclude_exts=exclude_exts,
+            max_file_assets=max_file_assets,
         )
         if not pending:
             return done
-        for start in range(0, len(pending), batch):
-            chunk = pending[start:start + batch]
-            vectors = _encode_passages(encoder, [text for _id, text in chunk])
-            for (asset_id, _text), vector in zip(chunk, vectors, strict=True):
-                store.set_vector(asset_id, encoder.name, vector)
-            done += len(chunk)
+        unique_missing: dict[bytes, str] = {}
+        digests: list[bytes] = []
+        for _aid, text in pending:
+            digest = hashlib.blake2b(text.encode("utf-8", errors="replace"), digest_size=16).digest()
+            digests.append(digest)
+            if digest not in cache and digest not in unique_missing:
+                unique_missing[digest] = text
+        if unique_missing:
+            # Bucket by character length so batches minimize padding overhead on CPU inference.
+            items = sorted(unique_missing.items(), key=lambda kv: len(kv[1]))
+            for start in range(0, len(items), batch):
+                chunk = items[start : start + batch]
+                vectors = _encode_passages(encoder, [text for _dig, text in chunk])
+                for (digest, _text), vector in zip(chunk, vectors, strict=True):
+                    if len(cache) < cache_cap:
+                        cache[digest] = vector
+                    else:
+                        unique_missing[digest] = vector  # type: ignore[assignment]
+                # Keep fallback map for items past cache_cap
+            if len(cache) >= cache_cap:
+                tmp_vecs = {d: cache.get(d) or unique_missing[d] for d in unique_missing}  # type: ignore[misc]
+                for (asset_id, _text), digest in zip(pending, digests, strict=True):
+                    store.set_vector(asset_id, encoder.name, tmp_vecs[digest])  # type: ignore[arg-type]
+                done += len(pending)
+                store.commit()
+                continue
+        for (asset_id, _text), digest in zip(pending, digests, strict=True):
+            store.set_vector(asset_id, encoder.name, cache[digest])
+        done += len(pending)
         store.commit()
 
 

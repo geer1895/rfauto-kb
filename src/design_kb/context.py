@@ -166,6 +166,7 @@ def context_pack(
     max_items: int = 14,
     allow_fake: bool = False,
     encoder: Any = None,
+    reranker: Any = None,
 ) -> dict[str, Any]:
     """The material for one question, ranked, each item with where it came from, within a budget."""
     templates = sorted({row[0] for row in store.conn.execute(
@@ -206,7 +207,7 @@ def context_pack(
     if facets.template and not runs and not any(item["kind"] == "point" for item in items):
         notes.append(f"no run and no point recorded for the template family {facets.template}")
     # What was recognised is not looked up as words: "wilkinson" would only find the family's own pages again.
-    for hit in _text_hits(store, facets.rest if facets.matched else query, encoder=encoder):
+    for hit in _text_hits(store, facets.rest if facets.matched else query, encoder=encoder, reranker=reranker):
         items.append(_text_item(store, hit))
     items.extend(later)
 
@@ -303,10 +304,12 @@ def _against_the_edge(pack: dict[str, Any]) -> str:
     return ""
 
 
-def _text_hits(store: Store, text: str, *, encoder: Any = None) -> list[dict[str, Any]]:
+def _text_hits(store: Store, text: str, *, encoder: Any = None, reranker: Any = None) -> list[dict[str, Any]]:
     kinds = ["section", "table", "figure", "document", "template", "rule", "verified_design", "sensitivity_ranking",
              "vector", "image", "cad", "part", "record"]
-    hits, _total = hybrid_search(store, SearchQuery(text=text or None, kinds=kinds, limit=24), encoder=encoder)
+    hits, _total = hybrid_search(
+        store, SearchQuery(text=text or None, kinds=kinds, limit=24), encoder=encoder, reranker=reranker
+    )
     return hits
 
 

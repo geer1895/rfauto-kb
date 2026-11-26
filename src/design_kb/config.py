@@ -85,6 +85,7 @@ class ModelSettings:
     vision_base_url: str = ""  # empty: the chat endpoint is asked for pictures too
     vision_model: str = ""
     vector_encoder: str = ""  # empty: the built-in word-hashing encoder
+    reranker: str = ""  # empty: off; else folder holding a local ONNX cross-encoder
 
 
 @dataclass

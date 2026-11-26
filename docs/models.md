@@ -63,16 +63,21 @@ nearest by cosine similarity. Two encoders:
 ```toml
 [models]
 vector_encoder = "hashing"          # or the model folder's path
+# reranker = "/path/to/bge-reranker-v2-m3-onnx"  # optional local ONNX cross-encoder
 ```
 
 The encoder's name is stored with every vector (packed as float32), and
-vectors from different encoders are never mixed. Texts are truncated to their
-first 4,000 characters before encoding.
+vectors from different encoders are never mixed. Both an asset's title and its
+body are combined (truncated to 4,000 characters, then tokenized up to the
+model's `max_length`) before encoding, and `dkb embed` includes figures alongside
+sections, tables, rules and design runs.
 
 When vectors for `vector_encoder` are present in the library, `dkb search`,
-`dkb context`, and the MCP tools automatically run **hybrid retrieval**: word
-search and vector search are combined by reciprocal rank fusion (`--mode word`
-switches back to lexical matching alone, and `--mode vector` uses vectors only).
+`dkb context`, and the MCP tools automatically run **hybrid retrieval**: near-duplicate
+clones are collapsed, word and vector rankings are combined by coverage-weighted
+reciprocal rank fusion (`--mode word` switches back to lexical matching alone,
+and `--mode vector` uses vectors only), and if `reranker` is configured, the top
+hybrid candidates are rescored locally on CPU.
 
 ## Promotions
 

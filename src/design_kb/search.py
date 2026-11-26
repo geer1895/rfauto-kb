@@ -16,11 +16,11 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from .store import Store
+from .store import Store, embed_text
 from .textutil import make_snippet, match_terms
 
 if TYPE_CHECKING:
-    from .vectors import Encoder
+    from .vectors import Encoder, Reranker
 
 # Column weights for bm25: asset_id is UNINDEXED (weight 0), title counts most,
 # then tags, then body.
@@ -322,14 +322,54 @@ def _hit_from_asset(
     }
 
 
+def _dedupe_key(kind: str, text: str) -> tuple[str, str] | None:
+    """Collapse near-identical long passage clones without merging short distinct items."""
+    norm = " ".join((text or "").split())
+    if len(norm) < 80:
+        return None
+    return (kind, norm[:300])
+
+
+def _asset_texts(store: Store, asset_ids: list[str]) -> dict[str, tuple[str, str, str]]:
+    out: dict[str, tuple[str, str, str]] = {}
+    unique = list(dict.fromkeys(asset_ids))
+    for start in range(0, len(unique), 400):
+        chunk = unique[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        for row in store.conn.execute(
+            f"SELECT asset_id, kind, title, text FROM assets WHERE asset_id IN ({marks})", chunk
+        ):
+            out[row["asset_id"]] = (row["kind"] or "", row["title"] or "", row["text"] or "")
+    return out
+
+
+def _dedupe_items(
+    items: list[Any],
+    get_id: Any,
+    texts_map: dict[str, tuple[str, str, str]],
+) -> list[Any]:
+    out: list[Any] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        kind, _title, text = texts_map.get(get_id(item), ("", "", ""))
+        key = _dedupe_key(kind, text)
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        out.append(item)
+    return out
+
+
 def hybrid_search(
     store: Store,
     query: SearchQuery,
     *,
     encoder: Encoder | None = None,
+    reranker: Reranker | None = None,
     mode: str = "auto",
 ) -> tuple[list[dict[str, Any]], int]:
-    """Run word, vector, or RRF hybrid search depending on ``mode`` and available vectors."""
+    """Run word, vector, or RRF hybrid search (with optional local reranker) depending on ``mode``."""
     if mode not in ("auto", "word", "vector", "hybrid"):
         raise ValueError(f"unknown search mode {mode!r}; expected auto, word, vector, or hybrid")
     if not query.text or mode == "word" or query.min_coverage > 0:
@@ -351,7 +391,9 @@ def hybrid_search(
     allowed = matching_asset_ids(store, query)
 
     if effective == "vector":
-        ranked = vector_rank(store, encoder, query.text, k=need, allowed_ids=allowed)
+        raw_ranked = vector_rank(store, encoder, query.text, k=max(need * 4, 80), allowed_ids=allowed)
+        texts_map = _asset_texts(store, [aid for aid, _sim in raw_ranked])
+        ranked = _dedupe_items(raw_ranked, lambda item: item[0], texts_map)
         page = ranked[query.offset : query.offset + query.limit]
         hits: list[dict[str, Any]] = []
         for aid, sim in page:
@@ -360,42 +402,111 @@ def hybrid_search(
                 hits.append(hit)
         return hits, len(ranked)
 
-    # Hybrid: combine word ranking and vector ranking by coverage-weighted reciprocal rank fusion.
-    # Full-coverage lexical matches keep strong weight (1.2), while low-coverage partial matches
-    # automatically yield to high-similarity semantic/cross-lingual vector hits (1.0).
-    pool = max(need, 60)
+    # Hybrid: deduplicate cloned passages, combine word + vector by coverage-squared RRF,
+    # then optionally rescore an adaptive candidate pool with a local cross-encoder reranker.
+    pool = max(need * 2, 60)
     word_hits, word_total = run_search(store, replace(query, limit=pool, offset=0))
     vec_ranked = vector_rank(store, encoder, query.text, k=pool, allowed_ids=allowed)
-    if not vec_ranked:
+    if not vec_ranked and reranker is None:
         return word_hits[query.offset : query.offset + query.limit], word_total
 
-    word_by_id = {hit["asset_id"]: hit for hit in word_hits}
-    sim_by_id = dict(vec_ranked)
+    all_ids = [hit["asset_id"] for hit in word_hits] + [aid for aid, _sim in vec_ranked]
+    texts_map = _asset_texts(store, all_ids)
+    wh_dedup = _dedupe_items(word_hits, lambda h: h["asset_id"], texts_map)
+    vec_dedup = _dedupe_items(vec_ranked, lambda item: item[0], texts_map)
+
+    word_by_id = {hit["asset_id"]: hit for hit in wh_dedup}
+    cov_by_id = {
+        hit["asset_id"]: (float(hit["coverage"]) if hit.get("coverage") is not None else 1.0)
+        for hit in wh_dedup
+    }
+    sim_by_id = dict(vec_dedup)
     votes: dict[str, float] = {}
-    for pos, hit in enumerate(word_hits):
-        cov = float(hit["coverage"]) if hit.get("coverage") is not None else 1.0
-        votes[hit["asset_id"]] = votes.get(hit["asset_id"], 0.0) + (0.4 + 0.8 * cov) / (60 + pos + 1)
-    for pos, (aid, _sim) in enumerate(vec_ranked):
+    for pos, hit in enumerate(wh_dedup):
+        aid = hit["asset_id"]
+        cov = cov_by_id[aid]
+        votes[aid] = votes.get(aid, 0.0) + (1.4 * (cov ** 2)) / (60 + pos + 1)
+    for pos, (aid, _sim) in enumerate(vec_dedup):
         votes[aid] = votes.get(aid, 0.0) + 1.0 / (60 + pos + 1)
-    fused = sorted(votes.items(), key=lambda item: -item[1])
+    fused_raw = sorted(votes.items(), key=lambda item: -item[1])
+    fused = _dedupe_items(fused_raw, lambda item: item[0], texts_map)
+
+    final_order: list[tuple[str, float, float | None]]
+    if reranker is not None and fused and query.offset < max(need, 16):
+        pool_rerank = max(need, 16)
+        top_cov = max((cov_by_id.get(h["asset_id"], 0.0) for h in wh_dedup[:3]), default=0.0)
+        w_take, v_take = (8, 8) if top_cov >= 0.75 else (4, 12)
+        rerank_ids: list[str] = []
+        seen_pool: set[Any] = set()
+
+        def _add_pool(aid: str) -> None:
+            if aid in seen_pool:
+                return
+            kind, _t, txt = texts_map.get(aid, ("", "", ""))
+            dk = _dedupe_key(kind, txt)
+            if dk is not None and dk in seen_pool:
+                return
+            seen_pool.add(aid)
+            if dk is not None:
+                seen_pool.add(dk)
+            rerank_ids.append(aid)
+
+        for hit in wh_dedup[:w_take]:
+            if len(rerank_ids) >= pool_rerank:
+                break
+            _add_pool(hit["asset_id"])
+        for aid, _sim in vec_dedup[:v_take]:
+            if len(rerank_ids) >= pool_rerank:
+                break
+            _add_pool(aid)
+        for aid, _score in fused:
+            if len(rerank_ids) >= pool_rerank:
+                break
+            _add_pool(aid)
+
+        passages = [
+            embed_text(texts_map.get(aid, ("", "", ""))[1], texts_map.get(aid, ("", "", ""))[2])
+            for aid in rerank_ids
+        ]
+        rr_scores = reranker.score(query.text, passages)
+        rescored: list[tuple[str, float, float]] = []
+        for aid, rr in zip(rerank_ids, rr_scores, strict=True):
+            cov = cov_by_id.get(aid, 0.0)
+            bonus = (0.15 * cov) if cov >= 0.99 else (0.05 * cov)
+            rescored.append((aid, 0.85 * float(rr) + bonus, float(rr)))
+        rescored.sort(key=lambda item: -item[1])
+        reranked_ids = {aid for aid, _s, _r in rescored}
+        final_order = list(rescored)
+        tail_scale = min((s for _a, s, _r in rescored), default=0.0) * 0.5
+        base_rrf = fused[0][1] if fused else 1.0
+        for aid, rrf_score in fused:
+            if aid not in reranked_ids:
+                final_order.append((aid, tail_scale * (rrf_score / base_rrf if base_rrf else 0.0), None))
+    else:
+        final_order = [(aid, rrf_score, None) for aid, rrf_score in fused]
+
     n_terms = len(match_terms(query.text))
     combined: list[dict[str, Any]] = []
-    for aid, rrf_score in fused[query.offset : query.offset + query.limit]:
+    for aid, score, rr_val in final_order[query.offset : query.offset + query.limit]:
         if aid in word_by_id:
             item = dict(word_by_id[aid])
-            item["score"] = round(rrf_score, 6)
+            item["score"] = round(score, 6)
             if aid in sim_by_id:
                 item["similarity"] = sim_by_id[aid]
+            if rr_val is not None:
+                item["rerank_score"] = round(rr_val, 4)
             item["retrieval_mode"] = "hybrid"
             combined.append(item)
         else:
             item = _hit_from_asset(
-                store, aid, query.text, score=rrf_score, terms=n_terms,
+                store, aid, query.text, score=score, terms=n_terms,
                 similarity=sim_by_id.get(aid), mode="hybrid",
             )
             if item is not None:
+                if rr_val is not None:
+                    item["rerank_score"] = round(rr_val, 4)
                 combined.append(item)
-    return combined, max(word_total, len(fused))
+    return combined, max(word_total, len(final_order))
 
 
 def rebuild_fts(store: Store) -> int:

@@ -386,6 +386,14 @@ def _configured_encoder(config: LibraryConfig, override: str | None = None):
     return encoder_cached(spec)
 
 
+def _configured_reranker(config: LibraryConfig, *, enabled: bool = True):
+    if not enabled or not config.models.reranker:
+        return None
+    from .vectors import reranker_cached
+
+    return reranker_cached(config.models.reranker)
+
+
 @app.command()
 def search(
     ctx: typer.Context,
@@ -415,7 +423,9 @@ def search(
     session: Session = ctx.obj
     try:
         conditions = [parse_where(item) for item in (where or [])]
-        encoder = _configured_encoder(session.config()) if mode != "word" else None
+        cfg = session.config()
+        encoder = _configured_encoder(cfg) if mode != "word" else None
+        reranker = _configured_reranker(cfg) if mode != "word" else None
         hits, total = hybrid_search(
             session.store(),
             SearchQuery(
@@ -429,6 +439,7 @@ def search(
                 min_coverage=min_coverage,
             ),
             encoder=encoder,
+            reranker=reranker,
             mode=mode,
         )
     except (ValueError, RuntimeError, OSError) as exc:
@@ -443,7 +454,8 @@ def search(
         location = f"{where_.get('root', '?')}:{where_.get('rel_path', '?')}"
         held = f", {hit['covered']['terms']}/{hit['covered']['of']} words" if hit["covered"] else ""
         sim = f", sim {hit['similarity']:.3f}" if "similarity" in hit else ""
-        typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']}{held}{sim})")
+        rr = f", rr {hit['rerank_score']:.3f}" if "rerank_score" in hit else ""
+        typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']}{held}{sim}{rr})")
         typer.echo(f"   {location}  {hit['locator']}  id={hit['asset_id']}")
         if hit["snippet"]:
             typer.echo(f"   {hit['snippet']}")
@@ -500,9 +512,17 @@ def context(
     from .context import context_pack
 
     session: Session = ctx.obj
-    encoder = _configured_encoder(session.config())
+    cfg = session.config()
+    encoder = _configured_encoder(cfg)
+    reranker = _configured_reranker(cfg)
     pack = context_pack(
-        session.store(), query, budget_chars=budget, max_items=items, allow_fake=allow_fake, encoder=encoder
+        session.store(),
+        query,
+        budget_chars=budget,
+        max_items=items,
+        allow_fake=allow_fake,
+        encoder=encoder,
+        reranker=reranker,
     )
     _emit(pack, json_output)
 
@@ -648,7 +668,7 @@ def review(
 
 
 EMBED_KINDS = [
-    "section", "document", "table", "image", "vector", "description", "extraction",
+    "section", "document", "table", "figure", "image", "vector", "description", "extraction",
     "rule", "template", "recipe", "sensitivity_ranking", "verified_design", "design_run", "design_point",
 ]
 
@@ -668,6 +688,9 @@ def embed(
     exclude_ext: Annotated[
         list[str] | None, typer.Option("--exclude-ext", help="Skip assets coming from these extensions; repeatable.")
     ] = None,
+    max_file_assets: Annotated[
+        int | None, typer.Option("--max-file-assets", help="Skip assets only present in files exceeding N assets.")
+    ] = None,
     limit: Annotated[
         int | None, typer.Option("--limit", help="Maximum assets to embed in this run.")
     ] = None,
@@ -683,8 +706,13 @@ def embed(
     try:
         enc = encoder_cached(session.config().models.vector_encoder or encoder)
         made = embed_assets(
-            session.store(), enc, kind or EMBED_KINDS,
-            roots=root or None, exclude_exts=exclude_ext or None, limit=limit,
+            session.store(),
+            enc,
+            kind or EMBED_KINDS,
+            roots=root or None,
+            exclude_exts=exclude_ext or None,
+            max_file_assets=max_file_assets,
+            limit=limit,
         )
     except (RuntimeError, OSError) as exc:
         typer.secho(str(exc), err=True)
@@ -771,6 +799,9 @@ def eval_set(
     encoder: Annotated[
         str | None, typer.Option("--encoder", help='Override [models].vector_encoder (e.g. "hashing" or a folder).')
     ] = None,
+    rerank: Annotated[
+        bool, typer.Option("--rerank/--no-rerank", help="Use configured [models].reranker when available.")
+    ] = True,
     json_output: JsonFlag = False,
 ) -> None:
     """Score search against an evaluation set: is what was expected among the first k hits?
@@ -787,8 +818,10 @@ def eval_set(
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=2) from exc
     try:
-        enc = _configured_encoder(session.config(), encoder) if mode != "word" else None
-        scored = evaluate(session.store(), cases, k=k, encoder=enc, mode=mode)
+        cfg = session.config()
+        enc = _configured_encoder(cfg, encoder) if mode != "word" else None
+        rr = _configured_reranker(cfg, enabled=rerank) if mode not in ("word", "vector") else None
+        scored = evaluate(session.store(), cases, k=k, encoder=enc, reranker=rr, mode=mode)
     except (ValueError, RuntimeError, OSError) as exc:
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=2) from exc

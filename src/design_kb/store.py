@@ -145,6 +145,17 @@ def file_id_for(root_id: str, rel_path: str) -> str:
     return short_id("file", root_id, rel_path)
 
 
+def embed_text(title: str, text: str) -> str:
+    """Combine asset title and body for embedding without duplicating a leading title."""
+    clean_title = (title or "").strip()
+    body = text or ""
+    if not clean_title:
+        return body
+    if body.lstrip().startswith(clean_title):
+        return body
+    return f"{clean_title}\n{body}" if body else clean_title
+
+
 def asset_id_for(
     draft: AssetDraft,
     connector_id: str,
@@ -717,8 +728,9 @@ class Store:
         *,
         roots: Sequence[str] | None = None,
         exclude_exts: Sequence[str] | None = None,
+        max_file_assets: int | None = None,
     ) -> list[tuple[str, str]]:
-        """(asset_id, text) of assets of these kinds that have no vector for this encoder yet."""
+        """(asset_id, embed_text) of assets of these kinds that have no vector for this encoder yet."""
         kinds = list(kinds)
         if not kinds:
             return []
@@ -742,14 +754,21 @@ class Store:
                 f"WHERE fa.asset_id = a.asset_id AND f.status != 'missing' AND f.ext IN ({ext_marks}))"
             )
             params.extend(cleaned_exts)
+        size_sql = ""
+        if max_file_assets is not None and max_file_assets > 0:
+            size_sql = (
+                " AND EXISTS (SELECT 1 FROM file_assets fa JOIN files f ON f.file_id = fa.file_id "
+                "WHERE fa.asset_id = a.asset_id AND f.status != 'missing' AND f.n_assets <= ?)"
+            )
+            params.append(int(max_file_assets))
         params.append(limit)
         rows = self.conn.execute(
-            f"SELECT a.asset_id, a.text FROM assets a WHERE a.kind IN ({marks}) AND a.text != '' "
+            f"SELECT a.asset_id, a.title, a.text FROM assets a WHERE a.kind IN ({marks}) AND a.text != '' "
             "AND NOT EXISTS (SELECT 1 FROM asset_vectors v WHERE v.asset_id = a.asset_id AND v.encoder = ?)"
-            f"{root_sql}{ext_sql} ORDER BY a.created_at DESC LIMIT ?",
+            f"{root_sql}{ext_sql}{size_sql} ORDER BY a.created_at DESC LIMIT ?",
             params,
         ).fetchall()
-        return [(row["asset_id"], row["text"]) for row in rows]
+        return [(row["asset_id"], embed_text(row["title"] or "", row["text"] or "")) for row in rows]
 
     def get_asset(self, asset_id: str) -> dict[str, Any] | None:
         row = self.conn.execute(

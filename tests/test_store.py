@@ -166,7 +166,7 @@ def test_one_vector_per_asset_and_encoder(tmp_path: Path) -> None:
     store.set_vector(ids[0], "e2", [0.5])
     assert store.vectors("e1") == [(ids[0], [0.0, 1.0]), (ids[1], [1.0, 1.0])]
     assert store.vectors("e2") == [(ids[0], [0.5])] and store.vectors("nope") == []
-    assert store.assets_without_vector("e1", ["section"]) == [(ids[2], "body of gamma")]
+    assert store.assets_without_vector("e1", ["section"]) == [(ids[2], "gamma\nbody of gamma")]
     assert store.assets_without_vector("e1", ["table"]) == []
     # Re-indexing the file with one changed asset drops the other two, and their vectors with them:
     # a vector belongs to an asset that exists.

@@ -88,6 +88,7 @@ package talks to a model. OpenAI-compatible chat endpoints; see
 | `vision_base_url` | `""` | A separate endpoint for pictures; empty means pictures go to the chat endpoint. |
 | `vision_model` | `""` | Model for pictures; empty means `chat_model`. |
 | `vector_encoder` | `""` | `"hashing"` (the built-in), or the folder of a local ONNX model (see [vectors](models.md#vectors)). Used by `dkb embed`, `dkb similar`, and automatic hybrid search/context when vectors are present. |
+| `reranker` | `""` | Optional folder of a local ONNX cross-encoder (reads optional `dkb_reranker.json`). When set, rescores top hybrid candidates in `dkb search`, `dkb context`, `dkb eval`, and MCP tools. |
 
 ## Environment
 

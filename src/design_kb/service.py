@@ -61,6 +61,7 @@ def summarize(hit: dict[str, Any]) -> dict[str, Any]:
         "score": round(hit["score"], 4) if isinstance(hit["score"], float) and math.isfinite(hit["score"]) else hit["score"],
         "coverage": hit.get("coverage"),  # the share of the query's words the asset holds; None without a text
         **({"similarity": hit["similarity"]} if "similarity" in hit else {}),
+        **({"rerank_score": hit["rerank_score"]} if "rerank_score" in hit else {}),
         **({"retrieval_mode": hit["retrieval_mode"]} if "retrieval_mode" in hit else {}),
         "files": files,
         "fields": fields,
@@ -80,6 +81,7 @@ def search_assets(
     full: bool = False,
     min_coverage: float = 0.0,
     encoder: Any = None,
+    reranker: Any = None,
     mode: str = "auto",
 ) -> dict[str, Any]:
     hits, total = hybrid_search(
@@ -90,6 +92,7 @@ def search_assets(
             min_coverage=min_coverage,
         ),
         encoder=encoder,
+        reranker=reranker,
         mode=mode,
     )
     return {

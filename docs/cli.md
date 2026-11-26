@@ -113,10 +113,12 @@ List the queue (pending, approved, rejected, failed), or settle one item.
 Approving turns the checked content into an asset of its own at level 4,
 marked as the model's, with the review as evidence.
 
-### `dkb embed [--encoder hashing|MODEL_DIR] [--kind KIND]... [--root NAME]... [--exclude-ext EXT]... [--limit N]`
-Vectorise the library's text. `hashing` is the built-in word-hashing encoder;
-`MODEL_DIR` is a folder holding `model.onnx` and `tokenizer.json`. Nothing is
-downloaded.
+### `dkb embed [--encoder hashing|MODEL_DIR] [--kind KIND]... [--root NAME]... [--exclude-ext EXT]... [--max-file-assets N] [--limit N]`
+Vectorise the library's text (title + body across `EMBED_KINDS`, including
+figures). `hashing` is the built-in word-hashing encoder; `MODEL_DIR` is a
+folder holding `model.onnx` and `tokenizer.json`. Use `--max-file-assets` to
+skip assets only recorded inside huge reference manuals while keeping them in
+full-text search. Nothing is downloaded.
 
 ### `dkb similar QUERY [--k N] [--encoder ...] [--json]`
 The assets nearest to a text by vector. Needs `dkb embed` first.
@@ -133,7 +135,7 @@ manifest.
 
 ## Evaluation and demo
 
-### `dkb eval --set FILE.yaml [--k N] [--min-recall F] [--mode auto|word|vector|hybrid] [--encoder SPEC] [--json]`
+### `dkb eval --set FILE.yaml [--k N] [--min-recall F] [--mode auto|word|vector|hybrid] [--encoder SPEC] [--rerank|--no-rerank] [--json]`
 Score search against an evaluation set. Exit 1 below the mark
 (default 0.9), 2 on an unreadable set. See [search](search.md#the-evaluation-set-dkb-eval).
 

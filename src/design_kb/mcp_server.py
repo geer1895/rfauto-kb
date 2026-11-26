@@ -75,6 +75,14 @@ def build_server(home: str | Path | None = None) -> Any:
 
         return encoder_cached(spec)
 
+    def get_reranker():
+        spec = config.models.reranker
+        if not spec:
+            return None
+        from .vectors import reranker_cached
+
+        return reranker_cached(spec)
+
     def parse(conditions: list[str] | None) -> list[tuple[str, str, str]]:
         from .search import parse_where
 
@@ -139,10 +147,11 @@ def build_server(home: str | Path | None = None) -> Any:
             try:
                 conditions = parse(where)
                 encoder = get_encoder() if mode != "word" else None
+                reranker = get_reranker() if mode != "word" else None
                 return search_assets(
                     store, text=query or None, kinds=kinds, roots=root, where=conditions,
                     limit=limit, offset=offset, min_coverage=min_coverage,
-                    encoder=encoder, mode=mode,
+                    encoder=encoder, reranker=reranker, mode=mode,
                 )
             except (ValueError, RuntimeError, OSError) as exc:
                 return {"error": str(exc), "total": 0, "hits": [], "where": where}
@@ -248,7 +257,7 @@ def build_server(home: str | Path | None = None) -> Any:
         dkb_search to page through everything that matches."""
         with _LOCK:
             return context_pack(store, query, budget_chars=budget_chars, max_items=max_items,
-                                allow_fake=allow_fake, encoder=get_encoder())
+                                allow_fake=allow_fake, encoder=get_encoder(), reranker=get_reranker())
 
     @server.tool()
     def dkb_graph(asset_id: str, hops: int = 1) -> dict[str, Any]:

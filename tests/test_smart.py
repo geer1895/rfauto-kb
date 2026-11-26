@@ -282,8 +282,9 @@ def test_the_word_hashing_encoder_is_deterministic_and_ranks_by_shared_words(tmp
     # The full passage ranks first; the document's short head line shares words too and follows.
     assert found[0]["asset_id"] == ids["datasheet.md"] and all(item["similarity"] > 0 for item in found)
     assert found[0]["similarity"] == pytest.approx(sum(
-        a * b for a, b in zip(encoder.encode(["Rogers RO4350B divider"])[0], encoder.encode([DOCUMENT])[0],
-                               strict=True)), abs=1e-3)
+        a * b for a, b in zip(encoder.encode(["Rogers RO4350B divider"])[0],
+                              encoder.encode(["specifications\n" + DOCUMENT])[0],
+                              strict=True)), abs=1e-3)
     assert similar(store, encoder, "divider", k=5)[0]["files"][0]["path"] == "datasheet.md"
     assert similar(store, encoder, "zzz qqq", k=5) == []  # not one word in common: nothing is near
     assert embed(store, encoder, []) == 0  # no kinds given: nothing to do
@@ -427,3 +428,165 @@ def test_coverage_weighted_rrf_prioritizes_full_lexical_and_cross_lingual_hits(t
     # ahead of any partial-coverage vector hit.
     hits2, _ = hybrid_search(store, SearchQuery(text="alpha beta gamma", limit=5), encoder=enc, mode="hybrid")
     assert hits2[0]["asset_id"] == ids[0]
+
+
+def test_embed_includes_title_figures_dedup_cache_and_max_file_assets(tmp_path: Path) -> None:
+    from design_kb.cli import EMBED_KINDS
+    from design_kb.store import embed_text
+
+    assert "figure" in EMBED_KINDS
+    assert embed_text("Title A", "Body text") == "Title A\nBody text"
+    assert embed_text("Title A", "Title A already leads") == "Title A already leads"
+    assert embed_text("", "Only body") == "Only body"
+
+    store = Store.open(tmp_path / "lib.sqlite3")
+    (tmp_path / "docs").mkdir()
+    store.upsert_root("r", "r", str(tmp_path / "docs"), False, {})
+    shared_text = "Exact duplicated section text that spans more than eighty characters to verify hash caching."
+    small_f = FileRecord(path=tmp_path / "docs" / "a.md", rel_path="a.md", name="a.md", ext="md",
+                         size=10, mtime_ns=1, content_sha256="a" * 64, root_id="r", root_path=tmp_path / "docs")
+    big_f = FileRecord(path=tmp_path / "docs" / "big.pdf", rel_path="big.pdf", name="big.pdf", ext="pdf",
+                       size=20, mtime_ns=1, content_sha256="b" * 64, root_id="r", root_path=tmp_path / "docs")
+    fid_small = store.upsert_file(small_f)
+    fid_big = store.upsert_file(big_f)
+    ids_small = store.replace_assets(
+        fid_small,
+        [
+            AssetDraft(kind="figure", title="Fig 1", locator="f1", text="0.8 mm package thickness"),
+            AssetDraft(kind="section", title="Clone 1", locator="s1", text=shared_text),
+            AssetDraft(kind="section", title="Clone 2", locator="s2", text=shared_text),
+        ],
+        content_sha256="a", connector_id="t", connector_version="1",
+    )
+    store.replace_assets(
+        fid_big,
+        [AssetDraft(kind="section", title=f"Page {i}", locator=f"p{i}", text=f"Manual page {i}") for i in range(6)],
+        content_sha256="b", connector_id="t", connector_version="1",
+    )
+    store.finish_file(fid_small, status="ok", connector_id="t", connector_version="1", level=1, n_assets=3)
+    store.finish_file(fid_big, status="ok", connector_id="t", connector_version="1", level=1, n_assets=6)
+    store.commit()
+
+    calls: list[list[str]] = []
+
+    class _CountingEnc:
+        name = "counting-v1"
+        dim = 2
+        def encode(self, texts: list[str]) -> list[list[float]]:
+            calls.append(list(texts))
+            return [[1.0, 0.0] if "Fig 1" in t else [0.0, 1.0] for t in texts]
+        def encode_queries(self, texts: list[str]) -> list[list[float]]:
+            return self.encode(texts)
+        def encode_passages(self, texts: list[str]) -> list[list[float]]:
+            return self.encode(texts)
+
+    enc = _CountingEnc()
+    # Embed only files with <= 3 assets: small file (3 assets) is embedded, big file (6 assets) is skipped.
+    # Clone 1 and Clone 2 have different titles so all 3 texts encode; test another identical (title, text) clone.
+    fid_dup = store.upsert_file(
+        FileRecord(path=tmp_path / "docs" / "dup.md", rel_path="dup.md", name="dup.md", ext="md",
+                   size=10, mtime_ns=1, content_sha256="c" * 64, root_id="r", root_path=tmp_path / "docs")
+    )
+    dup_id = store.replace_assets(
+        fid_dup,
+        [AssetDraft(kind="section", title="Clone 1", locator="s1_dup", text=shared_text)],
+        content_sha256="c", connector_id="t", connector_version="1",
+    )[0]
+    store.finish_file(fid_dup, status="ok", connector_id="t", connector_version="1", level=1, n_assets=1)
+    store.commit()
+
+    n = embed(store, enc, ["section", "figure"], batch=2, max_file_assets=3)
+    assert n == 4  # 3 in small_f + 1 in dup.md (big.pdf skipped)
+    encoded_flat = [t for batch_texts in calls for t in batch_texts]
+    assert len(encoded_flat) == 3  # Clone 1 in dup.md reused cached vector from a.md
+    assert any(t.startswith("Fig 1\n") for t in encoded_flat)
+    vecs = dict(store.vectors("counting-v1"))
+    assert ids_small[0] in vecs and dup_id in vecs
+
+
+def test_clone_dedup_and_reranker_wiring(tmp_path: Path) -> None:
+    from design_kb.context import context_pack
+    from design_kb.eval import evaluate
+    from design_kb.search import SearchQuery, hybrid_search
+    from design_kb.service import search_assets
+    from design_kb.vectors import OnnxReranker, reranker_from
+
+    assert reranker_from("") is None
+    empty = tmp_path / "empty-rr"
+    empty.mkdir()
+    with pytest.raises(FileNotFoundError, match="reranker"):
+        OnnxReranker(empty)
+
+    store = Store.open(tmp_path / "lib.sqlite3")
+    (tmp_path / "docs").mkdir()
+    store.upsert_root("r", "r", str(tmp_path / "docs"), False, {})
+    clone_body = (
+        "Repeated boilerplate guidance about transmission lines that exceeds eighty characters "
+        "in length so clone deduplication collapses copies into one slot."
+    )
+    for name in ("copy1.md", "copy2.md", "copy3.md"):
+        fid = store.upsert_file(
+            FileRecord(path=tmp_path / "docs" / name, rel_path=name, name=name, ext="md",
+                       size=10, mtime_ns=1, content_sha256=name.encode().hex(), root_id="r", root_path=tmp_path / "docs")
+        )
+        store.replace_assets(
+            fid, [AssetDraft(kind="section", title=name, locator="s1", text=clone_body)],
+            content_sha256=name, connector_id="t", connector_version="1",
+        )
+    fid_t = store.upsert_file(
+        FileRecord(path=tmp_path / "docs" / "target.md", rel_path="target.md", name="target.md", ext="md",
+                   size=10, mtime_ns=1, content_sha256="t" * 64, root_id="r", root_path=tmp_path / "docs")
+    )
+    target_id = store.replace_assets(
+        fid_t, [AssetDraft(kind="table", title="Impedance table", locator="t1", text=clone_body)],
+        content_sha256="t", connector_id="t", connector_version="1",
+    )[0]
+    fid_s = store.upsert_file(
+        FileRecord(path=tmp_path / "docs" / "short.md", rel_path="short.md", name="short.md", ext="md",
+                   size=10, mtime_ns=1, content_sha256="s" * 64, root_id="r", root_path=tmp_path / "docs")
+    )
+    store.replace_assets(
+        fid_s,
+        [
+            AssetDraft(kind="figure", title="Fig A", locator="f1", text="short caption 0.8 mm"),
+            AssetDraft(kind="figure", title="Fig B", locator="f2", text="short caption 0.8 mm"),
+        ],
+        content_sha256="s", connector_id="t", connector_version="1",
+    )
+    store.commit()
+
+    class _Enc:
+        name = "rr-enc"
+        dim = 2
+        def encode(self, texts: list[str]) -> list[list[float]]:
+            return [[1.0, 0.0] if "boilerplate" in t else [0.8, 0.2] for t in texts]
+        def encode_queries(self, texts: list[str]) -> list[list[float]]:
+            return [[1.0, 0.0] for _ in texts]
+        def encode_passages(self, texts: list[str]) -> list[list[float]]:
+            return self.encode(texts)
+
+    class _MockReranker:
+        name = "mock-rr"
+        def score(self, query: str, passages: list[str]) -> list[float]:
+            return [0.95 if "Impedance table" in p else 0.1 for p in passages]
+
+    enc = _Enc()
+    rr = _MockReranker()
+    assert embed(store, enc, ["section", "table", "figure"]) == 6
+
+    # Vector dedup: 3 section clones collapse into 1, distinct table kind stays, short <80-char figures stay.
+    vec_hits, _ = hybrid_search(store, SearchQuery(text="boilerplate", limit=10), encoder=enc, mode="vector")
+    assert sum(1 for h in vec_hits if h["kind"] == "section") == 1
+    assert sum(1 for h in vec_hits if h["kind"] == "table") == 1
+    assert sum(1 for h in vec_hits if h["kind"] == "figure") == 2
+
+    # Hybrid + reranker puts target table at #1 and surfaces rerank_score.
+    hh, _ = hybrid_search(store, SearchQuery(text="impedance guidance", limit=5), encoder=enc, reranker=rr, mode="hybrid")
+    assert hh[0]["asset_id"] == target_id and hh[0]["rerank_score"] == 0.95
+    svc = search_assets(store, text="impedance guidance", encoder=enc, reranker=rr, mode="hybrid", limit=5)
+    assert svc["hits"][0]["rerank_score"] == 0.95
+    ev = evaluate(store, [{"number": 1, "query": "impedance guidance", "expect": {"file": "target.md"}}],
+                  k=5, encoder=enc, reranker=rr, mode="hybrid")
+    assert ev["recall_at_k"] == 1.0 and ev["reranker"] == "mock-rr"
+    pack = context_pack(store, "impedance guidance", encoder=enc, reranker=rr)
+    assert pack["items"] and pack["items"][0]["source"]["path"] == "target.md"

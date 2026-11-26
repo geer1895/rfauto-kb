@@ -87,7 +87,10 @@ encoder (no download, no model); a local ONNX sentence-embedding model
 [the model layer](models.md).
 
 When `[models] vector_encoder` is set and vectors are embedded, `dkb search`
-and `dkb eval` (under the default `--mode auto`) combine word search and
-vector search by reciprocal rank fusion (`--mode word` forces word-only search,
-and `--mode vector` searches vectors only). Passing `--min-coverage` above 0
+and `dkb eval` (under the default `--mode auto`) deduplicate identical long
+passage clones and combine word and vector search by coverage-squared
+reciprocal rank fusion (`--mode word` forces word-only search, and
+`--mode vector` searches vectors only). When `[models] reranker` also points to
+a local ONNX cross-encoder folder, hybrid candidates are rescored before ranking
+(pass `--no-rerank` to `dkb eval` to ablate). Passing `--min-coverage` above 0
 always enforces strict word coverage.

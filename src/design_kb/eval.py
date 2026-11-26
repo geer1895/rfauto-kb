@@ -50,6 +50,7 @@ def evaluate(
     *,
     k: int = 5,
     encoder: Any = None,
+    reranker: Any = None,
     mode: str = "auto",
 ) -> dict[str, Any]:
     """Answer every case with word, vector, or hybrid search and see whether what was expected came back in the first k."""
@@ -61,7 +62,9 @@ def evaluate(
             results.append({"number": case["number"], "query": case["query"], "status": "skipped",
                             "reason": f"needs: {', '.join(missing)}"})
             continue
-        hits, total = hybrid_search(store, SearchQuery(text=case["query"], limit=k), encoder=encoder, mode=mode)
+        hits, total = hybrid_search(
+            store, SearchQuery(text=case["query"], limit=k), encoder=encoder, reranker=reranker, mode=mode
+        )
         rank = None
         for position, hit in enumerate(hits, start=1):
             if _matches(store, hit, case["expect"], texts):
@@ -81,6 +84,7 @@ def evaluate(
     return {
         "cases": len(results), "scored": len(scored), "skipped": len(results) - len(scored),
         "k": k, "mode": mode, "encoder": getattr(encoder, "name", None),
+        "reranker": getattr(reranker, "name", None),
         "recall_at_k": round(len(found) / len(scored), 4) if scored else None,
         "mrr": round(sum(1 / item["rank"] for item in found) / len(scored), 4) if scored else None,
         "results": results,
