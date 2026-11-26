@@ -1,0 +1,87 @@
+# Search and retrieval
+
+## How ranking works
+
+A free-text query is split into index terms (English words, numbers kept
+whole — `2.4`, `1e-3` — and CJK text as single characters plus adjacent
+pairs). Stop words (`the`, `of`, `在`, `的`, ...) are dropped, so "the width
+of the arm" asks for two things.
+
+Every asset is ranked first **by how many of the query's terms it holds**
+(`coverage`), and among equals by bm25 — title weighted most, then tags, then
+body. A passage that lacks one word of your question is not refused: it comes
+back, lower, and each hit says `coverage: 0.75` (or `2/3 words`). A caller
+who needs every word asks for `--min-coverage 1`.
+
+The last word of an open-ended query gets a prefix match, so `wilkins` finds
+`wilkinson`. Query it with a trailing space to switch that off.
+
+`total` in a result counts **every asset holding at least one** of the
+query's words. For common words that number is large by design; it is the
+pool the ranking picked from, not the number of answers. Page with
+`--offset`, or narrow (below).
+
+## Structured filters
+
+`--where` adds conditions on the JSON fields of an asset, repeatable:
+
+```
+--where template_family=wilkinson_power_divider   # equality (text)
+--where real_solver=true                          # booleans
+--where cost<=2                                   # numeric comparison: >= <= > <
+--where f0_ghz>=2                                 # (the right side must be a number)
+--where fidelity_tier!=fake                       # inequality; missing counts as matching
+--where heading_path:臂长                          # contains (string or array member)
+--where outcome."s11_db_max@2.3-2.5"<=-15         # quote a key that has dots
+```
+
+Filters combine with free text and with each other. `--kind` keeps asset
+kinds (`section`, `table`, `design_run`, `eval_point`, `s_param`, ...),
+`--root` limits to roots by name, `--ext` to file extensions.
+
+`dkb stats --by FIELD` counts what a filter matches, grouped by one field;
+assets lacking the field are counted under `(not recorded)`, so the counts
+add up to the total.
+
+## The evaluation set (`dkb eval`)
+
+A set is a YAML list of cases. A case is a question and what must come back
+for it to count as answered:
+
+```yaml
+- query: isolation resistor placement
+  expect:
+    file: handbook/dividers.md        # part of a file's path in the library
+    kind: section                     # all lines are optional; all given must match
+    locator: s2
+    text: "0.5 mm"                    # looked for in the asset's own text
+    not_file: handbook/couplers.md    # a look-alike that must not rank above it;
+                                      # if it does, the case is failed
+- query: dimension drawing
+  extras: [bs4]                       # needs this importable module; when it is
+  expect: {file: datasheets/divider_datasheet.html, kind: figure}
+```
+
+The case is answered when one of the first `k` hits (default 5) matches every
+`expect` line given. A set earns its score only if it is hard: `dkb demo`
+writes, next to its sample files, a set whose look-alike case fails when the
+wrong document outranks the right one.
+
+`dkb eval --set eval.yaml --k 5 --min-recall 0.9` reports `recall@k` and MRR.
+Exit codes: 0 at or above the mark, 1 below it, 2 when the set file cannot be
+read or parsed. A case whose `extras` are missing is reported as `skipped`
+and never counted as passed; a set in which nothing could be scored reports
+that instead of a score.
+
+Beyond the demo's 20 cases, a 22-case set over PDF, EPUB, DOCX, DOC, PPTX,
+XLSX, SVG and pictures scored recall@5 1.00 and MRR 0.79 on a library that
+also held simulation runs and logs — with the caveats in
+[Limits](limits.md).
+
+## Similar assets (optional)
+
+`dkb embed` gives every text asset a vector; `dkb similar "…"` returns the
+nearest by cosine. Without configuration this uses the built-in word-hashing
+encoder (no download, no model); a local ONNX sentence-embedding model can be
+used instead. See [the model layer](models.md). Word search and vector search
+are combined by reciprocal rank fusion where both are used.

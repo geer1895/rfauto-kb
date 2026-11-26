@@ -1,0 +1,115 @@
+# Architecture
+
+## The library folder
+
+One folder holds everything design-kb writes. The default is `~/.design-kb`;
+`--home` on any command, or the `DKB_HOME` environment variable, moves it.
+Libraries are independent: point two commands at two folders and you have two
+libraries that know nothing of each other.
+
+```
+<library>/
+  dkb.sqlite3      the database: roots, files, assets, the full-text index,
+                   reviews, vectors, promotions
+  dkb.toml         configuration, written by `dkb`, safe to edit by hand
+  derived/         persistent by-products (extracted figures, OCR text), keyed
+                   by root and file
+  logs/dkb.log     a rotating log (5 MB, 3 backups)
+  tmp/             scratch, created and removed around each file
+```
+
+The folders you register (the *roots*) are **only ever read**. Nothing is
+created, changed or removed inside a root — not by the walk, not by a
+connector, not by a library a connector calls into.
+
+## Roots
+
+A root is a named folder plus options:
+
+- `path`: the folder; must exist; must not be the library folder or inside it.
+- `exclude`: glob patterns relative to the root (`"*.log"`, `"snapshots/*"`).
+- `nda`: the root's contents are never exported.
+
+On top of a root's own exclusions, some folders are always skipped:
+`.git`, `.hg`, `.svn`, `node_modules`, `__pycache__`, any folder whose name
+ends in `venv`, and `site-packages`. A record that an exclusion rule now
+covers is dropped on the next scan.
+
+A root may be *claimed* by one of its files: when a folder holds a trigger
+file (for example `meta.json`), the connector that owns that name processes
+the folder as a whole and lists its other files as claimed — they are watched
+for change but never read alone. Solver output with thousands of files can be
+left out entirely by the same mechanism.
+
+## The pipeline's guarantees
+
+Properties `pipeline.py` is responsible for, and that tests pin down:
+
+1. **Read-only sources.** The source tree is only ever opened for reading;
+   all scratch and by-products live inside the library. During a real scan
+   the process also carries a *write guard* — an audit hook that makes any
+   attempt to write into the roots raise before the operating system is
+   asked. It covers library code and the libraries connectors call into, and
+   it cannot be removed once installed. (`--no-guard` turns it off for the
+   one scan; `dkb mcp`'s scan tool runs guarded only when `dry_run` is
+   false.)
+2. **A re-scan of an unchanged tree writes nothing.** Each file records its
+   connector, the connector's version stamp (see below), its size, mtime and
+   hash. Unchanged files are skipped without being hashed twice.
+3. **Interrupting and re-running is safe.** Writes are committed every
+   `batch_size` files; a scan that is interrupted simply resumes.
+4. **One bad file never stops the scan.** A file a connector cannot read is
+   recorded as `degraded` at level 0, with the reason; the scan continues.
+   The same applies to files over `max_file_mb` (`too_large`) and files that
+   have disappeared (`missing`).
+5. **A connector that reports nothing is recorded as `empty`**, not as a
+   success — so the coverage report can show it.
+
+The version stamp matters for upgrades: it is the connector's version plus
+the optional libraries it found on this machine, plus the ingest settings it
+follows. Installing a library later, or changing a setting, changes the
+stamp, and the next ordinary scan re-reads the affected files. A file that
+fell back to the catalog carries the stamp of every connector that lists its
+extension, so it is re-offered to each of them once one of them has what it
+needs.
+
+## The five levels
+
+Each level presupposes the one before.
+
+| Level | Name | Meaning | Typical method |
+|---|---|---|---|
+| L0 | catalog | registered only: findable, contents unread | catalog connector |
+| L1 | parsed | structure read deterministically | text, netlists, tables, CAD |
+| L2 | tool | metadata read through a vendor tool, on a copy | Ansys projects via AEDT |
+| L3 | document | headings, paragraphs, tables, figures with references | PDF, Office, HTML, OCR |
+| L4 | semantic | model-assisted description or extraction, evidence attached | review queue |
+
+A file's level is the highest level of the assets it yielded. `dkb coverage`
+reports, per file family, how far its files were understood and which
+extensions still have no connector (level 0). L4 exists only through the
+review queue: what a model said is checked against the source and held for a
+person's approval before it is searchable (see [the model layer](models.md)).
+
+## What the store holds
+
+SQLite (WAL mode) with FTS5. Schema version 5. Assets are the searchable
+unit — a section, a table, a curve, a run, a netlist subcircuit — each with
+kind, title, locator, text, JSON fields, tags, evidence, and links to every
+file that holds it. Reviews, vectors and promotions have their own tables.
+Every asset id is derived from its content and its file, so a re-scan of an
+unchanged tree reproduces the same ids.
+
+## Where the other pieces sit
+
+```
+cli.py  mcp_server.py      the two front doors; both call service.py
+service.py  search.py      retrieval: ranking, stats, coverage, prior packs
+context.py                 context packs and the asset graph
+pipeline.py  registry.py   ingestion and connector routing
+connectors/                one module per file family (see docs/connectors.md)
+models.py  review.py       the optional model layer (see docs/models.md)
+export.py  security.py     scrubbed exports; the machine-detail scanner
+guard.py                   the write guard (audit hook)
+benchmarks/                the warm-start benchmark (see docs/benchmarks.md)
+```

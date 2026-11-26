@@ -141,7 +141,7 @@ def similar(store: Store, encoder: Encoder, text: str, k: int = 10) -> list[dict
         scores = matrix @ np.asarray(probe)
         order = sorted(range(len(stored)), key=lambda index: -float(scores[index]))[:k]
     except ImportError:
-        order = sorted(range(len(stored)), key=lambda index: -sum(a * b for a, b in zip(probe, stored[index][1]))
+        order = sorted(range(len(stored)), key=lambda index: -sum(a * b for a, b in zip(probe, stored[index][1], strict=True))
                        )[:k]
     out = []
     for index in order:

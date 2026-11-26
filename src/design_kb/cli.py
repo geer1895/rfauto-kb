@@ -524,9 +524,9 @@ def caption(
     asset_id: Annotated[str, typer.Argument(help="An image asset id from `dkb search`.")],
     json_output: JsonFlag = False,
 ) -> None:
-    """Ask the configured vision model to describe a picture. The answer waits for `dkb review approve`.
+    r"""Ask the configured vision model to describe a picture. The answer waits for `dkb review approve`.
 
-    Nothing is asked unless a model endpoint is set under [models] in dkb.toml.
+    Nothing is asked unless a model endpoint is set under \[models] in dkb.toml.
     """
     from .models import ModelError, provider_from
     from .review import request_caption

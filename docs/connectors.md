@@ -1,0 +1,89 @@
+# Connectors
+
+A connector knows how to read one family of files and yield assets. Everything
+else in the package is format-independent: the pipeline routes files to
+connectors, the store writes what they yield, search indexes it.
+
+- A connector never writes next to the source file. Scratch and by-products go
+  inside the library folder.
+- A connector reports what a file records. It must not compute physics, and it
+  must not guess: a value it derived is labelled as derived (`derived`,
+  `derived_method` fields).
+- A file no connector claims is still cataloged (level 0): findable by name,
+  folder, type, size, hash and neighbours.
+
+## The built-in connectors
+
+Optional libraries are the import names a connector reads through; they come
+with the extras on [the installation page](quickstart.md#install). A connector
+whose library is missing steps aside and the file falls back to a catalog
+entry. *Settings it follows* are the `[ingest]` keys that change what the
+connector reports; changing one makes the next scan read those files again.
+*Best level* is the level it reaches when everything it needs is installed
+(see [architecture](architecture.md#the-five-levels)).
+
+The table below is generated from the registry by
+`docs/connector_table.py`; `tests/test_docs.py` fails when the file and the
+script disagree.
+
+<!-- BEGIN GENERATED CONNECTOR TABLE (docs/connector_table.py) -->
+
+| id | reads | optional libraries | settings it follows | trigger file | best level | what it reports |
+|---|---|---|---|---|---|---|
+| `rfauto_run` | *(by trigger)* | -- | -- | `meta.json` | L1 | a tuning-run folder (its meta.json is the trigger) as a design run with its points and curves |
+| `rfauto_knowledge` | .yaml, .yml, .json | -- | -- | -- | L1 | knowledge files of the same tuning tool: templates, rules, verified designs, sensitivity rankings |
+| `rfauto_point` | .csv | -- | -- | `sparams.csv`, `sparameters.csv`, `s_params.csv` | L1 | an S-parameter table recorded next to such a run, as a curve plus its folder's points |
+| `pdf` | .pdf | `pypdfium2`, `pdfplumber`, `pypdf`, `rapidocr_onnxruntime` | `ocr`, `ocr_max_pages`, `ocr_max_pixels` | -- | L1-L3 | pages, headings, tables and figures; scanned pages go through text recognition (ocr extra) |
+| `epub` | .epub | `bs4`, `lxml` | -- | -- | L3 | chapters, headings, tables, figures (steps aside when beautifulsoup4 is missing) |
+| `html` | .html, .htm | `bs4`, `lxml` | -- | -- | L3 | headings, paragraphs, tables and figures of a page (steps aside when beautifulsoup4 is missing) |
+| `docx` | .docx | `docx` | -- | -- | L3 | Word documents: headings, paragraphs, tables (python-docx) |
+| `pptx` | .pptx | `pptx` | -- | -- | L3 | slide decks: slide text, tables, speaker notes (python-pptx) |
+| `xlsx` | .xlsx | `openpyxl` | -- | -- | L1 | workbooks: sheets read as tables with their cell ranges (openpyxl) |
+| `office_legacy` | .doc, .dot, .docm, .rtf, .odt, .wpd, .ppt, .pps, .odp, .xls, .xlsm, .ods, .wb2 | -- | `office_converter` | -- | L3 | old formats (DOC, PPT, XLS, RTF, OpenDocument) converted with LibreOffice, then read like the modern ones |
+| `image` | .png, .jpg, .jpeg, .tif, .tiff, .bmp, .gif, .webp | `PIL`, `rapidocr_onnxruntime` | `ocr`, `ocr_max_pixels` | -- | L1-L3 | bitmap pictures; the text in them is read by the OCR engine when it is installed |
+| `svg` | .svg | -- | -- | -- | L1 | vector drawings, including the text they contain |
+| `cad` | .step, .stp, .iges, .igs, .stl, .obj, .ply, .3mf, .dxf, .dwg, .x_t, .x_b, .sat, .sab, .fcstd, .wrl | -- | -- | -- | L1 | CAD files: format, units, parts and quantities; no geometry is measured |
+| `ansys` | .aedt, .aedtz | `pyaedt`, `ansys.aedt.core` | `ansys_read`, `ansys_version` | -- | L2 | Ansys electronics projects, read through AEDT on a copy; only when ansys_read is on and PyAEDT is installed |
+| `sparam_file` | .s1p, .s2p, .s3p, .s4p, .s5p, .s6p, .s7p, .s8p, .snp, .ts, .cit, .cta, .cft, .mdf | -- | -- | -- | L1 | Touchstone, CITIfile and MDIF files: format, ports, and the extremes of every matrix entry |
+| `netlist` | .sp, .spi, .cir, .ckt, .net, .spice, .mod, .lib, .scs, .cdl, .dspf, .va, .vams, .asc, .sub, .spf | -- | -- | -- | L1 | SPICE-family netlists: subcircuits and models; Verilog-A modules; Liberty cells |
+| `hdl` | .v, .sv, .vhd, .vhdl | -- | -- | -- | L1 | Verilog, SystemVerilog and VHDL sources: the module and its ports and parameters |
+| `constraints` | .sdc, .sdf, .spef, .lef, .def, .upf, .saif, .vcd, .gds, .gds2, .oas | -- | -- | -- | L1 | digital sidecar files (SDC, SDF, SPEF, LEF/DEF, UPF, SAIF, VCD, GDS/OASIS) as constraint records |
+| `script` | .py, .ipynb, .m, .vbs, .ael, .il, .skl, .tcl, .js, .ps1, .sh, .bat | -- | -- | -- | L1 | scripts and notebooks (Python, MATLAB, Tcl, shell, ...): functions, classes and structure |
+| `table` | .csv, .tsv | -- | -- | -- | L1 | CSV and TSV tables with their columns, types and row counts |
+| `array` | .npy, .npz, .parquet, .h5, .hdf5, .mat | `numpy`, `h5py`, `scipy.io`, `pyarrow.parquet`, `fastparquet`, `polars` | -- | -- | L1 | NPY, NPZ, HDF5, MAT and Parquet arrays: shapes and dtypes from the headers, no values; NPY/NPZ need numpy even for the header |
+| `kicad` | .kicad_pcb, .kicad_sch, .kicad_sym, .kicad_mod, .kicad_wks | -- | -- | -- | L1 | KiCad boards, schematics, symbol and footprint libraries: title block, nets, footprints |
+| `eagle` | .schdoc, .pcbdoc, .prjpcb, .brd | -- | -- | -- | L1 | Eagle XML boards and schematics; a binary Altium document is registered with a note instead |
+| `gerber` | .gbr, .gtl, .gbl, .gts, .gbs | -- | -- | -- | L1 | Gerber layers: format, file function, apertures |
+| `excellon` | .drl, .x2 | -- | -- | -- | L1 | Excellon drill files: stated units, tools and hole counts |
+| `ipc356` | .ipc356 | -- | -- | -- | L1 | IPC-D-356 netlists: parameters, references, nets |
+| `odb` | .odb | -- | -- | -- | L1 | ODB++ archives: job, units, steps and layers by name |
+| `text` | .md, .markdown, .txt, .text, .rst, .log, .adoc, .org | -- | -- | -- | L1/L3 | plain text files, and Markdown as documents with sections |
+| `structured` | .yaml, .yml, .json, .toml | -- | -- | -- | L1 | YAML, JSON and TOML files as records |
+| `zip` | .zip, .aedtz, .jar, .whl, .egg, .xpi, .vsix, .skprj | -- | -- | -- | L1 | ZIP-family archives: one entry each, members written to scratch and processed by their own connectors |
+| `catalog` | *(anything; fallback)* | -- | -- | -- | L0 | anything no connector claimed: one catalog entry (name, folder, type, size, hash, neighbours) so the file stays findable |
+<!-- END GENERATED CONNECTOR TABLE -->
+
+## Triggers: folders owned by one file
+
+Two entries above have no extensions: they are found through a *trigger*, a
+file name such as `meta.json`. When a folder holds one, that file is processed
+first, and the connector may claim the folder's other files (they are listed
+and watched for change, but never read on their own) or leave whole subfolders
+out. This is how a folder-shaped record — a tuning-run directory, say —
+becomes one asset instead of hundreds of stray files.
+
+## Order
+
+Built-ins are tried in the order of the table above. Connectors that share an
+extension are each asked in turn, and one that does not recognise the file
+steps aside (`accepts`); the next one is tried, and the catalog is last.
+Third-party connectors register through the `design_kb.connectors` entry-point
+group and are appended after the built-ins.
+
+## What happens when an optional library appears later
+
+Every file records which connector read it and which optional libraries that
+connector had at the time. Installing a library (or setting an ingest setting
+a connector follows) changes that record, so the next ordinary `dkb scan`
+re-reads the affected files. You never need `--force` for this; `--force` is
+for re-reading everything regardless.

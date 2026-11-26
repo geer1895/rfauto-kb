@@ -2,63 +2,114 @@
 
 A local-first, plugin-based knowledge base for engineering design files.
 Point it at folders of designs, simulations, datasheets, books, netlists,
-measurements and CAD. It catalogs everything, structures what it can read, and
-lets you search across all of it with citations back to the original file.
+measurements, CAD and boards. It catalogs everything, reads what it can
+without vendor software, and answers questions with citations back to the
+original file. Nothing is sent anywhere: the library, the search index and
+every by-product live in one folder on your machine.
 
-It is built to work on its own and to sit next to deterministic design tools
-(such as [rfauto](https://github.com/geer1895/rfauto)) without either one
-importing the other.
+**What it is not:** it does not compute physics and does not produce design
+numbers of its own. It organises and retrieves what is already recorded in
+your files, and it reports a tool's conclusion as that tool's conclusion. A
+value that was derived along the way (a count, an extremum) is labelled as
+derived. When a model is configured, its output goes through a review queue
+and nothing it said is searchable until a person approves it.
 
-> Status: pre-alpha. The storage, ingestion and search core is in place;
-> format connectors are being added one family at a time.
+## Install
 
-## What it does
+```bash
+pip install design-kb                 # core: catalog, full text, structured search
+pip install "design-kb[mcp]"          # + serve the library over MCP
+pip install "design-kb[docs,ocr,mcp]" # + PDF/Office/HTML, text recognition, MCP
+pip install "design-kb[all]"          # everything that installs cleanly (see docs/limits.md)
+```
 
-- **No file is rejected.** Every file is cataloged by name, folder, type, size,
-  hash and neighbours. Formats with a connector are read more deeply.
-- **Five levels of understanding**, each building on the previous:
-
-  | Level | Name | Meaning |
-  |---|---|---|
-  | L0 | catalog | registered only: findable, contents unread |
-  | L1 | parsed | structure read deterministically |
-  | L2 | tool | metadata read through a vendor tool, on a copy |
-  | L3 | document | headings, paragraphs, tables, figures with page references |
-  | L4 | semantic | model-assisted description, with evidence attached |
-
-- **Search without models.** Full text (English, numbers, Chinese) and
-  structured field filters work offline with no embedding model.
-- **Citations.** Every result points back to a file, a location inside it, and
-  the root it came from.
-- **Source folders are read-only.** All scratch and by-products live inside the
-  library folder.
-
-## What it does not do
-
-- It does not compute physics. It reports what your files record, and labels
-  anything derived.
-- It does not read proprietary formats without the vendor's software.
-  Those files are still findable and linked to their neighbours.
+Every extra works offline, and nothing downloads a model at run time. The
+dependency trees were audited for 0.1.0: no package is GPL or LGPL; a few carry
+another permissive licence (details in
+[docs/contributing.md](docs/contributing.md#dependencies-and-licences)). The
+`ansys` extra additionally needs an Ansys Electronics Desktop installation and
+its licence.
 
 ## Quick start
 
 ```bash
-pip install -e .            # from a checkout
-dkb init                    # creates ~/.design-kb (or $DKB_HOME)
-dkb root add papers path/to/folder
-dkb scan papers
-dkb coverage                # what was understood, and what is still waiting
-dkb search "wilkinson 功分器" --kind section
+pip install "design-kb[docs,ocr]"
+dkb demo                                             # sample files + a library of their own + a scored retrieval test
+dkb --home dkb-demo-library search "isolation resistor"
+dkb --home dkb-demo-library context "WD-2242 divider @2.4GHz"
+rm -r dkb-demo dkb-demo-library                      # the demo owns exactly these two folders
 ```
 
-## Adding a connector
+`dkb demo` writes a small, deliberately mixed set of *synthetic* files into a
+new folder, indexes them into a library of its own, and scores a retrieval
+evaluation set against it. Cases that need a missing extra are reported as
+skipped, never as passed. Your own library (`~/.design-kb`, or `$DKB_HOME`) is
+never touched. The full walk-through is in [docs/quickstart.md](docs/quickstart.md).
 
-A connector is a small class with an `id`, a `version`, the `extensions` it
-claims and an `extract(ctx)` method that yields asset drafts. It never touches
-the database and never writes beside the source file. Built-in connectors live
-in `src/design_kb/connectors/`; third-party packages register through the
-`design_kb.connectors` entry point group.
+## Highlights
+
+- **Five levels of understanding.** Every file is cataloged (L0); formats
+  with a connector are parsed (L1); vendor tools can read projects on a copy
+  (L2); documents come apart into headings, tables and figures with page
+  references (L3); approved model output sits at L4 with its evidence
+  attached.
+- **Search without models.** Full text (English, numbers, Chinese) and
+  structured field filters work offline. Ranking is by how many of the
+  query's words a passage holds, so a missing word never blanks the answer;
+  each hit says its coverage.
+- **Context packs.** One command gathers, for a question in plain words, the
+  runs of the family it names, the best points recorded, and the passages
+  that speak to the rest — each with its origin, within a character budget.
+- **MCP server.** The same library over stdio for IDEs and agents, or over
+  HTTP (loopback by default) for a web front end, with the tool list an
+  integration needs and nothing more.
+- **Read-only sources.** A scan opens the source tree only for reading, and
+  the process is made unable to write into it while it runs. Interrupting and
+  re-running a scan is safe; one broken file never stops it.
+- **Exports you can hand to someone.** Selected assets are scrubbed of
+  machine details and checked; while the check still recognises anything, the
+  pack is refused. A root marked NDA never leaves.
+
+## Documentation
+
+| | |
+|---|---|
+| [Quickstart](docs/quickstart.md) | install, first library, first questions |
+| [Architecture](docs/architecture.md) | the library folder, the scan guarantees, the levels |
+| [Configuration](docs/configuration.md) | every setting in `dkb.toml` |
+| [CLI reference](docs/cli.md) | every command and option |
+| [Connectors](docs/connectors.md) | what is read, and how far |
+| [Writing a connector](docs/writing-a-connector.md) | the contract, a runnable example, versioning |
+| [Search and retrieval](docs/search.md) | ranking, coverage, filters, evaluation sets |
+| [MCP integration](docs/mcp.md) | stdio and HTTP, the tool list, client snippets |
+| [The optional model layer](docs/models.md) | vectors, model endpoints, the review queue |
+| [Privacy and security](docs/privacy.md) | what is read, what is written, what never leaves |
+| [Using it next to rfauto](docs/rfauto.md) | runs, priors, warm-start benchmarks |
+| [Benchmarks](docs/benchmarks.md) | the warm-start protocol and recorded results |
+| [Limits and known gaps](docs/limits.md) | what the search cannot do yet, honestly |
+| [Troubleshooting](docs/troubleshooting.md) | common failures and what they mean |
+| [Contributing](docs/contributing.md) | development setup, tests, licence |
+
+## Relationship to rfauto
+
+[rfauto](https://github.com/geer1895/rfauto) is a separate, independently
+developed tuning tool. design-kb ships connectors that read the folders and knowledge
+files rfauto writes, so one library can hold a project's tuning history next
+to its datasheets and measurements; details and a worked example are in
+[docs/rfauto.md](docs/rfauto.md). The two projects are independent:
+design-kb neither imports rfauto nor bundles it, and every rfauto-related
+feature is off until such folders are added as roots.
+
+## Status
+
+0.1.0, beta: the storage, ingestion, search, MCP and export cores are in
+place and covered by tests; format connectors keep being added. See
+[CHANGELOG.md](CHANGELOG.md) and [docs/limits.md](docs/limits.md) before
+relying on it.
 
 ## License
 
-Apache-2.0. Dependencies must carry a permissive license (MIT, BSD or Apache).
+Apache-2.0 (see [LICENSE](LICENSE)). Dependencies must carry a permissive
+licence, and no GPL or LGPL package is accepted; what the 0.1.0 audit found is
+summarised in
+[docs/contributing.md](docs/contributing.md#dependencies-and-licences).
