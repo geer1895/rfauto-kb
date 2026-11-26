@@ -150,7 +150,8 @@ def test_the_rest_of_the_folder_is_claimed_and_field_dumps_are_left_out(points) 
         assert row["status"] == "claimed" and row["claimed_by"] == owner["file_id"]
     assert points.get_file("lake", "hairpin_calib/pt0_wideband/fdtd/et.h5") is None
     table = file_row(points, "lake", "tables/summary.csv")
-    assert table["connector_id"] == "catalog"  # an ordinary table is not an S-parameter curve
+    # an ordinary table is not an S-parameter curve: it falls through to the table connector
+    assert table["connector_id"] == "table" and table["status"] == "ok" and table["level"] == 1
 
 
 def test_search_points(points) -> None:

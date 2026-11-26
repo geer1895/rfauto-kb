@@ -10,19 +10,31 @@ from .archive import ZipExpander
 from .cad import CadConnector
 from .catalog import CatalogConnector
 from .docbuilder import DocumentBuilder  # re-exported for third-party connectors
+from .hdl import ConstraintConnector, HdlConnector
 from .images import ImageConnector, SvgConnector
 from .markup import EpubConnector, HtmlConnector
+from .netlist import NetlistConnector
 from .office import DocxConnector, LegacyOfficeConnector, PptxConnector, XlsxConnector
+from .pcb import EagleConnector, KicadConnector
+from .pcb_exchange import ExcellonConnector, GerberConnector, Ipc356Connector, OdbConnector
 from .pdf import PdfConnector
 from .rfauto_knowledge import RfautoKnowledgeConnector
 from .rfauto_point import RfautoPointConnector
 from .rfauto_run import RfautoRunConnector
+from .scripts import ScriptConnector
+from .sparam_file import SParamFileConnector
 from .structured import StructuredDataConnector
+from .tables import ArrayConnector, TableConnector
 from .text import TextConnector
 
 # Order matters twice over. Trigger connectors come first: they get the chance to
 # claim a folder before anything else looks at the files in it. Connectors that
 # share an extension are tried top to bottom, each able to pass on a file.
+#
+# The one shared extension in this list is ``csv``: RfautoPointConnector answers to
+# it, declines the tables that are not S-parameter curves through ``accepts``, and
+# sits above TableConnector, which takes what falls through. Every other extension
+# below (ts, lib, def, m, brd and the rest) is claimed by one connector only.
 BUILTIN = (
     RfautoRunConnector(),
     RfautoKnowledgeConnector(),
@@ -38,6 +50,19 @@ BUILTIN = (
     SvgConnector(),
     CadConnector(),
     AnsysConnector(),
+    SParamFileConnector(),
+    NetlistConnector(),
+    HdlConnector(),
+    ConstraintConnector(),
+    ScriptConnector(),
+    TableConnector(),
+    ArrayConnector(),
+    KicadConnector(),
+    EagleConnector(),
+    GerberConnector(),
+    ExcellonConnector(),
+    Ipc356Connector(),
+    OdbConnector(),
     TextConnector(),
     StructuredDataConnector(),
     ZipExpander(),
@@ -53,22 +78,35 @@ def default_registry(disabled: Iterable[str] = ()) -> ConnectorRegistry:
 
 
 __all__ = [
+    "ArrayConnector",
     "BUILTIN",
     "CadConnector",
     "CatalogConnector",
+    "ConstraintConnector",
     "DocxConnector",
     "DocumentBuilder",
+    "EagleConnector",
     "EpubConnector",
+    "ExcellonConnector",
+    "GerberConnector",
+    "HdlConnector",
     "HtmlConnector",
+    "Ipc356Connector",
     "ImageConnector",
+    "KicadConnector",
     "LegacyOfficeConnector",
+    "NetlistConnector",
+    "OdbConnector",
     "PdfConnector",
     "PptxConnector",
     "RfautoKnowledgeConnector",
     "RfautoPointConnector",
     "RfautoRunConnector",
+    "SParamFileConnector",
+    "ScriptConnector",
     "StructuredDataConnector",
     "SvgConnector",
+    "TableConnector",
     "TextConnector",
     "XlsxConnector",
     "ZipExpander",

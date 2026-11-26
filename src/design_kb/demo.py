@@ -267,7 +267,7 @@ ENDSEC
 EOF
 """
 
-KICAD = """(kicad_pcb (version 20221018) (generator_demo)
+KICAD = """(kicad_pcb (version 20221018) (generator "demo")
   (title_block (title "Demo divider board") (rev "A") (company "demo"))
   (layers
     (0 "F.Cu" signal)
