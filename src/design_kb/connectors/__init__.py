@@ -6,6 +6,7 @@ from collections.abc import Iterable
 
 from ..registry import ConnectorRegistry, build_registry
 from .archive import ZipExpander
+from .cad import CadConnector
 from .catalog import CatalogConnector
 from .docbuilder import DocumentBuilder  # re-exported for third-party connectors
 from .images import ImageConnector, SvgConnector
@@ -34,6 +35,7 @@ BUILTIN = (
     LegacyOfficeConnector(),
     ImageConnector(),
     SvgConnector(),
+    CadConnector(),
     TextConnector(),
     StructuredDataConnector(),
     ZipExpander(),
@@ -50,6 +52,7 @@ def default_registry(disabled: Iterable[str] = ()) -> ConnectorRegistry:
 
 __all__ = [
     "BUILTIN",
+    "CadConnector",
     "CatalogConnector",
     "DocxConnector",
     "DocumentBuilder",

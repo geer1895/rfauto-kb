@@ -1,0 +1,378 @@
+"""CAD files: what a model is made of, and of what.
+
+Every one of these formats is read for its structure, never for its geometry:
+the parts a file names, the units it declares, what kinds of things it is made
+of and how many of each. A STEP exchange file is a list of typed records; an
+IGES file is fixed-width lines in sections; STL, OBJ and PLY are counts with a
+header; DXF is a list of tagged values; 3MF and FreeCAD are containers; the
+rest are a header with a body.
+
+Nothing here measures a model. The one exception says so: the extent of the
+coordinate points a file holds is reported under ``derived`` together with the
+way it was found. It is no more than the smallest and the largest number that
+were already in the file.
+
+Who drew a part is not ours to index: author and organisation fields are noted
+as dropped and left out.
+"""
+
+from __future__ import annotations
+
+import re
+import struct
+import zipfile
+from collections import Counter
+from collections.abc import Iterable
+from typing import Any
+
+from ..contracts import AssetDraft, ExtractContext, Level
+from .catalog import catalog_draft, catalog_fields
+
+MAX_TEXT_MB = 128
+MAX_MEMBER_MB = 16
+MAX_POINTS_FOR_EXTENT = 2_000_000
+MAX_NAMES = 300
+MAX_PARTS = 500
+
+_STEP_HEADER = re.compile(r"(FILE_DESCRIPTION|FILE_NAME|FILE_SCHEMA)\s*\((.*?)\)\s*;")
+_STEP_ENTITY = re.compile(r"#\d+\s*=\s*\(?\s*([A-Z][A-Z_0-9]*)\s*\(")  # a plain or a complex instance
+_STEP_PRODUCT = re.compile(r"PRODUCT\s*\(\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'")
+_STEP_USAGE = re.compile(
+    r"NEXT_ASSEMBLY_USAGE_OCCURRENCE\s*\(\s*'[^']*'\s*,\s*'((?:[^']|'')*)'\s*,\s*'[^']*'\s*,\s*(#\d+)\s*,\s*(#\d+)"
+)
+_STEP_LENGTH = re.compile(r"SI_UNIT\s*\(\s*(\.[A-Z]+\.?)\s*,\s*\.METRE\.\s*\)")
+_STEP_POINT = re.compile(
+    r"CARTESIAN_POINT\s*\(\s*'(?:[^']|'')*'\s*,\s*\(\s*([-+0-9.Ee]+)\s*,\s*([-+0-9.Ee]+)\s*,\s*([-+0-9.Ee]+)\s*\)"
+)
+_STEP_FIELDS = {"FILE_NAME": ("name", "time_stamp"), "FILE_SCHEMA": ("schema",), "FILE_DESCRIPTION": ("description",)}
+_STEP_PREFIX = {".MILLI.": "mm", ".CENTI.": "cm", ".KILO.": "km", ".MICRO.": "micron", ".": "m", "": "m"}
+_IGES_UNITS = {1: "inch", 2: "mm", 4: "ft", 5: "mi", 6: "m", 7: "km", 8: "mil", 9: "micron", 10: "cm",
+               11: "microinch"}
+_DXF_VERSIONS = {"AC1009": "R12", "AC1012": "R13", "AC1014": "R14", "AC1015": "R2000", "AC1018": "R2004",
+                 "AC1021": "R2007", "AC1024": "R2010", "AC1027": "R2013", "AC1032": "R2018"}
+_DXF_UNITS = {0: "unitless", 1: "inch", 2: "ft", 4: "mm", 5: "cm", 6: "m", 21: "US survey feet"}
+_STL_VERTEX = re.compile(r"vertex\s+([-+0-9.Ee]+)\s+([-+0-9.Ee]+)\s+([-+0-9.Ee]+)")
+_WRL_NODES = re.compile(r"\b(Shape|Transform|Inline|DEF|USE|Viewpoint|NavigationInfo|LOD|Switch|PROTO|EXTERNPROTO)\b")
+_BINARY_NOTES = {
+    "dwg": "a binary DWG with no open reader here: registered, not parsed",
+    "sab": "a binary ACIS file: registered, not parsed",
+    "x_b": "a binary Parasolid file: registered, not parsed",
+}
+
+
+class _Unread(Exception):
+    """The file is one of ours but cannot be opened here. The message says why."""
+
+
+class CadConnector:
+    id = "cad"
+    version = "1"
+    extensions = ("step", "stp", "iges", "igs", "stl", "obj", "ply", "3mf", "dxf", "dwg", "x_t", "x_b", "sat",
+                  "sab", "fcstd", "wrl")
+
+    def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
+        rec = ctx.file
+        limit = int(ctx.settings.get("cad_max_mb", MAX_TEXT_MB))
+        if rec.ext in _BINARY_NOTES or (rec.ext not in ("3mf", "fcstd") and rec.size > limit << 20):
+            draft = catalog_draft(rec)
+            draft.fields["note"] = _BINARY_NOTES.get(rec.ext, f"larger than {limit} MB: registered, not parsed")
+            yield draft
+            return
+        reader = {
+            "step": _step, "stp": _step, "iges": _iges, "igs": _iges, "stl": _stl, "obj": _obj, "ply": _ply,
+            "wrl": _wrl, "x_t": _transmit, "sat": _acis, "3mf": _container, "fcstd": _container, "dxf": _dxf,
+        }[rec.ext]
+        try:
+            fields, names, parts = reader(ctx)
+        except _Unread as exc:
+            draft = catalog_draft(rec)
+            draft.fields["note"] = str(exc)
+            yield draft
+            return
+        except Exception as exc:
+            raise ValueError(f"CAD file could not be read: {type(exc).__name__}: {str(exc)[:160]}") from exc
+        names = list(dict.fromkeys(name for name in names if name))
+        base = catalog_fields(rec)
+        shown = f" ({', '.join(names[:3])})" if names else ""
+        yield AssetDraft(
+            kind="cad", title=(rec.name + shown)[:300], locator="root",
+            text="\n".join([rec.name, *names, *rec.siblings]), fields={**base, **fields},
+            tags=["cad", str(fields.get("format", rec.ext)).lower().replace(" ", "_")], level=Level.PARSED,
+            method="deterministic",
+            evidence={key: fields[key] for key in ("format", "n_entities", "n_points") if key in fields},
+        )
+        for part in parts:
+            yield AssetDraft(
+                kind="part", title=f"{rec.name} > {part['name']}"[:300], locator=f"product:{part['id']}",
+                text=" ".join([part["name"], part.get("description", "")]),
+                fields={**base, **part, "cad_format": fields.get("format")}, tags=["cad", "part"],
+                level=Level.PARSED, method="deterministic", evidence={"source": "PRODUCT entity"}, parent="root",
+            )
+
+
+# ------------------------------------------------------------------------ STEP
+def _step(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    text = ctx.read_bytes().decode("utf-8", "replace")
+    # "DATA;" in most exports, "DATA(...)" with parameters in some.
+    cut = re.search(r";\s*DATA\s*(?:\(.*?\))?\s*;", text)
+    if cut:
+        header, data = text[:cut.start() + 1], text[cut.end():]
+    else:
+        header, data = text[:65536], ""
+    fields: dict[str, Any] = {"format": "STEP"}
+    for kind, body in _STEP_HEADER.findall(header):
+        values = re.findall(r"'((?:[^']|'')*)'", body)
+        for name, value in zip(_STEP_FIELDS[kind], values, strict=False):
+            if value.strip():
+                fields[name] = " ".join(value.replace("''", "'").split())[:300]
+        if kind == "FILE_NAME" and len(values) > 3:
+            fields["tags_dropped"] = ["author", "organisation"]
+    entities = Counter(_STEP_ENTITY.findall(data))
+    unit = _STEP_LENGTH.search(data)
+    if unit:
+        fields["length_unit"] = _STEP_PREFIX.get(unit.group(1), unit.group(1).strip("."))
+    fields["n_entities"] = sum(entities.values())
+    if entities:
+        fields["entity_types"] = dict(entities.most_common(25))
+    fields["n_solids"] = entities.get("MANIFOLD_SOLID_BREP", 0) + entities.get("BREP_WITH_VOIDS", 0)
+    fields["n_faces"] = entities.get("ADVANCED_FACE", 0) + entities.get("FACE_SURFACE", 0)
+    parts = [{"name": name.replace("''", "'")[:200], "id": code[:80], "description": note.replace("''", "'")[:300]}
+             for name, code, note in _STEP_PRODUCT.findall(data)]
+    if parts:
+        fields["products"] = [{"name": part["name"], "id": part["id"]} for part in parts[:MAX_NAMES]]
+    links = [{"name": name.replace("''", "'")[:120], "parent": parent, "child": child}
+             for name, parent, child in _STEP_USAGE.findall(data)]
+    fields["n_assembly_links"] = len(links)
+    if links:
+        fields["assembly_links"] = links[:MAX_NAMES]
+    if entities.get("CARTESIAN_POINT", 0) <= MAX_POINTS_FOR_EXTENT:
+        points = [(float(x), float(y), float(z)) for x, y, z in _STEP_POINT.findall(data)]
+        fields["n_points"] = len(points)
+        if points:
+            _extent(fields, points)
+    return fields, [part["name"] for part in parts] + [link["name"] for link in links], parts[:MAX_PARTS]
+
+
+# ------------------------------------------------------------------------ IGES
+def _iges(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    lines = [line for line in ctx.read_text(encoding="latin-1").splitlines() if len(line) > 72]
+    if not lines:
+        raise _Unread("no IGES sections found: registered, not parsed")
+    sections = Counter(line[72] for line in lines)
+    if not lines:
+        raise _Unread("no IGES sections found: registered, not parsed")
+    fields: dict[str, Any] = {"format": "IGES", "n_lines": len(lines),
+                              "sections": {name: sections[name] for name in sorted(sections)}}
+    start = " ".join(line[:72].rstrip() for line in lines[:12] if line[72] == "S")
+    if start.strip():
+        fields["description"] = " ".join(start.split())[:500]
+    _iges_units(fields, lines)
+    types = Counter(line[0:8].strip() for line in lines if line[72] == "D" and line[0:8].strip())
+    fields["n_entities"] = sum(types.values())  # one typed directory line per entity; its pair is blank
+    if types:
+        fields["entity_types"] = dict(types.most_common(25))
+    return fields, [], []
+
+
+def _iges_units(fields: dict[str, Any], lines: list[str]) -> None:
+    """The global section is one list of parameters over several physical lines.
+
+    The first two parameters are the parameter delimiter and the record
+    delimiter, each written as a one-character Hollerith constant ("1H," then
+    "1H;"). The fifteenth parameter is the unit flag.
+    """
+    stream = "".join(line[:72] for line in lines if line[72] == "G")
+    if not stream.startswith("1H") or len(stream) < 4:
+        return
+    values = [stream[:3], *stream[4:].split(stream[2])]
+    if len(values) > 14 and values[14].strip().isdigit():
+        flag = int(values[14])
+        fields["units_flag"] = flag
+        fields["length_unit"] = _IGES_UNITS.get(flag, f"flag {flag}")
+
+
+# ----------------------------------------------------------------- meshes
+def _stl(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    data = ctx.read_bytes()
+    fields: dict[str, Any] = {"format": "STL"}
+    points: list[tuple[float, float, float]] = []
+    if len(data) >= 84 and not data.lstrip()[:5].lower() == b"solid":
+        count = int.from_bytes(data[80:84], "little")
+        fields["encoding"] = "binary"
+        fields["n_facets"] = count if len(data) == 84 + 50 * count else (len(data) - 84) // 50
+        head = data[:80].split(b"\0", 1)[0].decode("latin-1", "replace").strip()
+        if head:
+            fields["header"] = head[:120]
+        points = []
+        if 0 < fields["n_facets"] <= 400_000:
+            body = data[84:84 + 50 * fields["n_facets"]]
+            points = [(values[offset], values[offset + 1], values[offset + 2])
+                      for values in struct.iter_unpack("<12fH", body) for offset in (3, 6, 9)]
+    else:
+        text = data.decode("latin-1", "replace")
+        fields["encoding"] = "ascii"
+        fields["n_facets"] = text.count("facet normal")
+        named = re.search(r"solid\s+([^\r\n]+)", text)
+        if named and not named.group(1).strip().startswith("facet"):
+            fields["name"] = named.group(1).strip()[:200]
+        points = [(float(x), float(y), float(z)) for x, y, z in _STL_VERTEX.findall(text)][:MAX_POINTS_FOR_EXTENT]
+    fields["n_points"] = len(points)
+    if points:
+        _extent(fields, points)
+    return fields, [fields["name"]] if fields.get("name") else [], []
+
+
+def _obj(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    counts: Counter[str] = Counter()
+    names: list[str] = []
+    libraries: list[str] = []
+    for line in ctx.read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.split(maxsplit=1)
+        if not parts:
+            continue
+        counts[parts[0]] += 1
+        if len(parts) > 1 and parts[0] in ("o", "g", "usemtl", "mtllib"):
+            names.append(parts[1].strip())
+            if parts[0] == "mtllib":
+                libraries.append(parts[1].strip())
+    fields: dict[str, Any] = {"format": "OBJ", "n_entities": sum(counts.values()), "counts": dict(counts.most_common(20))}
+    if libraries:
+        fields["material_libraries"] = libraries[:50]
+    return fields, names[:MAX_NAMES], []
+
+
+def _ply(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    data = ctx.read_bytes(limit=1 << 20)
+    end = data.find(b"end_header")
+    if end < 0:
+        raise _Unread("no PLY header: registered, not parsed")
+    fields: dict[str, Any] = {"format": "PLY"}
+    elements: dict[str, int] = {}
+    for line in data[:end].decode("ascii", "replace").splitlines():
+        parts = line.split()
+        if parts[:1] == ["format"] and len(parts) > 1:
+            fields["encoding"] = parts[1]
+        elif parts[:1] == ["element"] and len(parts) > 2 and parts[2].isdigit():
+            elements[parts[1]] = int(parts[2])
+        elif parts[:1] == ["comment"] and "comment" not in fields:
+            fields["comment"] = " ".join(parts[1:])[:200]
+    fields["elements"] = elements
+    fields["n_entities"] = sum(elements.values())
+    return fields, [], []
+
+
+def _wrl(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    text = ctx.read_text(encoding="utf-8", errors="replace")
+    counts = Counter(_WRL_NODES.findall(text))
+    names = re.findall(r"\bDEF\s+(\S+)", text)
+    return {"format": "VRML", "n_entities": sum(counts.values()), "counts": dict(counts)}, names[:MAX_NAMES], []
+
+
+# ------------------------------------------------------------- containers, text
+def _container(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    is_3mf = ctx.file.ext == "3mf"
+    fields: dict[str, Any] = {"format": "3MF" if is_3mf else "FreeCAD"}
+    names: list[str] = []
+    with zipfile.ZipFile(ctx.file.path) as box:
+        infos = box.infolist()
+        if len(infos) > 5000:
+            raise _Unread("more than 5,000 members: registered, not parsed")
+        fields["n_members"] = len(infos)
+        fields["members"] = [info.filename for info in infos[:200]]
+        for info in infos:
+            wanted = "3D/3dmodel.xml" if is_3mf else "Document.xml"
+            if info.filename != wanted or info.file_size > MAX_MEMBER_MB << 20:
+                continue
+            text = box.read(info).decode("utf-8", "replace")
+            if is_3mf:
+                model = re.search(r"<model\b[^>]*\bunit=\"([^\"]+)\"", text)
+                if model:
+                    fields["unit"] = model.group(1)
+                fields["n_objects"] = text.count("<object")
+                fields["n_build_items"] = text.count("<item")
+                names = re.findall(r"<object\b[^>]*\bname=\"([^\"]+)\"", text)[:MAX_NAMES]
+            else:
+                fields["n_objects"] = len(re.findall(r"<Object\b", text))
+                names = re.findall(r"<Object\b[^>]*\bname=\"([^\"]+)\"", text)[:MAX_NAMES]
+                fields["types"] = dict(Counter(re.findall(r"<Object\b[^>]*\btype=\"([^\"]+)\"", text)).most_common(25))
+    if fields["n_members"] and not any(name in ("3D/3dmodel.xml", "Document.xml") for name in fields["members"]):
+        raise _Unread("the model document is missing: registered, not parsed")
+    return fields, names, []
+
+
+def _transmit(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    lines = ctx.read_bytes(limit=8192).decode("latin-1", "replace").splitlines()
+    fields: dict[str, Any] = {"format": "Parasolid text transmit"}
+    if not lines or not lines[0].startswith("**"):
+        raise _Unread("not a Parasolid text transmit file: registered, not parsed")
+    fields["header"] = [token.strip() for token in lines[0].split(";")[:12]]
+    if len(lines) > 1:
+        fields["schema"] = lines[1].split()[0][:40] if lines[1].split() else ""
+    return fields, [], []
+
+
+def _acis(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    text = ctx.read_bytes(limit=16 << 20).decode("latin-1", "replace")
+    lines = text.splitlines()
+    if not lines or not re.match(r"^\d+ \d+ \d+ \d+", lines[0]):
+        raise _Unread("not an ACIS SAT file: registered, not parsed")
+    counts = Counter(match.group(1) for match in re.finditer(r"(?m)^(\w+)\s", text)
+                     if match.group(1) in ("body", "shell", "face", "loop", "coedge", "edge", "vertex", "attrib"))
+    return {"format": "ACIS SAT", "version": " ".join(lines[0].split()[:4]),
+            "n_entities": sum(counts.values()), "entity_types": dict(counts)}, [], []
+
+
+# -------------------------------------------------------------------------- DXF
+def _dxf(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    data = ctx.read_bytes()
+    if data[:22].startswith(b"AutoCAD Binary DXF"):
+        raise _Unread("a binary DXF: registered, not parsed")
+    lines = data.decode("utf-8", "replace").splitlines()
+    fields: dict[str, Any] = {"format": "DXF"}
+    layers: list[str] = []
+    blocks: list[str] = []
+    entities: Counter[str] = Counter()
+    section = ""
+    for index in range(0, len(lines) - 1, 2):
+        code, value = lines[index].strip(), lines[index + 1].strip()
+        if code == "0":
+            if value == "SECTION":
+                section = lines[index + 3].strip() if index + 3 < len(lines) else ""
+            elif value == "ENDSEC":
+                section = ""
+            elif section == "ENTITIES":
+                entities[value] += 1
+            elif section == "BLOCKS" and value == "BLOCK" and index + 3 < len(lines):
+                blocks.append(lines[index + 3].strip())  # the next pair is "2 <name>"
+            elif section == "TABLES" and value == "LAYER" and index + 3 < len(lines):
+                layers.append(lines[index + 3].strip())
+        elif code == "9" and section == "HEADER" and index + 3 < len(lines):
+            following = lines[index + 3].strip()  # the value in the pair after the variable's name
+            if value == "$INSUNITS" and following.lstrip("-").isdigit():
+                fields["length_unit"] = _DXF_UNITS.get(int(following), following)
+            elif value == "$ACADVER":
+                fields["version"] = _DXF_VERSIONS.get(following, following)
+            elif value == "$PROJECTNAME":
+                fields["project"] = following[:200]
+    fields["n_entities"] = sum(entities.values())
+    if entities:
+        fields["entity_types"] = dict(entities.most_common(25))
+    if layers:
+        fields["layers"] = list(dict.fromkeys(layers))[:MAX_NAMES]
+    if blocks:
+        fields["blocks"] = list(dict.fromkeys(blocks))[:MAX_NAMES]
+    if "DXF" in fields and "version" not in fields and not entities:
+        raise _Unread("no DXF header or entities found: registered, not parsed")
+    return fields, list(dict.fromkeys(layers + blocks))[:MAX_NAMES], []
+
+
+def _extent(fields: dict[str, Any], points: list[tuple[float, float, float]]) -> None:
+    """The smallest and largest coordinate on each axis. A derived number, and labelled so."""
+    axes = list(zip(*points, strict=True))
+    extent = [[min(axis), max(axis)] for axis in axes]
+    fields["derived"] = {
+        "extent": [[round(value, 6) for value in axis] for axis in extent],
+        "size": [round(axis[1] - axis[0], 6) for axis in extent],
+        "unit": fields.get("length_unit", "file unit"),
+        "method": "smallest and largest coordinates found in the file; nothing was measured",
+    }
