@@ -18,6 +18,7 @@ as dropped and left out.
 
 from __future__ import annotations
 
+import math
 import re
 import struct
 import zipfile
@@ -66,7 +67,7 @@ class _Unread(Exception):
 
 class CadConnector:
     id = "cad"
-    version = "1"
+    version = "2"
     extensions = ("step", "stp", "iges", "igs", "stl", "obj", "ply", "3mf", "dxf", "dwg", "x_t", "x_b", "sat",
                   "sab", "fcstd", "wrl")
 
@@ -146,7 +147,12 @@ def _step(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str
     if links:
         fields["assembly_links"] = links[:MAX_NAMES]
     if entities.get("CARTESIAN_POINT", 0) <= MAX_POINTS_FOR_EXTENT:
-        points = [(float(x), float(y), float(z)) for x, y, z in _STEP_POINT.findall(data)]
+        points = []
+        for x, y, z in _STEP_POINT.findall(data):
+            try:
+                points.append((float(x), float(y), float(z)))
+            except ValueError:
+                continue  # a coordinate that is not a number: the rest of the file stands
         fields["n_points"] = len(points)
         if points:
             _extent(fields, points)
@@ -215,7 +221,13 @@ def _stl(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
         named = re.search(r"solid\s+([^\r\n]+)", text)
         if named and not named.group(1).strip().startswith("facet"):
             fields["name"] = named.group(1).strip()[:200]
-        points = [(float(x), float(y), float(z)) for x, y, z in _STL_VERTEX.findall(text)][:MAX_POINTS_FOR_EXTENT]
+        points = []
+        for x, y, z in _STL_VERTEX.findall(text):
+            try:
+                points.append((float(x), float(y), float(z)))
+            except ValueError:
+                continue
+        points = points[:MAX_POINTS_FOR_EXTENT]
     fields["n_points"] = len(points)
     if points:
         _extent(fields, points)
@@ -230,11 +242,12 @@ def _obj(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
         parts = line.split(maxsplit=1)
         if not parts:
             continue
-        counts[parts[0]] += 1
+        # A keyword or a name that runs for megabytes is hostile, not a name: kept short.
+        counts[parts[0][:64]] += 1
         if len(parts) > 1 and parts[0] in ("o", "g", "usemtl", "mtllib"):
-            names.append(parts[1].strip())
+            names.append(parts[1].strip()[:200])
             if parts[0] == "mtllib":
-                libraries.append(parts[1].strip())
+                libraries.append(parts[1].strip()[:200])
     fields: dict[str, Any] = {"format": "OBJ", "n_entities": sum(counts.values()), "counts": dict(counts.most_common(20))}
     if libraries:
         fields["material_libraries"] = libraries[:50]
@@ -264,7 +277,7 @@ def _ply(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
 def _wrl(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
     text = ctx.read_text(encoding="utf-8", errors="replace")
     counts = Counter(_WRL_NODES.findall(text))
-    names = re.findall(r"\bDEF\s+(\S+)", text)
+    names = [name[:200] for name in re.findall(r"\bDEF\s+(\S+)", text)]
     return {"format": "VRML", "n_entities": sum(counts.values()), "counts": dict(counts)}, names[:MAX_NAMES], []
 
 
@@ -283,7 +296,14 @@ def _container(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dic
             wanted = "3D/3dmodel.xml" if is_3mf else "Document.xml"
             if info.filename != wanted or info.file_size > MAX_MEMBER_MB << 20:
                 continue
-            text = box.read(info).decode("utf-8", "replace")
+            try:
+                with box.open(info) as stream:
+                    raw = stream.read((MAX_MEMBER_MB << 20) + 1)
+            except zipfile.BadZipFile as exc:
+                raise _Unread(f"the model document is not what the archive says: {exc}") from exc
+            if len(raw) > MAX_MEMBER_MB << 20:
+                raise _Unread("the model document is larger than the archive claims: registered, not parsed")
+            text = raw.decode("utf-8", "replace")
             if is_3mf:
                 model = re.search(r"<model\b[^>]*\bunit=\"([^\"]+)\"", text)
                 if model:
@@ -367,12 +387,22 @@ def _dxf(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
 
 
 def _extent(fields: dict[str, Any], points: list[tuple[float, float, float]]) -> None:
-    """The smallest and largest coordinate on each axis. A derived number, and labelled so."""
-    axes = list(zip(*points, strict=True))
+    """The smallest and largest coordinate on each axis. A derived number, and labelled so.
+
+    Coordinates that are not finite numbers (a NaN, 1e400) take no part: an
+    extent is derived only from values a measuring mind could compare.
+    """
+    usable = [point for point in points if all(math.isfinite(value) for value in point)]
+    if not usable:
+        return
+    axes = list(zip(*usable, strict=True))
     extent = [[min(axis), max(axis)] for axis in axes]
-    fields["derived"] = {
+    derived: dict[str, Any] = {
         "extent": [[round(value, 6) for value in axis] for axis in extent],
         "size": [round(axis[1] - axis[0], 6) for axis in extent],
         "unit": fields.get("length_unit", "file unit"),
         "method": "smallest and largest coordinates found in the file; nothing was measured",
     }
+    if len(usable) < len(points):
+        derived["points_ignored"] = len(points) - len(usable)
+    fields["derived"] = derived

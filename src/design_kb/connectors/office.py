@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import subprocess
+import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from importlib import import_module
@@ -109,6 +110,20 @@ def convert(source: Path, work: Path, target: str, program: str) -> Path:
 
 
 # ------------------------------------------------------------------------ Word
+def _macro_note(builder: DocumentBuilder, path: Path) -> None:
+    """A macro project is named in the record. Its macros are never inspected or run.
+
+    A VBA project sits in the package as a binary part; nothing here reads it.
+    """
+    try:
+        with zipfile.ZipFile(path) as package:
+            carries = any(name.endswith("vbaProject.bin") for name in package.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return  # not a package at all: the reader reports that its own way
+    if carries:
+        builder.note("carries VBA macros (vbaProject.bin): macros were not inspected")
+
+
 @dataclass
 class _Flow:
     """Running text between headings, and where in the document each part sits."""
@@ -131,6 +146,7 @@ class _Flow:
 def read_docx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None:
     docx = library("docx")
     assert docx is not None
+    _macro_note(builder, path)
     document = docx.Document(str(path))
     properties = document.core_properties
     _properties(builder, properties, ("title", "subject", "keywords", "category"))
@@ -239,6 +255,7 @@ def _save_word_picture(ctx: ExtractContext, document: Any, blip: str, number: in
 def read_pptx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None:
     pptx = library("pptx")
     assert pptx is not None
+    _macro_note(builder, path)
     deck = pptx.Presentation(str(path))
     _properties(builder, deck.core_properties, ("title", "subject", "keywords", "category"))
     builder.info["n_slides"] = len(deck.slides)
@@ -300,6 +317,7 @@ def _near(slide: Any, shape: Any, *, below: bool) -> str | None:
 def read_xlsx(path: Path, builder: DocumentBuilder) -> None:
     openpyxl = library("openpyxl")
     assert openpyxl is not None
+    _macro_note(builder, path)
     workbook = openpyxl.load_workbook(str(path), read_only=True, data_only=True, keep_links=False)
     _properties(builder, workbook.properties, ("title", "subject", "keywords", "category"))
     builder.info["sheets"] = list(workbook.sheetnames)
@@ -324,7 +342,7 @@ def read_xlsx(path: Path, builder: DocumentBuilder) -> None:
 # ----------------------------------------------------------------- connectors
 class DocxConnector:
     id = "docx"
-    version = "1"
+    version = "2"
     extensions = ("docx",)
     optional = ("docx",)  # the docs extra
 
@@ -342,7 +360,7 @@ class DocxConnector:
 
 class PptxConnector:
     id = "pptx"
-    version = "1"
+    version = "2"
     extensions = ("pptx",)
     optional = ("pptx",)
 
@@ -360,7 +378,7 @@ class PptxConnector:
 
 class XlsxConnector:
     id = "xlsx"
-    version = "1"
+    version = "2"
     extensions = ("xlsx",)
     optional = ("openpyxl",)
 

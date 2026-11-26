@@ -202,9 +202,10 @@ def test_newer_connector_reextracts_its_files_including_inside_unchanged_archive
     registry = build_registry((NewTextConnector(), ZipExpander(), CatalogConnector()))
     report = Ingestor(reopened, registry, home).scan(_root(data, exclude=["skipme.*"]))
 
-    # Redone: three top-level text files, the outer archive, the bundled readme,
-    # the nested archive and the text file inside it.
-    assert (report.ok, report.empty, report.degraded, report.skipped) == (7, 1, 0, 5)
+    # Redone: three top-level text files, the JSON record (whose connector has moved
+    # to a newer version), the outer archive, the bundled readme, the nested archive
+    # and the text file inside it.
+    assert (report.ok, report.empty, report.degraded, report.skipped) == (8, 1, 0, 4)
     assert report.seen == TOP_LEVEL + MEMBERS and report.missing == 0
     assert file_row(reopened, "demo", FOLDER + "notes.txt")["connector_version"] == "3"
     assert file_row(reopened, "demo", FOLDER + "bundle.zip#readme.md")["connector_version"] == "3"

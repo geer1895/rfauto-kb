@@ -82,16 +82,32 @@ def fit(image, max_pixels: int):
 
 
 def recognize(source, *, max_pixels: int = 20_000_000) -> OcrResult:
-    """Read the text in an image. ``source`` is a path or a Pillow image."""
+    """Read the text in an image. ``source`` is a path or a Pillow image.
+
+    A picture given as a path is scaled down here first when it holds more
+    pixels than the budget allows: the budget bounds what the engine is asked
+    to hold, and the engine cannot know it on its own. A picture the image
+    library refuses to decode (a decompression bomb) raises, and the caller
+    records the file as unreadable.
+    """
     import io
 
     started = time.perf_counter()
     if isinstance(source, (str, Path)):
-        data: Any = str(source)
-    else:
-        buffer = io.BytesIO()
-        fit(source.convert("RGB"), max_pixels).save(buffer, format="PNG")
-        data = buffer.getvalue()
+        from PIL import Image
+
+        with Image.open(source) as picture:
+            if picture.width * picture.height > max_pixels:
+                buffer = io.BytesIO()
+                fit(picture.convert("RGB"), max_pixels).save(buffer, format="PNG")
+                return _read(buffer.getvalue(), started)
+            return _read(str(source), started)
+    buffer = io.BytesIO()
+    fit(source.convert("RGB"), max_pixels).save(buffer, format="PNG")
+    return _read(buffer.getvalue(), started)
+
+
+def _read(data: Any, started: float) -> OcrResult:
     found, _elapsed = engine()(data)
     lines = [
         OcrLine(

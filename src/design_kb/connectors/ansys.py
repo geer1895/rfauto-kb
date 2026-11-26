@@ -24,6 +24,7 @@ import sys
 import zipfile
 from collections.abc import Iterable
 from importlib import import_module
+from pathlib import Path
 from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, Level
@@ -74,7 +75,7 @@ def _stop(process: subprocess.Popen) -> None:
 
 class AnsysConnector:
     id = "ansys"
-    version = "1"
+    version = "2"
     extensions = ("aedt", "aedtz")
     optional = ("pyaedt", "ansys.aedt.core")  # the ansys extra
     settings = ("ansys_read", "ansys_version")
@@ -128,8 +129,12 @@ def _copy(rec, work, limit: int) -> tuple[Any, str | None]:
                 target = (work / info.filename).resolve()
                 if work.resolve() not in target.parents:
                     return None, "the archive holds a path outside itself: registered, not parsed"
-            box.extractall(work / "unpacked")
-        found = sorted((work / "unpacked").rglob("*.aedt"))
+            unpacked = work / "unpacked"
+            unpacked.mkdir(parents=True, exist_ok=True)
+            for info in members:
+                if not _unpack_member(box, info, unpacked / info.filename):
+                    continue  # a member that is not what the archive says it is: skipped
+        found = sorted(unpacked.rglob("*.aedt"))
         if not found:
             return None, "the archive holds no .aedt project: registered, not parsed"
         return found[0], None
@@ -144,6 +149,33 @@ def _copy(rec, work, limit: int) -> tuple[Any, str | None]:
     if results.is_dir():
         shutil.copytree(results, work / results.name)
     return target, None
+
+
+def _unpack_member(box: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path) -> bool:
+    """Unpack one member inside the scratch folder, believing its size only so far.
+
+    A stream that runs past the size the archive claims gets the partial file
+    removed and ``False`` said, so a small ``.aedtz`` cannot unpack into
+    gigabytes of scratch. Returns True when the member was copied whole.
+    """
+    written = 0
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with box.open(info) as stream, open(target, "wb") as sink:
+            while True:
+                block = stream.read(min(1 << 20, info.file_size - written + 1))
+                if not block:
+                    return True
+                sink.write(block)
+                written += len(block)
+                if written > info.file_size:
+                    break
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError):
+        written = info.file_size + 1  # an unreadable member is not one to trust either
+    if written > info.file_size:
+        target.unlink(missing_ok=True)
+        return False
+    return True
 
 
 def _drafts(ctx: ExtractContext, result: dict[str, Any], copied_name: str) -> Iterable[AssetDraft]:

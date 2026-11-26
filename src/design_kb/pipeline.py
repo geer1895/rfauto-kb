@@ -246,8 +246,13 @@ class Ingestor:
                 root_path, list(root.exclude), set(self.settings.exclude_dirs),
                 skip_inside, self.logger, self.registry.trigger_names,
             ):
-                self._process(root, root_path, path, rel, None, 0, siblings, report, seen,
-                              dry_run, force)
+                try:
+                    self._process(root, root_path, path, rel, None, 0, siblings, report, seen,
+                                  dry_run, force)
+                except Exception as exc:  # nothing one file does stops the walk
+                    report.failed += 1
+                    self._note(report, rel, "failed", 0)
+                    self._error(report, rel, f"{type(exc).__name__}: {exc}")
                 if limit is not None and report.ok + report.empty + report.failed >= limit:
                     report.complete = False
                     break
@@ -507,7 +512,9 @@ class Ingestor:
             self._record_claimed(root.name, record, claim, report, seen, existing)
             return
 
-        content: str | None = record.content_sha256 or None
+        # A member that was never written to disk carries its hash from the archive;
+        # an empty one there means hashing was skipped, not that the file is unread.
+        content: str | None = record.content_sha256 or (None if not virtual else "")
 
         def digest() -> str:
             # Oversized files are cataloged by name only; hashing them is not worth it.
@@ -626,14 +633,23 @@ class Ingestor:
         connector_version: str | None = None,
     ) -> None:
         """Record a file at level 0 so it stays findable and shows in coverage."""
-        ids = self.store.replace_assets(
-            file_id, list(self.catalog.extract_for(rec)),
-            content_sha256=rec.content_sha256 or f"unhashed:{rec.rel_path}",
-            connector_id=self.catalog.id, connector_version=self.catalog.version,
-        )
-        self.store.finish_file(file_id, status=status, connector_id=connector_id,
-                               connector_version=connector_version, level=0, n_assets=len(ids),
-                               error=error)
+        ids: list = []
+        try:
+            ids = list(self.catalog.extract_for(rec))
+            ids = self.store.replace_assets(
+                file_id, ids,
+                content_sha256=rec.content_sha256 or f"unhashed:{rec.rel_path}",
+                connector_id=self.catalog.id, connector_version=self.catalog.version,
+            )
+            self.store.finish_file(file_id, status=status, connector_id=connector_id,
+                                   connector_version=connector_version, level=0, n_assets=len(ids),
+                                   error=error)
+        except Exception as exc:  # a record that cannot be written must not stop the scan
+            self._error(report, rec.rel_path, f"could not be recorded: {type(exc).__name__}: {exc}")
+            try:
+                self.store.finish_file(file_id, status="failed", error="could not be recorded")
+            except Exception:
+                pass
         counter = "too_large" if status == "too_large" else "degraded"
         setattr(report, counter, getattr(report, counter) + 1)
         self._note(report, rec.rel_path, status, 0)
@@ -664,17 +680,17 @@ class Ingestor:
             report.empty += 1
             self._note(report, rec.rel_path, "empty", 0)
             return
-        ids = self.store.replace_assets(
-            file_id, drafts, content_sha256=rec.content_sha256,
-            connector_id=connector.id, connector_version=stamp,
-        )
-        level = max(int(draft.level) for draft in drafts)
-        has_claims = bool(ctx.claims or ctx.ignore_dirs)
-        claims = (
-            {"files": sorted(ctx.claims), "ignore": sorted(ctx.ignore_dirs)}
-            if has_claims else None
-        )
         try:
+            ids = self.store.replace_assets(
+                file_id, drafts, content_sha256=rec.content_sha256,
+                connector_id=connector.id, connector_version=stamp,
+            )
+            level = max(int(draft.level) for draft in drafts)
+            has_claims = bool(ctx.claims or ctx.ignore_dirs)
+            claims = (
+                {"files": sorted(ctx.claims), "ignore": sorted(ctx.ignore_dirs)}
+                if has_claims else None
+            )
             self.store.finish_file(file_id, status=STATUS_OK, connector_id=connector.id,
                                    connector_version=stamp, level=level,
                                    n_assets=len(ids), claims=claims)
@@ -682,6 +698,10 @@ class Ingestor:
                 self._register_claims(self.store.get_file_by_id(file_id), claims)
         except ValueError as exc:  # the connector claimed a path outside its folder
             self._degrade(rec, file_id, connector.id, stamp, str(exc), report)
+            return
+        except Exception as exc:  # content the library cannot store must not stop the scan
+            self._degrade(rec, file_id, connector.id, stamp,
+                          f"could not be recorded: {type(exc).__name__}: {exc}", report)
             return
         report.ok += 1
         report.assets_written += len(ids)
@@ -742,28 +762,32 @@ class Ingestor:
         names = tuple(item["name"] for item in listed)
         try:
             for member in members:
-                if isinstance(member, ArchiveMember):
-                    # Nothing would read this member but a catalog entry, so it was never
-                    # written to disk: record it straight from the archive.
-                    pure = PurePosixPath(member.name.replace("\\", "/"))
-                    record = FileRecord(
-                        path=None,
-                        rel_path=f"{rec.rel_path}#{member.name}",
-                        name=pure.name,
-                        ext=pure.suffix.lstrip(".").lower(),
-                        size=member.size,
-                        mtime_ns=0,
-                        content_sha256=member.sha256,
-                        root_id=rec.root_id,
-                        root_path=root_path,
-                        container=rec.rel_path,
-                        depth=rec.depth + 1,
-                        siblings=tuple(name for name in names if name != member.name)[:50],
-                    )
-                    self._ingest(root, record, report, seen, False, force)
-                else:
-                    self._process(root, root_path, member[0], f"{rec.rel_path}#{member[1]}",
-                                  rec.rel_path, rec.depth + 1, names, report, seen, False, force)
+                try:
+                    if isinstance(member, ArchiveMember):
+                        # Nothing would read this member but a catalog entry, so it was never
+                        # written to disk: record it straight from the archive.
+                        pure = PurePosixPath(member.name.replace("\\", "/"))
+                        record = FileRecord(
+                            path=None,
+                            rel_path=f"{rec.rel_path}#{member.name}",
+                            name=pure.name,
+                            ext=pure.suffix.lstrip(".").lower(),
+                            size=member.size,
+                            mtime_ns=0,
+                            content_sha256=member.sha256,
+                            root_id=rec.root_id,
+                            root_path=root_path,
+                            container=rec.rel_path,
+                            depth=rec.depth + 1,
+                            siblings=tuple(name for name in names if name != member.name)[:50],
+                        )
+                        self._ingest(root, record, report, seen, False, force)
+                    else:
+                        self._process(root, root_path, member[0], f"{rec.rel_path}#{member[1]}",
+                                      rec.rel_path, rec.depth + 1, names, report, seen, False, force)
+                except Exception as exc:  # one hostile member leaves the rest of the archive standing
+                    report.failed += 1
+                    self._error(report, rec.rel_path, f"{type(exc).__name__}: {exc}")
         finally:
             ctx.cleanup()
             self.store.commit()

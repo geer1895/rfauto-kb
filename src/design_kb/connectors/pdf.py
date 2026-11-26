@@ -276,7 +276,7 @@ def heading_levels(pages: list[Page], body: float) -> dict[int, int]:
 
 class PdfConnector:
     id = "pdf"
-    version = "2"
+    version = "3"
     extensions = ("pdf",)
     optional = ("pypdfium2", "pdfplumber", "pypdf", "rapidocr_onnxruntime")  # the docs and ocr extras
     settings = ("ocr", "ocr_max_pages", "ocr_max_pixels")
@@ -300,7 +300,11 @@ class PdfConnector:
         recognize = ocr.available() if ocr_left else False
 
         pages: list[Page] = []
+        stopped = False
         for index in range(count):
+            if time.monotonic() > deadline:
+                stopped = True  # a page count from the document is a claim, not a promise
+                break
             number = index + 1
             try:
                 handle = pdf[index]
@@ -311,9 +315,7 @@ class PdfConnector:
                     page.method = "none"
                     if recognize and ocr_left > 0 and time.monotonic() < deadline + budget:
                         ocr_left -= 1
-                        result = ocr.recognize(handle.render(scale=OCR_SCALE).to_pil())
-                        page.lines = ocr_lines(result, page)
-                        page.method = "ocr" if page.lines else "none"
+                        page.method = _read_picture(handle, page, ctx) or "none"
                 for obj in handle.get_objects(filter=(IMAGE_OBJECT,), max_depth=3):
                     left, bottom, right, top = obj.get_bounds()
                     if right - left >= MIN_FIGURE_PT and top - bottom >= MIN_FIGURE_PT:
@@ -324,6 +326,8 @@ class PdfConnector:
             pages.append(page)
 
         builder = DocumentBuilder(rec, fmt="pdf")
+        if stopped:
+            builder.note(f"reading stopped at page {len(pages) + 1} of {count}: the time budget ran out")
         unread = sum(1 for page in pages if page.method == "none")
         running = mark_running_heads(pages)
         levels = heading_levels(pages, body_size(pages))
@@ -361,6 +365,27 @@ class PdfConnector:
 
 
 # ------------------------------------------------------------------ structure
+def _read_picture(handle: Any, page: Page, ctx: ExtractContext) -> str | None:
+    """Render a page with no text layer and read its picture, within the pixel budget.
+
+    The render, not the recognition, is what could eat memory: a page that says
+    it is a million points wide is believed only as far as the budget allows,
+    and a page too big to render even at the smallest scale stays unread, said
+    so. Returns the page's method, or None when nothing was read.
+    """
+    cap = max(1.0, float(ctx.settings.get("ocr_max_pixels", 20_000_000)))
+    scale = OCR_SCALE
+    if not (math.isfinite(page.width) and math.isfinite(page.height)):
+        return None  # a page size no renderer could hold
+    if page.width * scale * page.height * scale > cap:
+        scale = max(0.05, (cap / (page.width * page.height)) ** 0.5)
+    if page.width * scale * page.height * scale > cap * 4:
+        return None  # too big to render even at the smallest scale
+    result = ocr.recognize(handle.render(scale=scale).to_pil())
+    page.lines = ocr_lines(result, page)
+    return "ocr" if page.lines else None
+
+
 def _sections(builder: DocumentBuilder, pages: list[Page], levels: dict[int, int]) -> None:
     """Running text between headings, cut where the page changes so each part knows its page."""
     stack: list[tuple[int, str]] = []

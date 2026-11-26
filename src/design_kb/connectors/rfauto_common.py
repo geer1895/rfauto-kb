@@ -18,6 +18,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 # Keys of meta.json that are copied into the library. Everything else is dropped.
 META_KEYS_KEPT = (
     "run_id", "git_sha", "package_version", "plugin_version", "schema_version",
@@ -187,16 +189,47 @@ def _load_json(path: Path) -> tuple[Any, str | None]:
 
     try:
         return json.loads(path.read_text(encoding="utf-8")), None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
 
 
-def load_yaml(path: Path) -> tuple[dict | None, str | None]:
-    import yaml
+_MAX_YAML_DEPTH = 100  # a real record nests a few dozen deep; more is hostile, not data
 
+
+def yaml_depth_error(text: str) -> str | None:
+    """Why a YAML text should not be parsed at all; None when it may be.
+
+    Nesting is checked on the event stream before anything is built: a few
+    hundred thousand nested brackets would otherwise cost the parser its
+    memory and then come out as a RecursionError. Aliases are left alone here;
+    the loaders that index what they read bound the cost of walking the
+    result instead.
+    """
+    depth = 0
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8")), None
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+        for event in yaml.parse(text):
+            if isinstance(event, (yaml.SequenceStartEvent, yaml.MappingStartEvent)):
+                depth += 1
+                if depth > _MAX_YAML_DEPTH:
+                    return f"nested more than {_MAX_YAML_DEPTH} levels deep: not parsed"
+            elif isinstance(event, (yaml.SequenceEndEvent, yaml.MappingEndEvent)):
+                depth -= 1
+    except yaml.YAMLError:
+        return None  # a plain parse error: the loader reports it as usual
+    return None
+
+
+def load_yaml(path: Path) -> tuple[dict | None, str | None]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError, RecursionError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    deep = yaml_depth_error(text)
+    if deep:
+        return None, deep
+    try:
+        return yaml.safe_load(text), None
+    except (ValueError, RecursionError, yaml.YAMLError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
 
 

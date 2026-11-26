@@ -24,14 +24,14 @@ import yaml
 
 from ..contracts import AssetDraft, ExtractContext, Level
 from .catalog import catalog_fields
-from .rfauto_common import fidelity_tier, redact
+from .rfauto_common import fidelity_tier, redact, yaml_depth_error
 
 _MAX_BYTES = 2 << 20  # parsing YAML in pure Python costs about a second per megabyte
 
 
 class RfautoKnowledgeConnector:
     id = "rfauto_knowledge"
-    version = "1"
+    version = "2"
     extensions = ("yaml", "yml", "json")
 
     def accepts(self, path: Path) -> bool:
@@ -88,8 +88,9 @@ def _load(path: Path) -> tuple[Any, str | None]:
         if path.suffix.lower() == ".json":
             result = (json.loads(text), None)
         else:
-            result = (yaml.safe_load(text), None)
-    except (ValueError, yaml.YAMLError) as exc:  # YAMLError is not a ValueError
+            deep = yaml_depth_error(text)
+            result = (None, deep) if deep else (yaml.safe_load(text), None)
+    except (ValueError, RecursionError, yaml.YAMLError) as exc:  # YAMLError is not a ValueError
         result = (None, f"{type(exc).__name__}: {exc}")
     _LAST["key"], _LAST["result"] = key, result
     return result
@@ -116,16 +117,18 @@ def _shape(data: Any, name: str) -> str | None:
     return None
 
 
-def _strings(value: Any, out: list[str], limit: int) -> None:
-    if len(out) > 400:
+def _strings(value: Any, out: list[str], limit: int, depth: int = 0) -> None:
+    # Depth is bounded as well: an aliased document can be shallow in text and
+    # deep in sharing, and a walker that only counts output would descend it all.
+    if len(out) > 400 or depth > 60:
         return
     if isinstance(value, dict):
         for key, item in value.items():
             out.append(str(key))
-            _strings(item, out, limit)
+            _strings(item, out, limit, depth + 1)
     elif isinstance(value, list):
         for item in value:
-            _strings(item, out, limit)
+            _strings(item, out, limit, depth + 1)
     elif isinstance(value, str):
         if 1 < len(value) <= limit:
             out.append(value)

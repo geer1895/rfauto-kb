@@ -70,7 +70,7 @@ def length_of(value: Any) -> list | None:
 
 class ImageConnector:
     id = "image"
-    version = "1"
+    version = "2"
     extensions = ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "gif", "webp")
     optional = ("PIL", "rapidocr_onnxruntime")  # the docs and ocr extras
     settings = ("ocr", "ocr_max_pixels")

@@ -58,7 +58,7 @@ _SKIP_DIRS = (".aedtresults",)
 
 class RfautoRunConnector:
     id = "rfauto_run"
-    version = "2"
+    version = "3"
     extensions: tuple[str, ...] = ()  # found through its trigger, never by extension
     triggers = (_ENTRY,)
 
