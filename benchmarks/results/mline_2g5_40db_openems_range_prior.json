@@ -1,0 +1,445 @@
+{
+  "tag": "mline_2g5_40db_openems_range_prior",
+  "generated_at": "2026-11-26T16:50:07+00:00",
+  "design_kb_version": "0.1.0",
+  "rfauto_commit": "bdef8c3a7b2d5f9858b7afd8ae1186410f22c023",
+  "adapter": "openems",
+  "pairs": 4,
+  "budget": 6,
+  "task": {
+    "model": "mline",
+    "objectives": [
+      {
+        "band": [
+          2.4,
+          2.6
+        ],
+        "metric": "s11_db",
+        "op": "max_below",
+        "value": -40,
+        "weight": 1.0
+      }
+    ]
+  },
+  "cold_bounds": {
+    "w_mm": {
+      "low": 0.5,
+      "high": 2.0
+    }
+  },
+  "prior_bounds": {
+    "w_mm": {
+      "low": 0.794903,
+      "high": 1.104334
+    }
+  },
+  "prior_stats": {
+    "given": 276,
+    "excluded_leakage": 45,
+    "excluded_incomplete": 0,
+    "kept": 15
+  },
+  "guard_refusals": 0,
+  "guard_calls": 8,
+  "summary": {
+    "pairs": 4,
+    "target_cost": 0.0,
+    "wins_by_best_cost": 1,
+    "ties_by_best_cost": 2,
+    "losses_by_best_cost": 1,
+    "cold_wide": {
+      "reached_target": 3,
+      "best_cost_mean": 3.8389,
+      "best_cost_median": 0.0,
+      "best_s11_mean": -41.2369,
+      "best_s11_median": -45.2591,
+      "seconds_mean": 202.12
+    },
+    "prior_bounded": {
+      "reached_target": 2,
+      "best_cost_mean": 1.3337,
+      "best_cost_median": 1.1568,
+      "best_s11_mean": -41.2973,
+      "best_s11_median": -40.6107,
+      "seconds_mean": 203.79
+    }
+  },
+  "pair_records": [
+    {
+      "pair": 1,
+      "cold_wide": {
+        "arm": "cold_wide",
+        "seed": 101,
+        "bounds": {
+          "w_mm": {
+            "low": 0.5,
+            "high": 2.0
+          }
+        },
+        "seconds": 215.7,
+        "trials": 6,
+        "costs": [
+          18.9407,
+          20.6634,
+          23.2515,
+          15.3557,
+          23.2957,
+          25.2778
+        ],
+        "best_cost": 15.3557,
+        "best_s11_db": -24.6443,
+        "trials_to_target": null,
+        "params_history": [
+          {
+            "w_mm": 1.274598
+          },
+          {
+            "w_mm": 1.356001
+          },
+          {
+            "w_mm": 0.542711
+          },
+          {
+            "w_mm": 0.757282
+          },
+          {
+            "w_mm": 1.527915
+          },
+          {
+            "w_mm": 1.750845
+          }
+        ],
+        "run_id": "20261127_002308_8b9c93c8",
+        "refusals": 0
+      },
+      "prior_bounded": {
+        "arm": "prior_bounded",
+        "seed": 101,
+        "bounds": {
+          "w_mm": {
+            "low": 0.794903,
+            "high": 1.104334
+          }
+        },
+        "seconds": 206.21,
+        "trials": 6,
+        "costs": [
+          3.0213,
+          5.6654,
+          12.5394,
+          7.0072,
+          9.4528,
+          8.4086
+        ],
+        "best_cost": 3.0213,
+        "best_s11_db": -36.9787,
+        "trials_to_target": null,
+        "params_history": [
+          {
+            "w_mm": 0.954693
+          },
+          {
+            "w_mm": 0.971485
+          },
+          {
+            "w_mm": 0.803714
+          },
+          {
+            "w_mm": 0.847977
+          },
+          {
+            "w_mm": 1.006949
+          },
+          {
+            "w_mm": 1.052937
+          }
+        ],
+        "run_id": "20261127_002642_4562b782",
+        "refusals": 0
+      },
+      "pair_seconds": 421.92
+    },
+    {
+      "pair": 2,
+      "cold_wide": {
+        "arm": "cold_wide",
+        "seed": 202,
+        "bounds": {
+          "w_mm": {
+            "low": 0.5,
+            "high": 2.0
+          }
+        },
+        "seconds": 214.84,
+        "trials": 6,
+        "costs": [
+          8.3891,
+          0.0,
+          26.9498,
+          27.1023,
+          27.1221,
+          20.6866
+        ],
+        "best_cost": 0.0,
+        "best_s11_db": -43.3437,
+        "trials_to_target": 2,
+        "params_history": [
+          {
+            "w_mm": 0.836309
+          },
+          {
+            "w_mm": 0.896081
+          },
+          {
+            "w_mm": 1.966042
+          },
+          {
+            "w_mm": 1.989406
+          },
+          {
+            "w_mm": 1.992488
+          },
+          {
+            "w_mm": 1.357213
+          }
+        ],
+        "run_id": "20261127_003007_97ff93b8",
+        "refusals": 0
+      },
+      "prior_bounded": {
+        "arm": "prior_bounded",
+        "seed": 202,
+        "bounds": {
+          "w_mm": {
+            "low": 0.794903,
+            "high": 1.104334
+          }
+        },
+        "seconds": 232.04,
+        "trials": 6,
+        "costs": [
+          4.6379,
+          2.3136,
+          11.7423,
+          12.0335,
+          12.0709,
+          5.6997
+        ],
+        "best_cost": 2.3136,
+        "best_s11_db": -37.6864,
+        "trials_to_target": null,
+        "params_history": [
+          {
+            "w_mm": 0.864279
+          },
+          {
+            "w_mm": 0.87661
+          },
+          {
+            "w_mm": 1.097329
+          },
+          {
+            "w_mm": 1.102149
+          },
+          {
+            "w_mm": 1.102784
+          },
+          {
+            "w_mm": 0.971735
+          }
+        ],
+        "run_id": "20261127_003342_017dfd2a",
+        "refusals": 0
+      },
+      "pair_seconds": 446.88
+    },
+    {
+      "pair": 3,
+      "cold_wide": {
+        "arm": "cold_wide",
+        "seed": 303,
+        "bounds": {
+          "w_mm": {
+            "low": 0.5,
+            "high": 2.0
+          }
+        },
+        "seconds": 182.91,
+        "trials": 6,
+        "costs": [
+          23.8899,
+          0.0,
+          20.0812,
+          24.9629,
+          21.9544,
+          14.5842
+        ],
+        "best_cost": 0.0,
+        "best_s11_db": -47.1746,
+        "trials_to_target": 2,
+        "params_history": [
+          {
+            "w_mm": 1.625223
+          },
+          {
+            "w_mm": 0.921553
+          },
+          {
+            "w_mm": 1.326191
+          },
+          {
+            "w_mm": 1.716338
+          },
+          {
+            "w_mm": 1.43176
+          },
+          {
+            "w_mm": 1.152925
+          }
+        ],
+        "run_id": "20261127_003733_f79f8803",
+        "refusals": 0
+      },
+      "prior_bounded": {
+        "arm": "prior_bounded",
+        "seed": 303,
+        "bounds": {
+          "w_mm": {
+            "low": 0.794903,
+            "high": 1.104334
+          }
+        },
+        "seconds": 182.32,
+        "trials": 6,
+        "costs": [
+          11.0117,
+          1.1082,
+          4.7906,
+          7.722,
+          7.5504,
+          0.0
+        ],
+        "best_cost": 0.0,
+        "best_s11_db": -43.535,
+        "trials_to_target": 6,
+        "params_history": [
+          {
+            "w_mm": 1.027022
+          },
+          {
+            "w_mm": 0.881864
+          },
+          {
+            "w_mm": 0.965336
+          },
+          {
+            "w_mm": 1.045818
+          },
+          {
+            "w_mm": 0.987113
+          },
+          {
+            "w_mm": 0.929593
+          }
+        ],
+        "run_id": "20261127_004036_206925ba",
+        "refusals": 0
+      },
+      "pair_seconds": 365.24
+    },
+    {
+      "pair": 4,
+      "cold_wide": {
+        "arm": "cold_wide",
+        "seed": 404,
+        "bounds": {
+          "w_mm": {
+            "low": 0.5,
+            "high": 2.0
+          }
+        },
+        "seconds": 195.03,
+        "trials": 6,
+        "costs": [
+          22.9774,
+          10.946,
+          26.0186,
+          0.0,
+          22.0647,
+          26.3021
+        ],
+        "best_cost": 0.0,
+        "best_s11_db": -49.7849,
+        "trials_to_target": 4,
+        "params_history": [
+          {
+            "w_mm": 1.503238
+          },
+          {
+            "w_mm": 1.026067
+          },
+          {
+            "w_mm": 1.839659
+          },
+          {
+            "w_mm": 0.917053
+          },
+          {
+            "w_mm": 0.578731
+          },
+          {
+            "w_mm": 1.876837
+          }
+        ],
+        "run_id": "20261127_004339_a8992870",
+        "refusals": 0
+      },
+      "prior_bounded": {
+        "arm": "prior_bounded",
+        "seed": 404,
+        "bounds": {
+          "w_mm": {
+            "low": 0.794903,
+            "high": 1.104334
+          }
+        },
+        "seconds": 194.59,
+        "trials": 6,
+        "costs": [
+          9.0059,
+          0.0,
+          9.954,
+          1.3334,
+          12.0006,
+          10.5218
+        ],
+        "best_cost": 0.0,
+        "best_s11_db": -46.989,
+        "trials_to_target": 2,
+        "params_history": [
+          {
+            "w_mm": 1.001858
+          },
+          {
+            "w_mm": 0.903424
+          },
+          {
+            "w_mm": 1.071258
+          },
+          {
+            "w_mm": 0.880936
+          },
+          {
+            "w_mm": 0.811144
+          },
+          {
+            "w_mm": 1.078927
+          }
+        ],
+        "run_id": "20261127_004654_ffd23f05",
+        "refusals": 0
+      },
+      "pair_seconds": 389.62
+    }
+  ]
+}

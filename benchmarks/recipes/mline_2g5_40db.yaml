@@ -1,0 +1,32 @@
+# Microstrip line matching at 2.5 GHz (-40 dB target) for historical range-prior vs cold-box evaluation.
+export:
+  touchstone:
+    deembed: false
+    renorm_ohm: 50
+limits:
+  max_trials: 6
+  max_wall_hours: 1
+model: mline
+notes: >
+  Paired range-prior benchmark on openems: rogers4350b 0.508mm, f0=2.5GHz (band 2.4-2.6GHz),
+  strict S11 <= -40 dB objective (nominal w_mm=1.113 yields ~-27.35 dB).
+objectives:
+- band: [2.4, 2.6]
+  metric: s11_db
+  op: max_below
+  value: -40
+  weight: 1.0
+optimization:
+  params:
+    w_mm:
+      low: 0.5
+      high: 2.0
+params:
+  line_len_mm: {unit: mm, value: 40.0}
+  w_mm: {unit: mm, value: 1.113}
+recipe_version: 1
+schema_version: 1
+setup:
+  convergence_delta: 0.02
+  freq_range_ghz: [2.0, 3.0]
+  points: 11
