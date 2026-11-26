@@ -519,3 +519,18 @@ def test_root_anchored_exclusions_and_directory_pruning(
     assert store.get_file("demo", "run_01/noise_dir/ok.txt")["status"] == "ok"
     assert store.get_file("demo", "run_01/meta.json")["status"] == "ok"
     assert store.get_file("demo", "run_01/_rfauto_runner.py")["status"] == "ok"
+
+
+def test_excluded_archive_also_forgets_its_members(tmp_path: Path, home: Path, data: Path) -> None:
+    data.mkdir()
+    with zipfile.ZipFile(data / "bundle.zip", "w") as archive:
+        archive.writestr("inside.txt", "hello from archive")
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data))
+    assert store.get_file("demo", "bundle.zip#inside.txt")["status"] == "ok"
+
+    report = ingestor.scan(_root(data, exclude=["/*.zip"]))
+    assert report.forgotten == 2
+    assert report.missing == 0
+    assert store.get_file("demo", "bundle.zip") is None
+    assert store.get_file("demo", "bundle.zip#inside.txt") is None

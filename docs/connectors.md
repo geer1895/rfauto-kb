@@ -46,6 +46,7 @@ script disagree.
 | `ansys` | .aedt, .aedtz | `pyaedt`, `ansys.aedt.core` | `ansys_read`, `ansys_version` | -- | L2 | Ansys electronics projects, read through AEDT on a copy; only when ansys_read is on and PyAEDT is installed |
 | `sparam_file` | .s1p, .s2p, .s3p, .s4p, .s5p, .s6p, .s7p, .s8p, .snp, .ts, .cit, .cta, .cft, .mdf | -- | -- | -- | L1 | Touchstone, CITIfile and MDIF files: format, ports, and the extremes of every matrix entry |
 | `netlist` | .sp, .spi, .cir, .ckt, .net, .spice, .mod, .lib, .scs, .cdl, .dspf, .va, .vams, .asc, .sub, .spf | -- | -- | -- | L1 | SPICE-family netlists: subcircuits and models; Verilog-A modules; Liberty cells |
+| `cst` | .cst, .mws, .par, .sig, .mod, .mcs | -- | -- | -- | L1 | CST Studio Suite files: text .par/.mcs/.mod parsed statically; binary .cst/.mws/.sig/.mod cataloged with folder hints |
 | `hdl` | .v, .sv, .vhd, .vhdl | -- | -- | -- | L1 | Verilog, SystemVerilog and VHDL sources: the module and its ports and parameters |
 | `constraints` | .sdc, .sdf, .spef, .lef, .def, .upf, .saif, .vcd, .gds, .gds2, .oas | -- | -- | -- | L1 | digital sidecar files (SDC, SDF, SPEF, LEF/DEF, UPF, SAIF, VCD, GDS/OASIS) as constraint records |
 | `script` | .py, .ipynb, .m, .vbs, .ael, .il, .skl, .tcl, .js, .ps1, .sh, .bat | -- | -- | -- | L1 | scripts and notebooks (Python, MATLAB, Tcl, shell, ...): functions, classes and structure |
@@ -87,3 +88,18 @@ connector had at the time. Installing a library (or setting an ingest setting
 a connector follows) changes that record, so the next ordinary `dkb scan`
 re-reads the affected files. You never need `--force` for this; `--force` is
 for re-reading everything regardless.
+
+## CST Studio Suite notes
+
+- Exported Touchstone (`.sNp`), CSV and ASCII tables are already parsed by
+  `sparam_file` and `table`.
+- `cst` parses text `.par`, `.mcs` and CST VBA `.mod` files statically and
+  registers binary `.cst`, `.mws`, `.sig` and binary `.mod` files with
+  `runtime_required: true` and sibling folder hints (`Model/`, `Result/`,
+  `Export/`). SPICE `.mod` files continue to route to `netlist`.
+- Live reading of binary `.cst` projects (parameters, materials, ports,
+  boundary conditions, mesh, S-parameters and optimizer history) is designed
+  to mirror the Ansys connector (`ansys.py`): copy the project to library scratch
+  and invoke CST's automation interface on a machine with CST installed. That
+  runtime bridge is left unimplemented here because no CST installation is
+  available on the test machine to verify it.

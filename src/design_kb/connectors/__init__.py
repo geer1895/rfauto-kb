@@ -9,6 +9,7 @@ from .ansys import AnsysConnector
 from .archive import ZipExpander
 from .cad import CadConnector
 from .catalog import CatalogConnector
+from .cst import CstConnector
 from .docbuilder import DocumentBuilder  # re-exported for third-party connectors
 from .hdl import ConstraintConnector, HdlConnector
 from .images import ImageConnector, SvgConnector
@@ -52,6 +53,7 @@ BUILTIN = (
     AnsysConnector(),
     SParamFileConnector(),
     NetlistConnector(),
+    CstConnector(),
     HdlConnector(),
     ConstraintConnector(),
     ScriptConnector(),
@@ -83,6 +85,7 @@ __all__ = [
     "CadConnector",
     "CatalogConnector",
     "ConstraintConnector",
+    "CstConnector",
     "DocxConnector",
     "DocumentBuilder",
     "EagleConnector",

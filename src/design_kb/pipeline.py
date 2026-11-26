@@ -310,10 +310,11 @@ class Ingestor:
         never meant to be in the library, so its record is removed outright.
         """
         forgotten = 0
+        exclude = list(root.exclude)
+        exclude_dirs = set(self.settings.exclude_dirs)
         for row in self.store.missing_files(root.name):
-            if row["container"]:
-                continue  # an archive member: its archive decides
-            if path_left_out(row["rel_path"], list(root.exclude), set(self.settings.exclude_dirs)):
+            target = row["container"].split("#", 1)[0] if row["container"] else row["rel_path"]
+            if path_left_out(target, exclude, exclude_dirs):
                 self.store.forget_file(row["file_id"])
                 forgotten += 1
         return forgotten

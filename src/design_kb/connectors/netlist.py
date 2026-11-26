@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from pathlib import Path
 from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, Level
@@ -427,11 +428,38 @@ def _liberty_library(ctx: ExtractContext, text: str) -> Iterable[AssetDraft]:
         )
 
 
+_CST_HINTS = re.compile(
+    r"(?im)(?:^'#language|\bwith\s+(?:material|brick|cylinder|port|discreteport|solver|mesh)\b"
+    r"|\bsub\s+main\b|\bcst\s+(?:studio|microwave|model)\b)"
+)
+_SPICE_HINTS = re.compile(
+    r"(?im)(?:^\s*\.(?:model|subckt|ends|param|include|lib|end)\b"
+    r"|^\s*(?:simulator|subckt|model|parameters|inline)\b)"
+)
+
+
 class NetlistConnector:
     id = "netlist"
-    version = "1"
+    version = "2"
     extensions = ("sp", "spi", "cir", "ckt", "net", "spice", "mod", "lib", "scs", "cdl", "dspf",
                   "va", "vams", "asc", "sub", "spf")
+
+    def accepts(self, path: Path) -> bool:
+        """Let CST binary/VBA ``.mod`` files fall through to CstConnector."""
+        if Path(path).suffix.lstrip(".").lower() != "mod":
+            return True
+        try:
+            head = Path(path).read_bytes()[:4096]
+        except OSError:
+            return True
+        if b"\x00" in head:
+            return False
+        text = head.decode("utf-8", errors="ignore")
+        if _CST_HINTS.search(text):
+            return False
+        if _SPICE_HINTS.search(text) or text.lstrip().startswith(("*", "//")):
+            return True
+        return False
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file

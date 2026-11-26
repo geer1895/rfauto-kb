@@ -108,6 +108,10 @@ DETAILS: dict[str, dict[str, str]] = {
         "level": "L1",
         "about": "SPICE-family netlists: subcircuits and models; Verilog-A modules; Liberty cells",
     },
+    "cst": {
+        "level": "L1",
+        "about": "CST Studio Suite files: text .par/.mcs/.mod parsed statically; binary .cst/.mws/.sig/.mod cataloged with folder hints",
+    },
     "hdl": {
         "level": "L1",
         "about": "Verilog, SystemVerilog and VHDL sources: the module and its ports and parameters",
