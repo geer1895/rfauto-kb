@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -221,3 +222,246 @@ def test_two_columns_of_running_text_are_not_mistaken_for_a_table(tmp_path: Path
     assert "table" not in kinds
     assert kinds["document"][0].fields["n_tables"] == 0
     assert len(kinds["section"]) == 1 and "splits the input signal" in kinds["section"][0].text
+
+
+# --------------------------------------------------------------------- docling backend
+# The real docling pulls in a large ML stack and is not installed here. These tests run the
+# backend against a stand-in module with exactly the API the connector touches, so the wiring,
+# the guard and the offline switches are what is under test. The real Docling was not run.
+
+LATEX = r"Z_{in} = \frac{Z_0^2}{Z_L}"
+TITLE = "Impedance Matching Handbook"
+HEADER_1 = "Matching Networks"
+HEADER_2 = "Layout notes"
+PARAGRAPHS = [
+    "A quarter-wave stub inverts the load impedance.",
+    "The stub is placed close to the load.",
+    "Keep the stub away from the feed.",
+]
+CAPTION = "Table 1. Substrate parameters"
+DOC_TABLE = [["Material", "Er"], ["RO4350B", "3.48"]]
+DOC_PAGES = 2
+
+
+def docling_items() -> list:
+    from types import SimpleNamespace
+
+    def item(label, text="", page=1, orig=None):
+        provenance = SimpleNamespace(page_no=page) if page is not None else []
+        return SimpleNamespace(label=label, text=text, orig=orig,
+                               prov=[provenance] if isinstance(provenance, SimpleNamespace) else [])
+
+    table = SimpleNamespace(
+        label="TABLE", text="", orig=None,
+        data=SimpleNamespace(num_rows=2, num_cols=2,
+                             grid=[[SimpleNamespace(text=cell) for cell in row] for row in DOC_TABLE]),
+        prov=[SimpleNamespace(page_no=1)],
+    )
+    return [
+        item("TITLE", TITLE),
+        item("SECTION_HEADER", HEADER_1),
+        item("PARAGRAPH", PARAGRAPHS[0]),
+        item("FORMULA", "", orig=LATEX),
+        item("PARAGRAPH", PARAGRAPHS[1]),
+        item("CAPTION", CAPTION),
+        table,
+        item("SECTION_HEADER", HEADER_2, page=2),
+        item("PARAGRAPH", PARAGRAPHS[2], page=2),
+        item("PAGE_HEADER", f"{TITLE} running head", page=2),
+        item("PICTURE", page=2),
+    ]
+
+
+def install_docling(monkeypatch: pytest.MonkeyPatch, artifacts: Path, *, items=None,
+                    pages: int = DOC_PAGES, broken: bool = False, installed: bool = True):
+    """A stand-in docling package in place of the real one, with the calls it saw."""
+    import sys
+    import types
+    from types import SimpleNamespace
+
+    calls = SimpleNamespace(options=None, paths=[], mode=None)
+
+    class ConversionStatus:
+        SUCCESS, PARTIAL_SUCCESS, FAILURE = "success", "partial success", "failure"
+
+    class InputFormat:
+        PDF = "pdf"
+
+    class TableFormerMode:
+        ACCURATE, FAST = "accurate", "fast"
+
+    class PipelineOptions:
+        def __init__(self):
+            self.artifacts_path = None
+            self.do_ocr = None
+            # The connector must switch these off; they start switched on so that shows.
+            self.enable_remote_services = True
+            self.allow_external_assets = True
+            self.generate_page_images = True
+            self.generate_picture_images = True
+            self.document_timeout = None
+            self.table_structure_options = SimpleNamespace(mode=None)
+            calls.options = self
+
+    class PdfFormatOption:
+        def __init__(self, pipeline_options=None):
+            self.pipeline_options = pipeline_options
+
+    class DocumentConverter:
+        def __init__(self, format_options=None):
+            self.format_options = format_options
+
+        def convert(self, path):
+            calls.paths.append(path)
+            if broken:
+                raise RuntimeError("the layout model is missing from the artifacts folder")
+            document = types.SimpleNamespace(pages={n: None for n in range(1, pages + 1)})
+            document.iterate_items = lambda: iter(docling_items() if items is None else items)
+            return SimpleNamespace(status=ConversionStatus.SUCCESS, document=document, errors=[])
+
+    modules = {}
+    for name, attrs in (
+        ("docling", {}),
+        ("docling.document_converter", {"DocumentConverter": DocumentConverter,
+                                        "PdfFormatOption": PdfFormatOption}),
+        ("docling.datamodel", {}),
+        ("docling.datamodel.pipeline_options",
+         {"PdfPipelineOptions": PipelineOptions, "TableFormerMode": TableFormerMode}),
+        ("docling.datamodel.base_models", {"InputFormat": InputFormat,
+                                           "ConversionStatus": ConversionStatus}),
+    ):
+        module = types.ModuleType(name)
+        for attr, value in attrs.items():
+            setattr(module, attr, value)
+        monkeypatch.setitem(sys.modules, name, module)
+        modules[name] = module
+    # The stand-in packages are throwaway objects, so their submodule attributes are set directly.
+    modules["docling"].document_converter = modules["docling.document_converter"]
+    modules["docling.datamodel"].pipeline_options = modules["docling.datamodel.pipeline_options"]
+    modules["docling.datamodel"].base_models = modules["docling.datamodel.base_models"]
+    real = pdf_connector.library
+    monkeypatch.setattr(pdf_connector, "library", lambda name: modules.get(name) or real(name))
+    if not installed:
+        monkeypatch.setattr(pdf_connector, "library",
+                            lambda name: None if name.startswith("docling") else real(name))
+    return calls
+
+
+def read_with_backend(path: Path, home: Path, **settings) -> dict[str, list]:
+    kinds: dict[str, list] = {}
+    for draft in pdf_connector.PdfConnector().extract(context(path, home, **settings)):
+        kinds.setdefault(draft.kind, []).append(draft)
+    return kinds
+
+
+def test_the_docling_backend_is_used_and_every_reach_out_is_switched_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = build_pdf(tmp_path / "handbook.pdf", book(scanned=False), title=TITLE)
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    calls = install_docling(monkeypatch, artifacts)
+    kinds = read_with_backend(source, tmp_path, pdf_backend="docling",
+                              docling_artifacts_dir=str(artifacts), ocr=False, doc_budget_s=90)
+
+    document = kinds["document"][0]
+    fields = document.fields
+    json.dumps(fields, allow_nan=False)
+    assert fields["pdf_backend"] == "docling" and fields["docling_status"] == "success"
+    assert fields["n_pages"] == DOC_PAGES and fields["title"] == TITLE
+    assert fields["n_sections"] == 4 and fields["n_tables"] == 1 and fields["n_figures"] == 1
+    assert document.method == "tool" and "docling" in document.tags
+    assert any("does not render pictures" in note for note in document.fields["notes"])
+    assert calls.paths == [str(source)]
+
+    # Nothing may be left on: the models come from the artifacts folder or not at all.
+    options = calls.options
+    assert options.artifacts_path == artifacts
+    assert options.enable_remote_services is False and options.allow_external_assets is False
+    assert options.generate_page_images is False and options.generate_picture_images is False
+    assert options.do_ocr is False and options.document_timeout == 90.0
+    assert options.table_structure_options.mode == "accurate"
+
+    sections = kinds["section"]
+    assert [section.locator for section in sections] == ["p1", "p1.2", "p1.3", "p2"]
+    assert [section.fields["heading_path"] for section in sections] == [
+        [HEADER_1], [HEADER_1], [HEADER_1], [HEADER_2],
+    ]
+    assert document.fields["outline"] == [HEADER_1, HEADER_2]
+    assert sections[0].text == PARAGRAPHS[0]
+    assert sections[1].fields["formula"] == LATEX and sections[1].text == LATEX
+    assert sections[2].text == PARAGRAPHS[1]
+    assert sections[3].text == PARAGRAPHS[2]
+    assert TITLE not in "\n".join(section.text for section in sections)  # furniture is left out
+
+    table = kinds["table"][0]
+    assert table.locator == "p1:t1" and table.fields["caption"] == CAPTION
+    assert table.fields["rows"] == DOC_TABLE
+    assert table.fields["n_rows_stated"] == 2 and table.fields["n_cols_stated"] == 2
+    figure = kinds["figure"][0]
+    assert figure.locator == "p2:f1" and figure.fields["image"] is None
+
+
+def test_the_docling_backend_touches_no_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = build_pdf(tmp_path / "handbook.pdf", book(scanned=False), title=TITLE)
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    install_docling(monkeypatch, artifacts)
+
+    import socket
+    import urllib.request
+
+    def offline(*args, **kwargs):
+        raise AssertionError("a network call was attempted")
+
+    monkeypatch.setattr(socket, "socket", offline)
+    monkeypatch.setattr(urllib.request, "urlopen", offline)
+    kinds = read_with_backend(source, tmp_path, pdf_backend="docling",
+                              docling_artifacts_dir=str(artifacts), ocr=False)
+    assert kinds["document"][0].fields["pdf_backend"] == "docling"
+    assert len(kinds["section"]) == 4
+
+
+def test_a_missing_setting_or_folder_or_package_falls_back_to_the_default_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = build_pdf(tmp_path / "handbook.pdf", book(scanned=False), title=TITLE)
+    settings = {"pdf_backend": "docling", "ocr": False}
+
+    kinds = read_with_backend(source, tmp_path, **settings)
+    document = kinds["document"][0]
+    assert document.fields["pdf_backend"] == "default"
+    assert document.fields["n_pages"] == 3  # the default reader read it, start to finish
+    assert any("docling_artifacts_dir" in note for note in document.fields["notes"])
+
+    artifacts = tmp_path / "missing"
+    kinds = read_with_backend(source, tmp_path, docling_artifacts_dir=str(artifacts), **settings)
+    document = kinds["document"][0]
+    assert document.fields["pdf_backend"] == "default"
+    assert any("does not exist" in note for note in document.fields["notes"])
+
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    install_docling(monkeypatch, artifacts, installed=False)
+    kinds = read_with_backend(source, tmp_path, docling_artifacts_dir=str(artifacts), **settings)
+    document = kinds["document"][0]
+    assert document.fields["pdf_backend"] == "default"
+    assert any("docling package is not installed" in note for note in document.fields["notes"])
+
+    warnings = [record for record in caplog.records
+                if record.levelname == "WARNING" and "docling backend was not used" in record.message]
+    assert len(warnings) == 3  # one warning per scan, naming the reason
+    assert all(record.message.count("docling") >= 1 for record in warnings)
+
+
+def test_a_failed_conversion_falls_back_with_a_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = build_pdf(tmp_path / "handbook.pdf", book(scanned=False), title=TITLE)
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    install_docling(monkeypatch, artifacts, broken=True)
+    kinds = read_with_backend(source, tmp_path, pdf_backend="docling",
+                              docling_artifacts_dir=str(artifacts), ocr=False)
+    document = kinds["document"][0]
+    assert document.fields["pdf_backend"] == "default" and document.fields["n_pages"] == 3
+    assert any("conversion failed" in note and "layout model is missing" in note
+               for note in document.fields["notes"])

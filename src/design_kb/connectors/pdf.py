@@ -17,6 +17,16 @@ A page with no text layer is a scan. It is rendered and read by the OCR engine
 when the ``ocr`` extra is installed, and its text is marked as read that way.
 Without the engine the page is recorded as unread: said, not hidden.
 
+When the ``pdf_backend`` setting says ``"docling"``, the file is instead read
+through IBM Docling (reading order, borderless tables, formulas as LaTeX) and
+poured into the same builder, so the assets keep the same shape whichever way
+they were read. That backend asks for three things — the ``docling`` extra, a
+local folder of model artifacts named by ``docling_artifacts_dir``, and the
+package importable — and if any one is missing the default reader above takes
+the file, with one warning and the reason on the document. Nothing is ever
+downloaded: the artifacts folder is handed to Docling explicitly and its
+remote-service and external-asset switches are off.
+
 Nothing here decides what the document means. An unread page, a caption with no
 figure: both are noted in the document's record.
 """
@@ -276,10 +286,14 @@ def heading_levels(pages: list[Page], body: float) -> dict[int, int]:
 
 class PdfConnector:
     id = "pdf"
-    version = "3"
+    version = "4"
     extensions = ("pdf",)
-    optional = ("pypdfium2", "pdfplumber", "pypdf", "rapidocr_onnxruntime")  # the docs and ocr extras
-    settings = ("ocr", "ocr_max_pages", "ocr_max_pixels")
+    # pypdfium2, pdfplumber and pypdf are the docs extra; rapidocr is the ocr extra; docling is
+    # the optional backend. The pipeline appends the ones it finds to the version it records.
+    optional = ("pypdfium2", "pdfplumber", "pypdf", "rapidocr_onnxruntime", "docling")
+    # The backend and its artifacts folder are read per file and recorded with it, so switching
+    # the backend (or pointing it at a folder that now exists) has the PDFs read again.
+    settings = ("ocr", "ocr_max_pages", "ocr_max_pixels", "pdf_backend", "docling_artifacts_dir")
 
     def accepts(self, path: Path) -> bool:
         return library("pypdfium2") is not None
@@ -288,80 +302,96 @@ class PdfConnector:
         pdfium = library("pypdfium2")
         if pdfium is None:
             raise RuntimeError("the pdf engine is not installed (pip install design-kb[docs])")
-        rec = ctx.file
+        if str(ctx.settings.get("pdf_backend", "default")).strip().lower() == "docling":
+            reasons = _docling_blockers(ctx)
+            if reasons:
+                ctx.logger.warning("the docling backend was not used for %s: %s",
+                                   ctx.file.name, "; ".join(reasons))
+                yield from _read_default(pdfium, ctx, docling_note="; ".join(reasons))
+            else:
+                yield from _read_docling(ctx, pdfium)
+            return
+        yield from _read_default(pdfium, ctx)
+
+
+def _read_default(pdfium, ctx: ExtractContext, docling_note: str | None = None) -> Iterable[AssetDraft]:
+    rec = ctx.file
+    try:
+        pdf = pdfium.PdfDocument(str(rec.path))
+        count = len(pdf)
+    except Exception as exc:
+        raise ValueError(f"PDF could not be opened: {type(exc).__name__}: {str(exc)[:160]}") from exc
+    budget = float(ctx.settings.get("doc_budget_s", 300))
+    deadline = time.monotonic() + budget
+    ocr_left = int(ctx.settings.get("ocr_max_pages", 200)) if ctx.settings.get("ocr", True) else 0
+    recognize = ocr.available() if ocr_left else False
+
+    pages: list[Page] = []
+    stopped = False
+    for index in range(count):
+        if time.monotonic() > deadline:
+            stopped = True  # a page count from the document is a claim, not a promise
+            break
+        number = index + 1
         try:
-            pdf = pdfium.PdfDocument(str(rec.path))
-            count = len(pdf)
+            handle = pdf[index]
+            page = Page(number, float(handle.get_width()), float(handle.get_height()))
+            page.lines = read_lines(handle.get_textpage(), number)
+            if sum(len(line.text) for line in page.lines) < MIN_TEXT_CHARS:
+                page.lines = []
+                page.method = "none"
+                if recognize and ocr_left > 0 and time.monotonic() < deadline + budget:
+                    ocr_left -= 1
+                    page.method = _read_picture(handle, page, ctx) or "none"
+            for obj in handle.get_objects(filter=(IMAGE_OBJECT,), max_depth=3):
+                left, bottom, right, top = obj.get_bounds()
+                if right - left >= MIN_FIGURE_PT and top - bottom >= MIN_FIGURE_PT:
+                    width, height = obj.get_px_size()
+                    page.pictures.append(Picture((left, bottom, right, top), (int(width), int(height)), obj))
         except Exception as exc:
-            raise ValueError(f"PDF could not be opened: {type(exc).__name__}: {str(exc)[:160]}") from exc
-        budget = float(ctx.settings.get("doc_budget_s", 300))
-        deadline = time.monotonic() + budget
-        ocr_left = int(ctx.settings.get("ocr_max_pages", 200)) if ctx.settings.get("ocr", True) else 0
-        recognize = ocr.available() if ocr_left else False
+            page = Page(number, 595.0, 842.0, error=f"{type(exc).__name__}: {clip(str(exc), 160)}")
+        pages.append(page)
 
-        pages: list[Page] = []
-        stopped = False
-        for index in range(count):
-            if time.monotonic() > deadline:
-                stopped = True  # a page count from the document is a claim, not a promise
-                break
-            number = index + 1
-            try:
-                handle = pdf[index]
-                page = Page(number, float(handle.get_width()), float(handle.get_height()))
-                page.lines = read_lines(handle.get_textpage(), number)
-                if sum(len(line.text) for line in page.lines) < MIN_TEXT_CHARS:
-                    page.lines = []
-                    page.method = "none"
-                    if recognize and ocr_left > 0 and time.monotonic() < deadline + budget:
-                        ocr_left -= 1
-                        page.method = _read_picture(handle, page, ctx) or "none"
-                for obj in handle.get_objects(filter=(IMAGE_OBJECT,), max_depth=3):
-                    left, bottom, right, top = obj.get_bounds()
-                    if right - left >= MIN_FIGURE_PT and top - bottom >= MIN_FIGURE_PT:
-                        width, height = obj.get_px_size()
-                        page.pictures.append(Picture((left, bottom, right, top), (int(width), int(height)), obj))
-            except Exception as exc:
-                page = Page(number, 595.0, 842.0, error=f"{type(exc).__name__}: {clip(str(exc), 160)}")
-            pages.append(page)
+    builder = DocumentBuilder(rec, fmt="pdf")
+    if stopped:
+        builder.note(f"reading stopped at page {len(pages) + 1} of {count}: the time budget ran out")
+    unread = sum(1 for page in pages if page.method == "none")
+    running = mark_running_heads(pages)
+    levels = heading_levels(pages, body_size(pages))
+    _sections(builder, pages, levels)
+    tables, figures, saved, ruled = _rich(ctx, builder, pages, rec.path, time.monotonic() < deadline)
 
-        builder = DocumentBuilder(rec, fmt="pdf")
-        if stopped:
-            builder.note(f"reading stopped at page {len(pages) + 1} of {count}: the time budget ran out")
-        unread = sum(1 for page in pages if page.method == "none")
-        running = mark_running_heads(pages)
-        levels = heading_levels(pages, body_size(pages))
-        _sections(builder, pages, levels)
-        tables, figures, saved, ruled = _rich(ctx, builder, pages, rec.path, time.monotonic() < deadline)
-
-        info = _metadata(pdf, rec.path)
-        info.update({
-            "n_pages": count,
-            "pages_with_text": sum(1 for page in pages if page.method == "deterministic"),
-            "pages_ocr": sum(1 for page in pages if page.method == "ocr"),
-            "pages_unread": unread,
-            "pages_failed": [page.number for page in pages if page.error][:50],
-            "running_heads": running,
-            "tables_read": ruled,
-            "figures_saved": saved,
-        })
-        if unread and not recognize:
-            builder.note(f"{unread} page(s) have no text layer and were not read: "
-                         f"{clip(ocr.unavailable_reason() if ocr_left else 'text recognition is switched off', 160)}")
-        elif unread:
-            builder.note(f"{unread} page(s) have no text layer and nothing was read in their picture")
-        if info["pages_failed"]:
-            builder.note(f"{len(info['pages_failed'])} page(s) could not be read")
-        if not ruled:
-            builder.note("tables were not looked for: no time budget was left for it")
-        builder.info = info
-        read = [page for page in pages if page.lines]
-        yield from builder.drafts(
-            ctx,
-            level=Level.DOCUMENT if read else Level.PARSED,
-            method="deterministic" if any(page.method == "deterministic" for page in read) else "ocr",
-            tags=["scanned" if any(page.method == "ocr" for page in read) else "text"],
-        )
+    info = _metadata(pdf, rec.path)
+    info.update({
+        "n_pages": count,
+        "pages_with_text": sum(1 for page in pages if page.method == "deterministic"),
+        "pages_ocr": sum(1 for page in pages if page.method == "ocr"),
+        "pages_unread": unread,
+        "pages_failed": [page.number for page in pages if page.error][:50],
+        "running_heads": running,
+        "tables_read": ruled,
+        "figures_saved": saved,
+        "pdf_backend": "default",
+    })
+    if docling_note:
+        builder.note(f"the docling backend was not used: {clip(docling_note, 200)}")
+    if unread and not recognize:
+        builder.note(f"{unread} page(s) have no text layer and were not read: "
+                     f"{clip(ocr.unavailable_reason() if ocr_left else 'text recognition is switched off', 160)}")
+    elif unread:
+        builder.note(f"{unread} page(s) have no text layer and nothing was read in their picture")
+    if info["pages_failed"]:
+        builder.note(f"{len(info['pages_failed'])} page(s) could not be read")
+    if not ruled:
+        builder.note("tables were not looked for: no time budget was left for it")
+    builder.info = info
+    read = [page for page in pages if page.lines]
+    yield from builder.drafts(
+        ctx,
+        level=Level.DOCUMENT if read else Level.PARSED,
+        method="deterministic" if any(page.method == "deterministic" for page in read) else "ocr",
+        tags=["scanned" if any(page.method == "ocr" for page in read) else "text"],
+    )
 
 
 # ------------------------------------------------------------------ structure
@@ -588,3 +618,207 @@ def _bookmarks(path: Path) -> list[dict[str, Any]]:
         return entries
     except Exception:
         return []
+
+
+# ------------------------------------------------------------------ docling backend
+
+
+def _docling_modules():
+    """The three docling modules the backend reads through, or None when the extra is incomplete."""
+    converter = library("docling.document_converter")
+    options = library("docling.datamodel.pipeline_options")
+    base = library("docling.datamodel.base_models")
+    return (converter, options, base) if converter and options and base else None
+
+
+def _docling_blockers(ctx: ExtractContext) -> list[str]:
+    """Every reason the docling backend cannot run, in the order it checks for them.
+
+    All three are checked even when the first has failed, so one warning can
+    name everything the setup still needs.
+    """
+    reasons: list[str] = []
+    where = str(ctx.settings.get("docling_artifacts_dir", "")).strip()
+    if not where:
+        reasons.append("no folder of model artifacts is set (the docling_artifacts_dir setting)")
+    elif not Path(where).is_dir():
+        reasons.append("the folder of model artifacts named by docling_artifacts_dir does not exist")
+    if _docling_modules() is None:
+        reasons.append("the docling package is not installed (pip install design-kb[docling])")
+    return reasons
+
+
+def _read_docling(ctx: ExtractContext, pdfium) -> Iterable[AssetDraft]:
+    """Read a PDF through IBM Docling and pour the result into the same builder.
+
+    The models Docling runs are local: the artifacts folder is given to it
+    explicitly, its remote-service and external-asset switches are off, and the
+    pipeline is built for PDF only, so nothing is fetched and nothing is
+    downloaded. If conversion fails anyway, the default reader takes the file
+    and the reason is said on the document, once.
+    """
+    try:
+        builder, info = _docling_document(ctx)
+    except Exception as exc:
+        reason = f"conversion failed: {type(exc).__name__}: {clip(str(exc), 160)}"
+        ctx.logger.warning("docling could not read %s: %s", ctx.file.name, reason)
+        yield from _read_default(pdfium, ctx, docling_note=reason)
+        return
+    builder.info = info
+    yield from builder.drafts(
+        ctx, level=Level.DOCUMENT if builder.parts else Level.PARSED, method="tool",
+        tags=["text", "docling"],
+    )
+
+
+def _docling_document(ctx: ExtractContext) -> tuple[DocumentBuilder, dict[str, Any]]:
+    """Run the Docling pipeline and assemble its reading order into document parts."""
+    converter_mod, options_mod, base_mod = _docling_modules()
+    assert converter_mod and options_mod and base_mod  # the guard checked this before calling
+    options = options_mod.PdfPipelineOptions()
+    options.artifacts_path = Path(str(ctx.settings.get("docling_artifacts_dir", "")).strip())
+    # Every way the pipeline could reach out is off: the models come from the artifacts folder
+    # or not at all.
+    options.enable_remote_services = False
+    options.allow_external_assets = False
+    options.generate_page_images = False
+    options.generate_picture_images = False
+    options.do_ocr = bool(ctx.settings.get("ocr", True))
+    if hasattr(options, "document_timeout"):
+        options.document_timeout = float(ctx.settings.get("doc_budget_s", 300))
+    structure = getattr(options, "table_structure_options", None)
+    if structure is not None and hasattr(options_mod, "TableFormerMode"):
+        structure.mode = options_mod.TableFormerMode.ACCURATE
+    converter = converter_mod.DocumentConverter(format_options={
+        base_mod.InputFormat.PDF: converter_mod.PdfFormatOption(pipeline_options=options),
+    })
+    result = converter.convert(str(ctx.file.path))
+    status = getattr(result, "status", "")
+    if getattr(base_mod, "ConversionStatus", None) is not None and status == base_mod.ConversionStatus.FAILURE:
+        errors = "; ".join(_error_message(error) for error in list(getattr(result, "errors", []))[:3])
+        raise RuntimeError(errors or "the conversion reported failure")
+    doc = result.document
+    builder = DocumentBuilder(ctx.file, fmt="pdf")
+    info: dict[str, Any] = {
+        "n_pages": len(getattr(doc, "pages", {}) or {}),
+        "pdf_backend": "docling",
+        "docling_status": str(getattr(status, "name", status) or "unknown"),
+    }
+    errors = [_error_message(error) for error in list(getattr(result, "errors", []))[:10]]
+    if errors:
+        info["docling_errors"] = errors
+    if getattr(status, "name", status) and getattr(base_mod, "ConversionStatus", None) is not None \
+            and status != base_mod.ConversionStatus.SUCCESS:
+        builder.note(f"the conversion finished partly: {info['docling_status']}")
+    builder.note("figures are recorded by position only: this backend does not render pictures")
+    _docling_parts(builder, info, doc)
+    return builder, info
+
+
+def _error_message(error: Any) -> str:
+    return clip(getattr(error, "message", None) or str(error), 200)
+
+
+def _docling_page(item: Any) -> int | None:
+    """The page an item was found on, from the first provenance it carries."""
+    for provenance in list(getattr(item, "prov", None) or []):
+        page = getattr(provenance, "page_no", None)
+        if page:
+            return int(page)
+    return None
+
+
+def _docling_parts(builder: DocumentBuilder, info: dict[str, Any], doc: Any) -> None:
+    """The items of a Docling document, in its reading order, as sections, tables and figures.
+
+    Docling states no heading levels, so each section header opens a section of
+    its own and the outline is the headers in the order they come. A formula is
+    kept as a section of its own with its LaTeX as the text. A caption goes to
+    the table or figure that follows it, which is where Docling puts it.
+    """
+    heading: list[str] = []
+    block: list[str] = []
+    block_page: int | None = None
+    sections: Counter = Counter()  # sections and formulas seen per page, for their locators
+    tables: Counter = Counter()
+    figures: Counter = Counter()
+    order = 0
+    caption = None
+    pages = getattr(doc, "pages", {}) or {}
+    for item in doc.iterate_items():
+        order += 1
+        label = str(getattr(item, "label", "") or "").rsplit(".", 1)[-1]
+        page = _docling_page(item)
+        if label in ("FORMULA",):
+            _flush_block(builder, block, block_page, sections, heading)
+            block_page = None
+            latex = clip(getattr(item, "orig", None) or getattr(item, "text", "") or "", 400)
+            sections[page] += 1
+            number = sections[page]
+            locator = (f"p{page}" if number == 1 and page is not None else
+                       f"p{page}.{number}" if page is not None else f"d{order}")
+            builder.add_section(locator, heading, latex, page=page, extra={"formula": latex})
+            caption = None
+        elif label in ("SECTION_HEADER",):
+            _flush_block(builder, block, block_page, sections, heading)
+            block_page = None
+            heading = [clip(getattr(item, "text", "") or "", 200)]
+            caption = None
+        elif label in ("TITLE",):
+            _flush_block(builder, block, block_page, sections, heading)
+            block_page = None
+            title = clip(getattr(item, "text", "") or "", 300)
+            if title and not info.get("title"):
+                info["title"] = title
+            caption = None
+        elif label in ("TABLE",):
+            _flush_block(builder, block, block_page, sections, heading)
+            block_page = None
+            data = getattr(item, "data", None)
+            rows = [[clip(cell.text) if getattr(cell, "text", None) is not None else ""
+                     for cell in row] for row in getattr(data, "grid", []) or []]
+            tables[page] += 1
+            locator = (f"p{page}:t{tables[page]}" if page is not None else f"t{order}")
+            builder.add_table(locator, rows, page=page, caption=caption, fields={
+                "n_rows_stated": getattr(data, "num_rows", None),
+                "n_cols_stated": getattr(data, "num_cols", None),
+            })
+            caption = None
+        elif label in ("PICTURE",):
+            _flush_block(builder, block, block_page, sections, heading)
+            block_page = None
+            figures[page] += 1
+            locator = (f"p{page}:f{figures[page]}" if page is not None else f"f{order}")
+            builder.add_figure(locator, caption=caption, page=page, fields={"image": None})
+            caption = None
+        elif label in ("CAPTION",):
+            caption = clip(getattr(item, "text", "") or "", 300)
+        elif label in ("PAGE_HEADER", "PAGE_FOOTER", "EMPTY", "PAGE_FURNITURE"):
+            pass  # running heads: the furniture layer, read and left out
+        else:
+            text = clip(getattr(item, "text", "") or "")
+            if not text:
+                continue
+            if block and page is not None and block_page is not None and page != block_page:
+                _flush_block(builder, block, block_page, sections, heading)
+                block_page = None
+            if not block:
+                block_page = page
+            block.append(text)
+    _flush_block(builder, block, block_page, sections, heading)
+    if not pages:
+        builder.note("the document states no page sizes")
+
+
+def _flush_block(builder: DocumentBuilder, block: list[str], page: int | None,
+                 sections: Counter, heading: list[str]) -> None:
+    """The running text gathered since the last heading or page change, as one section."""
+    if not block:
+        return
+    sections[page] += 1
+    number = sections[page]
+    locator = f"p{page}" if page is not None else f"doc{number}"
+    if number > 1 and page is not None:
+        locator = f"p{page}.{number}"
+    builder.add_section(locator, heading, "\n".join(block), page=page)
+    block.clear()
