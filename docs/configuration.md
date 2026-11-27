@@ -14,6 +14,8 @@ Generated file after `dkb init` (values are the defaults):
 [ingest]
 batch_size = 50
 max_file_mb = 512
+table_max_mb = 64
+table_max_rows = 2000000
 archive_max_members = 5000
 archive_max_total_mb = 4096
 archive_max_hash_mb = 2048
@@ -53,6 +55,8 @@ changing a setting re-reads the affected files on the next scan.
 |---|---|---|
 | `batch_size` | 50 | Files committed per transaction; interrupting a scan loses at most this much work. |
 | `max_file_mb` | 512 | Larger files are cataloged by name only (`too_large`), never hashed or read. |
+| `table_max_mb` | 64 | Megabytes read of one CSV or TSV file; the rest is cut off and the asset says so. Followed by `table`. |
+| `table_max_rows` | 2000000 | Rows read of one CSV or TSV file at most. Followed by `table`. |
 | `archive_max_members` | 5000 | An archive with more members stops expanding there, with a warning. |
 | `archive_max_total_mb` | 4096 | Unpacked size written to disk per archive, across all members. |
 | `archive_max_hash_mb` | 2048 | Unpacked size hashed per archive; members beyond it are cataloged without a content hash. |

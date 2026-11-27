@@ -78,6 +78,9 @@ class TableConnector:
     id = "table"
     version = "1"
     extensions = ("csv", "tsv")
+    # The ingest settings that bound what it reads. The pipeline records their values with the file,
+    # so raising or lowering a limit has the tables read again by an ordinary scan.
+    settings = ("table_max_mb", "table_max_rows")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file

@@ -356,3 +356,40 @@ def test_parquet_hdf5_and_mat_files_are_read_by_their_reader_where_it_is_install
             # scipy lists a string variable as one row of characters, not as 1 x len
             {"name": "name", "type": "variable", "shape": [1], "dtype": "char"},
         ]
+
+
+def test_the_table_limits_are_ingest_settings_and_changing_one_reads_the_tables_again(
+    tmp_path: Path, home: Path
+) -> None:
+    """The two limits live in dkb.toml. They are part of what is recorded with a table, so that
+    raising or lowering one has the tables read again by an ordinary scan, without --force."""
+    from conftest import file_row, make_ingestor
+    from design_kb.config import IngestSettings, RootConfig
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "curves.csv").write_text(
+        "f_ghz,s11_db\n" + "".join(f"{2.0 + i * 0.01},{-10 - i * 0.1}\n" for i in range(40)), encoding="utf-8"
+    )
+    root = RootConfig(name="demo", path=data)
+    defaults = IngestSettings()
+    store, ingestor = make_ingestor(home)
+    first = ingestor.scan(root)
+    assert first.ok == 1
+    recorded = file_row(store, "demo", "curves.csv")
+    assert recorded["connector_id"] == "table"
+    assert recorded["connector_version"] == f"1|table_max_mb={defaults.table_max_mb},table_max_rows={defaults.table_max_rows}"
+    fields = json.loads(store.conn.execute("SELECT fields_json FROM assets WHERE kind = 'table'").fetchone()[0])
+    assert fields["n_rows"] == 40 and "truncated" not in fields
+    store.close()
+
+    store, ingestor = make_ingestor(home, settings=IngestSettings(table_max_rows=10))
+    second = ingestor.scan(root)
+    assert (second.ok, second.skipped) == (1, 0)  # read again because the setting changed
+    assert file_row(store, "demo", "curves.csv")["connector_version"] == f"1|table_max_mb={defaults.table_max_mb},table_max_rows=10"
+    fields = json.loads(store.conn.execute("SELECT fields_json FROM assets WHERE kind = 'table'").fetchone()[0])
+    assert fields["n_rows"] == 10 and "only the first 10 rows" in fields["truncated"]
+
+    third = ingestor.scan(root)  # same settings again: nothing is read
+    assert (third.ok, third.skipped) == (0, 1)
+    store.close()

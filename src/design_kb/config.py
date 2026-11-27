@@ -52,6 +52,9 @@ class RootConfig:
 class IngestSettings:
     batch_size: int = 50
     max_file_mb: int = 512
+    # Bounds of the table connector (CSV, TSV): what it reads of one table at most.
+    table_max_mb: int = 64
+    table_max_rows: int = 2_000_000
     archive_max_members: int = 5000
     archive_max_total_mb: int = 4096  # unpacked size of what is written to disk
     archive_max_hash_mb: int = 2048  # unpacked size of what is only hashed, per archive

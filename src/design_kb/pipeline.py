@@ -381,19 +381,26 @@ class Ingestor:
             return
 
     def _members_stale(self, root_id: str, rel: str) -> bool:
-        """True when a member of this archive would now be handled by a newer connector."""
+        """True when a member of this archive would be recorded differently today than it was then.
+
+        The connector that read a member is named on its row. Several connectors can share an
+        extension and the member's file is gone after the scan, so only that name tells which
+        one took it: the member is stale when that connector is no longer registered, or when it
+        records another version stamp today (its own version, the optional libraries present, the
+        settings it follows). A member the catalog took is stale when the catalog's stamp changed.
+        """
         for row in self.store.contained(root_id, rel):
             if row["status"] != STATUS_OK:
                 continue
-            ext = row["ext"]
-            expander = self.registry.expander_for(ext)
-            plugin = expander or self.registry.resolve(ext) or self.catalog
-            # A member can have been read by the connector for its extension or, when that one
-            # could not take it, by the catalog. It is stale when neither would record today
-            # the version that was recorded then.
-            if row["connector_version"] not in (
-                self._stamp(plugin, ext), self._stamp(self.catalog, ext)
-            ):
+            recorded = row["connector_id"]
+            if recorded == self.catalog.id:
+                if row["connector_version"] != self._stamp(self.catalog, row["ext"]):
+                    return True
+                continue
+            plugin = self.registry.get(recorded) if recorded else None
+            if plugin is None:  # read again by whatever takes its place
+                return True
+            if row["connector_version"] != self._stamp(plugin, row["ext"]):
                 return True
         return False
 
@@ -442,6 +449,8 @@ class Ingestor:
                 "archive_max_members": self.settings.archive_max_members,
                 "archive_max_total_mb": self.settings.archive_max_total_mb,
                 "archive_max_hash_mb": self.settings.archive_max_hash_mb,
+                "table_max_mb": self.settings.table_max_mb,
+                "table_max_rows": self.settings.table_max_rows,
                 "ocr": self.settings.ocr,
                 "ocr_max_pages": self.settings.ocr_max_pages,
                 "ocr_max_pixels": self.settings.ocr_max_pixels,

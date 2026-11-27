@@ -99,6 +99,10 @@ class ConnectorRegistry:
             return None
         return connector
 
+    def get(self, plugin_id: str) -> Connector | ContainerExpander | None:
+        """The registered connector with this id, or None when there is none (or it was disabled)."""
+        return self._by_id.get(plugin_id)
+
     @property
     def trigger_names(self) -> frozenset[str]:
         return frozenset(self._triggers)

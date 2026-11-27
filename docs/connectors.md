@@ -50,7 +50,7 @@ script disagree.
 | `hdl` | .v, .sv, .vhd, .vhdl | -- | -- | -- | L1 | Verilog, SystemVerilog and VHDL sources: the module and its ports and parameters |
 | `constraints` | .sdc, .sdf, .spef, .lef, .def, .upf, .saif, .vcd, .gds, .gds2, .oas | -- | -- | -- | L1 | digital sidecar files (SDC, SDF, SPEF, LEF/DEF, UPF, SAIF, VCD, GDS/OASIS) as constraint records |
 | `script` | .py, .ipynb, .m, .vbs, .ael, .il, .skl, .tcl, .js, .ps1, .sh, .bat | -- | -- | -- | L1 | scripts and notebooks (Python, MATLAB, Tcl, shell, ...): functions, classes and structure |
-| `table` | .csv, .tsv | -- | -- | -- | L1 | CSV and TSV tables with their columns, types and row counts |
+| `table` | .csv, .tsv | -- | `table_max_mb`, `table_max_rows` | -- | L1 | CSV and TSV tables with their columns, types and row counts |
 | `array` | .npy, .npz, .parquet, .h5, .hdf5, .mat | `numpy`, `h5py`, `scipy.io`, `pyarrow.parquet`, `fastparquet`, `polars` | -- | -- | L1 | NPY, NPZ, HDF5, MAT and Parquet arrays: shapes and dtypes from the headers, no values; NPY/NPZ need numpy even for the header |
 | `kicad` | .kicad_pcb, .kicad_sch, .kicad_sym, .kicad_mod, .kicad_wks | -- | -- | -- | L1 | KiCad boards, schematics, symbol and footprint libraries: title block, nets, footprints |
 | `eagle` | .schdoc, .pcbdoc, .prjpcb, .brd | -- | -- | -- | L1 | Eagle XML boards and schematics; a binary Altium document is registered with a note instead |

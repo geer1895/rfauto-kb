@@ -10,8 +10,10 @@ import pytest
 from conftest import build_tree, file_row, make_ingestor, rows, snapshot
 from design_kb import registry as registry_module
 from design_kb.config import IngestSettings, RootConfig
+from design_kb.connectors import default_registry
 from design_kb.connectors.archive import ZipExpander
 from design_kb.connectors.catalog import CatalogConnector
+from design_kb.connectors.tables import TableConnector
 from design_kb.connectors.text import TextConnector
 from design_kb.contracts import AssetDraft
 from design_kb.pipeline import Ingestor
@@ -199,7 +201,7 @@ def test_newer_connector_reextracts_its_files_including_inside_unchanged_archive
         version = "3"
 
     reopened = Store.open(home / "dkb.sqlite3")
-    registry = build_registry((NewTextConnector(), ZipExpander(), CatalogConnector()))
+    registry = build_registry((NewTextConnector(), ZipExpander(), TableConnector(), CatalogConnector()))
     report = Ingestor(reopened, registry, home).scan(_root(data, exclude=["skipme.*"]))
 
     # Redone: three top-level text files, the JSON record (whose connector has moved
@@ -521,19 +523,52 @@ def test_root_anchored_exclusions_and_directory_pruning(
     assert store.get_file("demo", "run_01/_rfauto_runner.py")["status"] == "ok"
 
 
-def test_excluded_archive_also_forgets_its_members(tmp_path: Path, home: Path, data: Path) -> None:
+def test_excluded_archive_also_forgets_its_members_at_every_depth(tmp_path: Path, home: Path, data: Path) -> None:
     data.mkdir()
+    nested = data / "_nested.zip"
+    with zipfile.ZipFile(nested, "w") as inner:
+        inner.writestr("deep.txt", "two archives down")
     with zipfile.ZipFile(data / "bundle.zip", "w") as archive:
         archive.writestr("inside.txt", "hello from archive")
+        archive.write(nested, "inner.zip")
+    nested.unlink()
     store, ingestor = make_ingestor(home)
     ingestor.scan(_root(data))
-    assert store.get_file("demo", "bundle.zip#inside.txt")["status"] == "ok"
+    members = ("bundle.zip#inside.txt", "bundle.zip#inner.zip", "bundle.zip#inner.zip#deep.txt")
+    assert [store.get_file("demo", member)["status"] for member in members] == ["ok"] * 3
 
+    # The rule names the outermost archive only; everything that was unpacked from it goes with it.
     report = ingestor.scan(_root(data, exclude=["/*.zip"]))
-    assert report.forgotten == 2
-    assert report.missing == 0
+    assert report.forgotten == 1 + len(members)
+    assert report.missing == 0  # a member is never left behind as "missing"
     assert store.get_file("demo", "bundle.zip") is None
-    assert store.get_file("demo", "bundle.zip#inside.txt") is None
+    assert all(store.get_file("demo", member) is None for member in members)
+    assert store.conn.execute("SELECT COUNT(*) FROM files WHERE status = 'missing'").fetchone()[0] == 0
+
+
+def test_a_member_is_stale_only_when_the_connector_that_read_it_changed(tmp_path: Path, home: Path, data: Path) -> None:
+    build_tree(data)
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data, exclude=["skipme.*"]))
+    # Two connectors list csv: the one for S-parameter curve folders and the plain table reader.
+    # The member went to the second. What is recorded for it is that connector's stamp.
+    member = file_row(store, "demo", FOLDER + "bundle.zip#sub/data.csv")
+    assert member["connector_id"] == "table" and member["connector_version"].startswith("1|table_max_mb=")
+    store.close()
+
+    # Nothing changed: the archive is not expanded again for it.
+    reopened = Store.open(home / "dkb.sqlite3")
+    again = Ingestor(reopened, default_registry(), home).scan(_root(data, exclude=["skipme.*"]))
+    assert (again.ok, again.skipped) == (0, TOP_LEVEL + MEMBERS)
+
+    # Disable the reader that took it: the member is read again, by the catalog this time.
+    later = Ingestor(reopened, default_registry(disabled=["table"]), home).scan(_root(data, exclude=["skipme.*"]))
+    # the archive, expanded for the member's sake, and the member itself
+    assert (later.ok, later.skipped) == (2, TOP_LEVEL + MEMBERS - 2)
+    member = file_row(reopened, "demo", FOLDER + "bundle.zip#sub/data.csv")
+    assert member["connector_id"] == "catalog" and member["level"] == 0
+    assert file_row(reopened, "demo", FOLDER + "bundle.zip#readme.md")["connector_id"] == "text"
+    reopened.close()
 
 
 def test_watch_roots_detects_new_file_and_ingests_incrementally(tmp_path: Path, home: Path, data: Path) -> None:
