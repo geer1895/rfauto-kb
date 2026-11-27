@@ -18,8 +18,9 @@ to its sample files, a set with a document on the same subject in the same
 words, and cases that fail when that document ranks above the right one.
 
 What is scored is the word search as it is. Nothing here tunes it. One allowance is made for
-copies: when ``dkb dedup mark`` found that an asset is a copy of another, a hit on one answers
-a case whose expected file holds the other — the same text is the same information.
+copies: when ``dkb dedup mark`` found that assets are copies of one another, a hit on one
+answers a case whose expected file holds another of them that carries the very same text. A
+near copy, whose text differs, does not: the difference may be the number the case asks for.
 """
 
 from __future__ import annotations
@@ -106,16 +107,29 @@ def _in_files(hit: dict[str, Any], part: Any) -> bool:
     return any(str(part) in item["rel_path"] for item in hit.get("files") or [])
 
 
+def _text_of(store: Store, asset_id: str, texts: dict[str, str]) -> str:
+    if asset_id not in texts:
+        row = store.conn.execute("SELECT text FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()
+        texts[asset_id] = row["text"] if row else ""
+    return texts[asset_id]
+
+
+def _same_text(first: str, second: str) -> bool:
+    """The same words in the same order: whitespace aside, nothing differs."""
+    return " ".join(first.split()) == " ".join(second.split())
+
+
 def _matches(store: Store, hit: dict[str, Any], expect: dict[str, Any], texts: dict[str, str]) -> bool:
     if _one_matches(store, hit["asset_id"], hit["kind"], hit["locator"], hit.get("files") or [], expect, texts):
         return True
-    # Copies the near-duplicate pass folded behind this hit are the same information: a copy that
-    # lies in the expected file answers the case as well.
+    # Copies folded behind this hit answer for another file only when they carry the very same
+    # text: a near copy is similar, and the difference may be the number the case asks for.
     standing = hit.get("canonical_id")
     if not standing:
         return False
+    hit_text = _text_of(store, hit["asset_id"], texts)
     for member in [standing, *store.duplicates_of([standing]).get(standing, [])]:
-        if member == hit["asset_id"]:
+        if member == hit["asset_id"] or not _same_text(_text_of(store, member, texts), hit_text):
             continue
         files = store.asset_files([member]).get(member, [])
         row = store.conn.execute("SELECT kind, locator FROM assets WHERE asset_id = ?", (member,)).fetchone()
@@ -132,12 +146,8 @@ def _one_matches(store: Store, asset_id: str, kind: str, locator: str, files: li
         return False
     if "locator" in expect and locator != str(expect["locator"]):
         return False
-    if "text" in expect:
-        if asset_id not in texts:
-            row = store.conn.execute("SELECT text FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()
-            texts[asset_id] = row["text"] if row else ""
-        if str(expect["text"]) not in texts[asset_id]:
-            return False
+    if "text" in expect and str(expect["text"]) not in _text_of(store, asset_id, texts):
+        return False
     return True
 
 

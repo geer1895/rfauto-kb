@@ -235,4 +235,19 @@ def test_copies_marked_by_the_near_duplicate_pass_fold_behind_one_hit(tmp_path: 
     assert embed(library, encoder, ["section"]) == 0  # nothing else to do
     assert embed(library, encoder, ["section"], skip_copies=False) == 2  # unless asked for every copy
     assert library.count_copies_without_vector(encoder.name, ["section"]) == 0
+
+    # A near copy — similar text, not the same — does not answer for the file of what it copies.
+    from design_kb.eval import _matches
+
+    near = library.replace_assets(
+        "f_near", [AssetDraft(kind="section", title="isolation resistor", locator="s3",
+                              text=passage.replace("0.5 mm", "0.8 mm"))],
+        content_sha256="n" * 64, connector_id="test", connector_version="1")[0]
+    library.replace_duplicates([*marks, (near, copies[0], 0.9, "near")])
+    library.commit()
+    expect = {"file": "docs/guide.md", "text": "0.5 mm"}
+    as_hit = {"asset_id": near, "kind": "section", "locator": "s3", "files": [], "canonical_id": copies[0]}
+    assert not _matches(library, as_hit, expect, {})
+    exact = {**as_hit, "asset_id": copies[2], "locator": "s1"}  # a true copy of the expected passage
+    assert _matches(library, exact, expect, {})
     library.close()
