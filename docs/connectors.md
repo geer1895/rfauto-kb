@@ -27,13 +27,12 @@ The table below is generated from the registry by
 script disagree.
 
 <!-- BEGIN GENERATED CONNECTOR TABLE (docs/connector_table.py) -->
-
 | id | reads | optional libraries | settings it follows | trigger file | best level | what it reports |
 |---|---|---|---|---|---|---|
 | `rfauto_run` | *(by trigger)* | -- | -- | `meta.json` | L1 | a tuning-run folder (its meta.json is the trigger) as a design run with its points and curves |
 | `rfauto_knowledge` | .yaml, .yml, .json | -- | -- | -- | L1 | knowledge files of the same tuning tool: templates, rules, verified designs, sensitivity rankings |
 | `rfauto_point` | .csv | -- | -- | `sparams.csv`, `sparameters.csv`, `s_params.csv` | L1 | an S-parameter table recorded next to such a run, as a curve plus its folder's points |
-| `pdf` | .pdf | `pypdfium2`, `pdfplumber`, `pypdf`, `rapidocr_onnxruntime` | `ocr`, `ocr_max_pages`, `ocr_max_pixels` | -- | L1-L3 | pages, headings, tables and figures; scanned pages go through text recognition (ocr extra) |
+| `pdf` | .pdf | `pypdfium2`, `pdfplumber`, `pypdf`, `rapidocr_onnxruntime`, `docling` | `ocr`, `ocr_max_pages`, `ocr_max_pixels`, `pdf_backend`, `docling_artifacts_dir` | -- | L1-L3 | pages, headings, tables and figures; scanned pages go through text recognition (ocr extra); or read through IBM Docling when pdf_backend is "docling" and its artifacts folder exists (docling extra) |
 | `epub` | .epub | `bs4`, `lxml` | -- | -- | L3 | chapters, headings, tables, figures (steps aside when beautifulsoup4 is missing) |
 | `html` | .html, .htm | `bs4`, `lxml` | -- | -- | L3 | headings, paragraphs, tables and figures of a page (steps aside when beautifulsoup4 is missing) |
 | `docx` | .docx | `docx` | -- | -- | L3 | Word documents: headings, paragraphs, tables (python-docx) |
@@ -43,15 +42,16 @@ script disagree.
 | `image` | .png, .jpg, .jpeg, .tif, .tiff, .bmp, .gif, .webp | `PIL`, `rapidocr_onnxruntime` | `ocr`, `ocr_max_pixels` | -- | L1-L3 | bitmap pictures; the text in them is read by the OCR engine when it is installed |
 | `svg` | .svg | -- | -- | -- | L1 | vector drawings, including the text they contain |
 | `cad` | .step, .stp, .iges, .igs, .stl, .obj, .ply, .3mf, .dxf, .dwg, .x_t, .x_b, .sat, .sab, .fcstd, .wrl | -- | -- | -- | L1 | CAD files: format, units, parts and quantities; no geometry is measured |
+| `gds` | .gds, .gds2, .oas | `gdstk` | -- | -- | L1 | GDSII walked record-by-record and OASIS through gdstk: cells, references, layers, unit, extent and drawn coverage per top layer (OASIS needs the gds extra) |
 | `ansys` | .aedt, .aedtz | `pyaedt`, `ansys.aedt.core` | `ansys_read`, `ansys_version` | -- | L2 | Ansys electronics projects, read through AEDT on a copy; only when ansys_read is on and PyAEDT is installed |
-| `sparam_file` | .s1p, .s2p, .s3p, .s4p, .s5p, .s6p, .s7p, .s8p, .snp, .ts, .cit, .cta, .cft, .mdf | -- | -- | -- | L1 | Touchstone, CITIfile and MDIF files: format, ports, and the extremes of every matrix entry |
+| `sparam_file` | .s1p, .s2p, .s3p, .s4p, .s5p, .s6p, .s7p, .s8p, .snp, .ts, .cit, .cta, .cft, .mdf | -- | -- | -- | L1 | Touchstone (1.x and 2.0), CITIfile and MDIF files: format, ports, the extremes of every matrix entry, and, where the data allows, the -10 dB bandwidth, the reciprocity deviation and the largest singular value |
 | `netlist` | .sp, .spi, .cir, .ckt, .net, .spice, .mod, .lib, .scs, .cdl, .dspf, .va, .vams, .asc, .sub, .spf | -- | -- | -- | L1 | SPICE-family netlists: subcircuits and models; Verilog-A modules; Liberty cells |
 | `cst` | .cst, .mws, .par, .sig, .mod, .mcs | -- | -- | -- | L1 | CST Studio Suite files: text .par/.mcs/.mod parsed statically; binary .cst/.mws/.sig/.mod cataloged with folder hints |
 | `hdl` | .v, .sv, .vhd, .vhdl | -- | -- | -- | L1 | Verilog, SystemVerilog and VHDL sources: the module and its ports and parameters |
-| `constraints` | .sdc, .sdf, .spef, .lef, .def, .upf, .saif, .vcd, .gds, .gds2, .oas | -- | -- | -- | L1 | digital sidecar files (SDC, SDF, SPEF, LEF/DEF, UPF, SAIF, VCD, GDS/OASIS) as constraint records |
+| `constraints` | .sdc, .sdf, .spef, .lef, .def, .upf, .saif, .vcd, .gds, .gds2, .oas | -- | -- | -- | L1 | digital sidecar files (SDC, SDF, SPEF, LEF/DEF, UPF, SAIF, VCD) as constraint records; an OASIS layout lands here as a record when the gds extra is not installed |
 | `script` | .py, .ipynb, .m, .vbs, .ael, .il, .skl, .tcl, .js, .ps1, .sh, .bat | -- | -- | -- | L1 | scripts and notebooks (Python, MATLAB, Tcl, shell, ...): functions, classes and structure |
 | `table` | .csv, .tsv | -- | `table_max_mb`, `table_max_rows` | -- | L1 | CSV and TSV tables with their columns, types and row counts |
-| `array` | .npy, .npz, .parquet, .h5, .hdf5, .mat | `numpy`, `h5py`, `scipy.io`, `pyarrow.parquet`, `fastparquet`, `polars` | -- | -- | L1 | NPY, NPZ, HDF5, MAT and Parquet arrays: shapes and dtypes from the headers, no values; NPY/NPZ need numpy even for the header |
+| `array` | .npy, .npz, .parquet, .h5, .hdf5, .mat | `numpy`, `h5py`, `scipy.io`, `pyarrow.parquet`, `fastparquet`, `polars` | -- | -- | L1 | NPY, NPZ, HDF5, MAT and Parquet arrays: shapes and dtypes from the headers, and count, min, max and mean of numeric arrays within a value budget; NPY/NPZ need numpy even for the header |
 | `kicad` | .kicad_pcb, .kicad_sch, .kicad_sym, .kicad_mod, .kicad_wks | -- | -- | -- | L1 | KiCad boards, schematics, symbol and footprint libraries: title block, nets, footprints |
 | `eagle` | .schdoc, .pcbdoc, .prjpcb, .brd | -- | -- | -- | L1 | Eagle XML boards and schematics; a binary Altium document is registered with a note instead |
 | `gerber` | .gbr, .gtl, .gbl, .gts, .gbs | -- | -- | -- | L1 | Gerber layers: format, file function, apertures |

@@ -50,7 +50,8 @@ DETAILS: dict[str, dict[str, str]] = {
     },
     "pdf": {
         "level": "L1-L3",
-        "about": "pages, headings, tables and figures; scanned pages go through text recognition (ocr extra)",
+        "about": "pages, headings, tables and figures; scanned pages go through text recognition (ocr extra); "
+                 "or read through IBM Docling when pdf_backend is \"docling\" and its artifacts folder exists (docling extra)",
     },
     "epub": {
         "level": "L3",
@@ -112,17 +113,24 @@ DETAILS: dict[str, dict[str, str]] = {
         "level": "L1",
         "about": "CST Studio Suite files: text .par/.mcs/.mod parsed statically; binary .cst/.mws/.sig/.mod cataloged with folder hints",
     },
+    "gds": {
+        "level": "L1",
+        "about": "GDSII walked record-by-record and OASIS through gdstk: cells, references, layers, unit, extent "
+                 "and drawn coverage per top layer (OASIS needs the gds extra)",
+    },
     "hdl": {
         "level": "L1",
         "about": "Verilog, SystemVerilog and VHDL sources: the module and its ports and parameters",
     },
     "constraints": {
         "level": "L1",
-        "about": "digital sidecar files (SDC, SDF, SPEF, LEF/DEF, UPF, SAIF, VCD, GDS/OASIS) as constraint records",
+        "about": "digital sidecar files (SDC, SDF, SPEF, LEF/DEF, UPF, SAIF, VCD) as constraint records; an OASIS "
+                 "layout lands here as a record when the gds extra is not installed",
     },
     "sparam_file": {
         "level": "L1",
-        "about": "Touchstone, CITIfile and MDIF files: format, ports, and the extremes of every matrix entry",
+        "about": "Touchstone (1.x and 2.0), CITIfile and MDIF files: format, ports, the extremes of every matrix entry, "
+                 "and, where the data allows, the -10 dB bandwidth, the reciprocity deviation and the largest singular value",
     },
     "table": {
         "level": "L1",
@@ -130,7 +138,8 @@ DETAILS: dict[str, dict[str, str]] = {
     },
     "array": {
         "level": "L1",
-        "about": "NPY, NPZ, HDF5, MAT and Parquet arrays: shapes and dtypes from the headers, no values; NPY/NPZ need numpy even for the header",
+        "about": "NPY, NPZ, HDF5, MAT and Parquet arrays: shapes and dtypes from the headers, and count, min, max and "
+                 "mean of numeric arrays within a value budget; NPY/NPZ need numpy even for the header",
     },
     "script": {
         "level": "L1",
