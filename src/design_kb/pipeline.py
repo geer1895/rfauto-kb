@@ -7,6 +7,8 @@ Properties this module is responsible for, and tests pin down:
 - A re-scan of an unchanged tree writes nothing and re-extracts nothing.
 - Interrupting a scan and running it again produces no duplicates.
 - One broken file never stops the scan; it is recorded as ``failed`` with a reason.
+- The relations between assets (the graph) follow the assets: a scan derives them for
+  what it wrote, in the same transaction, so they are never ahead of or behind the assets.
 - A connector that reports nothing is recorded as ``empty``, not as a success.
 """
 
@@ -35,12 +37,17 @@ from .contracts import (
     FileRecord,
     Level,
 )
+from .graph import build as build_graph
+from .graph import index_assets
 from .ids import sha256_file
 from .registry import ConnectorRegistry, plugin_accepts
 from .store import STATUS_OK, Store, file_id_for
 
 # Statuses that settle a file until it changes on disk or its connector changes.
 _SETTLED = (STATUS_OK, "empty", "degraded", "too_large")
+# Kinds other assets name in their records. When one of them is written, assets indexed
+# earlier may point at it by name and could not be linked while it was not there yet.
+_GRAPH_HUBS = ("template", "rule")
 
 
 @dataclass
@@ -207,6 +214,7 @@ class ScanReport:
     would_process: int = 0
     guarded: bool = False  # the process was made unable to write into the root
     assets_written: int = 0
+    edges_written: int = 0  # relations derived for the assets written (some more than once)
     bytes_hashed: int = 0
     per_ext: dict[str, ExtStat] = field(default_factory=dict)
     errors: list[dict[str, str]] = field(default_factory=list)
@@ -241,6 +249,11 @@ class Ingestor:
         self._since_commit = 0
         self._commits = 0
         self._claims: dict[tuple[str, str], _Claim] = {}
+        # Relations wait to be derived until the batch is committed: deriving them reads
+        # the hub assets of the whole library, which is worth doing once per batch, not per file.
+        self._graph_ids: list[str] = []
+        self._graph_linked: set[str] = set()
+        self._graph_hubs = False
 
     # ------------------------------------------------------------------ public
     def scan(
@@ -273,6 +286,7 @@ class Ingestor:
         self._since_commit = 0
         self._commits = 0
         self._claims = {}
+        self._graph_ids, self._graph_linked, self._graph_hubs = [], set(), False
         try:
             for path, rel, siblings in iter_dir(
                 root_path, list(root.exclude), set(self.settings.exclude_dirs),
@@ -289,6 +303,8 @@ class Ingestor:
                     report.complete = False
                     break
         finally:
+            if not dry_run:
+                self._index_graph(report)  # the last, partial batch: with its assets, in one transaction
             self.store.commit()
             if not dry_run:
                 self._fold_log()
@@ -299,6 +315,7 @@ class Ingestor:
             report.forgotten = self._forget_left_out(root)
             report.missing = gone - report.forgotten
             self.store.commit()
+            self._rebuild_graph(report)
         report.finished = time.time()
         return report
 
@@ -318,6 +335,55 @@ class Ingestor:
                 self.store.forget_file(row["file_id"])
                 forgotten += 1
         return forgotten
+
+    def _index_graph(self, report: ScanReport) -> None:
+        """Derive the relations of the assets written since the last time, before their batch is committed.
+
+        Writing a file's assets deletes the old ones, and with them every relation that
+        touched them. So relations are made again for what was written and for the assets
+        elsewhere that were linked to what was deleted: a curve in another folder that
+        names a run keeps its link when the run is read again. Relations are derived data:
+        when they cannot be derived the scan still stands, and says so in its log.
+        """
+        if not self._graph_ids and not self._graph_linked:
+            return
+        ids = [*self._graph_ids, *sorted(self._graph_linked)]
+        self._graph_ids, self._graph_linked = [], set()
+        try:
+            report.edges_written += index_assets(self.store, ids)["edges"]
+        except Exception as exc:  # never worth a scan for
+            self.logger.warning("relations of %d asset(s) could not be derived: %s: %s",
+                               len(ids), type(exc).__name__, str(exc)[:200])
+
+    def _rebuild_graph(self, report: ScanReport) -> None:
+        """Make every relation again when a template or a rule was written in this scan.
+
+        Assets name templates and rules by name. An asset indexed before the template it
+        names was written could not be linked to it; one rebuild from the assets makes the
+        whole graph consistent. It takes a few seconds on a library of a hundred thousand
+        assets, and only runs when one of these was written.
+        """
+        if not self._graph_hubs:
+            return
+        self._graph_hubs = False
+        try:
+            build_graph(self.store)
+        except Exception as exc:
+            self.logger.warning("relations could not be rebuilt: %s: %s", type(exc).__name__, str(exc)[:200])
+
+    def _linked_outside(self, file_id: str) -> set[str]:
+        """Assets of other files that a relation ties to this file's present assets.
+
+        Asked before the file's assets are replaced, while the old ones and their relations
+        are still there. Design notes are left out: they are re-linked through their evidence.
+        """
+        ids = [row[0] for row in self.store.conn.execute(
+            "SELECT asset_id FROM file_assets WHERE file_id = ?", (file_id,))]
+        if not ids:
+            return set()
+        linked = {row["src_id"] for row in self.store.edges_to(ids)}
+        linked.update(row["dst_id"] for row in self.store.edges_from(ids))
+        return {asset_id for asset_id in linked if asset_id not in ids and not asset_id.startswith("note:")}
 
     # ----------------------------------------------------------------- private
     def _claim_for(self, root_id: str, rel: str) -> tuple[_Claim | None, bool]:
@@ -422,9 +488,10 @@ class Ingestor:
             report.errors.append({"path": rel, "error": message[:300]})
         self.logger.warning("%s: %s", rel, message[:300])
 
-    def _maybe_commit(self) -> None:
+    def _maybe_commit(self, report: ScanReport) -> None:
         self._since_commit += 1
         if self._since_commit >= self.settings.batch_size:
+            self._index_graph(report)  # with the batch's assets, in one transaction
             self.store.commit()
             self._since_commit = 0
             self._commits += 1
@@ -704,6 +771,7 @@ class Ingestor:
         report: ScanReport,
         stamp: str,
     ) -> None:
+        linked = self._linked_outside(file_id)  # asked while the old assets and relations are still there
         ctx = self._context(rec, file_id)
         try:
             drafts = [
@@ -748,7 +816,10 @@ class Ingestor:
         report.ok += 1
         report.assets_written += len(ids)
         self._note(report, rec.rel_path, "ok", level)
-        self._maybe_commit()
+        self._graph_ids.extend(ids)
+        self._graph_linked.update(linked)
+        self._graph_hubs = self._graph_hubs or any(draft.kind in _GRAPH_HUBS for draft in drafts)
+        self._maybe_commit(report)
 
     def _expand(
         self,
@@ -800,7 +871,7 @@ class Ingestor:
         report.ok += 1
         report.assets_written += len(ids)
         self._note(report, rec.rel_path, "ok", Level.PARSED)
-        self._maybe_commit()
+        self._maybe_commit(report)
         names = tuple(item["name"] for item in listed)
         try:
             for member in members:
