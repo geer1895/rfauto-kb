@@ -29,8 +29,12 @@ app = typer.Typer(
 )
 roots_app = typer.Typer(no_args_is_help=True, help="Manage the folders that get scanned.")
 models_app = typer.Typer(no_args_is_help=True, help="Inspect and test optional model endpoints.")
+graph_app = typer.Typer(no_args_is_help=True, help="The relations between assets: make them, look at them.")
+note_app = typer.Typer(no_args_is_help=True, help="Design notes: what was learned, held to its evidence.")
 app.add_typer(roots_app, name="root")
 app.add_typer(models_app, name="models")
+app.add_typer(graph_app, name="graph")
+app.add_typer(note_app, name="note")
 
 JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
 
@@ -646,22 +650,6 @@ def context(
     _emit(pack, json_output)
 
 
-@app.command()
-def graph(
-    ctx: typer.Context,
-    asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`.")],
-    hops: Annotated[int, typer.Option("--hops", help="2 also lists runs of the same template family.")] = 1,
-    json_output: Annotated[bool, typer.Option("--json", help="Print the links as JSON.")] = True,
-) -> None:
-    """What an asset is linked to: its points, its family, the document it sits in."""
-    from .context import neighborhood
-
-    session: Session = ctx.obj
-    try:
-        _emit(neighborhood(session.store(), asset_id, hops=max(1, min(hops, 2))), json_output)
-    except ValueError as exc:
-        typer.secho(str(exc), err=True)
-        raise typer.Exit(code=1) from exc
 
 
 @app.command()
@@ -1083,8 +1071,11 @@ def get(
     asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`.")],
     json_output: JsonFlag = False,
 ) -> None:
-    """Show one asset in full."""
+    """Show one asset in full. A design note (its id starts with "note:") is shown the same way."""
     session: Session = ctx.obj
+    if asset_id.startswith("note:"):
+        _show_note(ctx, asset_id[len("note:"):], json_output)
+        return
     asset = session.store().get_asset(asset_id)
     if asset is None:
         typer.secho(f"no such asset: {asset_id}", err=True)
@@ -1265,6 +1256,452 @@ def serve(
 
     session: Session = ctx.obj
     serve_http(session.config().home, host=host, port=port)
+
+
+# ------------------------------------------------------- relations between assets
+@graph_app.command("build")
+def graph_build(
+    ctx: typer.Context,
+    asset_id: Annotated[
+        list[str] | None, typer.Option("--id", help="Only the relations of these assets. Repeatable.")
+    ] = None,
+) -> None:
+    """Derive the relations between assets from what they record.
+
+    A scan does this for whatever it writes. Without --id every relation is
+    cleared and made again from the assets: what to run on a library made
+    before relations existed, or after a connector changed what it records.
+    """
+    from .graph import RELATIONS
+    from .graph import build as build_graph
+
+    session: Session = ctx.obj
+    result = build_graph(session.store(), asset_ids=asset_id or None)
+    typer.echo(f"{'re-made' if result['partial'] else 'made'} {result['edges']:,} relation(s) "
+               f"in {result['seconds']} s")
+    for rel, count in sorted(result["by_rel"].items(), key=lambda item: -item[1]):
+        typer.echo(f"  {rel:16s} {count:>9,}  {RELATIONS.get(rel, '')}")
+
+
+@graph_app.command("stats")
+def graph_stats(ctx: typer.Context, json_output: JsonFlag = False) -> None:
+    """How many relations there are of each kind, and which assets have none."""
+    from .graph import RELATIONS, stats
+
+    session: Session = ctx.obj
+    found = stats(session.store())
+    if json_output:
+        _emit(found, True)
+        return
+    typer.echo(f"{found['edges']:,} relation(s) between {found['nodes']:,} ids")
+    for rel, count in sorted(found["by_rel"].items(), key=lambda item: -item[1]):
+        typer.echo(f"  {rel:16s} {count:>9,}  {RELATIONS.get(rel, '')}")
+    if found["unlinked_by_kind"]:
+        typer.echo("no relation at all: " + ", ".join(
+            f"{kind} {_n(count)}" for kind, count in found["unlinked_by_kind"].items()))
+
+
+@graph_app.command("neighbors")
+def graph_neighbors(
+    ctx: typer.Context,
+    asset_id: Annotated[list[str], typer.Argument(help="Asset id(s) to start from.")],
+    hops: Annotated[int, typer.Option("--hops", help="How many relations to follow (1 to 3).")] = 1,
+    limit: Annotated[int, typer.Option("--limit", help="At most this many ids.")] = 200,
+    json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = True,
+) -> None:
+    """What the relations lead to, each id with how it was reached."""
+    from .graph import neighbors
+
+    session: Session = ctx.obj
+    found = neighbors(session.store(), asset_id, hops=max(1, min(hops, 3)), limit=max(1, limit))
+    if json_output:
+        _emit(found, True)
+        return
+    for node in found["nodes"]:
+        typer.echo(f"{'  ' * node['hops']}[{node['kind']}] {node['title'][:100]}  {node['why']}")
+        typer.echo(f"{'  ' * node['hops']}  id={node['id']}")
+    for note in found["notes"]:
+        typer.echo(f"note {note['note_id']}: {note['claim']}")
+
+
+@graph_app.command("show")
+def graph_show(
+    ctx: typer.Context,
+    asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`.")],
+    hops: Annotated[int, typer.Option("--hops", help="2 also lists runs of the same template family.")] = 1,
+    json_output: Annotated[bool, typer.Option("--json", help="Print the links as JSON.")] = True,
+) -> None:
+    """What an asset states about itself: its points, its family, the document it sits in.
+
+    Read from the asset's own record, not from the relations; `dkb graph
+    neighbors` walks the relations.
+    """
+    from .context import neighborhood
+
+    session: Session = ctx.obj
+    try:
+        _emit(neighborhood(session.store(), asset_id, hops=max(1, min(hops, 2))), json_output)
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+
+# ----------------------------------------------------------------- design notes
+def _evidence(items: list[str] | None, json_source: str | None) -> list[dict[str, str]]:
+    """Evidence as given on the command line: "<asset id>: <quote>" each, or a JSON list (or a file holding one)."""
+    out: list[dict[str, str]] = []
+    for item in items or []:
+        asset_id, sep, quote = item.partition(":")
+        if not sep or not asset_id.strip() or not quote.strip():
+            raise typer.BadParameter('evidence is written "<asset id>: <quote>"', param_hint="--evidence")
+        out.append({"asset_id": asset_id.strip(), "quote": quote.strip()})
+    if json_source:
+        raw = json_source
+        if Path(json_source).is_file():
+            raw = Path(json_source).read_text(encoding="utf-8")
+        try:
+            data = json.loads(raw)
+            items = [{"asset_id": str(item["asset_id"]), "quote": str(item.get("quote") or "")} for item in data]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise typer.BadParameter("expected a JSON list of {asset_id, quote}", param_hint="--evidence-json") from exc
+        out.extend(items)
+    if not out:
+        raise typer.BadParameter('a note needs evidence: --evidence "<asset id>: <quote>"',
+                                param_hint="--evidence")
+    return out
+
+
+def _note_summary(note: dict[str, Any]) -> str:
+    scope = " · ".join(part for part in (note["scope_template"], note["scope_band"]) if part)
+    return f"{note['status']:14s} {note['note_id']}  {note['claim'][:90]}" + (f"   [{scope}]" if scope else "")
+
+
+def _show_note(ctx: typer.Context, note_id: str, json_output: bool) -> None:
+    session: Session = ctx.obj
+    note = session.store().get_note(note_id)
+    if note is None:
+        typer.secho(f"no such note: note:{note_id}", err=True)
+        raise typer.Exit(code=1)
+    if json_output:
+        _emit({"asset_id": f"note:{note_id}", "kind": "design_note", **note}, True)
+        return
+    typer.echo(f"[design_note] {note['claim']}  status {note['status']}  by {note['origin']}"
+               + (f" ({note['model']})" if note["model"] else ""))
+    typer.echo(f"  scope: template {note['scope_template'] or '(any)'} · band {note['scope_band'] or '(any)'}"
+               f" · valid from {note['valid_at']}")
+    if note["invalid_at"]:
+        typer.echo(f"  no longer takes part since {note['invalid_at']}"
+                   + (f", replaced by {note['superseded_by']}" if note["superseded_by"] else ""))
+    if note["reason"]:
+        typer.echo(f"  reason: {note['reason']}")
+    typer.echo("  evidence:")
+    for item in note["evidence"]:
+        typer.echo(f"    {item['asset_id']}{' (no longer in the library)' if not item['in_library'] else ''}: "
+                   f"{item['quote']}")
+
+
+@note_app.command("add")
+def note_add(
+    ctx: typer.Context,
+    claim: Annotated[str, typer.Argument(help="What was learned, in one or two sentences.")],
+    evidence: Annotated[
+        list[str] | None,
+        typer.Option("--evidence", "-e", help='A quote and where it is: "<asset id>: <quote>". Repeatable.'),
+    ] = None,
+    evidence_json: Annotated[
+        str | None, typer.Option("--evidence-json", help="A JSON list of {asset_id, quote}, or a file holding one.")
+    ] = None,
+    template: Annotated[str | None, typer.Option("--template", help="Template family this is about.")] = None,
+    band: Annotated[str | None, typer.Option("--band", help='Band this holds for, e.g. "2.3-2.5".')] = None,
+) -> None:
+    """Record what was learned, with the evidence for it.
+
+    Every quote must appear word for word in the asset it cites; one that
+    does not and nothing is written. A note entered here stands as yours.
+    """
+    from .memory import NoteRejected, add_note
+
+    session: Session = ctx.obj
+    items = _evidence(evidence, evidence_json)
+    try:
+        note = add_note(session.store(), claim, items, scope_template=template or "", scope_band=band or "")
+    except NoteRejected as exc:
+        typer.secho(str(exc), err=True)
+        for item in exc.verification["items"]:
+            if not item["ok"]:
+                typer.secho(f"  {item['index']}. {item['asset_id'] or '(no id)'}: {item['reason']}", err=True)
+        raise typer.Exit(code=1) from exc
+    session.store().commit()
+    typer.echo(f"recorded {note['note_id']}: {note['status']}, {len(note['evidence'])} quote(s) verified")
+
+
+@note_app.command("list")
+def note_list(
+    ctx: typer.Context,
+    status: Annotated[str | None, typer.Option("--status", help="pending_review, approved, rejected, superseded.")] = None,
+    template: Annotated[str | None, typer.Option("--template", help="Notes scoped to this template family.")] = None,
+    retired: Annotated[bool, typer.Option("--retired", help="Include superseded notes.")] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """The design notes on record. Superseded ones are left out unless asked for."""
+    session: Session = ctx.obj
+    found = session.store().list_notes(status=status, scope_template=template, retired=retired)
+    if json_output:
+        _emit(found, True)
+        return
+    if not found:
+        typer.echo("no notes" + (" in this state" if status else ""))
+    for note in found:
+        typer.echo(_note_summary(note))
+
+
+@note_app.command("show")
+def note_show(
+    ctx: typer.Context,
+    note_id: Annotated[str, typer.Argument(help="A note id from `dkb note list`.")],
+    json_output: JsonFlag = False,
+) -> None:
+    """Show one note with its evidence."""
+    _show_note(ctx, note_id, json_output)
+
+
+@note_app.command("approve")
+def note_approve(
+    ctx: typer.Context,
+    note_id: Annotated[str, typer.Argument(help="A note id from `dkb note list`.")],
+    reason: Annotated[str, typer.Option("--reason", help="Why you stand behind it.")] = "",
+) -> None:
+    """Let a note take part: you stand behind its evidence. It is then linked to what it cites."""
+    from .memory import approve_note
+
+    session: Session = ctx.obj
+    try:
+        approve_note(session.store(), note_id, reason=reason)
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    session.store().commit()
+    typer.echo(f"approved {note_id}: it now takes part")
+
+
+@note_app.command("reject")
+def note_reject(
+    ctx: typer.Context,
+    note_id: Annotated[str, typer.Argument(help="A note id from `dkb note list`.")],
+    reason: Annotated[str, typer.Option("--reason", help="Why it was turned down.")] = "",
+) -> None:
+    """Turn a note down. It stays on record and takes no part."""
+    from .memory import reject_note
+
+    session: Session = ctx.obj
+    try:
+        reject_note(session.store(), note_id, reason=reason)
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    session.store().commit()
+    typer.echo(f"rejected {note_id}")
+
+
+@note_app.command("supersede")
+def note_supersede(
+    ctx: typer.Context,
+    note_id: Annotated[str, typer.Argument(help="The note that no longer holds.")],
+    claim: Annotated[str, typer.Argument(help="What holds now.")],
+    evidence: Annotated[
+        list[str] | None,
+        typer.Option("--evidence", "-e", help='A quote and where it is: "<asset id>: <quote>". Repeatable.'),
+    ] = None,
+    evidence_json: Annotated[
+        str | None, typer.Option("--evidence-json", help="A JSON list of {asset_id, quote}, or a file holding one.")
+    ] = None,
+    template: Annotated[str | None, typer.Option("--template", help="Template family this is about.")] = None,
+    band: Annotated[str | None, typer.Option("--band", help='Band this holds for, e.g. "2.3-2.5".')] = None,
+    reason: Annotated[str, typer.Option("--reason", help="What overturned the old note.")] = "",
+) -> None:
+    """Replace a note. The old one stays on record, marked superseded, and stops taking part."""
+    from .memory import NoteRejected, supersede
+
+    session: Session = ctx.obj
+    items = _evidence(evidence, evidence_json)
+    try:
+        result = supersede(session.store(), note_id, claim, items, scope_template=template or "",
+                           scope_band=band or "", reason=reason)
+    except NoteRejected as exc:
+        typer.secho(str(exc), err=True)
+        typer.secho("the old note was left as it was", err=True)
+        raise typer.Exit(code=1) from exc
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    session.store().commit()
+    typer.echo(f"note {note_id} is superseded by {result['new']['note_id']}")
+
+
+# ------------------------------------------------------------------- trade-offs
+def _objectives(items: list[str]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for item in items:
+        name, sep, direction = item.rpartition(":")
+        if not sep:
+            name, direction = item, "min"
+        direction = direction.strip().lower() or "min"
+        if not name.strip() or direction not in ("min", "max"):
+            raise typer.BadParameter('an objective is written "<metric>:min" or "<metric>:max"',
+                                    param_hint="--objective")
+        out.append({"metric": name.strip(), "direction": direction})
+    if len(out) < 2:
+        raise typer.BadParameter("a trade-off needs at least two objectives", param_hint="--objective")
+    return out
+
+
+@app.command()
+def pareto(
+    ctx: typer.Context,
+    template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+    objective: Annotated[
+        list[str] | None,
+        typer.Option("--objective", "-o", help='A recorded metric and which way is better: "s11_db_max_in_band:min". '
+                    "At least two."),
+    ] = None,
+    allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+    limit: Annotated[int | None, typer.Option("--limit", help="At most this many points.")] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Print the whole analysis as JSON.")] = False,
+) -> None:
+    """The Pareto front of a template family's recorded points over several metrics.
+
+    Derived from what the runs recorded: every point keeps its asset id, and
+    nothing is rescaled. The front is the set of points no other recorded
+    point beats on one metric without being worse on another.
+    """
+    from .pareto import compute_pareto_front
+
+    session: Session = ctx.obj
+    objectives = _objectives(objective or [])
+    try:
+        found = compute_pareto_front(session.store(), template, objectives, real_only=not allow_fake, limit=limit)
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if json_output:
+        _emit(found, True)
+        return
+    wanted = " / ".join(f"{item['metric']} {item['direction']}" for item in objectives)
+    typer.echo(f"{template}: {found['n_points']:,} point(s), {found['n_excluded']:,} left out for a missing metric; "
+               f"Pareto front {len(found['front'])} of them  ({wanted})")
+    for point in found["front"]:
+        values = "  ".join(f"{name}={value:g}" for name, value in point["objective_values"].items())
+        typer.echo(f"  cost {point.get('cost')}  {point.get('fidelity_tier') or point.get('channel') or ''}  "
+                   f"{json.dumps(point.get('params'), ensure_ascii=False)}  {values}  id={point['asset_id']}")
+    for note in found["notes"]:
+        typer.echo(f"  note: {note}")
+    typer.echo("derived from the records; not a design verdict")
+
+
+@app.command("transfer-prior")
+def transfer_prior(
+    ctx: typer.Context,
+    template: Annotated[str, typer.Argument(help="Template family of the target.")],
+    band: Annotated[
+        tuple[float, float] | None, typer.Option("--band", help="Target band in GHz, e.g. --band 5.7 5.9.")
+    ] = None,
+    substrate: Annotated[
+        str | None, typer.Option("--substrate", help='Substrate as recorded, or "er=3.66,h=0.508".')
+    ] = None,
+    trials: Annotated[
+        str | None, typer.Option("--trials", help="JSON file of the target's own trials [{params, metrics}]: adds the "
+                                                   "ranking-consistency weights.")
+    ] = None,
+    top_k: Annotated[int, typer.Option("--top", help="How many source tasks.")] = 5,
+    json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = True,
+) -> None:
+    """For a target with no exact match in the library: the nearest recorded tasks and a first-order scaling.
+
+    The scaling moves the recorded lengths with the guided wavelength
+    (1 / (f sqrt(er))). It is a derived starting range, labelled as one on
+    every number, and has to be checked with a solver.
+    """
+    from .transfer import compute_rgpe_weights, match_source_tasks, suggest_scaled_bounds
+
+    session: Session = ctx.obj
+    wanted = substrate
+    if substrate and "=" in substrate:
+        wanted = {}
+        for pair in substrate.split(","):
+            key, sep, value = pair.partition("=")
+            if not sep or key.strip() not in ("er", "h", "h_mm"):
+                raise typer.BadParameter('write the substrate as a name or "er=3.66,h=0.508"',
+                                         param_hint="--substrate")
+            wanted["h_mm" if key.strip() in ("h", "h_mm") else "er"] = float(value)
+    try:
+        sources = match_source_tasks(session.store(), template=template, band_ghz=list(band) if band else None,
+                                     substrate=wanted, top_k=top_k)
+        scaled = suggest_scaled_bounds(session.store(), template, target_band_ghz=list(band) if band else None,
+                                       target_substrate=wanted)
+    except (ValueError, RuntimeError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    result: dict[str, Any] = {"template": template, "band_ghz": list(band) if band else None, "sources": sources,
+                              "scaled_bounds": scaled}
+    if trials:
+        try:
+            own = json.loads(Path(trials).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            typer.secho(f"cannot read the trials: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        result["weights"] = compute_rgpe_weights(own, sources)
+    if not json_output:
+        for source in sources:
+            typer.echo(f"  source {source['run_id']}  {source['template_family']}  band {source.get('band_ghz')}  "
+                       f"distances {json.dumps(source['distances'])}")
+        for name, entry in scaled.get("scaled_params", {}).items():
+            if entry.get("scaled"):
+                typer.echo(f"  {name}: {entry['suggested_range']['low']} to {entry['suggested_range']['high']} mm "
+                           f"(x{entry['scale_factor']['median']}, from {entry['n_sources']} point(s))")
+            else:
+                typer.echo(f"  {name}: not scaled ({entry.get('reason')})")
+        for warning in scaled.get("warnings", []):
+            typer.echo(f"  {warning}")
+        typer.echo("derived by first-order wavelength scaling: a starting range, to be checked with a solver")
+        return
+    _emit(result, True)
+
+
+@app.command("export-dataset")
+def export_dataset(
+    ctx: typer.Context,
+    template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+    out: Annotated[str, typer.Option("--out", help="A new folder for the dataset.")],
+    format: Annotated[str, typer.Option("--format", help="jsonl (always works) or parquet (needs pyarrow).")] = "jsonl",
+    split_by: Annotated[str, typer.Option("--split-by", help="Group the split by run or by study.")] = "run",
+    allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+    fractions: Annotated[
+        tuple[float, float, float] | None, typer.Option("--fractions", help="train val test, e.g. 0.7 0.15 0.15.")
+    ] = (0.7, 0.15, 0.15),
+    seed: Annotated[int, typer.Option("--seed", help="Makes the split the same every time.")] = 0,
+) -> None:
+    """Write a training set for a surrogate model: one row per evaluation, split by whole runs.
+
+    No run lands in two splits, so a model cannot be tested on its own
+    training trajectories. A dataset card sits next to the data. Nothing is
+    written while the privacy check still recognises a user folder, an
+    address or a secret in the rows.
+    """
+    from .dataset_export import DatasetRefused
+    from .dataset_export import export_dataset as write_dataset
+
+    session: Session = ctx.obj
+    try:
+        result = write_dataset(session.store(), Path(out), template=template, format=format, split_by=split_by,
+                               real_only=not allow_fake, fractions=fractions, seed=seed)
+    except DatasetRefused as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    except (ValueError, RuntimeError, OSError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    parts = "  ".join(f"{name} {info['rows']:,} rows in {info['groups']} group(s)" for name, info in result["splits"].items())
+    typer.echo(f"wrote {out}: {result['rows']:,} row(s) of {template}  {parts}")
 
 
 def main() -> None:

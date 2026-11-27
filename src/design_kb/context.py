@@ -210,6 +210,9 @@ def context_pack(
     for hit in _text_hits(store, facets.rest if facets.matched else query, encoder=encoder, reranker=reranker):
         items.append(_text_item(store, hit))
     items.extend(later)
+    # What was learned before and still stands, then what the relations lead to from all of the above.
+    items.extend(design_note_items(store, facets=facets, query=query))
+    items.extend(_linked_items(store, items, template=facets.template))
 
     chosen: list[dict[str, Any]] = []
     left = budget_chars
@@ -230,6 +233,98 @@ def context_pack(
         "omitted": max(0, len(items) - len(chosen)),
         "notes": notes,
     }
+
+
+_TEXT_KINDS = ("section", "table", "figure", "document", "template", "rule", "verified_design")
+
+
+def design_note_items(
+    store: Store, *, notes: list[dict[str, Any]] | None = None, facets: Facets | None = None,
+    query: str | None = None, limit: int = 3,
+) -> list[dict[str, Any]]:
+    """Pack items for the design notes that take part: what was learned, with the quotes it stands on."""
+    from .memory import notes_for
+
+    if notes is None:
+        band = (facets.f0_ghz, facets.f0_ghz) if facets is not None and facets.f0_ghz is not None else None
+        notes = notes_for(store, template=facets.template if facets is not None else None, band=band,
+                          query=query, limit=limit)
+    out: list[dict[str, Any]] = []
+    for order, note in enumerate(notes):
+        out.append(_design_note_item(store, note, 2.4 - 0.05 * order))
+    return out
+
+
+def _design_note_item(store: Store, note: dict[str, Any], score: float, reached_through: Any = None) -> dict[str, Any]:
+    evidence = [
+        {"asset_id": item["asset_id"], "quote": item["quote"],
+         "kind": (item.get("asset") or {}).get("kind"), "title": (item.get("asset") or {}).get("title"),
+         **_origin(store, item["asset_id"])}
+        for item in note["evidence"]
+    ]
+    source: dict[str, Any] = {"asset_id": f"note:{note['note_id']}", "locator": "note",
+                              **{key: value for key, value in (evidence[0] if evidence else {}).items()
+                                 if key in ("root", "path")}}
+    if reached_through:
+        source["reached_through"] = reached_through
+    claim = note["claim"]
+    return {
+        "kind": "design_note", "title": claim[:120], "text": claim, "full_text": claim, "score": score,
+        "source": source,
+        "fields": {"status": note["status"], "origin": note["origin"], "model": note["model"],
+                   "valid_at": note["valid_at"], "scope_template": note["scope_template"],
+                   "scope_band": note["scope_band"], "evidence": evidence},
+    }
+
+
+def _linked_items(
+    store: Store, items: list[dict[str, Any]], *, template: str | None = None, limit: int = 4,
+) -> list[dict[str, Any]]:
+    """What the relations lead to from the runs and passages gathered so far, each with the path.
+
+    Read out of what the assets record, never modelled: the rules a run fired on, the template it
+    uses, the trials and curves that come from it, the notes its evidence supports. A note is
+    offered only where its scope applies, however it was reached.
+    """
+    from .graph import ppr_expand
+    from .memory import notes_for
+
+    applicable = {note["note_id"] for note in notes_for(store, template=template, limit=500)}
+
+    ids = {item["source"]["asset_id"] for item in items}
+    seeds = [item["source"]["asset_id"] for item in items if item["kind"] in ("design_run", "rule", "sensitivity")][:5]
+    seeds += [item["source"]["asset_id"] for item in items if item["kind"] in _TEXT_KINDS][:3]
+    if not seeds:
+        return []
+    reached_all = ppr_expand(store, seeds, top_k=12)
+    best = max((float(reached["score"]) for reached in reached_all), default=0.0)
+    out: list[dict[str, Any]] = []
+    for reached in reached_all:
+        node = reached["id"]
+        if node in ids or len(out) >= limit:
+            continue
+        path = [{"id": step["id"], "rel": step["rel"]} for step in reached["path"]]
+        score = 1.3 * (float(reached["score"]) / best) if best else 0.0
+        if node.startswith("note:"):
+            note = store.get_note(node[len("note:"):])
+            if note is None or note["note_id"] not in applicable or note["evidence_missing"]:
+                continue
+            out.append(_design_note_item(store, note, score, reached_through=path))
+            continue
+        asset = store.get_asset(node)
+        if asset is None or asset["kind"] == "file":
+            continue
+        text = asset.get("text") or ""
+        out.append({
+            "kind": asset["kind"], "title": asset["title"], "text": text, "full_text": text,
+            "score": round(score, 4),
+            "source": {"asset_id": node, "locator": asset["locator"], "reached_through": path,
+                       **_origin(store, node)},
+            "fields": {key: asset["fields"][key] for key in (
+                "template_family", "fidelity_tier", "band_ghz", "substrate", "cost", "verdict", "run_id",
+                "trial_number", "id", "template", "heading_path") if key in asset["fields"]},
+        })
+    return out
 
 
 def _runs(store: Store, facets: Facets) -> list[dict[str, Any]]:

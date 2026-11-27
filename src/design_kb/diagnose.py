@@ -196,6 +196,46 @@ def _find_sensitivities(
     return out
 
 
+def _design_notes(
+    store: Store, *, resolved_template: str | None, resolved_f0: float | None, band_ghz: list[float] | None,
+    search_text: str,
+) -> list[dict[str, Any]]:
+    """The design notes that take part for this template and band, best first for the symptom."""
+    from .memory import notes_for
+
+    band: tuple[float, float] | None = None
+    if isinstance(band_ghz, list) and len(band_ghz) == 2:
+        band = (float(band_ghz[0]), float(band_ghz[1]))
+    elif resolved_f0 is not None:
+        band = (float(resolved_f0), float(resolved_f0))
+    return notes_for(store, template=resolved_template, band=band, query=search_text or None, limit=5)
+
+
+def _related(store: Store, seeds: list[str], top_k: int = 10) -> list[dict[str, Any]]:
+    """What the relations lead to from the evidence already gathered, each with the path it was reached by."""
+    from .graph import ppr_expand
+
+    known = set(seeds)
+    out: list[dict[str, Any]] = []
+    for reached in ppr_expand(store, seeds, top_k=top_k):
+        node = reached["id"]
+        if node in known or node.startswith("note:"):
+            continue  # a note already came through _design_notes, with its evidence
+        asset = store.get_asset(node)
+        if asset is None or asset["kind"] == "file":
+            continue
+        known.add(node)
+        out.append({
+            "asset_id": node, "kind": asset["kind"], "title": asset["title"], "locator": asset["locator"],
+            "score": round(float(reached["score"]), 6), "hops": reached["hops"],
+            "path": [{"id": step["id"], "rel": step["rel"]} for step in reached["path"]],
+            "fields": {key: asset["fields"][key] for key in (
+                "template_family", "fidelity_tier", "band_ghz", "substrate", "cost", "verdict", "run_id",
+                "trial_number", "id", "template") if key in asset["fields"]},
+        })
+    return out[:8]
+
+
 def diagnose_design(
     store: Store,
     *,
@@ -355,6 +395,20 @@ def diagnose_design(
     for p in passages[:2]:
         _add_citation(f"Supporting {p['kind']}: {p['title']}", p["asset_id"], p["quote"], p["files"])
 
+    # What was learned before and still stands, and what the relations lead to from the evidence above.
+    design_notes = _design_notes(
+        store, resolved_template=resolved_template, resolved_f0=resolved_f0, band_ghz=band_ghz,
+        search_text=search_text)
+    for note in design_notes:
+        for item in note["evidence"]:
+            files = [{"root": f["root"], "path": f["rel_path"]} for f in (item.get("asset") or {}).get("files", [])[:1]]
+            _add_citation(f"Design note: {note['claim']}", item["asset_id"], item["quote"], files)
+    related = _related(
+        store, [rule["asset_id"] for rule in rules] + [s["asset_id"] for s in sensitivities]
+        + [pt["asset_id"] for pt in top_points[:3] if pt.get("asset_id")]
+        + [p["asset_id"] for p in passages[:2]],
+    )
+
     return {
         "query": raw_query,
         "facets": {
@@ -373,6 +427,8 @@ def diagnose_design(
         "bounds_meta": bounds_meta,
         "top_points": top_points,
         "passages": passages,
+        "design_notes": design_notes,
+        "related": related,
         "citations": citations,
         "notes": list(dict.fromkeys(notes)),
     }

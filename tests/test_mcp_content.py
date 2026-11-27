@@ -17,7 +17,8 @@ pytest.importorskip("mcp")
 TOOLS = {
     "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
     "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_find_design", "dkb_context",
-    "dkb_graph", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
+    "dkb_graph", "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
+    "dkb_pareto_front", "dkb_transfer_prior", "dkb_record_note",
 }
 SCHEMAD_TOOLS = {"dkb_search", "dkb_get", "dkb_context", "dkb_prior_pack"}
 
@@ -200,18 +201,18 @@ async def test_tool_meta_covers_exactly_the_tools_of_the_server(library: Path) -
     from design_kb.mcp_server import build_server
 
     assert set(TOOL_META) == TOOLS
-    bare = build_server(library)
-    registered = {tool.name: tool for tool in bare._tool_manager.list_tools()}
+    server = build_server(library)  # the server applies the metadata itself, before any tools/list
+    registered = {tool.name: tool for tool in server._tool_manager.list_tools()}
     assert set(registered) == TOOLS
-    assert all(tool.annotations is None for tool in registered.values())  # nothing applied yet
-
-    server = build_server(library)  # a fresh server: annotations applied before any tools/list
-    assert set(apply_tool_meta(server)) == TOOLS
+    assert set(apply_tool_meta(server)) == TOOLS  # and applying it again changes nothing
     listed = {tool.name: tool for tool in await server.list_tools()}
     scan = listed["dkb_scan"]
     assert scan.annotations.read_only_hint is False and scan.annotations.destructive_hint is False
     assert scan.annotations.idempotent_hint is True  # safe to repeat; writes only into the library
-    for name in TOOLS - {"dkb_scan"}:
+    note = listed["dkb_record_note"]
+    assert note.annotations.read_only_hint is False and note.annotations.destructive_hint is False
+    assert note.annotations.idempotent_hint is False  # recorded twice is two notes
+    for name in TOOLS - {"dkb_scan", "dkb_record_note"}:
         assert listed[name].annotations.read_only_hint is True, name
         assert listed[name].annotations.destructive_hint is False, name
     for name in SCHEMAD_TOOLS:

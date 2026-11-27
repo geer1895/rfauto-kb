@@ -179,3 +179,71 @@ def test_search_can_follow_the_relations_and_say_how_it_got_there(tmp_path: Path
         store, SearchQuery(text="section one", kinds=["section"], limit=12, graph_expand=True), mode="word")
     assert all(hit["kind"] == "section" for hit in only_sections)  # a kind filter keeps notes out
     store.close()
+
+
+def _note_library(tmp_path: Path):
+    """The seeded graph library with an approved design note on the run, scoped to its template."""
+    from design_kb.contracts import AssetDraft
+    from design_kb.graph import build
+    from design_kb.memory import add_note
+    from design_kb.store import Store
+    from test_graph import _seed
+
+    store = Store.open(tmp_path / "lib.sqlite3")
+    ids = _seed(store)
+    # A second family, so that a question can be understood as being about it and not about the first.
+    ids["patch"] = store.replace_assets(
+        "f_patch", [AssetDraft(kind="design_run", title="patch run p1", locator="run", text="patch run p1",
+                               fields={"run_id": "p1", "template_family": "patch_antenna", "band_ghz": [2.3, 2.6],
+                                       "cost": 0.5})],
+        content_sha256="patch", connector_id="test", connector_version="1")[0]
+    build(store)
+    note = add_note(store, "On this family the trial cost fell once the arm passed 18 mm.",
+                    [{"asset_id": ids["run"], "quote": "wilkinson run r1"}],
+                    scope_template="wilkinson_power_divider", scope_band="2.3-2.5")
+    return store, ids, note
+
+
+def test_a_context_pack_carries_the_notes_that_take_part_and_what_the_relations_lead_to(tmp_path: Path) -> None:
+    from design_kb.context import context_pack
+
+    store, ids, note = _note_library(tmp_path)
+    pack = context_pack(store, "wilkinson @2.4GHz", budget_chars=20000, max_items=40)
+    kinds = [item["kind"] for item in pack["items"]]
+    assert "design_run" in kinds
+    # Two notes take part here: the one scoped to this family, and the library's unscoped one.
+    held = {item["source"]["asset_id"]: item for item in pack["items"] if item["kind"] == "design_note"}
+    assert set(held) == {f"note:{note['note_id']}", f"note:{ids['note']}"}
+    mine = held[f"note:{note['note_id']}"]
+    assert mine["fields"]["evidence"][0]["asset_id"] == ids["run"] and mine["fields"]["scope_template"]
+    assert mine["source"]["locator"] == "note"  # (this seeded library has no file records to point at)
+    linked = [item for item in pack["items"] if item["source"].get("reached_through")]
+    assert {item["source"]["asset_id"] for item in linked} >= {ids["run"], ids["trial"], ids["curve"]}
+    for item in linked:  # the path starts at a seed and ends at the item itself
+        walked = [step["id"] for step in item["source"]["reached_through"]]
+        assert walked[-1] == item["source"]["asset_id"]
+    run_item = next(item for item in linked if item["source"]["asset_id"] == ids["run"])
+    # A rule gathered above led to the run that fired on it.
+    assert run_item["source"]["reached_through"][0]["rel"] == "~triggered_rule"
+    # The same question for another family does not get the note scoped to this one; the library's
+    # unscoped note applies everywhere and is still offered.
+    other = context_pack(store, "patch_antenna @2.4GHz", budget_chars=20000, max_items=40)
+    offered = {item["source"]["asset_id"] for item in other["items"] if item["kind"] == "design_note"}
+    assert f"note:{note['note_id']}" not in offered and f"note:{ids['note']}" in offered
+    store.close()
+
+
+def test_a_diagnosis_quotes_the_notes_that_take_part_and_lists_what_the_relations_lead_to(tmp_path: Path) -> None:
+    from design_kb.diagnose import diagnose_design
+
+    store, ids, note = _note_library(tmp_path)
+    found = diagnose_design(store, template_family="wilkinson_power_divider", symptom="S11 resonance is high")
+    assert {item["note_id"] for item in found["design_notes"]} == {note["note_id"], ids["note"]}
+    quoted = [entry for entry in found["citations"] if entry["claim"].startswith("Design note:")]
+    mine = next(entry for entry in quoted if "trial cost fell" in entry["claim"])
+    assert mine["asset_id"] == ids["run"] and mine["quote"] == "wilkinson run r1"
+    assert found["related"] and all(
+        {"asset_id", "kind", "title", "score", "hops", "path"} <= set(item) for item in found["related"])
+    assert all(item["asset_id"] not in {rule["asset_id"] for rule in found["rules"]} for item in found["related"])
+    assert all(not item["asset_id"].startswith("note:") for item in found["related"])  # notes come on their own
+    store.close()

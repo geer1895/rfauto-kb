@@ -24,8 +24,9 @@ from typing import Any
 from .store import Store
 
 # ------------------------------------------------------------------ contracts
-# Hints only, but stated: 13 of the 14 tools only read. dkb_scan writes, and
-# it writes into the library folder, never into the folders it indexes.
+# Hints only, but stated: every tool but two only reads. dkb_scan writes into the library
+# folder, never into the folders it indexes. dkb_record_note writes a note, and a note a model
+# stated waits for a person's approval before it takes part.
 _READ = {"read_only_hint": True, "destructive_hint": False, "idempotent_hint": True}
 _WRITE = {"read_only_hint": False, "destructive_hint": False, "idempotent_hint": True}
 
@@ -43,6 +44,7 @@ _STR_NULL = {"type": ["string", "null"]}
 _INT_NULL = {"type": ["integer", "null"]}
 _OBJ_NULL = {"type": ["object", "null"], "additionalProperties": True}
 _ARR_NULL = {"type": ["array", "null"]}
+_EVIDENCE = {"anyOf": [_OBJ, _ARR_OBJ, {"type": "null"}]}
 
 # tool -> {key: (json-schema fragment, python annotation, required)}
 _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
@@ -64,7 +66,8 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "created_at": (_STR_NULL, str, False),
         "fields": (_OBJ_NULL, dict, False),
         "tags": (_ARR_NULL, list, False),
-        "evidence": (_OBJ_NULL, dict, False),
+        # An asset records its evidence as an object; a design note as a list of quotes.
+        "evidence": (_EVIDENCE, dict | list, False),
         "files": (_ARR_NULL, list, False),
         "error": (_STR_NULL, str, False),
     },
@@ -110,17 +113,21 @@ def output_schema_for(tool_name: str) -> dict[str, Any] | None:
     }
 
 
+_WRITERS = ("dkb_scan", "dkb_record_note")
+# A scan repeated changes nothing; a note recorded twice is two notes.
 TOOL_META: dict[str, dict[str, Any]] = {
     name: {
-        "annotations": _WRITE if name == "dkb_scan" else _READ,
+        "annotations": _WRITE if name in _WRITERS else _READ,
         "output_schema": output_schema_for(name),
     }
     for name in (
         "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
         "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_find_design",
-        "dkb_context", "dkb_graph", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
+        "dkb_context", "dkb_graph", "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
+        "dkb_pareto_front", "dkb_transfer_prior", "dkb_record_note",
     )
 }
+TOOL_META["dkb_record_note"]["annotations"] = {**_WRITE, "idempotent_hint": False}
 
 
 def _output_model(tool_name: str) -> Any:
@@ -301,7 +308,7 @@ def template_summary(store: Store, name: str) -> str:
 
     from .priors import outcome_points_pack
 
-    outcomes = outcome_points_pack(store, resolved)
+    outcomes = outcome_points_pack(store, resolved, metric_key=None)  # any recorded outcome counts
     if outcomes["points"]:
         lines += [
             f"{len(outcomes['points'])} run(s) also record an outcome metric "

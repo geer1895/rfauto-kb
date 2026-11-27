@@ -34,7 +34,12 @@ INSTRUCTIONS = (
     "dkb_compare for side-by-side comparison and empirical deltas across recorded runs or points, "
     "dkb_find_design to filter recorded designs matching target frequency, S11/S21, port count or substrate, "
     "dkb_diagnose for troubleshooting rules, sensitivity rankings and bounded prior ranges, and "
-    "dkb_verify_citations to check verbatim quotes and parameter provenance before citing them. "
+    "dkb_verify_citations to check verbatim quotes and parameter provenance before citing them, "
+    "dkb_graph_neighbors for what the relations lead to from an asset (a rule to the runs it fired "
+    "on, a run to its template, curve and points), dkb_pareto_front for the trade-offs between "
+    "recorded metrics, and dkb_transfer_prior for a band or substrate with no exact match. Record "
+    "what was learned with dkb_record_note, citing verbatim quotes: a note whose evidence does not "
+    "check out is refused, and one that is written waits for a person's approval. "
     "Every result names the file it came from; quote that path when you cite it. The library "
     "reports what files record and never computes physics."
 )
@@ -127,6 +132,7 @@ def build_server(home: str | Path | None = None) -> Any:
         min_coverage: float = 0.0,
         mode: str = "auto",
         expand: bool | None = None,
+        graph_expand: bool = False,
     ) -> dict[str, Any]:
         """Search the library and get ranked results with their sources.
 
@@ -151,6 +157,10 @@ def build_server(home: str | Path | None = None) -> Any:
                 words (1 = every word must appear).
             mode: Retrieval mode: auto (default), word, vector, or hybrid.
             expand: Use bilingual RF synonym expansion (defaults to library config).
+            graph_expand: Follow the relations from the best hits (a rule to the runs it
+                fired on, a run to its template, curve and points) and add what they lead
+                to after the hits, each with its path under "graph". Approved design
+                notes are reached through their evidence.
 
         Returns total count and hits. Each hit has an asset_id for dkb_get, the
         file path and root it came from, a snippet, its coverage, and its main fields.
@@ -168,7 +178,7 @@ def build_server(home: str | Path | None = None) -> Any:
                     store, text=query or None, kinds=kinds, roots=root, where=conditions,
                     limit=limit, offset=offset, min_coverage=min_coverage,
                     encoder=encoder, reranker=reranker, mode=mode,
-                    expand=use_expand, extra_synonyms=extra,
+                    expand=use_expand, extra_synonyms=extra, graph_expand=graph_expand,
                 )
             except (ValueError, RuntimeError, OSError) as exc:
                 return {"error": str(exc), "total": 0, "hits": [], "where": where}
@@ -179,8 +189,14 @@ def build_server(home: str | Path | None = None) -> Any:
 
         Includes every field, the complete text, and every file that holds it.
         The path is relative to its root; the root's absolute folder is in
-        dkb_status."""
+        dkb_status. A design note (id starting with "note:") is returned with
+        its claim, status and evidence in the same shape."""
         with _LOCK:
+            if asset_id.startswith("note:"):
+                note = store.get_note(asset_id[len("note:"):])
+                if note is None:
+                    return {"error": f"no such note: {asset_id}", "asset_id": asset_id}
+                return {"asset_id": asset_id, "kind": "design_note", **note}
             asset = store.get_asset(asset_id)
             if asset is None:
                 return {"error": f"no such asset: {asset_id}", "asset_id": asset_id}
@@ -458,6 +474,151 @@ def build_server(home: str | Path | None = None) -> Any:
                 kinds=kinds,
                 limit=limit,
             )
+
+    @server.tool()
+    def dkb_graph_neighbors(
+        asset_ids: list[str], hops: int = 1, limit: int = 200,
+    ) -> dict[str, Any]:
+        """What the relations between assets lead to, each with the path it was reached by.
+
+        Relations are read out of what the assets record (no model): a run uses
+        a template and fired on rules, a trial is derived from its run, a curve
+        measures a run, a passage is part of its document, an approved design
+        note is supported by its evidence. Use it to chain evidence: the rule
+        for a symptom, the runs it fired on, their template and their curves.
+
+        Args:
+            asset_ids: Ids to start from (from dkb_search, dkb_context, dkb_diagnose).
+            hops: How many relations to follow, 1 to 3.
+            limit: At most this many ids (default 200).
+
+        Returns "nodes" (id, kind, title, hops, and "why": the relation and the
+        id it came from), "edges", and "notes": any design notes reached, in full."""
+        with _LOCK:
+            from .graph import neighbors
+
+            return neighbors(store, asset_ids, hops=max(1, min(hops, 3)), limit=max(1, limit))
+
+    @server.tool()
+    def dkb_pareto_front(
+        template_family: str,
+        objectives: list[dict[str, Any]],
+        allow_fake: bool = False,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """The Pareto front of a template family's recorded points over several metrics.
+
+        Args:
+            template_family: The model name runs record, e.g. wilkinson_power_divider.
+            objectives: At least two, each {"metric": "<recorded metric name>",
+                "direction": "min" | "max"}, e.g. s11_db_max_in_band:min.
+            allow_fake: Include points from the analytic stand-in channel.
+            limit: At most this many points.
+
+        Returns "front" (the points no other beats on one metric without being
+        worse on another; each keeps its asset_id, params and recorded values),
+        "ranks" for every point, and a "summary" of the trade-offs. Derived from
+        the records (derived=true): a description of what was tried, not a design verdict."""
+        with _LOCK:
+            from .pareto import compute_pareto_front
+
+            try:
+                return compute_pareto_front(store, template_family, objectives, real_only=not allow_fake, limit=limit)
+            except ValueError as exc:
+                return {"error": str(exc), "template_family": template_family, "front": [], "ranks": []}
+
+    @server.tool()
+    def dkb_transfer_prior(
+        template_family: str,
+        band_ghz: list[float] | None = None,
+        substrate: str | dict[str, Any] | None = None,
+        target_trials: list[dict[str, Any]] | None = None,
+        top_k: int = 5,
+    ) -> dict[str, Any]:
+        """For a target with no exact match in the library: the nearest recorded tasks and a scaling.
+
+        For a new band or substrate. "sources" ranks recorded runs by template,
+        centre-frequency and substrate agreement, each with its distances. With
+        "target_trials" (the target's own trials, [{"params": {...}, "metrics" or
+        "cost": ...}]) "weights" gives each source a rank-weighted weight from
+        how consistently it orders them. "scaled_bounds" moves the recorded
+        lengths with the guided wavelength (1 / (f sqrt(er))).
+
+        Args:
+            template_family: The model name runs record.
+            band_ghz: Target band [low, high].
+            substrate: As recorded by name, or {"er": 3.66, "h_mm": 0.508}.
+            target_trials: Optional trials of the target already evaluated.
+            top_k: How many source tasks (default 5).
+
+        The scaling is derived (derived=true, cross_task_transfer=true): a
+        first-order starting range that must be checked with a solver; every
+        number says so under "warnings"."""
+        with _LOCK:
+            from .transfer import compute_rgpe_weights, match_source_tasks, suggest_scaled_bounds
+
+            try:
+                sources = match_source_tasks(
+                    store, template=template_family, band_ghz=band_ghz, substrate=substrate, top_k=top_k)
+                scaled = suggest_scaled_bounds(
+                    store, template_family, target_band_ghz=band_ghz, target_substrate=substrate)
+            except (ValueError, RuntimeError) as exc:
+                return {"error": str(exc), "template_family": template_family, "sources": []}
+            result: dict[str, Any] = {
+                "template_family": template_family, "band_ghz": band_ghz, "sources": sources,
+                "scaled_bounds": scaled,
+            }
+            if target_trials:
+                result["weights"] = compute_rgpe_weights(target_trials, sources)
+            return result
+
+    @server.tool()
+    def dkb_record_note(
+        claim: str,
+        evidence: list[dict[str, Any]],
+        scope_template: str = "",
+        scope_band: str = "",
+        model: str = "",
+    ) -> dict[str, Any]:
+        """Record what was learned about a design, held to its evidence. It then waits for a person.
+
+        Every item of evidence is a quote and the asset it comes from. Each
+        quote is checked word for word against that asset's text or fields; if
+        one fails, nothing is written and the answer says which and why. A note
+        that is written has status "pending_review" until a person approves it
+        (dkb note approve at the command line); only then does it take part in
+        context packs, diagnoses and the relations.
+
+        Args:
+            claim: What was learned, in one or two sentences.
+            evidence: [{"asset_id": "...", "quote": "<verbatim quote>"}, ...], at
+                least one; an item may add "expected_path" for the file it must
+                come from.
+            scope_template: Template family the claim is about (e.g.
+                wilkinson_power_divider); empty: any template.
+            scope_band: Band it holds for, e.g. "2.3-2.5" (GHz); empty: any band.
+            model: Name you go by, recorded with the note.
+
+        Returns the note (note_id, status "pending_review", evidence with
+        in_library per item), or {"error", "verification"} when refused."""
+        with _LOCK:
+            from .memory import NoteRejected, record_note_from_model
+
+            try:
+                note = record_note_from_model(
+                    store, claim, evidence, scope_template=scope_template, scope_band=scope_band, model=model)
+            except NoteRejected as exc:
+                return {"error": str(exc), "verification": exc.verification, "note_id": None}
+            except ValueError as exc:
+                return {"error": str(exc), "note_id": None}
+            store.commit()
+            return note
+
+    # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
+    from .mcp_content import apply_tool_meta, register
+
+    register(server, store)
+    apply_tool_meta(server)  # before the first tools/list: the SDK caches what a tool publishes
 
     @server.resource("dkb://status")
     def status_resource() -> str:

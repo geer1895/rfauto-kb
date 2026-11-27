@@ -18,7 +18,9 @@ pytest.importorskip("mcp")
 
 TOOLS = {
     "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
-    "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_find_design", "dkb_context", "dkb_graph", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
+    "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_find_design", "dkb_context", "dkb_graph",
+    "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations", "dkb_pareto_front",
+    "dkb_transfer_prior", "dkb_record_note",
 }
 
 
@@ -223,6 +225,71 @@ async def test_find_design_tool_matches_specs(library: Path) -> None:
     res = await call(server, "dkb_find_design", {"band_ghz": [2.3, 2.5], "allow_fake": False})
     assert res["total_matches"] >= 1
     assert all(h["fidelity_tier"] != "fake" for h in res["hits"])
+
+
+async def test_graph_tool_leads_from_an_asset_along_the_relations(library: Path) -> None:
+    server = build_server(library)
+    hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 1})
+    run = hits["hits"][0]["asset_id"]
+    around = await call(server, "dkb_graph_neighbors", {"asset_ids": [run], "hops": 1})
+    assert around["nodes"][0] == {"id": run, "kind": "design_run", "title": around["nodes"][0]["title"],
+                                  "hops": 0, "why": "seed"}
+    reached = [node for node in around["nodes"] if node["hops"] == 1]
+    assert reached and all(node["why"].startswith("via ") for node in reached)
+    assert around["edges"] and all({"src", "dst", "rel", "weight", "source_method"} <= set(edge)
+                                   for edge in around["edges"])
+    assert await call(server, "dkb_graph_neighbors", {"asset_ids": ["no-such-asset"]}) == {
+        "nodes": [{"id": "no-such-asset", "kind": "unknown", "title": "", "hops": 0, "why": "seed"}],
+        "edges": [], "notes": []}
+
+
+async def test_trade_off_and_transfer_tools_say_that_they_are_derived(library: Path) -> None:
+    server = build_server(library)
+    hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 1})
+    run = hits["hits"][0]
+    family, metric = run["fields"]["template_family"], sorted(run["fields"]["outcome"])[0]
+
+    front = await call(server, "dkb_pareto_front", {
+        "template_family": family,
+        "objectives": [{"metric": "cost", "direction": "min"}, {"metric": metric, "direction": "min"}]})
+    assert front["derived"] is True and front["derived_method"] and front["n_points"] >= 1
+    assert all(record["asset_id"] for record in front["front"]) and front["summary"]["n_front"] == len(front["front"])
+    refused = await call(server, "dkb_pareto_front", {
+        "template_family": family, "objectives": [{"metric": "cost", "direction": "min"}]})
+    assert "error" in refused and refused["front"] == []  # one objective is not a trade-off
+
+    moved = await call(server, "dkb_transfer_prior", {"template_family": family, "band_ghz": [5.7, 5.9]})
+    scaled = moved["scaled_bounds"]
+    assert scaled["derived"] is True and scaled["cross_task_transfer"] is True
+    assert scaled["derived_method"] == "first_order_guided_wavelength_scaling"
+    assert scaled["warnings"] and scaled["f_target_ghz"] == 5.8 and isinstance(moved["sources"], list)
+
+
+async def test_a_note_a_model_records_is_checked_and_waits_for_a_person(library: Path) -> None:
+    server = build_server(library)
+    hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 1})
+    run = hits["hits"][0]["asset_id"]
+    asset = await call(server, "dkb_get", {"asset_id": run})
+    family = asset["fields"]["template_family"]
+    quote = " ".join(asset["text"].split())[:24]  # a piece of the run's own text, word for word
+
+    held = await call(server, "dkb_record_note", {
+        "claim": "The divider was matched at 2.4 GHz.", "evidence": [{"asset_id": run, "quote": quote}],
+        "scope_template": family, "model": "a-model"})
+    assert held["status"] == "pending_review" and held["origin"] == "model" and held["model"] == "a-model"
+    assert held["evidence"][0]["asset_id"] == run and held["evidence"][0]["in_library"] is True
+    refused = await call(server, "dkb_record_note", {
+        "claim": "Invented.", "evidence": [{"asset_id": run, "quote": "words that are in no run at all"}]})
+    assert "error" in refused and refused["verification"]["failed"] == 1 and refused["note_id"] is None
+
+    shown = await call(server, "dkb_get", {"asset_id": f"note:{held['note_id']}"})
+    assert shown["kind"] == "design_note" and shown["claim"] == "The divider was matched at 2.4 GHz."
+    # While it waits it takes no part: nothing in the library links to it yet.
+    around = await call(server, "dkb_graph_neighbors", {"asset_ids": [run], "hops": 1})
+    assert not any(edge["src"].startswith("note:") for edge in around["edges"])
+
+    linked = await call(server, "dkb_search", {"query": "wilkinson", "graph_expand": True, "limit": 12})
+    assert isinstance(linked["total"], int) and "hits" in linked
 
 
 def test_client_registration_snippet() -> None:
