@@ -111,6 +111,31 @@ behind a review queue.
   `dkb://rules/{topic}`), three workflow prompts (`rf-design-kickoff`,
   `rf-debug-s-param`, `rf-post-run-review`), annotations on every tool and
   output schemas on the four most used ones.
+- **Layout files.** A `gds` connector reads GDSII record by record without
+  any extra: cells and references, layers and datatypes, the unit, the extent
+  and the drawn coverage per top layer — computed values under `derived`, with
+  their method. OASIS and exact areas come with the optional `gds` extra
+  (gdstk, BSL-1.0); without it an OASIS file is registered as before.
+- **Scientific PDFs through Docling.** With `[ingest] pdf_backend = "docling"`
+  PDFs are read through IBM Docling (reading order, borderless tables,
+  formulas as LaTeX; optional `docling` extra). It runs only when a local
+  folder of model artifacts is configured and present: otherwise the default
+  reader takes the file and the document says why. Nothing is downloaded.
+  This backend is tested against a stand-in; it has not yet been run with the
+  real package.
+- **S-parameter files.** Touchstone 2.0, CITIfile and MDIF data points are
+  read. Where the data allows, a curve also records its −10 dB bandwidth per
+  reflection parameter, its reciprocity deviation and its largest singular
+  value, under `derived.quality` with the method stated.
+- **Array files.** NPY, NPZ, HDF5, MAT and Parquet files record, within a
+  value budget, the count, minimum, maximum, mean and NaN count of each
+  numeric array, and the first and last value of what looks like a frequency
+  axis; what was skipped says why.
+- **Substrate constants a person attested.** `[substrates]` in `dkb.toml`
+  gives the permittivity (and thickness, if wanted) of the laminates designs
+  record by name. `dkb transfer-prior` uses it per recorded substrate — the
+  thickness can also be read off a name like `ro4350b_h0.508` — and leaves a
+  source unscaled, saying so, where nobody stated the numbers.
 - **Documentation** under `docs/`, and this changelog.
 
 ### Hardening
