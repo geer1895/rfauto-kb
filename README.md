@@ -71,6 +71,17 @@ never touched. The full walk-through is in [docs/quickstart.md](docs/quickstart.
   recorded points, a first-order scaling to a band or substrate with no exact
   match (labelled as derived on every number), and leak-free dataset exports —
   each saying that it describes what was recorded, not what is true.
+- **Copies of one text.** A data lake holds many documents several times.
+  `dkb dedup` finds which assets are copies of which, picks one to stand for
+  them by where it sits, and from then on search folds the copies behind one
+  hit, lists the others on it, and embedding skips them. Nothing is deleted.
+- **RF and EDA formats.** Netlists, S-parameter files (Touchstone 1.x and 2.0,
+  CITIfile, MDIF), layout (GDSII without any extra, OASIS with one), boards,
+  CAD, tables and arrays, with derived quality fields where the data allows
+  (−10 dB bandwidth, reciprocity, the largest singular value).
+- **A local page with RF charts.** `dkb serve` draws S-parameter curves with
+  the target band, an S11 Smith chart and a Pareto front as inline SVG — no
+  CDN, no web font, loopback only.
 - **MCP server.** The same library over stdio for IDEs and agents, or over
   HTTP (loopback by default) for a web front end: tools with annotations and
   output schemas, read-only resources, and the prompts for the workflows that
