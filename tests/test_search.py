@@ -256,3 +256,51 @@ def test_copies_marked_by_the_near_duplicate_pass_fold_behind_one_hit(tmp_path: 
     exact = {**as_hit, "asset_id": copies[2], "locator": "s1"}  # a true copy of the expected passage
     assert _matches(library, exact, expect, {})
     library.close()
+
+
+def test_a_weak_pool_is_deepened_until_the_reranker_finds_something(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shape a real library showed: the answer reached only through an alias, far down the fused order,
+    and the first pool holding nothing the reranker liked (best 0.08 against 0.26 for the answer)."""
+    from design_kb import search as module
+    from design_kb.contracts import AssetDraft, FileRecord
+    from design_kb.search import SearchQuery, hybrid_search
+    from design_kb.store import Store
+    from design_kb.vectors import TokenHashingEncoder, embed
+
+    class _Needle:
+        name = "needle"
+
+        def score(self, query: str, passages: list[str]) -> list[float]:
+            return [0.9 if "needle" in passage else 0.01 for passage in passages]
+
+    library = Store.open(tmp_path / "lib.sqlite3")
+    root = tmp_path / "lake"
+    (root / "docs").mkdir(parents=True)
+    library.upsert_root("lake", "lake", str(root), False, {})
+    texts = [("answer.md", "The isolationresistor needle sits within 0.5 mm of the ports.")]
+    # Twenty passages that match the alias more often than the answer does, and say nothing useful:
+    # the answer is still among the alias hits, just below all of them in the fused order.
+    texts += [(f"filler{i}.md", "isolationresistor " * (20 - i % 18) + f"notes on bench {i}") for i in range(20)]
+    # And twenty that match the question's own words without answering it.
+    texts += [(f"words{i}.md", "隔离 电阻 放置 说明 " * (3 - i % 3) + str(i)) for i in range(20)]
+    drafts = []
+    for name, text in texts:
+        drafts.append(AssetDraft(kind="section", title=name, locator=name, text=text))
+    record = FileRecord(path=root / "docs" / texts[0][0], rel_path="docs/" + texts[0][0], name=texts[0][0], ext="md",
+                        size=10, mtime_ns=1, content_sha256="d" * 64, root_id="lake", root_path=root)
+    answer = library.replace_assets(library.upsert_file(record), drafts, content_sha256="d" * 64,
+                                    connector_id="test", connector_version="1")[0]
+    library.commit()
+    encoder = TokenHashingEncoder()
+    embed(library, encoder, ["section"])
+    query = SearchQuery(text="隔离电阻放在哪里", limit=5)
+    aliases = (("隔离电阻", "isolationresistor"),)
+
+    monkeypatch.setattr(module, "_DEEPEN_ROUNDS", 0)
+    shallow, _total = hybrid_search(library, query, encoder=encoder, reranker=_Needle(), extra_synonyms=aliases)
+    assert answer not in {hit["asset_id"] for hit in shallow}  # the fixed pool never reached it
+
+    monkeypatch.setattr(module, "_DEEPEN_ROUNDS", 2)
+    deep, _total = hybrid_search(library, query, encoder=encoder, reranker=_Needle(), extra_synonyms=aliases)
+    assert deep[0]["asset_id"] == answer and deep[0]["rerank_score"] == 0.9
+    library.close()

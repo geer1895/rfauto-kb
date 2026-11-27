@@ -182,6 +182,17 @@ behind a review queue.
 
 ### Changed
 
+- With a reranker the final order gives partial word coverage and alias hits
+  a bonus proportional to the reranker's confidence (a hit on every word
+  keeps its absolute one), penalises registry-dump records and stand-in
+  channel runs, and widens the pool when nothing in it scores 0.12. On a
+  real library a 32-question set went from recall@5 0.9375 and MRR 0.7729
+  to 0.9688 and 0.8198; a 22-question set over samples did not move.
+- `dkb eval` reports nDCG@k, MAP and latency percentiles, takes `--diff`
+  between two saved reports and `--tasks` for a design-assist task set
+  (`examples/eval_design_tasks.yaml`).
+- A dataset export retries the final rename of its folder: on Windows a
+  virus scanner or the indexer holds a just-written file for a moment.
 - `dkb graph ASSET_ID` became `dkb graph show ASSET_ID`; `dkb graph` is now a
   group with `build`, `stats`, `neighbors` and `show`.
 - `dkb status` reports the relations (`edges`) and the design notes.

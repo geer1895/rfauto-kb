@@ -123,9 +123,8 @@ a grade from 1 to 3 (the required `expect` counts as grade 3):
 The grades feed nDCG@k and MAP. They never turn a miss into a hit: a case is
 still only *passed* by its required `expect`. With one target — every case
 that lists no `relevant` passages — nDCG@k is exactly `1/log2(rank+1)` and
-MAP is exactly MRR, and each listed passage is treated as one relevant
-document, so entries that all match the same single hit depress the graded
-scores below what the best ranking of that page could reach. The latency of
+MAP is exactly MRR. Each listed passage counts once, on the first hit that
+carries it, so copies of one passage filling the page change nothing. The latency of
 each search call is taken after one warm-up call and reported per case (`ms`)
 and as `latency_ms_p50` / `latency_ms_p95` over the scored cases.
 
@@ -164,6 +163,32 @@ a local ONNX cross-encoder folder, hybrid candidates are rescored before ranking
 expansion adds controlled alias candidates unless `--no-expand` is passed or
 `--min-coverage` is set above 0. Passing `--min-coverage` above 0
 always enforces strict word coverage.
+
+With a reranker, it reads the best 16–24 candidates and the final order is
+`0.85 × reranker score + bonus − penalty`:
+
+- the bonus for word coverage is absolute for a hit on every word of the
+  question, and proportional to the reranker's confidence for partial
+  coverage and for alias hits. It used to be absolute for all of them, and
+  wherever the reranker found nothing strongly relevant it outweighed the
+  reranker: pieces of one scratch dump that matched half the words outranked
+  a rule the reranker liked four to eighty times more;
+- registry-dump records and stand-in-channel runs carry a small penalty, as
+  weak evidence of what was designed — the prior pack and the spec finder
+  already leave the stand-in channel out;
+- when nothing in that pool scores 0.12 with the reranker, the next
+  candidates in the fused order are read too, up to two more pools. A fixed
+  pool kept an answer 38 places down the fused order from ever being read,
+  although the reranker scored it at 0.26 where the best of the pool was
+  0.08. This costs time only for a question that nothing matches strongly
+  (up to three pools), and it promotes the best of a weak pool, which is not
+  always the right answer.
+
+Measured on a real library of 165,000 assets (hybrid, encoder and reranker
+on the CPU), a 32-question set over the user's own files: recall@5 0.9375
+and MRR 0.7729 before these three rules, 0.9688 and 0.8198 with them; a
+22-question set over sample files stayed at 1.0000 and 0.8788 with no case
+moved.
 
 The vectors themselves are looked up through the index named under
 `[models] vector_index`. Empty (the default) is the exact in-memory scan while

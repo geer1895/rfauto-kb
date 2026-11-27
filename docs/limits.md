@@ -34,6 +34,12 @@ them.
   within a few percent for a longer one, so two long texts a handful of
   words apart always count as copies. Most of what the near pass finds on a
   real library is boilerplate — catalog entries of solver output files.
+- **A question nothing matches strongly takes longer.** With a reranker, a
+  pool whose best score is below 0.12 is widened, up to two more pools. On
+  a busy CPU that took such questions from about 6 to 12–17 seconds (the
+  reranker reads 0.2 seconds per passage there). What it promotes is the
+  best of a weak pool: on the real set it brought one answer from nowhere
+  to first and pushed another from first to third.
 - **An approximate vector index is not the default.** Measured on 31,864
   vectors of 1024 dimensions: the exact scan answers in about 3 ms; an HNSW
   graph was 1.75 times faster and missed 6–9% of the top ten on real

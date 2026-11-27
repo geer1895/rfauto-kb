@@ -41,6 +41,10 @@ _GRAPH_SEEDS = 8
 _GRAPH_WEIGHT = 0.3  # relative to the best hit's score
 _NOTE_PREFIX = "note:"
 _COPIES_SHOWN = 10  # how many copies of a hit are listed on it; ``copy_count`` says how many there are
+# When the best reranker score of a pool is below this, the next candidates in the fused order are
+# read too — at most this many pools more.
+_DEEPEN_ABOVE = 0.12
+_DEEPEN_ROUNDS = 2
 
 
 def parse_where(text: str) -> tuple[str, str, str]:
@@ -743,15 +747,61 @@ def hybrid_search(
             for aid in rerank_ids
         ]
         rr_scores = reranker.score(query.text, passages)
+        reranked: dict[str, float] = {aid: float(rr) for aid, rr in zip(rerank_ids, rr_scores, strict=True)}
+        # Nothing in the pool that the reranker finds relevant: the pool was too narrow, not the
+        # library too poor. The next candidates in the fused order are read too, a pool's worth at
+        # a time, until something relevant turns up or the rounds run out. Measured on a real
+        # library: a paraphrased question whose answer sat 38th of the fused candidates, was read
+        # by the reranker at 0.26 where the best of the first pool was 0.08 — and never reached it,
+        # because the pool was fixed at 24. Paid only where the first pool came back weak.
+        for _round in range(_DEEPEN_ROUNDS):
+            if max(reranked.values(), default=0.0) >= _DEEPEN_ABOVE:
+                break
+            more = [aid for aid, _score in fused if aid not in reranked and aid not in seen_pool]
+            more = more[:pool_rerank]
+            if not more:
+                break
+            seen_pool.update(more)
+            deeper = reranker.score(
+                query.text,
+                [_rerank_passage(*texts_map.get(aid, ("", "", "", ""))) for aid in more],
+            )
+            reranked.update(zip(more, (float(rr) for rr in deeper), strict=True))
+        # The partial-coverage and alias bonuses are relative to how confident the
+        # reranker is about the best of what it read. An absolute bonus decided the
+        # order wherever the reranker found nothing strongly relevant: every score
+        # near zero, and a 0.05-coverage term that barely matched outranked the
+        # passage the reranker liked four to eighty times more (measured on a real
+        # library, where pieces of one scratch dump held a paraphrased question's
+        # answer out of the page). At a best of 0.5 and above the old weight stands
+        # unchanged; an exact hit on every word of the question keeps its absolute
+        # anchor either way.
+        confidence = min(2.0 * max(reranked.values(), default=0.0), 1.0)
+        tiers: dict[str, str] = {}
+        for start in range(0, len(reranked), 400):
+            chunk = list(reranked)[start : start + 400]
+            marks = ",".join("?" * len(chunk))
+            for row in store.conn.execute(
+                f"SELECT asset_id, json_extract(fields_json, '$.fidelity_tier') AS tier FROM assets "
+                f"WHERE asset_id IN ({marks})",
+                chunk,
+            ):
+                tiers[str(row["asset_id"])] = row["tier"] or ""
         rescored: list[tuple[str, float, float]] = []
-        for aid, rr in zip(rerank_ids, rr_scores, strict=True):
+        for aid, rr in reranked.items():
             cov = cov_by_id.get(aid, 0.0)
-            word_bonus = (0.15 * cov) if cov >= 0.99 else (0.05 * cov)
-            alias_bonus = 0.08 * (alias_cov_by_id.get(aid, 0.0) ** 2)
+            word_bonus = (0.15 * cov) if cov >= 0.99 else (0.05 * cov * confidence)
+            alias_bonus = 0.08 * (alias_cov_by_id.get(aid, 0.0) ** 2) * confidence
             bonus = max(word_bonus, alias_bonus)
             kind = texts_map.get(aid, ("", "", "", ""))[0]
-            record_penalty = 0.04 if (not query.kinds and kind == "record") else 0.0
-            rescored.append((aid, 0.85 * float(rr) + bonus - record_penalty, float(rr)))
+            # A dump record and a stand-in-channel run are weak evidence of what was
+            # actually designed: every other consumer of the library treats them as
+            # second-class (the prior pack leaves stand-in points out, the spec
+            # finder skips them), so the ranking does not hand them a page place
+            # over a passage that answers the question.
+            weak_penalty = 0.04 if (not query.kinds and (kind == "record" or (
+                kind == "design_run" and tiers.get(aid) == "fake"))) else 0.0
+            rescored.append((aid, 0.85 * float(rr) + bonus - weak_penalty, float(rr)))
         rescored.sort(key=lambda item: -item[1])
         reranked_ids = {aid for aid, _s, _r in rescored}
         final_order = list(rescored)
