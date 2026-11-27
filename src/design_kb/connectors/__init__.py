@@ -11,6 +11,7 @@ from .cad import CadConnector
 from .catalog import CatalogConnector
 from .cst import CstConnector
 from .docbuilder import DocumentBuilder  # re-exported for third-party connectors
+from .gds import GdsConnector
 from .hdl import ConstraintConnector, HdlConnector
 from .images import ImageConnector, SvgConnector
 from .markup import EpubConnector, HtmlConnector
@@ -32,9 +33,12 @@ from .text import TextConnector
 # claim a folder before anything else looks at the files in it. Connectors that
 # share an extension are tried top to bottom, each able to pass on a file.
 #
-# The one shared extension in this list is ``csv``: RfautoPointConnector answers to
-# it, declines the tables that are not S-parameter curves through ``accepts``, and
-# sits above TableConnector, which takes what falls through. Every other extension
+# Two shared extensions in this list: ``csv`` — RfautoPointConnector answers to
+# it, declines the tables that are not S-parameter curves through ``accepts``,
+# and sits above TableConnector, which takes what falls through — and the layout
+# extensions ``gds``/``gds2``/``oas`` — GdsConnector reads them, and sits above
+# ConstraintConnector, which registers them with a note when it falls through
+# (OASIS falls through while the gdstk extra is missing). Every other extension
 # below (ts, lib, def, m, brd and the rest) is claimed by one connector only.
 BUILTIN = (
     RfautoRunConnector(),
@@ -50,6 +54,7 @@ BUILTIN = (
     ImageConnector(),
     SvgConnector(),
     CadConnector(),
+    GdsConnector(),
     AnsysConnector(),
     SParamFileConnector(),
     NetlistConnector(),
@@ -91,6 +96,7 @@ __all__ = [
     "EagleConnector",
     "EpubConnector",
     "ExcellonConnector",
+    "GdsConnector",
     "GerberConnector",
     "HdlConnector",
     "HtmlConnector",
