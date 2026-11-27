@@ -116,8 +116,8 @@ records, which assets are copies of which; search then folds the copies behind o
 
 | Field | Default | Meaning |
 |---|---|---|
-| `similarity` | 0.9 | Fingerprint agreement from which two texts of one kind count as copies. Higher: only closer texts fold. |
-| `min_chars` | 200 | A shorter text is not fingerprinted: too little to tell a copy from a passage on the same subject. |
+| `similarity` | 0.9 | The share of distinct words two texts of one kind must hold in common to count as copies. Higher: only closer texts fold. |
+| `min_chars` | 200 | A shorter text is not compared for nearness — too little to tell a copy from a passage on the same subject — and only groups as an exact copy: same kind, title and words. |
 
 ## `[substrates]` — constants a person attested
 

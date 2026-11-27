@@ -26,7 +26,8 @@ SimilarityOption = Annotated[
     float | None,
     typer.Option(
         "--similarity",
-        help="Fingerprint agreement from which two texts count as copies. Default: [dedup] similarity.",
+        help="Share of distinct words two texts must hold in common to count as copies. "
+             "Default: [dedup] similarity.",
         min=0.5,
         max=1.0,
     ),
@@ -35,7 +36,8 @@ MinCharsOption = Annotated[
     int | None,
     typer.Option(
         "--min-chars",
-        help="Skip texts shorter than this many characters. Default: [dedup] min_chars.",
+        help="Compare for nearness only texts at least this long; shorter ones group only as exact "
+             "copies. Default: [dedup] min_chars.",
         min=0,
     ),
 ]
@@ -119,7 +121,7 @@ def mark(
                 "similarity": agree,
                 "min_chars": short,
                 "kinds": found.kinds,
-                "fingerprinted": found.fingerprinted,
+                "described": found.described,
                 "skipped_short": found.skipped_short,
                 "short_groups": found.short_groups,
                 "seconds": found.seconds,

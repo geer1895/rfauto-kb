@@ -26,11 +26,14 @@ them.
 - **Short texts win ties.** In a library that also holds many logs and
   documents, a generic technical query can be followed by short log
   fragments: bm25 favours short texts when coverage ties.
-- **Copies are folded by fingerprint.** After `dkb dedup mark`, assets of one
-  kind whose word fingerprints agree to the configured degree (0.9 by
-  default) fold behind one hit, even where a detail of the text differs; the
-  others are listed on the hit. Most of what the near pass finds on a real
-  library is boilerplate — catalog entries of solver output files.
+- **Copies are folded by the words they share.** After `dkb dedup mark`,
+  assets of one kind that hold at least the configured share of their
+  distinct words in common (0.9 by default) fold behind one hit, even where
+  a detail of the text differs; the others are listed on the hit. The share
+  is counted exactly for a text of up to 64 distinct words and estimated
+  within a few percent for a longer one, so two long texts a handful of
+  words apart always count as copies. Most of what the near pass finds on a
+  real library is boilerplate — catalog entries of solver output files.
 - **An approximate vector index is not the default.** Measured on 31,864
   vectors of 1024 dimensions: the exact scan answers in about 3 ms; an HNSW
   graph was 1.75 times faster and missed 6–9% of the top ten on real

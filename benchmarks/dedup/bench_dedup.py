@@ -154,7 +154,7 @@ def run_once(store: Store, similarity: float, min_chars: int) -> dict:
         "similarity": similarity,
         "seconds": elapsed,
         "peak_mib": peak / (1 << 20),
-        "fingerprinted": report.fingerprinted,
+        "described": report.described,
         "skipped_short": report.skipped_short,
         "clusters": len(report.clusters),
         "copies": report.copies,
@@ -192,7 +192,7 @@ def main() -> None:
         for got in results:
             print(f"similarity {got['similarity']:.2f}  min_chars {args.min_chars:,}")
             print(
-                f"  fingerprinted {got['fingerprinted']:,}  skipped as too short {got['skipped_short']:,}"
+                f"  described {got['described']:,}  skipped as too short {got['skipped_short']:,}"
             )
             print(
                 f"  clusters {got['clusters']:,}  copies {got['copies']:,}  "

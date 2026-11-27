@@ -20,32 +20,39 @@ What it refuses to do:
   sections, a table with tables. Two assets of different kinds are never
   copies of one another here, whatever their text.
 - It computes no physics and derives no measurements. The only numbers it
-  produces are similarities between text fingerprints and counts.
+  produces are shares of words held in common and counts.
 
-Method. Each text is reduced to a 64-bit SimHash signature (Manku, Jain and
-Das Sarma, "Detecting Near-Duplicates for Web Crawling", WWW 2007) over the
-normalised word tokens — the same normalisation the full-text index uses, so
-case, punctuation and whitespace differences do not hide a copy. Exact copies
-are grouped first by a stable hash of the whole normalised text. Near copies
-are then found with banded candidate generation, as in that paper: the
-signature is split into eight 8-bit bands. Within six differing bits at most
-six bands carry a difference, so at least two bands stay whole, so any pair of
-whole bands is a shared key: the anchors of clusters are indexed by their 28
-band pairs, and a text is verified only against the anchors it shares a pair
-with. At the default ``similarity`` of 0.9 that finds every eligible pair with
-no exception at all, while meeting a handful of candidates instead of the
-whole kind (thresholds below 0.875 fall back to single-band lookup, which is
-probabilistic). A candidate joins the cluster whose anchor — its first text —
-it is closest to, when it is at least ``similarity`` similar to that anchor.
-Where no anchor is close enough but a text that already joined a cluster is,
-it joins through that text: a copy of a copy is still a copy of what the
-cluster holds. Versions of one passage drift apart, and without this step an
-earlier, looser anchor split two texts that were near copies of each other
-(measured on a real library: four versions of one passage, any two 0.97
+Method. Each text is described over its normalised word tokens — the same
+normalisation the full-text index uses, so case, punctuation and whitespace
+differences do not hide a copy — by three things:
+
+- its exact key, a stable hash of the whole normalised text;
+- a sketch, its 64 smallest token hashes: the sketches of two texts give the
+  share of distinct words they hold in common (counted exactly where a text
+  has fewer words than that, estimated within a few percent otherwise);
+- its smallest token hash in each of 32 partitions of the hash space: a
+  MinHash signature. The minima of two texts in one partition agree with
+  probability equal to the share of words they hold in common, so texts that
+  agree in a whole band of four partitions — what makes them candidates —
+  are near copies almost surely, and anything else by rare coincidence.
+
+What admits a near copy is the share of words, never a fingerprint. An
+earlier build verified candidates by the Hamming similarity of a 64-bit
+SimHash; on a real library that agreed to 0.9 between texts sharing 58% of
+their words (5% for scripts) and lumped the capability cards of twenty
+templates, written from one template with different numbers, into one group.
+
+A text joins the cluster of the anchor — its first text — with which it
+agrees in the most partitions, when it shares at least ``similarity`` of its
+words with that anchor. Where no anchor does but a text that already joined a
+cluster does, it joins through that text: a copy of a copy is still a copy of
+what the cluster holds. Versions of one passage drift apart, and without this
+step an earlier, looser anchor split two texts that were near copies of each
+other (measured on a real library: four versions of one passage, any two 99%
 alike, in two groups). So a cluster can hold two texts that are not near
 copies of each other; every member is a near copy of some other member.
 
-Texts shorter than ``min_chars`` (200 by default) are not fingerprinted: too
+Texts shorter than ``min_chars`` (200 by default) are not sketched: too
 little to tell a copy from a passage on the same subject. They are grouped
 only as exact copies — same kind, same title, same words — which is what a
 rule, a card's small table or a template's head line needs.
@@ -74,19 +81,20 @@ depends only on paths and ids, a worse copy arriving later never moves the
 choice; a better-placed copy arriving later does, deterministically, on the
 next run.
 
-Every copy's stored ``similarity`` is measured against its cluster's anchor
-fingerprint (the value the copy was verified against), not against the
-canonical; ``method`` is ``exact`` when the copy's normalised text is
-identical to its cluster anchor's, ``near`` otherwise.
+Every copy's stored ``similarity`` is its share of words with its cluster's
+anchor, not with the canonical — for a copy that joined through another
+member it can lie below the threshold; ``method`` is ``exact`` when the
+copy's normalised text is identical to its cluster anchor's, ``near``
+otherwise.
 """
 
 from __future__ import annotations
 
 import hashlib
-import struct
+import heapq
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -97,106 +105,87 @@ from .textutil import tokenize
 # Config holds the defaults; the algorithm never invents its own numbers.
 _DEFAULTS = DedupSettings()
 
-_BITS = 64  # signature width; Hamming similarity of two texts is over these bits
-_BAND_BITS = 8  # one band of the signature, for banded candidate generation
-_N_BANDS = _BITS // _BAND_BITS
-_BAND_KEYS = 1 << _BAND_BITS
+_K = 64  # a text's sketch: its _K smallest token hashes
+# The token-hash space is cut into this many partitions by the top bits of the hash, and a text
+# keeps its smallest hash in each: a MinHash signature. The minima of two texts in one partition
+# agree with probability equal to the share of words they hold in common. The signature is cut
+# into bands, and texts whose minima agree in a whole band are candidates for each other — an
+# event of that share to the power of the band width, near certainty for near copies and a rare
+# coincidence for everything else.
+_PARTITIONS = 32
+_PARTITION_SHIFT = 59  # the top five bits of a 64-bit hash
+_NO_HASH = 1 << 64  # no token in this partition: larger than any hash
+_BAND = 4  # partitions per band
+# How many candidates a text is compared with word by word before it is left alone.
+_MAX_VERIFIED = 256
 
-# Fingerprints are accumulated bit-parallel: 64 fields of 16 bits inside one
-# integer, one field per signature bit. A field holds a text's whole token
-# weight, so a text of at least this many tokens falls back to the slow path.
-_FIELD_BITS = 16
-_FIELD_MASK = (1 << _FIELD_BITS) - 1
-_PACKED_BYTES = _BITS * _FIELD_BITS // 8
-_FIELD_GUARD = 1 << (_FIELD_BITS - 1)
-
-# Token hash cache: the cost of fingerprinting is per vocabulary, not per
-# token occurrence. Cleared wholesale when it grows past the cap, which keeps
-# memory bounded and keeps the hits: common words stay cached across texts.
+# Token hash cache: the cost of describing a text is per vocabulary, not per token
+# occurrence. Cleared wholesale when it grows past the cap, which keeps memory bounded
+# and keeps the hits: common words stay cached across texts.
 _TOKEN_CACHE_MAX = 200_000
-_token_signs: dict[str, tuple[int, int]] = {}
+_token_hashes: dict[str, int] = {}
 
 Progress = Callable[[str, int, int], None]
 
 
-def _token_sign(token: str) -> tuple[int, int]:
-    """(64-bit hash of one token, its hash spread into 64 weight fields)."""
-    got = _token_signs.get(token)
+def _token_hash(token: str) -> int:
+    """A stable 64-bit hash of one token (blake2b), cached."""
+    got = _token_hashes.get(token)
     if got is None:
-        digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
-        one = int.from_bytes(digest, "little")
-        spread = 0
-        for bit in range(_BITS):
-            if (one >> bit) & 1:
-                spread |= 1 << (_FIELD_BITS * bit)
-        got = (one, spread)
-        if len(_token_signs) >= _TOKEN_CACHE_MAX:
-            _token_signs.clear()
-        _token_signs[token] = got
+        got = int.from_bytes(hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest(), "little")
+        if len(_token_hashes) >= _TOKEN_CACHE_MAX:
+            _token_hashes.clear()
+        _token_hashes[token] = got
     return got
 
 
-def _bit_sum(counts: dict[str, int]) -> int:
-    """Per-bit token weights, packed 64 times 16 bits wide."""
-    packed = 0
-    for token, weight in counts.items():
-        packed += weight * _token_sign(token)[1]
-    return packed
-
-
-def _sign_slow(counts: Counter) -> int:
-    """The same fingerprint, one bit at a time, for texts too long to pack."""
-    sums = [0] * _BITS
-    for token, n in counts.items():
-        one = _token_sign(token)[0]
-        for bit in range(_BITS):
-            sums[bit] += n if (one >> bit) & 1 else -n
-    return sum(1 << bit for bit, total in enumerate(sums) if total > 0)
-
-
-def fingerprint(text: str) -> int:
-    """64-bit SimHash of a text, stable across processes and machines.
-
-    Tokens are the full-text index's tokens: case-folded, punctuation and
-    whitespace normalised (see textutil.tokenize). Each token occurrence
-    votes on every bit; the bit is set when the votes for it win. Equal texts
-    have equal fingerprints; texts a few words apart differ in few bits.
-    An empty text fingerprints to 0.
-    """
-    return _sign(text)[0]
+def _describe(text: str) -> tuple[str, tuple[int, ...], tuple[int, ...]]:
+    """``(exact key, sketch, partition minima)`` of a text, tokenising it once."""
+    tokens = tokenize(text)
+    key = hashlib.sha256(" ".join(tokens).encode("utf-8")).hexdigest()
+    hashes = [_token_hash(token) for token in set(tokens)]
+    if not hashes:
+        return key, (), (_NO_HASH,) * _PARTITIONS
+    minima = [_NO_HASH] * _PARTITIONS
+    for one in hashes:
+        slot = one >> _PARTITION_SHIFT
+        if one < minima[slot]:
+            minima[slot] = one
+    return key, tuple(heapq.nsmallest(_K, hashes)), tuple(minima)
 
 
 def exact_key(text: str) -> str:
     """Stable hash of the whole normalised text: the key of an exact copy.
 
-    Normalised the same way the fingerprint is, so two texts are exact copies
-    when, and only when, they differ in nothing but case, punctuation and
-    whitespace.
+    Normalised the same way the sketch is, so two texts are exact copies when,
+    and only when, they differ in nothing but case, punctuation and whitespace.
     """
-    return _sign(text)[1]
+    return _describe(text)[0]
 
 
-def _sign(text: str) -> tuple[int, str]:
-    tokens = tokenize(text)
-    key = hashlib.sha256(" ".join(tokens).encode("utf-8")).hexdigest()
-    if not tokens:
-        return 0, key
-    counts = Counter(tokens)
-    if len(tokens) >= _FIELD_GUARD:
-        return _sign_slow(counts), key
-    packed = _bit_sum(counts)
-    fields = struct.unpack("<64H", packed.to_bytes(_PACKED_BYTES, "little"))
-    weight = len(tokens)
-    fp = 0
-    for bit, votes in enumerate(fields):
-        if votes * 2 > weight:
-            fp |= 1 << bit
-    return fp, key
+def sketch(text: str) -> tuple[int, ...]:
+    """The ``_K`` smallest token hashes of a text, ascending (a bottom-k sketch).
+
+    A text with fewer distinct words than that has all of them here, so its
+    share of words with another text is counted, not estimated.
+    """
+    return _describe(text)[1]
 
 
-def hamming_similarity(a: int, b: int) -> float:
-    """Share of signature bits two fingerprints agree on (1.0 for equals)."""
-    return 1.0 - (a ^ b).bit_count() / _BITS
+def shared_words(first: Sequence[int], second: Sequence[int]) -> float:
+    """The share of distinct words two texts hold in common, from their sketches.
+
+    The ``_K`` smallest hashes of the two sketches together are a sample of the words of
+    the texts' union, in hash order; the share of them that both sketches hold estimates the
+    share of words held in common. Where the union has fewer than ``_K`` words it is
+    counted, not estimated. 1.0 for two texts with no words at all, 0.0 where only one of
+    them has none.
+    """
+    if not first or not second:
+        return 1.0 if not first and not second else 0.0
+    left, right = set(first), set(second)
+    together = heapq.nsmallest(_K, left | right)
+    return sum(1 for one in together if one in left and one in right) / len(together)
 
 
 # ------------------------------------------------------------------ location
@@ -282,86 +271,46 @@ def _decided_by(winner: tuple, loser: tuple) -> str:
     return "asset id sorts first"
 
 
-# Candidate index over cluster anchors. Within six differing bits at most six
-# of the eight 8-bit bands carry a difference, so at least two bands stay
-# whole, so any pair of whole bands is a shared key: indexed by band pairs, a
-# query is guaranteed to meet every anchor within that distance — no misses at
-# all — while meeting only a handful of unrelated candidates (28 entries per
-# anchor; a query looks up 28 keys whose buckets are near-empty).
-_BAND_PAIRS = tuple((i, j) for i in range(_N_BANDS) for j in range(i + 1, _N_BANDS))
-_PAIR_MAX_DISTANCE = _N_BANDS - 2  # six bits: the distance two whole bands guarantee
-
-
-class _pair_index:
-    """Band-pair lookup of cluster anchors, used while ``max_distance <= 6``."""
-
-    __slots__ = ("_pairs",)
-
-    def __init__(self) -> None:
-        self._pairs: dict[int, list[int]] = {}
-
-    @staticmethod
-    def _keys(fp: int) -> list[int]:
-        values = [(fp >> (_BAND_BITS * band)) & (_BAND_KEYS - 1) for band in range(_N_BANDS)]
-        return [
-            ((i * _N_BANDS + j) << (2 * _BAND_BITS)) | (values[i] << _BAND_BITS) | values[j]
-            for i, j in _BAND_PAIRS
-        ]
-
-    def add(self, position: int, fp: int) -> None:
-        pairs = self._pairs
-        setdefault = pairs.setdefault
-        for key in self._keys(fp):
-            setdefault(key, []).append(position)
-
-    def query(self, fp: int) -> set[int]:
-        pairs = self._pairs
-        get = pairs.get
-        found: set[int] = set()
-        update = found.update
-        for key in self._keys(fp):
-            hit = get(key)
-            if hit:
-                update(hit)
-        return found
-
-
+# The candidate index. Two texts that share 90% of their words agree in any one partition
+# with probability 0.9, so in a whole band of four with probability 0.66, and in at least one
+# of eight bands with probability 0.9998; texts that share 30% of their words, in 6% of cases.
+# Meeting in a band decides only who is compared word by word, never who is a copy.
 class _band_index:
-    """Single-band lookup of every unit of one kind, anchors and joined members alike.
+    """Which texts agree with a text in a whole band of their partition minima.
 
-    Two units within seven differing bits share at least one whole band, so a
-    query here meets every unit that close. Its buckets are far larger than the
-    pair index's (a family of near boilerplate lands in the same few buckets),
-    so it is asked only where no anchor is close enough, which is rare.
+    A text is added under each of its bands; a band holding an empty partition
+    is no key, since nothing can be said of it. A query yields the texts met,
+    band by band, each once.
     """
 
-    __slots__ = ("_bands",)
+    __slots__ = ("_buckets",)
 
     def __init__(self) -> None:
-        self._bands: dict[int, list[int]] = {}
+        self._buckets: dict[tuple[int, ...], list[int]] = {}
 
     @staticmethod
-    def _keys(fp: int) -> list[int]:
-        return [
-            band * _BAND_KEYS | ((fp >> (_BAND_BITS * band)) & (_BAND_KEYS - 1))
-            for band in range(_N_BANDS)
-        ]
+    def bands(minima: Sequence[int]) -> list[tuple[int, ...]]:
+        out: list[tuple[int, ...]] = []
+        for start in range(0, _PARTITIONS, _BAND):
+            band = tuple(minima[start : start + _BAND])
+            if _NO_HASH not in band:
+                out.append(band)
+        return out
 
-    def add(self, position: int, fp: int) -> None:
-        bands = self._bands
-        for key in self._keys(fp):
-            bands.setdefault(key, []).append(position)
+    def add(self, position: int, minima: Sequence[int]) -> None:
+        buckets = self._buckets
+        for band in self.bands(minima):
+            buckets.setdefault(band, []).append(position)
 
-    def query(self, fp: int) -> set[int]:
-        bands = self._bands
-        get = bands.get
-        found: set[int] = set()
-        update = found.update
-        for key in self._keys(fp):
-            hit = get(key)
-            if hit:
-                update(hit)
-        return found
+    def query(self, minima: Sequence[int]) -> Iterator[int]:
+        """Every text met, band by band, each once."""
+        buckets = self._buckets
+        seen: set[int] = set()
+        for band in self.bands(minima):
+            for position in buckets.get(band, ()):
+                if position not in seen:
+                    seen.add(position)
+                    yield position
 
 
 # -------------------------------------------------------------------- report
@@ -394,10 +343,10 @@ class DedupReport:
     similarity: float
     min_chars: int
     kinds: list[str]
-    fingerprinted: int
+    described: int
     skipped_short: int
     seconds: float
-    short_groups: int = 0  # clusters of exact copies among the texts too short to fingerprint
+    short_groups: int = 0  # clusters of exact copies among the texts too short to sketch
     clusters: list[DuplicateCluster] = field(default_factory=list)
 
     @property
@@ -415,9 +364,10 @@ def find_duplicates(
 ) -> DedupReport:
     """Find every copy among the library's long-enough texts, per asset kind.
 
-    ``similarity`` is the fingerprint agreement from which two texts count as
-    one (default from config, 0.9); ``min_chars`` is the text length under
-    which a text is skipped as too short to judge (default 200); ``kinds``
+    ``similarity`` is the share of distinct words two texts must hold in
+    common to count as copies (default from config, 0.9); ``min_chars`` is
+    the text length under which a text is not compared for nearness and
+    only groups as an exact copy (default 200); ``kinds``
     limits the pass to those asset kinds. ``progress`` may be
     ``(event, done, total)`` with events ``"read"`` and ``"cluster"``.
 
@@ -442,12 +392,13 @@ def find_duplicates(
     ).fetchone()[0]
     total = store.conn.execute(f"SELECT COUNT(*) FROM assets WHERE {where}", params).fetchone()[0]
 
-    records: list[tuple[str, str, int, str]] = []  # (asset_id, kind, fingerprint, exact key)
+    # (asset_id, kind, exact key, sketch, partition minima)
+    records: list[tuple[str, str, str, tuple[int, ...], tuple[int, ...]]] = []
     for asset_id, kind, text in store.conn.execute(
         f"SELECT asset_id, kind, text FROM assets WHERE {where}", params
     ):
-        fp, key = _sign(text)
-        records.append((str(asset_id), str(kind), fp, key))
+        key, words, least = _describe(text)
+        records.append((str(asset_id), str(kind), key, words, least))
         if progress and len(records) % 10_000 == 0:
             progress("read", len(records), total)
     if progress:
@@ -462,7 +413,7 @@ def find_duplicates(
         similarity=agree,
         min_chars=short,
         kinds=kind_list or [],
-        fingerprinted=len(records),
+        described=len(records),
         skipped_short=int(skipped),
         seconds=round(time.monotonic() - started, 3),
         short_groups=len(clusters) - long_clusters,
@@ -471,9 +422,9 @@ def find_duplicates(
 
 
 def _short_exact(store: Store, short: int, kind_list: list[str] | None) -> list[DuplicateCluster]:
-    """Exact copies among the texts too short to fingerprint.
+    """Exact copies among the texts too short to sketch.
 
-    A short text cannot be judged for nearness, but it needs no fingerprint to be an exact
+    A short text cannot be judged for nearness, but an exact copy needs no comparison to be an exact
     copy: same kind, same title, same words — a rule, a card's small table, a template's head
     line. Nothing finer is claimed for them.
     """
@@ -499,92 +450,87 @@ def _kind_sql(kind_list: list[str] | None) -> str:
     return f" AND kind IN ({', '.join('?' * len(kind_list))})" if kind_list else ""
 
 
-def _nearest(candidates: set[int], fingerprints: list[int], fp: int) -> tuple[int, int]:
-    """The candidate closest to ``fp`` as ``(position, distance)``; ``(-1, 65)`` when there is none."""
-    best, best_distance = -1, _BITS + 1
-    for candidate in sorted(candidates):
-        distance = (fp ^ fingerprints[candidate]).bit_count()
-        if distance < best_distance:
-            best, best_distance = candidate, distance
-            if distance == 0:
-                break  # identical fingerprints: no candidate can do better
-    return best, best_distance
+def _admit(
+    met: Iterable[int],
+    same_kind: list[tuple[str, str]],
+    sketches: dict[tuple[str, str], tuple[int, ...]],
+    unit: tuple[str, str],
+    agree: float,
+    cluster_of: dict[int, int] | None,
+) -> int:
+    """The first text met that shares enough words with ``unit``.
 
-
-def _nearest_member(
-    candidates: set[int], fingerprints: list[int], cluster_of: dict[int, int], fp: int, max_distance: int
-) -> tuple[int, int]:
-    """The cluster of the joined member closest to ``fp``: ``(anchor, distance to that member)``.
-
-    Only units that already joined a cluster are looked at; the anchors were tried before.
+    With ``cluster_of`` only texts that already joined a cluster are looked at,
+    since the anchors were tried before. ``-1`` when none is admitted.
     """
-    best, best_distance = -1, max_distance + 1
-    for candidate in sorted(candidates):
-        anchor = cluster_of.get(candidate)
-        if anchor is None:
+    mine = sketches[unit]
+    looked = 0
+    for other in met:
+        if cluster_of is not None and other not in cluster_of:
             continue
-        distance = (fp ^ fingerprints[candidate]).bit_count()
-        if distance < best_distance:
-            best, best_distance = anchor, distance
-            if distance == 0:
-                break
-    return best, best_distance
+        if shared_words(mine, sketches[same_kind[other]]) >= agree:
+            return other
+        looked += 1
+        if looked >= _MAX_VERIFIED:
+            break
+    return -1
 
 
 def _cluster(
-    records: list[tuple[str, str, int, str]], agree: float, progress: Progress | None
+    records: list[tuple[str, str, str, tuple[int, ...], tuple[int, ...]]],
+    agree: float,
+    progress: Progress | None,
 ) -> list[DuplicateCluster]:
-    """Exact copies first, then near copies verified against cluster anchors."""
-    max_distance = int(_BITS * (1.0 - agree) + 1e-9)
+    """Exact copies first, then near copies, each admitted to a cluster by the words it shares."""
     # Exact copies of one text become one unit before any near pass: one
-    # fingerprint per distinct text, whatever folder it was found in.
+    # description per distinct text, whatever folder it was found in.
     units: dict[tuple[str, str], list[str]] = {}  # (kind, exact key) -> asset ids
-    fps: dict[tuple[str, str], int] = {}
-    for asset_id, kind, fp, key in records:
-        units.setdefault((kind, key), []).append(asset_id)
-        fps.setdefault((kind, key), fp)
+    sketches: dict[tuple[str, str], tuple[int, ...]] = {}
+    minima: dict[tuple[str, str], tuple[int, ...]] = {}
+    for asset_id, kind, key, words, least in records:
+        described = (kind, key)
+        units.setdefault(described, []).append(asset_id)
+        sketches.setdefault(described, words)
+        minima.setdefault(described, least)
     order = sorted(units, key=lambda k: (k[0], units[k][0]))
 
     clusters: list[DuplicateCluster] = []
     kinds_in_order = sorted({k[0] for k in order})
     for kind_index, kind in enumerate(kinds_in_order):
         same_kind = [k for k in order if k[0] == kind]
-        kind_fps = [fps[unit] for unit in same_kind]  # list, not dict: one lookup per candidate
         cluster_of: dict[int, int] = {}  # unit position -> the anchor of its cluster
-        # Anchors are looked up by band pairs up to six differing bits (tight buckets); at a lower
-        # threshold, where that guarantee ends, by single bands.
-        index = _pair_index() if max_distance <= _PAIR_MAX_DISTANCE else _band_index()
-        members = _band_index()  # every unit, asked only where no anchor is close enough
-        for position, fp in enumerate(kind_fps):
-            best_anchor, best_distance = _nearest(index.query(fp), kind_fps, fp)
-            if best_distance > max_distance:
-                # No anchor is close enough. A member of a cluster may still be: versions of one
-                # passage drift apart, and a near copy of a copy is still a copy of what the cluster holds.
-                best_anchor, best_distance = _nearest_member(
-                    members.query(fp), kind_fps, cluster_of, fp, max_distance
-                )
-            if best_distance <= max_distance:
-                cluster_of[position] = best_anchor
+        anchors = _band_index()
+        joined = _band_index()  # every unit, asked only where no anchor shares enough words
+        for position, unit in enumerate(same_kind):
+            least = minima[unit]
+            anchor = _admit(anchors.query(least), same_kind, sketches, unit, agree, None)
+            if anchor < 0:
+                # No anchor shares enough words. A text that already joined a cluster may: versions
+                # of one passage drift apart, and a copy of a copy is still a copy of what the
+                # cluster holds. It then belongs to that text's cluster, whose anchor stays.
+                through = _admit(joined.query(least), same_kind, sketches, unit, agree, cluster_of)
+                anchor = cluster_of[through] if through >= 0 else -1
+            if anchor >= 0:
+                cluster_of[position] = anchor
             else:
-                index.add(position, fp)
-            members.add(position, fp)
+                anchors.add(position, least)
+            joined.add(position, least)
         groups: dict[int, list[int]] = {}  # anchor position -> member positions
         for position, anchor in cluster_of.items():
             groups.setdefault(anchor, []).append(position)
         # every unit that did not join is an anchor, the first text of its own cluster;
         # a unit of exact copies is a cluster even when nothing joined it
-        anchors = [p for p in range(len(same_kind)) if p not in cluster_of]
-        for anchor in anchors:
+        for anchor in (p for p in range(len(same_kind)) if p not in cluster_of):
             member_positions = [anchor, *groups.get(anchor, ())]
             if len(member_positions) < 2 and len(units[same_kind[anchor]]) < 2:
                 continue
-            anchor_fp = fps[same_kind[anchor]]
-            anchor_key = same_kind[anchor]
+            anchor_unit = same_kind[anchor]
             members: list[dict[str, Any]] = []
             for position in member_positions:
-                method = "exact" if same_kind[position] == anchor_key else "near"
-                similarity = 1.0 if method == "exact" else hamming_similarity(fps[same_kind[position]], anchor_fp)
-                for asset_id in units[same_kind[position]]:
+                unit = same_kind[position]
+                method = "exact" if unit == anchor_unit else "near"
+                similarity = 1.0 if method == "exact" else shared_words(sketches[unit], sketches[anchor_unit])
+                for asset_id in units[unit]:
                     members.append(
                         {"asset_id": asset_id, "similarity": round(similarity, 6), "method": method}
                     )
@@ -663,7 +609,7 @@ def report_to_dict(report: DedupReport) -> dict[str, Any]:
         "similarity": report.similarity,
         "min_chars": report.min_chars,
         "kinds": report.kinds,
-        "fingerprinted": report.fingerprinted,
+        "described": report.described,
         "skipped_short": report.skipped_short,
         "short_groups": report.short_groups,
         "n_clusters": len(report.clusters),
@@ -689,7 +635,7 @@ def report_text(report: DedupReport, store: Store, *, limit: int = 20) -> str:
     lines = [
         f"similarity {report.similarity:.2f}  min_chars {report.min_chars:,}  "
         f"kinds: {', '.join(report.kinds) if report.kinds else 'all'}",
-        f"fingerprinted {report.fingerprinted:,}  too short to fingerprint {report.skipped_short:,} "
+        f"described {report.described:,}  too short to sketch {report.skipped_short:,} "
         f"(exact groups among them: {report.short_groups:,})  "
         f"clusters {len(report.clusters):,}  copies {report.copies:,}  in {report.seconds:.1f} s",
     ]

@@ -161,7 +161,7 @@ From then on search folds the copies behind one hit and lists the others on
 it, `dkb embed` gives a vector to the one asset that stands for them, and the
 `near_duplicate_of` relation says where else a text is. The thresholds come
 from `[dedup]` in `dkb.toml` unless given here. Run it again after a scan that
-brought new files. On a real library of 89,111 texts it took 29 s.
+brought new files. On a real library of 89,111 texts it took 45 s.
 
 ## Design notes
 

@@ -145,13 +145,13 @@ behind a review queue.
   was 1.75 times faster and missed 6–9% of the top ten on real questions.
 - **Copies of one text (schema 7).** `dkb dedup report | mark` finds which
   assets are copies of which (an exact match of the normalised text, or a
-  near match of word fingerprints within one asset kind) and picks the asset
+  near match by the words two texts share within one asset kind) and picks the asset
   that stands for each group by where it sits. Once marked, search folds the
   copies behind one hit and lists the others on it, `dkb embed` gives a vector
   to the one asset that stands for them, the `near_duplicate_of` relation says
   where else a text is, and an evaluation case is answered by a copy only when
-  its text is the very same. On a real library of 89,111 texts: 46,357 copies
-  in 7,536 groups, found in 29 s.
+  its text is the very same. On a real library of 89,111 texts: 43,286 copies
+  (21,285 exact, 22,001 near) in 9,547 groups, found in 45 s.
 - **RF charts in the local page.** `dkb serve` draws S-parameter curves in dB
   with the target band, an S11 Smith chart where the file records phase, and
   the Pareto front of a template family, as inline SVG; the page loads nothing

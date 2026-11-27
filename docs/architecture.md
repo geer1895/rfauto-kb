@@ -142,7 +142,7 @@ An engineering data lake holds many documents several times: mirrored
 folders, generated snapshots, regenerated documentation, copies inside
 archives. A copy is the same text, and one asset is chosen to stand for
 the others. `dkb dedup` finds them (an exact match of the normalised text,
-or a near match of word fingerprints, within one asset kind) and records
+or a near match by the words two texts share, within one asset kind) and records
 which asset stands for which; nothing is deleted and no copy is called
 the true one. The asset that stands for the others is chosen by fixed
 rules of place — an established folder before a snapshot or a generated
@@ -156,10 +156,11 @@ answered by a copy only when its text is the very same.
 
 The copy that ranked best is the hit shown; the asset chosen to stand for
 the others is named on it as `canonical_id`. Measured on a real library
-(89,111 texts of 200 characters or more): 10,630 exact copies, 35,727 near
-ones in 7,536 groups, found in 29 s. Most of the near copies by count are
-boilerplate — catalog entries of solver output files, whose text is a fixed
-template — which is exactly what should not take places in a result.
+(89,111 texts of 200 characters or more, and the short texts beside them):
+21,285 exact copies and 22,001 near ones in 9,547 groups, found in 45 s. Half
+of the near copies by count are boilerplate — catalog entries of solver
+output files, whose text is a fixed template — which is exactly what should
+not take places in a result.
 
 ## Design notes
 

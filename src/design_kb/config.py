@@ -110,8 +110,12 @@ class SearchSettings:
 class DedupSettings:
     """Near-duplicate records: which copies of one text are folded behind a canonical asset."""
 
-    similarity: float = 0.9  # fingerprint agreement from which two texts count as copies (0.5–1.0)
-    min_chars: int = 200  # a shorter text is not fingerprinted: too little to tell copies from kin
+    # The share of distinct words two texts of one kind must hold in common to count as copies
+    # (0.5–1.0).
+    similarity: float = 0.9
+    # A shorter text is not compared for nearness — too little to tell a copy from a passage on
+    # the same subject — and only groups as an exact copy: same kind, title and words.
+    min_chars: int = 200
 
 
 @dataclass

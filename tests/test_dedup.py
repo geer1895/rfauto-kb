@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import time
-from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -19,31 +18,27 @@ from design_kb.dedup import (
     CLASS_ESTABLISHED,
     CLASS_GENERATED,
     CLASS_ORDINARY,
-    _sign_slow,
     canonical_asset_ids,
     exact_key,
     find_duplicates,
-    fingerprint,
-    hamming_similarity,
     location_class,
     mark_duplicates,
     report_text,
     report_to_dict,
+    shared_words,
+    sketch,
 )
 from design_kb.store import Store
-from design_kb.textutil import tokenize
 
 runner = CliRunner()
 
 # ----------------------------------------------------------------- text maker
-# Calibrated for this build of the module: a few swapped words leave a text a
-# near copy (fingerprint distance up to 6 of 64), many leave it far below the
-# 0.9 threshold (distance 15 and more). Every word in a text is distinct, so no
-# token dominates the vote, and each text carries its own all-letter prefix, so
-# two texts from different seeds share no token at all (a prefix holding a
-# digit would be split by the tokeniser into a dominant shared token). The
-# texts are deterministic and so are the distances; the premises are asserted
-# inside the tests that rely on them.
+# Every word in a text is distinct, so the share of words two texts hold in common is
+# (1600 - n) / (1600 + n) for n swapped words: a few swapped words leave a near copy, a few
+# hundred leave a text below the 0.9 threshold. Each text carries its own all-letter prefix, so
+# two texts from different seeds share no word at all (a prefix holding a digit would be split by
+# the tokeniser into a dominant shared word). The texts are deterministic and so are the shares;
+# the premises are asserted inside the tests that rely on them.
 _CONS = "bcdfgklmnprstv"
 _VOW = "aeiou"
 
@@ -79,8 +74,8 @@ def marker_of(seed: int) -> str:
     return prefix_of(seed) + word((5 * 13 + seed * 29) % 4900)
 
 
-def distance(a: int, b: int) -> float:
-    return 64 - hamming_similarity(a, b) * 64
+def closeness(first: str, second: str) -> float:
+    return shared_words(sketch(first), sketch(second))
 
 
 # ---------------------------------------------------------------------- store
@@ -127,30 +122,66 @@ def store(tmp_path: Path):
     got.close()
 
 
-# ---------------------------------------------------------------- fingerprints
-def test_fingerprint_is_stable_and_normalisation_ignores_case_and_punctuation() -> None:
-    from design_kb.dedup import _token_signs
+# ------------------------------------------------------------ describing a text
+def test_a_text_is_described_stably_and_normalisation_ignores_case_and_punctuation() -> None:
+    from design_kb import dedup as dedup_module
 
     text = "The Wilkinson divider splits a 2.4 GHz signal; arm width 1.2 mm."
     same = "  THE WILKINSON DIVIDER, SPLITS: A 2.4 GHZ SIGNAL... ARM WIDTH 1.2 MM!! "
-    a = fingerprint(text)
-    assert 0 <= a < 2**64
-    assert a == fingerprint(same)
-    assert exact_key(text) == exact_key(same)
-    assert exact_key(text) != exact_key(text + " and one more word")
-    _token_signs.clear()
-    assert fingerprint(text) == a  # the token cache must not change an answer
+    key, words, minima = dedup_module._describe(text)
+    assert words == tuple(sorted(words)) and len(words) <= dedup_module._K
+    assert all(0 <= one < 2**64 for one in words)
+    assert len(minima) == dedup_module._PARTITIONS
+    assert all(least == dedup_module._NO_HASH or least >> dedup_module._PARTITION_SHIFT == slot
+               for slot, least in enumerate(minima))  # a partition's minimum lies in that partition
+    assert dedup_module._describe(same) == (key, words, minima)
+    assert exact_key(text) == exact_key(same) != exact_key(text + " and one more word")
+    dedup_module._token_hashes.clear()
+    assert dedup_module._describe(text) == (key, words, minima)  # the token cache changes no answer
+    nothing = "   ,, !! "
+    assert dedup_module._describe(nothing) == (
+        exact_key(""), (), (dedup_module._NO_HASH,) * dedup_module._PARTITIONS)
 
 
-def test_packed_accumulation_matches_the_slow_path() -> None:
-    text = make_text(5, 400)
-    counts = Counter(tokenize(text))
-    assert fingerprint(text) == _sign_slow(counts)
+def test_shared_words_is_counted_for_short_texts_and_estimated_for_long_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from design_kb import dedup as dedup_module
+
+    monkeypatch.setattr(dedup_module, "_K", 2048)  # a wide sketch: the estimates below are then tight
+    short = "alpha beta gamma delta"
+    assert shared_words(sketch(short), sketch(short)) == 1.0
+    assert shared_words(sketch(short), sketch("alpha beta gamma epsilon")) == 0.6  # 3 of 5 words
+    assert shared_words(sketch(short), sketch("zeta eta theta iota")) == 0.0
+    assert shared_words((), ()) == 1.0 and shared_words(sketch(short), ()) == 0.0
+    long_a = " ".join(word(index) for index in range(3000))
+    long_b = long_a + " " + " ".join(word(4000 + index) for index in range(333))  # 3000 of 3333 words: 0.9
+    assert shared_words(sketch(long_a), sketch(long_b)) == pytest.approx(0.9, abs=0.02)
+    apart = " ".join(prefix_of(7) + word(index) for index in range(2000))  # two thousand other words: 0.6
+    # an estimate: a sample of 2,048 of 5,000 words, so within a few hundredths
+    assert abs(shared_words(sketch(long_a), sketch(long_a + " " + apart)) - 0.6) < 0.05
 
 
-def test_hamming_similarity_bounds() -> None:
-    assert hamming_similarity(0, 0) == 1.0
-    assert hamming_similarity(0, 2**64 - 1) == 0.0
+def test_bands_of_partition_minima_decide_who_meets_whom() -> None:
+    from design_kb import dedup as dedup_module
+
+    index = dedup_module._band_index()
+    empty = [dedup_module._NO_HASH] * dedup_module._PARTITIONS
+    minima = [100 + slot for slot in range(dedup_module._PARTITIONS)]
+    index.add(0, minima)
+    assert list(index.query(minima)) == [0]
+    assert index.bands(empty) == [] and list(index.query(empty)) == []  # nothing can be said of an empty band
+    three_of_four = list(minima)
+    three_of_four[2] += 1  # the first band no longer agrees as a whole; the other seven still do
+    index.add(1, three_of_four)
+    assert list(index.query(three_of_four)) == [1, 0] and list(index.query(minima)) == [0, 1]
+    with_empty = list(minima)
+    with_empty[4] = dedup_module._NO_HASH  # the second band drops out; seven remain
+    assert len(index.bands(with_empty)) == dedup_module._PARTITIONS // dedup_module._BAND - 1
+    assert list(index.query(with_empty)) == [0, 1]
+    alone = [dedup_module._NO_HASH] * dedup_module._PARTITIONS
+    alone[: dedup_module._BAND] = [7] * dedup_module._BAND  # one full band, and it agrees with nobody
+    assert len(index.bands(alone)) == 1 and list(index.query(alone)) == []
 
 
 def test_similarity_and_min_chars_are_validated(store: Store) -> None:
@@ -183,7 +214,7 @@ def test_exact_copies_across_folders_cluster_behind_the_established_copy(store: 
     put(store, "runs", "archive/t.md", [draft("table", text, "t-x")], sha="f4")
     store.commit()
     report = find_duplicates(store)
-    assert report.fingerprinted == 4 and report.skipped_short == 0
+    assert report.described == 4 and report.skipped_short == 0
     assert len(report.clusters) == 1
     cluster = report.clusters[0]
     assert cluster.kind == "section" and cluster.canonical_id == "s-docs"
@@ -197,10 +228,9 @@ def test_exact_copies_across_folders_cluster_behind_the_established_copy(store: 
 def test_near_copy_joins_and_far_copy_does_not(store: Store) -> None:
     base = make_text(36)
     near = swap_words(base, 36, 100, 3)
-    far = swap_words(base, 36, 100, 30)
-    fp = fingerprint(base)
-    assert distance(fp, fingerprint(near)) <= 5  # premise: near, above 0.9
-    assert distance(fp, fingerprint(far)) >= 15  # premise: far, below 0.9
+    far = swap_words(base, 36, 100, 400)  # 1,200 of 2,000 words in common: 0.6
+    assert closeness(base, near) >= 0.9  # premise: near
+    assert closeness(base, far) < 0.9  # premise: far
     put(store, "docs", "base.md", [draft("section", base, "s-base")], sha="f1")
     put(store, "runs", "tmp/near.md", [draft("section", near, "s-near")], sha="f2")
     put(store, "runs", "tmp/far.md", [draft("section", far, "s-far")], sha="f3")
@@ -215,25 +245,22 @@ def test_near_copy_joins_and_far_copy_does_not(store: Store) -> None:
     assert cluster.members[0]["rel_path"] == "base.md"
 
 
-def test_a_copy_of_a_copy_joins_through_the_copy(store: Store) -> None:
+def test_versions_of_one_passage_drifting_apart_end_in_one_cluster(store: Store) -> None:
     a = make_text(36)
     b = swap_words(a, 36, 100, 6)
     c = swap_words(b, 36, 400, 6)
-    fa, fb, fc = fingerprint(a), fingerprint(b), fingerprint(c)
-    assert distance(fa, fb) <= 6 and distance(fb, fc) <= 6  # premises: each step is near
-    assert distance(fa, fc) >= 9  # premise: the ends are not near each other
     put(store, "docs", "a.md", [draft("section", a, "s-a")], sha="f1")
     put(store, "runs", "tmp/b.md", [draft("section", b, "s-b")], sha="f2")
     put(store, "runs", "tmp2/c.md", [draft("section", c, "s-c")], sha="f3")
     store.commit()
     report = find_duplicates(store)
-    # One cluster: c is a near copy of b, which stands behind a. The cluster then holds a and c, which
-    # are not near copies of each other; what it claims is that every member is a near copy of another.
+    # Each differs from the next in a few words: one cluster, and the similarity on a copy is its
+    # share of words with the anchor.
     assert len(report.clusters) == 1 and report.copies == 2
     cluster = report.clusters[0]
     assert cluster.canonical_id == "s-a"
     assert [(m["asset_id"], m["method"]) for m in cluster.members[1:]] == [("s-b", "near"), ("s-c", "near")]
-    assert cluster.members[1]["similarity"] >= 0.9 and cluster.members[2]["similarity"] < 0.9  # to the anchor
+    assert all(m["similarity"] >= 0.9 for m in cluster.members[1:])
 
 
 def test_a_near_copy_of_a_member_joins_however_far_the_anchor_is(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,20 +268,49 @@ def test_a_near_copy_of_a_member_joins_however_far_the_anchor_is(store: Store, m
     because an earlier text had taken one of them and the others were too far from that anchor."""
     from design_kb import dedup
 
-    fingerprints = {"anchor": 0x00, "member": 0x3F, "late": 0xFF}  # member is 6 bits from the anchor, late 2 from member, 8 from anchor
-    texts = {name: f"{name} " + "word " * 60 for name in fingerprints}
-    monkeypatch.setattr(dedup, "_sign", lambda text: (fingerprints[text.split()[0]], text))
+    # (exact key, sketch, partition minima). The sketches are token hashes, few enough to be counted
+    # exactly: the anchor holds 1..60, the member 1..58 and two of its own (58/62 = 0.94 shared with
+    # the anchor), the late text 1..54 and four of its own (0.90 with the member, 0.84 with the
+    # anchor: below the threshold). The three agree in every partition, so each meets the others.
+    least = tuple(1000 + slot for slot in range(dedup._PARTITIONS))
+    described = {
+        "anchor": ("k-anchor", tuple(range(1, 61)), least),
+        "member": ("k-member", (*range(1, 59), 501, 502), least),
+        "late": ("k-late", (*range(1, 55), 501, 502, 601, 602), least),
+    }
+    texts = {name: f"{name} " + "word " * 60 for name in described}
+    monkeypatch.setattr(dedup, "_describe", lambda text: described[text.split()[0]])
     # Read in this order: the anchor, then the text that joins it, then the one that is near only the second.
-    for number, name in enumerate(fingerprints):
+    for number, name in enumerate(described):
         put(store, "runs", f"{name}.md", [draft("section", texts[name], f"s-{number}-{name}")], sha=name)
     store.commit()
     report = dedup.find_duplicates(store)
     assert len(report.clusters) == 1  # and not two, as an anchor-only pass made of it
     members = {m["asset_id"]: m for m in report.clusters[0].members}
     assert set(members) == {"s-0-anchor", "s-1-member", "s-2-late"}
-    # The similarity on a copy is the one to the anchor, which for the late text is below the threshold.
-    assert members["s-1-member"]["similarity"] == pytest.approx(1 - 6 / 64)
-    assert members["s-2-late"]["similarity"] == pytest.approx(1 - 8 / 64)
+    # The similarity on a copy is the share of words with the anchor; the late text joined through the member.
+    assert members["s-1-member"]["similarity"] == pytest.approx(58 / 62)
+    assert members["s-2-late"]["similarity"] == pytest.approx(54 / 64)
+
+
+def test_siblings_from_one_template_are_not_copies(store: Store) -> None:
+    """What a real library showed: the 'known limits' section of twenty templates' capability cards, written
+    from one template with different numbers, held 65-77% of their words in common. They are not copies."""
+    from design_kb import dedup as dedup_module
+
+    # Two cards written from one template: the same two hundred words of boilerplate, then six hundred
+    # words of their own numbers and names (all made of letters, so the tokenizer keeps them apart).
+    common = " ".join(word(index) for index in range(200))
+    first = common + " " + " ".join(word(1000 + index) for index in range(600))
+    second = common + " " + " ".join(word(2000 + index) for index in range(600))
+    assert dedup_module.shared_words(dedup_module.sketch(first), dedup_module.sketch(second)) < 0.3  # premise
+    put(store, "docs", "cards/mline.md", [draft("section", first, "s-mline")], sha="f1")
+    put(store, "docs", "cards/cpw.md", [draft("section", second, "s-cpw")], sha="f2")
+    put(store, "runs", "_snap/cards/mline.md", [draft("section", first, "s-mline-copy")], sha="f3")
+    store.commit()
+    report = find_duplicates(store)
+    assert len(report.clusters) == 1
+    assert {m["asset_id"] for m in report.clusters[0].members} == {"s-mline", "s-mline-copy"}
 
 
 def test_kinds_never_cluster_together(store: Store) -> None:
@@ -272,12 +328,12 @@ def test_short_texts_are_skipped(store: Store) -> None:
     put(store, "runs", "tiny2.md", [draft("section", "also short " * 5, "s-tiny2")], sha="f2")
     store.commit()
     report = find_duplicates(store)
-    assert report.fingerprinted == 0 and report.skipped_short == 2 and report.clusters == []
-    assert find_duplicates(store, min_chars=10).fingerprinted == 2
+    assert report.described == 0 and report.skipped_short == 2 and report.clusters == []
+    assert find_duplicates(store, min_chars=10).described == 2
 
 
 def test_short_texts_group_only_as_exact_copies(store: Store) -> None:
-    """A rule or a card's small table is too short to judge for nearness, but an exact copy needs no fingerprint."""
+    """A rule or a card's small table is too short to judge for nearness, but an exact copy needs no comparison."""
     rule = "R001 · Wilkinson arm: lambda/4, er_eff from the substrate record"
 
     def rule_asset(asset_id: str, title: str, text: str) -> AssetDraft:
@@ -290,7 +346,7 @@ def test_short_texts_group_only_as_exact_copies(store: Store) -> None:
     put(store, "runs", "tmp/y.yaml", [rule_asset("r-near", "rule R001", rule.replace("lambda/4", "lambda/2"))], sha="f4")
     store.commit()
     report = find_duplicates(store)
-    assert report.fingerprinted == 0 and report.skipped_short == 4 and report.short_groups == 1
+    assert report.described == 0 and report.skipped_short == 4 and report.short_groups == 1
     cluster = report.clusters[0]
     assert cluster.canonical_id == "r-docs" and [m["asset_id"] for m in cluster.members] == ["r-docs", "r-snap"]
     assert cluster.members[1]["method"] == "exact" and cluster.members[1]["similarity"] == 1.0
@@ -310,7 +366,7 @@ def test_progress_callback_reports_events(store: Store) -> None:
 
 def test_empty_library_gives_an_empty_report(store: Store) -> None:
     report = find_duplicates(store)
-    assert report.clusters == [] and report.fingerprinted == 0 and report.copies == 0
+    assert report.clusters == [] and report.described == 0 and report.copies == 0
     assert report.similarity == 0.9 and report.min_chars == 200
 
 
@@ -401,11 +457,19 @@ def test_two_runs_give_identical_rows(store: Store) -> None:
     assert rows(store) == first
 
 
-def test_mark_replaces_earlier_marks_and_leaves_unmarked_assets_alone(store: Store) -> None:
+def test_mark_replaces_earlier_marks_and_leaves_unmarked_assets_alone(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from design_kb import dedup as dedup_module
+
+    # A wide sketch: 70 different words among 1,600 are then seen for what they are. With the
+    # usual 64, a text this long is judged to within a few percent, and a difference of three
+    # words does not show at all.
+    monkeypatch.setattr(dedup_module, "_K", 1024)
     base = make_text(36)
     put(store, "docs", "base.md", [draft("section", base, "s-a")], sha="f1")
     put(store, "runs", "tmp/b.md", [draft("section", swap_words(base, 36, 100, 3), "s-b")], sha="f2")
-    put(store, "runs", "tmp2/c.md", [draft("section", swap_words(base, 36, 400, 6), "s-c")], sha="f3")
+    put(store, "runs", "tmp2/c.md", [draft("section", swap_words(base, 36, 400, 70), "s-c")], sha="f3")
     store.commit()
     written = mark_duplicates(store, find_duplicates(store))
     assert written["copies"] == 2
@@ -415,11 +479,10 @@ def test_mark_replaces_earlier_marks_and_leaves_unmarked_assets_alone(store: Sto
         "s-b": "s-a",
         "s-c": "s-a",
     }
-    # a stricter threshold drops the weaker near copy: the mapping is replaced whole
-    stricter = mark_duplicates(store, find_duplicates(store, similarity=0.99))
-    assert stricter["copies"] == 0
-    assert rows(store) == set()
-    assert canonical_asset_ids(store, ["s-b"]) == {"s-b": "s-b"}
+    # a stricter threshold drops the copy that differs in 70 words: the mapping is replaced whole
+    stricter = mark_duplicates(store, find_duplicates(store, similarity=0.95))
+    assert stricter["copies"] == 1
+    assert [row[0] for row in rows(store)] == ["s-b"] and canonical_asset_ids(store, ["s-c"]) == {"s-c": "s-c"}
 
 
 def test_deleting_an_asset_removes_its_rows(store: Store) -> None:
@@ -462,7 +525,7 @@ def test_report_text_shows_counts_and_paths_not_texts(store: Store) -> None:
     store.commit()
     report = find_duplicates(store)
     shown = report_text(report, store, limit=5)
-    assert "fingerprinted 2" in shown
+    assert "described 2" in shown
     assert "base.md" in shown and "_snap" in shown
     assert marker not in shown and text[:40] not in shown
     assert "why:" in shown
@@ -570,7 +633,7 @@ def test_performance_smoke_on_a_few_thousand_texts(store: Store) -> None:
     report = find_duplicates(store)
     elapsed = time.monotonic() - started
     assert elapsed < 120  # loose bound; this build runs this in a few seconds
-    assert report.fingerprinted == 2 * items + with_near
+    assert report.described == 2 * items + with_near
     assert report.copies >= items  # every exact pair is found
     assert report.copies <= items + with_near  # a near variant joins or stays out
     assert len(report.clusters) == items  # nothing ever joins across items
