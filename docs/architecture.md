@@ -152,7 +152,8 @@ arriving in a temporary folder changes nothing.
 Until copies are marked, nothing else changes. Once they are, search
 folds them into one hit and lists the others on it, `dkb embed` gives a
 vector to the one asset that stands for them, and an evaluation case is
-answered by a copy only when its text is the very same.
+answered by a copy that carries the very same text — or, for a near copy,
+when the case pins the passage it asks for and the hit itself carries it.
 
 The copy that ranked best is the hit shown; the asset chosen to stand for
 the others is named on it as `canonical_id`. Measured on a real library

@@ -20,7 +20,8 @@ words, and cases that fail when that document ranks above the right one.
 What is scored is the word search as it is. Nothing here tunes it. One allowance is made for
 copies: when ``dkb dedup mark`` found that assets are copies of one another, a hit on one
 answers a case whose expected file holds another of them that carries the very same text. A
-near copy, whose text differs, does not: the difference may be the number the case asks for.
+near copy, whose text differs, answers only where the case pins the passage it asks for and
+the hit itself carries that passage.
 """
 
 from __future__ import annotations
@@ -119,23 +120,35 @@ def _same_text(first: str, second: str) -> bool:
     return " ".join(first.split()) == " ".join(second.split())
 
 
+def _answers_as_copy(store: Store, member: str, hit_text: str, expect: dict[str, Any],
+                     texts: dict[str, str]) -> bool:
+    """Whether a copy of the hit carries what the case asks for, wherever it lies.
+
+    An exact copy — the same words in the same order — is the same information and answers
+    as it stands. A near copy is similar, and the difference may be exactly the passage the
+    case asks for; so it answers only where the case pins that passage and the hit itself
+    (what the reader is shown) carries the pin.
+    """
+    if not _same_text(_text_of(store, member, texts), hit_text) and not (
+        "text" in expect and str(expect["text"]) in hit_text
+    ):
+        return False
+    files = store.asset_files([member]).get(member, [])
+    row = store.conn.execute("SELECT kind, locator FROM assets WHERE asset_id = ?", (member,)).fetchone()
+    return bool(row) and _one_matches(store, member, row["kind"], row["locator"], files, expect, texts)
+
+
 def _matches(store: Store, hit: dict[str, Any], expect: dict[str, Any], texts: dict[str, str]) -> bool:
     if _one_matches(store, hit["asset_id"], hit["kind"], hit["locator"], hit.get("files") or [], expect, texts):
         return True
-    # Copies folded behind this hit answer for another file only when they carry the very same
-    # text: a near copy is similar, and the difference may be the number the case asks for.
+    # Copies the near-duplicate pass folded behind this hit may answer for the expected file.
     standing = hit.get("canonical_id")
     if not standing:
         return False
     hit_text = _text_of(store, hit["asset_id"], texts)
-    for member in [standing, *store.duplicates_of([standing]).get(standing, [])]:
-        if member == hit["asset_id"] or not _same_text(_text_of(store, member, texts), hit_text):
-            continue
-        files = store.asset_files([member]).get(member, [])
-        row = store.conn.execute("SELECT kind, locator FROM assets WHERE asset_id = ?", (member,)).fetchone()
-        if row and _one_matches(store, member, row["kind"], row["locator"], files, expect, texts):
-            return True
-    return False
+    return any(member != hit["asset_id"]
+               and _answers_as_copy(store, member, hit_text, expect, texts)
+               for member in [standing, *store.duplicates_of([standing]).get(standing, [])])
 
 
 def _one_matches(store: Store, asset_id: str, kind: str, locator: str, files: list[dict[str, Any]],

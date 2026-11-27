@@ -59,8 +59,9 @@ that stands for the family, `copies` lists the other assets (ids, at most ten)
 and `copy_count` says how many there are. A page stays full: more is ranked
 than asked for and the fold happens before the page is cut.
 
-An evaluation case is answered by any copy of what it expects: the same text
-is the same information.
+An evaluation case is answered by a copy of what it expects that carries the
+very same text; a near copy, whose text differs, answers only where the case
+pins the passage it asks for and the hit itself carries it.
 
 ## Structured filters
 

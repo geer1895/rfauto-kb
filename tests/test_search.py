@@ -248,6 +248,11 @@ def test_copies_marked_by_the_near_duplicate_pass_fold_behind_one_hit(tmp_path: 
     expect = {"file": "docs/guide.md", "text": "0.5 mm"}
     as_hit = {"asset_id": near, "kind": "section", "locator": "s3", "files": [], "canonical_id": copies[0]}
     assert not _matches(library, as_hit, expect, {})
+    # Where the case pins a passage and the hit itself (the near copy the reader is shown) carries
+    # that passage, the difference between the two is not what the case asks for: it answers.
+    # With nothing pinned it does not, nor when the pin is what differs.
+    assert _matches(library, as_hit, {"file": "docs/guide.md", "text": "within"}, {})
+    assert not _matches(library, as_hit, {"file": "docs/guide.md"}, {})
     exact = {**as_hit, "asset_id": copies[2], "locator": "s1"}  # a true copy of the expected passage
     assert _matches(library, exact, expect, {})
     library.close()
