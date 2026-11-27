@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from importlib import import_module
+from pathlib import Path
 from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, Level
+from ..readers.sparams_csv import read_sparams_csv
 from ..readers.touchstone import (
     _FREQ_MULTIPLIER,
     _OPTION,
@@ -715,6 +717,9 @@ def _read_mdif_points(fields: dict[str, Any], derived: dict[str, Any], sweeps: l
         return note
 
 
+_CURVE_MAX_ROWS = 100_000  # rows read per MDIF block, enough to draw from
+
+
 class SParamFileConnector:
     id = "sparam_file"
     version = "2"
@@ -762,3 +767,392 @@ def _asset(ctx: ExtractContext, parsed: dict) -> AssetDraft:
         tags=["s_param", parsed["file_format"], rec.ext], level=Level.PARSED, method="deterministic",
         evidence={"text_sha256": text_hash(text), "derived": parsed["derived_method"]},
     )
+
+
+# --------------------------------------------------------------------- read_curve
+# The functions below hand back the recorded points of an already-located file,
+# for drawing, without changing anything the extraction above does. They sit on
+# the same primitives the walkers above use (_numbers, _option_of, _order,
+# _complex and the block/Array regexes) and on the shared Touchstone reader, so
+# there is no second parser and no second reading of what a format means.
+
+
+class _CurveSink:
+    """Collects sweep points, halving what it holds when it grows past the ask.
+
+    A long sweep stays small in memory: once more than four times the asked
+    number of points are held, every second one is dropped and the count of
+    points actually read is kept separately. The first and the last point of
+    what was read survive every halving, so the final sample still starts and
+    ends where the sweep does.
+    """
+
+    def __init__(self, max_points: int) -> None:
+        self.max_points = max(2, int(max_points))
+        self.limit = max(4 * self.max_points, 8)
+        self.points: list[tuple[float, dict[str, tuple[float, float]]]] = []
+        self.read = 0
+
+    def add(self, point: tuple[float, dict[str, tuple[float, float]]]) -> None:
+        self.points.append(point)
+        self.read += 1
+        if len(self.points) >= self.limit:
+            kept = self.points[::2]
+            if kept and kept[-1] is not self.points[-1]:
+                kept.append(self.points[-1])
+            self.points = kept
+
+    def result(self) -> tuple[list[tuple[float, dict[str, tuple[float, float]]]], int]:
+        return _even_sample(self.points, self.max_points), self.read
+
+
+def _even_sample(points: list, max_points: int) -> list:
+    """At most ``max_points`` points, evenly spaced along what was read, ends kept."""
+    if max_points < 2 or len(points) <= max_points:
+        return points
+    step = (len(points) - 1) / (max_points - 1)
+    return [points[round(index * step)] for index in range(max_points)]
+
+
+def _curve_points(
+    rows: Iterable[list[float]], per_point: int, names: list[str], multiplier: float,
+) -> Iterator[tuple[float, dict[str, tuple[float, float]]]]:
+    """Assembles data rows into frequency points, the way the 1.x layout wraps them."""
+    group: list[list[float]] = []
+    for numbers in rows:
+        group.append(numbers)
+        if len(group) < per_point:
+            continue
+        frequency = group[0][0] * multiplier
+        pairs = [value for row in group for value in row[1:]]
+        group = []
+        if len(pairs) != 2 * len(names):
+            continue  # a short record at the end of a cut-off file: skipped, not padded
+        yield frequency, dict(zip(names, zip(pairs[::2], pairs[1::2], strict=True), strict=True))
+
+
+def _numeric_rows(text: str, columns: int) -> Iterator[list[float]]:
+    """The data rows of a Touchstone 1.x sweep, stopping where 2.0 begins."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line[0] in ("!", "#"):
+            continue
+        if line[0] == "[":
+            break
+        numbers = _numbers(line)
+        if numbers is not None and len(numbers) == columns:
+            yield numbers
+
+
+def _curve_result(
+    points: list[tuple[float, dict[str, tuple[float, float]]]], data_format: str, read: int,
+) -> dict[str, Any]:
+    """The read_curve answer: the axis, the file's own format, and per parameter its pairs.
+
+    A pair is ``[first, second]`` as the format records it: real and imaginary
+    parts for RI, the same two for MA converted with the file's own magnitudes
+    and angles, and the dB magnitude with ``None`` in the second slot for DB,
+    which records no phase. The parameters are keyed ``"11"``, ``"21"`` and so
+    on, without the leading ``s`` of the file's own names.
+    """
+    s: dict[str, Any] = {}
+    names = sorted(points[0][1]) if points else []
+    for name in names:
+        series: list[list[float | None]] = []
+        for _frequency, values in points:
+            first, second = values[name]
+            if data_format == "DB":
+                series.append([first, None])
+                continue
+            value = _complex(first, second, data_format)
+            series.append([value.real, value.imag])
+        s[name[1:] if name.startswith("s") else name] = series
+    return {
+        "freq_hz": [frequency for frequency, _values in points],
+        "format": data_format,
+        "n_points_file": read,
+        "s": s,
+    }
+
+
+def read_curve(path: Path, *, max_points: int = 500) -> dict[str, Any]:
+    """The recorded points of a located S-parameter file, for drawing, not judging.
+
+    Reads the file (read-only) the way :class:`SParamFileConnector` reads it
+    during extraction — Touchstone 1.x through the shared reader, Touchstone
+    2.0, CITIfile and MDIF through the same blocks, and the ``sparams.csv``
+    layout of the run folders through its own reader — and hands back::
+
+        {"freq_hz": [...], "format": "RI"|"MA"|"DB", "n_points_file": int,
+         "s": {"11": [[re, im], ...], "21": [...], ...}}
+
+    The pairs carry a phase where the file records one (RI as written; MA
+    converted with its own magnitudes and angles) and magnitudes in dB only
+    where it does not (DB, with ``None`` in the second slot). At most
+    ``max_points`` evenly spaced points are returned, first and last kept;
+    ``n_points_file`` says how many the file held before that. Nothing is
+    interpolated, rescaled or filled in. A file that is none of these formats,
+    or whose rows cannot be lined up with any known layout, raises
+    ``ValueError`` rather than guessing.
+    """
+    path = Path(path)
+    suffix = path.suffix.lower().lstrip(".")
+    if suffix in _TOUCHSTONE:
+        return _curve_touchstone(path, max_points)
+    if suffix == "ts":
+        text = path.read_text(encoding="utf-8", errors="replace")
+        return _curve_touchstone_two(text, max_points)
+    if suffix in ("cit", "cta", "cft"):
+        return _curve_citi(path, max_points)
+    if suffix == "mdf":
+        return _curve_mdif(path, max_points)
+    if suffix == "csv":
+        return _curve_csv(path, max_points)
+    raise ValueError(f"unsupported curve format: {path.name}")
+
+
+def _curve_touchstone(path: Path, max_points: int) -> dict[str, Any]:
+    """A 1.x sweep, laid out as the shared reader measured it; a 2.0 body is handed on."""
+    info = read_touchstone(path)
+    if info.n_ports is None:
+        if info.version_2:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            return _curve_touchstone_two(text, max_points)
+        raise ValueError(f"the sweep could not be laid out: {'; '.join(info.issues) or 'no data rows'}")
+    if info.data_format not in _DB_FROM:
+        raise ValueError("the option line records no data format (DB, MA or RI)")
+    per_point = info.n_ports if info.n_ports >= 3 and info.columns == 2 * info.n_ports + 1 else 1
+    sink = _CurveSink(max_points)
+    rows = _numeric_rows(path.read_text(encoding="utf-8", errors="replace"), info.columns)
+    for point in _curve_points(rows, per_point, _names_of(info.n_ports), info.freq_multiplier):
+        sink.add(point)
+    points, read = sink.result()
+    return _curve_result(points, info.data_format, read)
+
+
+def _curve_touchstone_two(text: str, max_points: int) -> dict[str, Any]:
+    """A 2.0 file: the rows of [Network Data], assembled like 1.x data."""
+    stated: dict[str, str] = {}
+    option: dict[str, Any] = {}
+    network: list[list[float]] = []
+    inside = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line[0] == "[":
+            block = _BLOCK.match(line)
+            if block:
+                inside = block.group(1).lower()
+                stated.setdefault(inside, block.group(2).strip())
+            continue
+        if line[0] == "!":
+            continue
+        if line[0] == "#":
+            option = _option_of(line) or option
+        elif inside == "network data":
+            numbers = _numbers(line)
+            if numbers is not None:
+                network.append(numbers)
+    if "version" not in stated:
+        raise ValueError("no [Version] block: not a Touchstone 2.0 file")
+    ports = _whole(stated.get("number of ports"))
+    data_format = str(option.get("format") or "").upper()
+    multiplier = _FREQ_MULTIPLIER.get(str(option.get("freq_unit") or ""), 0.0)
+    if not ports or not network:
+        raise ValueError("the file states no port count or holds no network data rows")
+    per_row = len(network[0])
+    per_point = 1 if per_row == 2 * ports * ports + 1 else (
+        ports if ports >= 3 and per_row == 2 * ports + 1 else 0)
+    if not per_point:
+        raise ValueError(f"the network data rows are {per_row} numbers wide: no known layout fits {ports} ports")
+    if data_format not in _DB_FROM:
+        raise ValueError("the option line records no data format (DB, MA or RI)")
+    if not multiplier:
+        raise ValueError("the option line records no frequency unit")
+    sink = _CurveSink(max_points)
+    for point in _curve_points(network, per_point, _names_of(ports), multiplier):
+        sink.add(point)
+    points, read = sink.result()
+    return _curve_result(points, data_format, read)
+
+
+def _curve_citi(path: Path, max_points: int) -> dict[str, Any]:
+    """A CITIfile: its segments read pair by pair against its declared arrays."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    arrays: list[tuple[str, str]] = []
+    var_list: list[tuple[float, str]] = []
+    segments: list[list[list[float]]] = []
+    inside = listing = versioned = False
+    for raw in text.splitlines():
+        words = raw.split()
+        if not words:
+            continue
+        keyword = words[0].upper()
+        if keyword == "CITIFILE":
+            versioned = True
+        elif keyword == "DATA":
+            arrays.append((words[1] if len(words) > 1 else "", words[2] if len(words) > 2 else ""))
+        elif keyword == "BEGIN":
+            inside = True
+            segments.append([])
+        elif keyword == "END":
+            inside = False
+        elif keyword == "VAR_LIST_BEGIN":
+            listing = True
+        elif keyword == "VAR_LIST_END":
+            listing = False
+        elif listing:
+            var_list.extend(_var_values(raw))
+        elif inside:
+            numbers = _numbers(raw)
+            if numbers is not None:
+                segments[-1].append(numbers)
+    if not versioned:
+        raise ValueError("no CITIFILE header line: not a CITIfile")
+    if not arrays or not segments:
+        raise ValueError("the file declares no data arrays or holds no data segments")
+    formats = [_CITI_PAIRS.get(fmt.upper()) for _name, fmt in arrays]
+    names = []
+    for name, _fmt in arrays:
+        match = _ARRAY.fullmatch(name)
+        names.append(f"s{match.group(1)}{match.group(2)}" if match else "")
+    width = sum(2 if fmt else 1 for fmt in formats)
+    rows = [row for segment in segments for row in segment]
+    if width < 2 or not rows or any(len(row) != width for row in rows):
+        raise ValueError("the data rows do not line up with the declared arrays")
+    unit = next((suffix for _value, suffix in var_list if suffix in _UNITS), "")
+    if len(var_list) != len(rows) or not unit:
+        raise ValueError("the independent variable's values do not line up with the rows, or carry no frequency unit")
+    data_format = formats[0]
+    if data_format is None:
+        raise ValueError(f"the first data array records no phase (format {arrays[0][1]!r})")
+    sink = _CurveSink(max_points)
+    for at, row in zip(var_list, rows, strict=True):
+        cursor, values = 0, {}
+        for name, fmt in zip(names, formats, strict=True):
+            if not name or not fmt:  # an array of another shape takes its place in the row
+                cursor += 2 if fmt else 1
+                continue
+            values[name] = (row[cursor], row[cursor + 1])
+            cursor += 2
+        sink.add((at[0] * _FREQ_MULTIPLIER[unit], values))
+    points, read = sink.result()
+    return _curve_result(points, data_format, read)
+
+
+def _curve_mdif(path: Path, max_points: int) -> dict[str, Any]:
+    """An MDIF file: the first ACDATA block whose columns name a frequency and S-parameters."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    sweeps: list[dict] = []
+    rows_per_sweep: list[list[list[float]]] = []
+    option: dict[str, Any] = {}
+    current: dict | None = None
+    for raw in text.splitlines():
+        words = raw.split()
+        if not words:
+            continue
+        keyword = words[0].upper().rstrip("<>")
+        if keyword == "BEGIN":
+            current = {"kind": words[1] if len(words) > 1 else "", "columns": []}
+            sweeps.append(current)
+            rows_per_sweep.append([])
+        elif keyword == "END":
+            current = None
+        elif current is None:
+            continue
+        elif words[0].startswith("%"):
+            current["columns"] = words[1:33]
+        elif words[0].startswith("#"):
+            rest = words[1:]
+            if not option and len(rest) >= 3 and rest[0].upper() in _UNITS:
+                option = {"freq_unit": rest[0].upper(), "parameter": rest[1].upper(),
+                          "format": rest[2].upper()}
+        elif words[0][0] != "!" and len(rows_per_sweep[-1]) < _CURVE_MAX_ROWS:
+            numbers = _numbers(raw)
+            if numbers is not None:
+                rows_per_sweep[-1].append(numbers)
+    if not sweeps:
+        raise ValueError("no BEGIN/END blocks: not an MDIF file")
+    data_format = str(option.get("format") or "").upper()
+    unit = option.get("freq_unit")
+    if data_format not in _DB_FROM or unit not in _FREQ_MULTIPLIER:
+        raise ValueError("no option line states a frequency unit and a data format")
+    for sweep, rows in zip(sweeps, rows_per_sweep, strict=True):
+        if sweep["kind"].upper() != "ACDATA" or not rows:
+            continue
+        columns = sweep["columns"]
+        shift = 0
+        freq_index = next((position for position, name in enumerate(columns)
+                           if name.lower() in ("f", "freq", "frequency")), None)
+        if freq_index is None and len(rows[0]) == len(columns) + 1:
+            # The format line glued the frequency column to its % marker ("%F"), as in extraction.
+            freq_index, shift = 0, 1
+        spec: list[tuple[str, int]] = []
+        position = 0
+        while position < len(columns):
+            name = columns[position]
+            paired = _N_COLUMN.fullmatch(name)
+            following = _N_COLUMN.fullmatch(columns[position + 1]) if position + 1 < len(columns) else None
+            if paired and following and paired.group(3).lower() == "x" \
+                    and following.group(3).lower() == "y" \
+                    and paired.group(1) == following.group(1) and paired.group(2) == following.group(2):
+                spec.append((f"s{paired.group(1)}{paired.group(2)}", position + shift))
+                position += 2
+                continue
+            indexed = _ARRAY.fullmatch(name)
+            if indexed:  # one column name, a pair of values behind it
+                spec.append((f"s{indexed.group(1)}{indexed.group(2)}", position + shift))
+                position += 2
+                continue
+            position += 1
+        if freq_index is None or not spec:
+            if shift:
+                break  # the glued marker was found but the columns hold no S-parameters
+            continue
+        sink = _CurveSink(max_points)
+        for row in rows:
+            if len(row) <= max([freq_index, *(index for _name, index in spec)], default=0):
+                continue
+            values = {name: (row[index], row[index + 1]) for name, index in spec if index + 1 < len(row)}
+            sink.add((row[freq_index] * _FREQ_MULTIPLIER[unit], values))
+        points, read = sink.result()
+        if points:
+            return _curve_result(points, data_format, read)
+    raise ValueError("no ACDATA block holds a frequency column and a full set of S-parameters")
+
+
+def _curve_csv(path: Path, max_points: int) -> dict[str, Any]:
+    """The run-folder CSV layout (``freq_hz,re_S11,im_S11,...``) through its own reader."""
+    info = read_sparams_csv(path)
+    if info is None:
+        raise ValueError("the header does not read as an S-parameter CSV (freq_hz,re_S11,im_S11,...)")
+    re_cols: dict[str, int] = {}
+    im_cols: dict[str, int] = {}
+    for index, name in enumerate(info.columns):
+        match = re.fullmatch(r"(?i)re_s(\d+)(\d+)", name.strip())
+        if match:
+            re_cols[f"s{match.group(1)}{match.group(2)}"] = index
+            continue
+        match = re.fullmatch(r"(?i)im_s(\d+)(\d+)", name.strip())
+        if match:
+            im_cols[f"s{match.group(1)}{match.group(2)}"] = index
+    names = sorted(set(re_cols) & set(im_cols))
+    if not names:
+        raise ValueError("the columns hold no re_Sij/im_Sij pair: only dB or magnitude columns are recorded")
+    span = max(max(re_cols[name] for name in names), max(im_cols[name] for name in names))
+    sink = _CurveSink(max_points)
+    with open(path, encoding="utf-8", errors="replace", newline="") as handle:
+        handle.readline()  # the header, already read by the reader above
+        for raw in handle:
+            cells = raw.split(",")
+            if len(cells) <= span:
+                continue
+            try:
+                frequency = float(cells[0])
+                values = {name: (float(cells[re_cols[name]]), float(cells[im_cols[name]])) for name in names}
+            except ValueError:
+                continue  # a stray non-numeric row
+            sink.add((frequency, values))
+    points, read = sink.result()
+    return _curve_result(points, "RI", read)

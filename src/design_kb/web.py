@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,7 +12,9 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .config import LibraryConfig
+from .connectors.sparam_file import read_curve
 from .context import context_pack
+from .pareto import _drop_unrecorded_cost, _gather_points, compute_pareto_front
 from .prior_export import parse_bound_flag
 from .service import (
     compare_design_assets,
@@ -73,6 +76,13 @@ _HTML = """<!doctype html>
   dialog { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; max-width: 860px; width: 92%; max-height: 85vh; padding: 20px; }
   dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
   pre { background: #0b0f14; border: 1px solid var(--line); border-radius: 6px; padding: 12px; overflow: auto; max-height: 36vh; font-size: 12px; white-space: pre-wrap; }
+  .chart-card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .chart-card h4 { margin: 0 0 8px; font-size: 13px; color: var(--accent); }
+  .charts { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+  .charts svg { background: #0b0f14; border: 1px solid var(--line); border-radius: 6px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 4px; font-size: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
+  .legend i { width: 14px; height: 3px; display: inline-block; border-radius: 2px; }
 </style>
 </head>
 <body>
@@ -86,6 +96,8 @@ _HTML = """<!doctype html>
     <button class="tab" data-tab="prior">先验范围 (Prior Pack)</button>
     <button class="tab" data-tab="diagnose">调参诊断 (Diagnose)</button>
     <button class="tab" data-tab="find">按指标找设计 (Find / Compare)</button>
+    <button class="tab" data-tab="curves">S参数曲线 (Curves / Smith)</button>
+    <button class="tab" data-tab="pareto">权衡 (Pareto)</button>
     <button class="tab" data-tab="verify">引文核验 (Verify)</button>
   </div>
 
@@ -168,6 +180,36 @@ _HTML = """<!doctype html>
     <div class="meta" id="fMeta">输入电气指标反查满足条件的历史真实设计，勾选 2–10 项可横向对比参数差异与经验斜率。</div>
     <div id="fBody"></div>
   </section>
+
+  <section class="pane" id="pane-curves">
+    <div class="bar">
+      <button id="btnCurveList" class="sec">列出曲线资产</button>
+      <input id="cBandLow" placeholder="频带下限 GHz (可选)" style="width:160px">
+      <input id="cBandHigh" placeholder="频带上限 GHz (可选)" style="width:160px">
+      <button id="btnDrawCurves" style="display:none">绘制选中曲线</button>
+    </div>
+    <div class="meta" id="cMeta">列出库中的 S 参数文件 (kind=s_param)，勾选若干条（最多取前 8 条），画出各参数的 dB 幅频曲线与 S11 史密斯圆图；频带留空时用记录里已知的目标频带。</div>
+    <div id="cList"></div>
+    <div id="cBody"></div>
+  </section>
+
+  <section class="pane" id="pane-pareto">
+    <div class="bar">
+      <select id="paTpl"><option value="">选择模板 (template_family)...</option></select>
+      <span class="pill">目标 1</span>
+      <select id="paM1" class="pa-metric"><option value="">选择指标...</option></select>
+      <select id="paD1"><option value="min">min (越小越好)</option><option value="max">max (越大越好)</option></select>
+      <span class="pill">目标 2</span>
+      <select id="paM2" class="pa-metric"><option value="">选择指标...</option></select>
+      <select id="paD2"><option value="min">min (越小越好)</option><option value="max">max (越大越好)</option></select>
+      <span class="pill">目标 3</span>
+      <select id="paM3" class="pa-metric"><option value="">（可选）</option></select>
+      <select id="paD3"><option value="min">min (越小越好)</option><option value="max">max (越大越好)</option></select>
+      <button id="btnPareto">计算权衡前沿</button>
+    </div>
+    <div class="meta" id="paMeta">选择模板与至少两个目标（metric:min / metric:max，可用 cost），查看记录点之间的 Pareto 前沿；亮色点在前沿上，暗色点被支配；悬停可看参数与指标，点击打开资产后可在引文核验中核对出处。</div>
+    <div id="paBody"></div>
+  </section>
 </main>
 <dialog id="dlg">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
@@ -182,6 +224,14 @@ _HTML = """<!doctype html>
 </dialog>
 <script>
 const $ = (id) => document.getElementById(id);
+// Asset text comes from files in the user's folders and is treated as untrusted:
+// every value interpolated into markup goes through esc(), and charts are built
+// with createElementNS/textContent so data never lands in the markup itself.
+function esc(v) {
+  return String(v === null || v === undefined ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 let lastCitations = [];
 function switchTab(name) {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
@@ -202,11 +252,15 @@ async function loadStatus() {
   $('stats').textContent = `${d.files.toLocaleString()} files · ${d.assets.toLocaleString()} assets · ${d.roots.map(x=>x.name).join(', ')}`;
   $('models').textContent = `enc: ${d.models.vector_encoder || 'off'} | rr: ${d.models.reranker || 'off'} | exp: ${d.search?.query_expansion ? 'on' : 'off'}`;
   const sel = $('pTpl');
+  const paSel = $('paTpl');
   if (Array.isArray(d.templates) && d.templates.length) {
     for (const tpl of d.templates) {
       const opt = document.createElement('option');
       opt.value = tpl; opt.textContent = tpl;
       sel.appendChild(opt);
+      const paOpt = document.createElement('option');
+      paOpt.value = tpl; paOpt.textContent = tpl;
+      paSel.appendChild(paOpt);
     }
   }
 }
@@ -302,13 +356,13 @@ async function doPrior() {
   bcard.className = 'box-card';
   const bEntries = Object.entries(d.recommended_bounds || {});
   bcard.innerHTML = `<h4>推荐搜索范围 (recommended_bounds)</h4>` + (bEntries.length
-    ? `<table><tr><th>Parameter</th><th>Low</th><th>High</th></tr>` + bEntries.map(([k, v]) => `<tr><td>${k}</td><td>${v.low}</td><td>${v.high}</td></tr>`).join('') + `</table>`
+    ? `<table><tr><th>Parameter</th><th>Low</th><th>High</th></tr>` + bEntries.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v.low)}</td><td>${esc(v.high)}</td></tr>`).join('') + `</table>`
     : `<div class="src">暂无推荐区间。</div>`);
   body.appendChild(bcard);
   for (const pt of (d.points || [])) {
     const el = document.createElement('div');
     el.className = 'hit';
-    el.innerHTML = `<div class="hit-head"><div><span class="kind">${pt.fidelity_tier || 'unknown'}</span><span class="title">cost ${pt.cost}</span></div><span class="scores">${pt.band_ghz || ''} · ${pt.substrate || ''}</span></div><div class="src">run=${pt.run_id || '-'} trial=${pt.trial_number} id=${pt.asset_id}</div><div class="snip">${JSON.stringify(pt.params || {})}</div>`;
+    el.innerHTML = `<div class="hit-head"><div><span class="kind">${esc(pt.fidelity_tier || 'unknown')}</span><span class="title">cost ${esc(pt.cost)}</span></div><span class="scores">${esc(pt.band_ghz || '')} · ${esc(pt.substrate || '')}</span></div><div class="src">run=${esc(pt.run_id || '-')} trial=${esc(pt.trial_number)} id=${esc(pt.asset_id)}</div><div class="snip">${esc(JSON.stringify(pt.params || {}))}</div>`;
     el.onclick = () => openAsset(pt.asset_id);
     body.appendChild(el);
   }
@@ -333,18 +387,18 @@ async function doDiagnose() {
   grid.className = 'grid';
   const sCard = document.createElement('div'); sCard.className = 'box-card';
   sCard.innerHTML = `<h4>参数敏感度</h4>` + ((d.sensitivities || []).length
-    ? d.sensitivities.map(s => `<div><strong>${s.template}</strong>: ${(s.ranking||[]).slice(0,4).map(x=>`${x.param}(${x.score})`).join(', ')}</div>`).join('')
-    : `<div class="src">${(d.notes||[]).find(n=>n.includes('sensitivity')) || '无记录敏感度'}</div>`);
+    ? d.sensitivities.map(s => `<div><strong>${esc(s.template)}</strong>: ${(s.ranking||[]).slice(0,4).map(x=>`${esc(x.param)}(${esc(x.score)})`).join(', ')}</div>`).join('')
+    : `<div class="src">${esc((d.notes||[]).find(n=>n.includes('sensitivity')) || '无记录敏感度')}</div>`);
   const bCard = document.createElement('div'); bCard.className = 'box-card';
   const bEnt = Object.entries(d.recommended_bounds || {});
-  bCard.innerHTML = `<h4>推荐范围 (${d.bounds_meta?.method || '-'})</h4>` + (bEnt.length
-    ? bEnt.map(([k, v]) => `<div><code>${k}</code>: [${v.low}, ${v.high}]</div>`).join('')
+  bCard.innerHTML = `<h4>推荐范围 (${esc(d.bounds_meta?.method || '-')})</h4>` + (bEnt.length
+    ? bEnt.map(([k, v]) => `<div><code>${esc(k)}</code>: [${esc(v.low)}, ${esc(v.high)}]</div>`).join('')
     : `<div class="src">未识别模板或无历史点</div>`);
   grid.appendChild(sCard); grid.appendChild(bCard);
   body.appendChild(grid);
   for (const rl of (d.rules || [])) {
     const el = document.createElement('div'); el.className = 'hit';
-    el.innerHTML = `<div class="hit-head"><div><span class="kind">rule</span><span class="title">${rl.id} · ${rl.description}</span></div><span class="scores">${rl.category || ''}</span></div><div class="snip">${rl.formula || ''}</div><div class="src">id=${rl.asset_id}</div>`;
+    el.innerHTML = `<div class="hit-head"><div><span class="kind">rule</span><span class="title">${esc(rl.id)} · ${esc(rl.description)}</span></div><span class="scores">${esc(rl.category || '')}</span></div><div class="snip">${esc(rl.formula || '')}</div><div class="src">id=${esc(rl.asset_id)}</div>`;
     el.onclick = () => openAsset(rl.asset_id);
     body.appendChild(el);
   }
@@ -357,7 +411,7 @@ async function runVerifyPayload(claims) {
   const body = $('vBody'); body.innerHTML = '';
   for (const it of (d.items || [])) {
     const el = document.createElement('div'); el.className = 'hit';
-    el.innerHTML = `<div class="hit-head"><div><span class="${it.ok ? 'badge-ok' : 'badge-bad'}">${it.ok ? 'VERIFIED' : 'FAILED'}</span><span class="title">${it.claim || it.asset_id}</span></div><span class="scores">${it.matched_in || it.reason}</span></div><div class="src">asset_id=${it.asset_id}</div><div class="snip">${it.quote}</div>`;
+    el.innerHTML = `<div class="hit-head"><div><span class="${it.ok ? 'badge-ok' : 'badge-bad'}">${it.ok ? 'VERIFIED' : 'FAILED'}</span><span class="title">${esc(it.claim || it.asset_id)}</span></div><span class="scores">${esc(it.matched_in || it.reason)}</span></div><div class="src">asset_id=${esc(it.asset_id)}</div><div class="snip">${esc(it.quote)}</div>`;
     if (it.asset_id) el.onclick = () => openAsset(it.asset_id);
     body.appendChild(el);
   }
@@ -404,7 +458,7 @@ async function doFind() {
   for (const h of (d.hits || [])) {
     const el = document.createElement('div'); el.className = 'hit';
     const src = (h.files || []).map(f => `${f.root}:${f.path}`).join(' | ');
-    el.innerHTML = `<div class="hit-head"><div><input type="checkbox" class="cmp-chk" value="${h.asset_id}" style="width:auto;margin-right:8px" onclick="event.stopPropagation()"><span class="kind">${h.kind}</span><span class="title">${h.template_family || h.title}</span></div><span class="scores">${h.fidelity_tier} · s11=${h.metrics?.s11_db ?? '-'} dB · margin=${h.spec_check?.s11_margin_db ?? '-'} dB</span></div><div class="src">${src}  id=${h.asset_id}</div><div class="snip">${JSON.stringify(h.params || {})}</div>`;
+    el.innerHTML = `<div class="hit-head"><div><input type="checkbox" class="cmp-chk" value="${esc(h.asset_id)}" style="width:auto;margin-right:8px" onclick="event.stopPropagation()"><span class="kind">${esc(h.kind)}</span><span class="title">${esc(h.template_family || h.title)}</span></div><span class="scores">${esc(h.fidelity_tier)} · s11=${esc(h.metrics?.s11_db ?? '-')} dB · margin=${esc(h.spec_check?.s11_margin_db ?? '-')} dB</span></div><div class="src">${esc(src)}  id=${esc(h.asset_id)}</div><div class="snip">${esc(JSON.stringify(h.params || {}))}</div>`;
     el.onclick = () => openAsset(h.asset_id);
     box.appendChild(el);
   }
@@ -417,13 +471,393 @@ async function doCompareSelected() {
   if (d.error) { $('fMeta').textContent = '对比错误: ' + d.error; return; }
   const box = $('fBody');
   const card = document.createElement('div'); card.className = 'box-card';
-  const vRows = Object.entries(d.varying_params || {}).map(([k, v]) => `<tr><td>${k}</td><td>${(v.values||[]).join(', ')}</td><td>Δ=${v.delta ?? '-'}</td></tr>`).join('');
-  const dRows = (d.empirical_deltas || []).slice(0, 5).map(x => `<div><code>${x.param} -> ${x.metric}</code>: ${x.pearson_r !== undefined ? 'r=' + x.pearson_r : 'slope=' + x.slope}</div>`).join('');
-  card.innerHTML = `<h4>对比 ${d.n_assets} 项 (${d.shared_template_family || 'mixed'})</h4>` + (vRows ? `<table><tr><th>差异参数</th><th>各资产值</th><th>变化</th></tr>${vRows}</table>` : '') + (dRows ? `<h4>经验趋势 (derived)</h4>${dRows}` : '');
+  const vRows = Object.entries(d.varying_params || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc((v.values||[]).join(', '))}</td><td>Δ=${esc(v.delta ?? '-')}</td></tr>`).join('');
+  const dRows = (d.empirical_deltas || []).slice(0, 5).map(x => `<div><code>${esc(x.param)} -> ${esc(x.metric)}</code>: ${esc(x.pearson_r !== undefined ? 'r=' + x.pearson_r : 'slope=' + x.slope)}</div>`).join('');
+  card.innerHTML = `<h4>对比 ${esc(d.n_assets)} 项 (${esc(d.shared_template_family || 'mixed')})</h4>` + (vRows ? `<table><tr><th>差异参数</th><th>各资产值</th><th>变化</th></tr>${vRows}</table>` : '') + (dRows ? `<h4>经验趋势 (derived)</h4>${dRows}` : '');
   box.prepend(card);
 }
 $('btnFind').onclick = doFind;
 $('btnDoCmp').onclick = doCompareSelected;
+
+// ---------------------------------------------------------------- charts (inline SVG)
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const PALETTE = ['#38bdf8', '#f472b6', '#a3e635', '#fbbf24', '#c084fc', '#34d399', '#fb7185', '#60a5fa'];
+const SMITH_DASHES = ['', '5 4', '2 4', '9 4 2 4'];
+function svgEl(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const k in (attrs || {})) el.setAttribute(k, attrs[k]);
+  return el;
+}
+function svgText(parent, x, y, s, attrs) {
+  const t = svgEl('text', Object.assign({x, y, fill: '#93a1b0', 'font-size': '11'}, attrs || {}));
+  t.textContent = s;
+  parent.appendChild(t);
+  return t;
+}
+// A polyline of (freq, value) pairs with nulls breaking the pen.
+function svgPath(parent, xs, ys, sx, sy, attrs) {
+  let d = '', pen = false;
+  for (let i = 0; i < ys.length; i++) {
+    const v = ys[i];
+    if (v === null || v === undefined || !isFinite(v)) { pen = false; continue; }
+    d += (pen ? 'L' : 'M') + sx(xs[i]).toFixed(2) + ' ' + sy(v).toFixed(2);
+    pen = true;
+  }
+  if (!d) return null;
+  const p = svgEl('path', Object.assign({d, fill: 'none', 'stroke-width': '1.6'}, attrs || {}));
+  parent.appendChild(p);
+  return p;
+}
+function niceTicks(lo, hi, count) {
+  const span = hi - lo || 1;
+  const step = Math.pow(10, Math.floor(Math.log10(span / count)));
+  const err = span / count / step;
+  const mult = err >= 7.5 ? 10 : err >= 3.5 ? 5 : err >= 1.5 ? 2 : 1;
+  const use = step * mult;
+  const out = [];
+  for (let v = Math.ceil(lo / use) * use; v <= hi + 1e-12; v += use) out.push(v);
+  return out;
+}
+
+async function listCurves() {
+  $('cMeta').textContent = '检索曲线资产中...';
+  const r = await fetch('/api/search?kind=s_param&mode=word&limit=50');
+  const d = await r.json();
+  if (d.error) { $('cMeta').textContent = '错误: ' + d.error; return; }
+  const box = $('cList');
+  box.innerHTML = '';
+  $('cMeta').textContent = `共 ${(d.total || 0).toLocaleString()} 条曲线资产，显示 ${(d.hits || []).length} 条；勾选后点“绘制选中曲线”（最多取前 8 条）。`;
+  $('btnDrawCurves').style.display = (d.hits || []).length ? 'inline-block' : 'none';
+  for (const h of (d.hits || [])) {
+    const el = document.createElement('div');
+    el.className = 'hit';
+    const f = h.fields || {};
+    const info = [f.format, f.n_ports ? f.n_ports + '端口' : '', f.n_points ? f.n_points + '点' : '',
+      Array.isArray(f.band_ghz) ? f.band_ghz.join('~') + 'GHz' : ''].filter(Boolean).join(' · ');
+    const src = (h.files || []).map(x => `${x.root}:${x.path}`).join(' | ');
+    el.innerHTML = `<div class="hit-head"><div><input type="checkbox" class="curve-chk" value="${esc(h.asset_id)}" style="width:auto;margin-right:8px" onclick="event.stopPropagation()"><span class="kind">${esc(h.kind)}</span><span class="title">${esc(h.title)}</span></div><span class="scores">${esc(info)}</span></div><div class="src">${esc(src)}  id=${esc(h.asset_id)}</div>`;
+    el.onclick = () => openAsset(h.asset_id);
+    box.appendChild(el);
+  }
+}
+
+async function doCurves() {
+  const ids = Array.from(document.querySelectorAll('.curve-chk:checked')).map(c => c.value).slice(0, 8);
+  if (!ids.length) { $('cMeta').textContent = '请先勾选至少一条曲线资产。'; return; }
+  $('cMeta').textContent = '读取曲线中...';
+  const curves = [], notes = [];
+  const answers = await Promise.all(ids.map(id => fetch('/api/curve?id=' + encodeURIComponent(id)).then(r => r.json().then(d => ({ok: r.ok, d})))));
+  for (const {ok, d} of answers) {
+    const name = d.title || d.asset_id || '?';
+    if (!ok || d.error) { notes.push(name + ': ' + (d.error || '读取失败')); continue; }
+    if (!Array.isArray(d.freq_hz) || !d.freq_hz.length) {
+      notes.push(name + ': ' + (d.note || '没有可绘制的数据点'));
+      continue;
+    }
+    curves.push(d);
+    if (d.note) notes.push(name + ': ' + d.note);
+  }
+  $('cMeta').textContent = '绘制中...';
+  const body = $('cBody');
+  body.innerHTML = '';
+  if (!curves.length) {
+    $('cMeta').textContent = notes.join(' | ') || '没有可绘制的曲线';
+    return;
+  }
+  const userLo = parseFloat($('cBandLow').value), userHi = parseFloat($('cBandHigh').value);
+  let band = (isFinite(userLo) && isFinite(userHi) && userHi > userLo) ? [userLo, userHi] : null;
+  if (!band) {
+    const bands = curves.map(c => (Array.isArray(c.band_ghz) && c.band_ghz.length === 2) ? c.band_ghz : null).filter(Boolean);
+    if (bands.length && bands.every(b => b[0] === bands[0][0] && b[1] === bands[0][1])) band = bands[0];
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'chart-card';
+  wrap.innerHTML = `<h4>S 参数 · dB 幅频曲线${band ? ' · 目标频带 ' + esc(band[0]) + '–' + esc(band[1]) + ' GHz' : ''}</h4>`;
+  const charts = document.createElement('div');
+  charts.className = 'charts';
+  drawMagChart(charts, curves, band);
+  drawSmithChart(charts, curves, notes);
+  wrap.appendChild(charts);
+  const legend = document.createElement('div');
+  legend.className = 'legend';
+  curves.forEach((c, i) => {
+    const item = document.createElement('span');
+    const swatch = document.createElement('i');
+    swatch.style.background = PALETTE[i % PALETTE.length];
+    item.appendChild(swatch);
+    item.appendChild(document.createTextNode((c.title || c.asset_id) + (c.format ? ' (' + c.format + ')' : '')));
+    legend.appendChild(item);
+  });
+  wrap.appendChild(legend);
+  if (notes.length) {
+    const noteBox = document.createElement('div');
+    noteBox.className = 'snip';
+    noteBox.textContent = notes.join('\\n');
+    wrap.appendChild(noteBox);
+  }
+  body.appendChild(wrap);
+  $('cMeta').textContent = `绘制 ${curves.length} 条曲线` +
+    (band ? `，目标频带 ${band[0]}–${band[1]} GHz` : '') +
+    (notes.length ? '；说明见图下' : '');
+}
+
+function drawMagChart(container, curves, band) {
+  const W = 640, H = 380, L = 52, R = 16, T = 14, B = 34;
+  let fMin = Infinity, fMax = -Infinity, dMin = Infinity, dMax = -Infinity;
+  for (const c of curves) {
+    for (const series of Object.values(c.db || {})) {
+      for (const v of series) {
+        if (v === null || v === undefined || !isFinite(v)) continue;
+        if (v < dMin) dMin = v;
+        if (v > dMax) dMax = v;
+      }
+    }
+    for (const f of (c.freq_hz || [])) {
+      const g = f / 1e9;
+      if (g < fMin) fMin = g;
+      if (g > fMax) fMax = g;
+    }
+  }
+  if (!isFinite(fMin) || !isFinite(fMax) || !isFinite(dMin) || !isFinite(dMax)) return;
+  const svg = svgEl('svg', {width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img'});
+  const sx = (g) => L + (g - fMin) / ((fMax - fMin) || 1) * (W - L - R);
+  const yLo = Math.max(Math.floor((dMin - 5) / 10) * 10, -160);
+  const yHi = Math.min(Math.ceil((dMax + 5) / 10) * 10, 40);
+  const sy = (v) => T + (yHi - v) / ((yHi - yLo) || 1) * (H - T - B);
+  for (const t of niceTicks(yLo, yHi, 8)) {
+    if (t < yLo || t > yHi) continue;
+    svg.appendChild(svgEl('line', {x1: L, y1: sy(t), x2: W - R, y2: sy(t), stroke: '#27323f', 'stroke-width': '1'}));
+    svgText(svg, L - 6, sy(t) + 4, t.toFixed(0), {'text-anchor': 'end'});
+  }
+  for (const t of niceTicks(fMin, fMax, 6)) {
+    svg.appendChild(svgEl('line', {x1: sx(t), y1: T, x2: sx(t), y2: H - B, stroke: '#27323f', 'stroke-width': '1'}));
+    svgText(svg, sx(t), H - B + 16, (+t.toFixed(3)).toString(), {'text-anchor': 'middle'});
+  }
+  if (band && band[1] > fMin && band[0] < fMax) {
+    const x0 = sx(Math.max(band[0], fMin)), x1 = sx(Math.min(band[1], fMax));
+    svg.appendChild(svgEl('rect', {x: x0, y: T, width: Math.max(x1 - x0, 1), height: H - T - B,
+      fill: '#38bdf8', opacity: '0.08'}));
+    for (const bx of [band[0], band[1]]) {
+      if (bx >= fMin && bx <= fMax) {
+        svg.appendChild(svgEl('line', {x1: sx(bx), y1: T, x2: sx(bx), y2: H - B, stroke: '#38bdf8',
+          'stroke-width': '1', 'stroke-dasharray': '4 4'}));
+      }
+    }
+    svgText(svg, (x0 + x1) / 2, T + 12, band[0] + '–' + band[1] + ' GHz', {'text-anchor': 'middle', fill: '#38bdf8'});
+  }
+  if (yLo <= -10 && yHi >= -10) {
+    svg.appendChild(svgEl('line', {x1: L, y1: sy(-10), x2: W - R, y2: sy(-10), stroke: '#ef4444',
+      'stroke-width': '1', 'stroke-dasharray': '6 3', opacity: '0.8'}));
+    svgText(svg, W - R - 4, sy(-10) - 4, '-10 dB', {'text-anchor': 'end', fill: '#ef4444'});
+  }
+  svg.appendChild(svgEl('rect', {x: L, y: T, width: W - L - R, height: H - T - B, fill: 'none', stroke: '#27323f'}));
+  svgText(svg, (L + W - R) / 2, H - 4, '频率 (GHz)', {'text-anchor': 'middle'});
+  svgText(svg, 14, (T + H - B) / 2, 'dB', {'text-anchor': 'middle'});
+  curves.forEach((c, ci) => {
+    const color = PALETTE[ci % PALETTE.length];
+    let pi = 0;
+    const gx = (f) => sx(f / 1e9);  // the axis is GHz, the response carries Hz
+    for (const [name, series] of Object.entries(c.db || {})) {
+      svgPath(svg, c.freq_hz, series, gx, sy, {stroke: color, 'stroke-dasharray': SMITH_DASHES[pi % SMITH_DASHES.length]});
+      pi++;
+    }
+  });
+  container.appendChild(svg);
+}
+
+function smithGamma(re, im) {
+  const den = (re + 1) * (re + 1) + im * im;
+  if (!isFinite(den) || den === 0) return null;
+  return [((re - 1) * (re + 1) + im * im) / den, (2 * im) / den];
+}
+
+function drawSmithChart(container, curves, notes) {
+  const S = 380, C = S / 2, R = S / 2 - 24;
+  const svg = svgEl('svg', {width: S, height: S, viewBox: `0 0 ${S} ${S}`, role: 'img'});
+  const sx = (re) => C + re * R;
+  const sy = (im) => C - im * R;
+  const clipArc = (cx, cy, rad, color) => {
+    const pts = [];
+    for (let i = 0; i <= 120; i++) {
+      const th = i / 120 * 2 * Math.PI;
+      const x = cx + rad * Math.cos(th), y = cy + rad * Math.sin(th);
+      if (Math.hypot(x, y) <= 1 + 1e-9) pts.push([x, y]);
+    }
+    if (pts.length < 2) return;
+    const d = pts.map((p, i) => (i ? 'L' : 'M') + sx(p[0]).toFixed(2) + ' ' + sy(p[1]).toFixed(2)).join('');
+    svg.appendChild(svgEl('path', {d, fill: 'none', stroke: color, 'stroke-width': '0.7'}));
+  };
+  svg.appendChild(svgEl('circle', {cx: C, cy: C, r: R, fill: 'none', stroke: '#3b4859', 'stroke-width': '1.2'}));
+  svg.appendChild(svgEl('line', {x1: C - R, y1: C, x2: C + R, y2: C, stroke: '#27323f', 'stroke-width': '0.8'}));
+  for (const r of [0.2, 0.5, 1, 2, 5]) clipArc(r / (1 + r), 0, 1 / (1 + r), '#1e2a38');
+  for (const x of [0.2, 0.5, 1, 2, 5]) for (const sign of [1, -1]) clipArc(1, sign / x, 1 / x, '#1e2a38');
+  svgText(svg, C, S - 6, '史密斯圆图 · S11（归一化阻抗，向源 50 Ω 视角）', {'text-anchor': 'middle', 'font-size': '11'});
+  const drawn = [];
+  curves.forEach((c, ci) => {
+    const s11 = c.s11;
+    if (!Array.isArray(s11) || !s11.length) return;
+    const color = PALETTE[ci % PALETTE.length];
+    const xs = [], ys = [];
+    for (const pair of s11) {
+      const g = smithGamma(pair[0], pair[1]);
+      if (!g) { ys.push(null); continue; }
+      const mag = Math.hypot(g[0], g[1]);
+      const k = mag > 1 ? 1 / mag : 1;  // outside the unit circle: pulled back onto it for drawing
+      xs.push(g[0] * k);
+      ys.push(g[1] * k);
+    }
+    const path = svgPath(svg, xs, ys, sx, sy, {stroke: color, 'stroke-width': '1.6'});
+    if (path) drawn.push([c, color]);
+  });
+  container.appendChild(svg);
+  const missing = curves.filter(c => !Array.isArray(c.s11) || !c.s11.length);
+  for (const c of missing) {
+    notes.push((c.title || c.asset_id) + ': 史密斯圆图未绘制——该文件只有 dB 幅度、没有相位（' + (c.note || 'format DB') + '）');
+  }
+  if (drawn.length) {
+    const legend = document.createElement('div');
+    legend.className = 'legend';
+    for (const [c, color] of drawn) {
+      const item = document.createElement('span');
+      const swatch = document.createElement('i');
+      swatch.style.background = color;
+      item.appendChild(swatch);
+      item.appendChild(document.createTextNode(c.title || c.asset_id));
+      legend.appendChild(item);
+    }
+    container.appendChild(legend);
+  }
+}
+
+async function loadPaMetrics() {
+  const tpl = $('paTpl').value.trim();
+  for (const sel of document.querySelectorAll('.pa-metric')) {
+    const blank = sel.options[0] ? sel.options[0].textContent : '';
+    sel.innerHTML = `<option value="">${esc(blank)}</option>`;
+  }
+  if (!tpl) { $('paMeta').textContent = '请先选择模板。'; return; }
+  const r = await fetch('/api/pareto-metrics?template=' + encodeURIComponent(tpl));
+  const d = await r.json();
+  if (d.error) { $('paMeta').textContent = '错误: ' + d.error; return; }
+  $('paMeta').textContent = `模板 ${tpl} 共 ${(d.n_points || 0).toLocaleString()} 个记录点，实际记录过的指标 ${((d.metrics || []).length)} 个。`;
+  for (const m of (d.metrics || [])) {
+    for (const sel of document.querySelectorAll('.pa-metric')) {
+      const opt = document.createElement('option');
+      opt.value = m.metric;
+      opt.textContent = `${m.metric}（${m.n_points} 点）`;
+      sel.appendChild(opt);
+    }
+  }
+}
+
+async function doPareto() {
+  const tpl = $('paTpl').value.trim();
+  if (!tpl) { $('paMeta').textContent = '请先选择模板。'; return; }
+  const objs = [];
+  for (const i of [1, 2, 3]) {
+    const m = $('paM' + i).value.trim();
+    if (m) objs.push(m + ':' + $('paD' + i).value);
+  }
+  if (objs.length < 2) { $('paMeta').textContent = '请至少选择两个目标（metric:min 或 metric:max）。'; return; }
+  const names = objs.map(o => o.split(':')[0]);
+  if (new Set(names).size !== names.length) { $('paMeta').textContent = '两个目标不能是同一个指标。'; return; }
+  const p = new URLSearchParams({template: tpl});
+  for (const o of objs) p.append('objective', o);
+  $('paMeta').textContent = '计算 Pareto 前沿中...';
+  const r = await fetch('/api/pareto?' + p.toString());
+  const d = await r.json();
+  if (!r.ok || d.error) { $('paMeta').textContent = '错误: ' + d.error; return; }
+  const pts = (d.plot_points || []).filter(pt => isFinite(pt.x) && isFinite(pt.y) && pt.x !== null && pt.y !== null);
+  const onFront = pts.filter(pt => pt.on_front).length;
+  $('paMeta').textContent = `模板 ${d.template} · 参与分析 ${d.n_points} 点 · 前沿 ${onFront} 点 · 排除 ${d.n_excluded} 点` +
+    ((d.notes || []).length ? ' · ' + d.notes.join(' | ') : '');
+  drawPareto(d, pts);
+}
+
+function drawPareto(d, pts) {
+  const objX = d.objectives[0], objY = d.objectives[1];
+  const body = $('paBody');
+  body.innerHTML = '';
+  if (!pts.length) {
+    body.innerHTML = '';
+    const empty = document.createElement('div');
+    empty.className = 'meta';
+    empty.textContent = '没有可绘制的点：没有一个记录点同时带有这两个目标的数值。';
+    body.appendChild(empty);
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'chart-card';
+  wrap.innerHTML = `<h4>Pareto 前沿 · ${esc(objX.metric)} (${objX.direction}) × ${esc(objY.metric)} (${objY.direction})</h4>`;
+  const W = 640, H = 420, L = 62, R = 20, T = 18, B = 40;
+  const xs = pts.map(pt => pt.x), ys = pts.map(pt => pt.y);
+  const xLo = Math.min(...xs), xHi = Math.max(...xs);
+  const yLo = Math.min(...ys), yHi = Math.max(...ys);
+  const padX = (xHi - xLo) * 0.06 || Math.abs(xHi) * 0.05 || 1;
+  const padY = (yHi - yLo) * 0.06 || Math.abs(yHi) * 0.05 || 1;
+  const domX = [xLo - padX, xHi + padX], domY = [yLo - padY, yHi + padY];
+  const svg = svgEl('svg', {width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img'});
+  const sx = (v) => L + (v - domX[0]) / (domX[1] - domX[0]) * (W - L - R);
+  const sy = (v) => T + (domY[1] - v) / (domY[1] - domY[0]) * (H - T - B);
+  for (const t of niceTicks(domY[0], domY[1], 7)) {
+    svg.appendChild(svgEl('line', {x1: L, y1: sy(t), x2: W - R, y2: sy(t), stroke: '#27323f'}));
+    svgText(svg, L - 8, sy(t) + 4, (+t.toPrecision(6)).toString(), {'text-anchor': 'end'});
+  }
+  for (const t of niceTicks(domX[0], domX[1], 7)) {
+    svg.appendChild(svgEl('line', {x1: sx(t), y1: T, x2: sx(t), y2: H - B, stroke: '#27323f'}));
+    svgText(svg, sx(t), H - B + 16, (+t.toPrecision(6)).toString(), {'text-anchor': 'middle'});
+  }
+  svg.appendChild(svgEl('rect', {x: L, y: T, width: W - L - R, height: H - T - B, fill: 'none', stroke: '#27323f'}));
+  svgText(svg, (L + W - R) / 2, H - 4, `${objX.metric}（${objX.direction === 'min' ? 'min，越小越好' : 'max，越大越好'}）`, {'text-anchor': 'middle'});
+  const yMid = (T + H - B) / 2;
+  svgText(svg, 14, yMid, `${objY.metric}（${objY.direction === 'min' ? 'min，越小越好' : 'max，越大越好'}）`,
+    {'text-anchor': 'middle', transform: `rotate(-90 14 ${yMid})`});
+  for (const pt of pts) {
+    const title = svgEl('title');
+    title.textContent = `${pt.asset_id}\nrank ${pt.rank}\n参数: ${JSON.stringify(pt.params || {})}\n指标: ${JSON.stringify(pt.metrics || {})}` +
+      (pt.cost !== null && pt.cost !== undefined ? `\ncost: ${pt.cost}` : '');
+    const dot = svgEl('circle', {
+      cx: sx(pt.x).toFixed(2), cy: sy(pt.y).toFixed(2), r: pt.on_front ? 6 : 4.5,
+      fill: pt.on_front ? '#38bdf8' : '#93a1b0', opacity: pt.on_front ? '0.95' : '0.38',
+      stroke: pt.on_front ? '#0b0f14' : 'none', 'stroke-width': '1',
+    });
+    dot.appendChild(title);
+    dot.style.cursor = 'pointer';
+    dot.addEventListener('click', () => openAsset(pt.asset_id));
+    svg.appendChild(dot);
+  }
+  wrap.appendChild(svg);
+  const legend = document.createElement('div');
+  legend.className = 'legend';
+  const front = document.createElement('span');
+  const swF = document.createElement('i'); swF.style.background = '#38bdf8'; swF.style.height = '9px'; swF.style.width = '9px'; swF.style.borderRadius = '50%';
+  front.appendChild(swF); front.appendChild(document.createTextNode('前沿点（点击打开资产，可在引文核验中核对出处）'));
+  const dim = document.createElement('span');
+  const swD = document.createElement('i'); swD.style.background = '#93a1b0'; swD.style.height = '7px'; swD.style.width = '7px'; swD.style.borderRadius = '50%'; swD.style.opacity = '0.4';
+  dim.appendChild(swD); dim.appendChild(document.createTextNode('被支配的点'));
+  legend.appendChild(front); legend.appendChild(dim);
+  wrap.appendChild(legend);
+  const sum = d.summary || {};
+  if (sum.per_objective && Object.keys(sum.per_objective).length) {
+    const lines = [];
+    for (const [name, st] of Object.entries(sum.per_objective)) {
+      lines.push(`${name} [${st.direction}] 前沿范围: ${st.min} … ${st.max}`);
+    }
+    for (const t of (sum.tradeoffs || [])) {
+      lines.push(`权衡 ${t.objectives.join(' × ')}: ${t.bend || '-'}`);
+    }
+    const note = document.createElement('div');
+    note.className = 'src';
+    note.textContent = '前沿范围与权衡形态为记录值的派生视图: ' + lines.join('；');
+    wrap.appendChild(note);
+  }
+  body.appendChild(wrap);
+}
+
+$('btnCurveList').onclick = listCurves;
+$('btnDrawCurves').onclick = doCurves;
+$('paTpl').onchange = loadPaMetrics;
+$('btnPareto').onclick = doPareto;
 loadStatus();
 </script>
 </body>
@@ -448,6 +882,269 @@ def _parse_float(raw: str | None) -> float | None:
     if raw is None or not raw.strip():
         return None
     return float(raw.strip())
+
+
+_MAX_CURVE_POINTS = 500  # points per curve the page draws; read_curve downsamples to this
+
+
+def _band_of(fields: dict[str, Any]) -> list[float] | None:
+    """The recorded target band of an asset as [low, high] GHz; None when none is recorded."""
+    for key in ("band_ghz", "freq_range_ghz"):
+        value = fields.get(key)
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            try:
+                low, high = float(value[0]), float(value[1])
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(low) and math.isfinite(high):
+                return [min(low, high), max(low, high)]
+    return None
+
+
+def _locate_curve_file(config: LibraryConfig, asset: dict[str, Any]) -> tuple[Path | None, str, str]:
+    """Find a curve's source file on disk: (path, a display label, why None).
+
+    The library stores metadata only. A per-file curve asset is attached to the
+    curve file itself; a run's curve asset is attached to the run's ``meta.json``
+    and names its own file under ``fields.file``, one level under the recorded
+    entry. A ``rel_path`` holding ``#`` is a member inside an archive and cannot
+    be read from here.
+    """
+    fields = asset.get("fields") or {}
+    rel_file = str(fields.get("file") or "").strip()
+    named = Path(rel_file) if rel_file else None
+    if named is not None and (named.is_absolute() or ".." in named.parts):
+        named = None  # a record that does not name a path under its folder: not followed
+    first_label = ""
+    archive = False
+    for entry in asset.get("files") or []:
+        root_name = str(entry.get("root") or "")
+        rel_path = str(entry.get("rel_path") or "")
+        if not first_label:
+            first_label = f"{root_name}:{rel_path}"
+        root = config.root(root_name)
+        if root is None or not rel_path:
+            continue
+        if "#" in rel_path:
+            archive = True
+            continue
+        base = Path(root.path) / rel_path
+        candidates = []
+        if named is not None:
+            candidates.append(base.parent / named)
+            if base.name == named.name:  # the entry is the curve itself
+                candidates.append(base)
+        else:
+            candidates.append(base)
+        for candidate in candidates:
+            if candidate.is_file():
+                shown = candidate.relative_to(Path(root.path)).as_posix()
+                return candidate, f"{root_name}:{shown}", ""
+    if archive:
+        return None, first_label, "the source file is a member of an archive and cannot be read from the web page"
+    return None, first_label, "the source file was not found on disk under the recorded root"
+
+
+def _curve_payload(store: Store, config: LibraryConfig, asset_id: str) -> tuple[int, dict[str, Any]]:
+    """The /api/curve answer: (status, body).
+
+    Every recorded reflection and transmission parameter comes back as a dB
+    series over the recorded frequencies, downsampled to at most
+    ``_MAX_CURVE_POINTS`` points, plus the complex S11 where the file records a
+    phase (RI or MA). JSON has no infinity, so a magnitude recorded as exactly
+    0 is returned as null and said so. A file that is missing, unreadable or in
+    a format that cannot be parsed is an answer with a note and empty series,
+    never a 500.
+    """
+    asset = store.get_asset(asset_id)
+    if asset is None:
+        return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {asset_id}"}
+    if asset.get("kind") != "s_param":
+        return HTTPStatus.NOT_FOUND, {
+            "error": f"asset {asset_id} is a {asset.get('kind')!r} record, not an S-parameter curve"
+        }
+    fields = asset.get("fields") or {}
+    path, file_label, why = _locate_curve_file(config, asset)
+    band = _band_of(fields)
+    if band is None and fields.get("run_id"):
+        row = store.conn.execute(
+            "SELECT fields_json FROM assets WHERE kind = 'design_run' "
+            "AND json_extract(fields_json, '$.run_id') = ? LIMIT 1",
+            (str(fields["run_id"]),),
+        ).fetchone()
+        if row is not None:
+            band = _band_of(json.loads(row[0] or "{}"))
+    out: dict[str, Any] = {
+        "asset_id": asset_id, "title": asset.get("title"), "file": file_label,
+        "format": None, "freq_hz": [], "db": {}, "s11": None, "band_ghz": band, "note": why,
+    }
+    if path is None:
+        return HTTPStatus.OK, out
+    try:
+        curve = read_curve(path, max_points=_MAX_CURVE_POINTS)
+    except (OSError, ValueError) as exc:
+        out["note"] = f"the curve file could not be read as S-parameters: {exc}"
+        return HTTPStatus.OK, out
+
+    data_format = curve["format"]
+    names = sorted(curve["s"])  # "11", "21", ...
+    axis = curve["freq_hz"]
+    points: list[tuple[float, dict[str, float | None], list[float] | None]] = []
+    skipped = 0
+    for index, frequency in enumerate(axis):
+        frequency = float(frequency)
+        if not math.isfinite(frequency):
+            skipped += 1
+            continue
+        row: dict[str, float | None] = {}
+        s11_pair: list[float] | None = None
+        usable = True
+        for name in names:
+            pair = curve["s"][name][index]
+            if data_format == "DB":
+                value = pair[0]
+                row[name] = float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
+                continue
+            try:
+                re_part, im_part = float(pair[0]), float(pair[1])
+            except (TypeError, ValueError):
+                usable = False
+                break
+            if not (math.isfinite(re_part) and math.isfinite(im_part)):
+                usable = False
+                break
+            square = re_part * re_part + im_part * im_part
+            row[name] = 10.0 * math.log10(square) if square > 0.0 else None
+            if name == "11":
+                s11_pair = [re_part, im_part]
+        if not usable:
+            skipped += 1
+            continue
+        points.append((frequency, row, s11_pair))
+
+    notes: list[str] = []
+    if why:
+        notes.append(why)
+    read_total = int(curve.get("n_points_file") or 0)
+    if points and read_total > len(points):
+        notes.append(
+            f"the sweep holds {read_total} points; {len(points)} are drawn, evenly spaced with the ends kept"
+        )
+    if skipped:
+        notes.append(f"{skipped} point(s) were skipped: a non-finite frequency or pair")
+    if any(triple[1][name] is None for triple in points for name in names):
+        notes.append("a magnitude recorded as exactly 0 has no finite dB: it is drawn as null, not a clamped number")
+    has_phase = data_format in ("RI", "MA")
+    if data_format == "DB":
+        notes.append("the file records magnitudes in dB without phase, so S11 cannot be drawn on a Smith chart")
+    elif not any(triple[2] is not None for triple in points):
+        notes.append("no S11 pair is recorded in this file, so there is nothing to draw on a Smith chart")
+    out.update({
+        "format": data_format,
+        "freq_hz": [triple[0] for triple in points],
+        "db": {f"S{name}": [triple[1][name] for triple in points] for name in names},
+        "s11": [triple[2] for triple in points] if has_phase and any(
+            triple[2] is not None for triple in points) else None,
+        "note": "; ".join(notes),
+    })
+    return HTTPStatus.OK, out
+
+
+def _parse_objective(raw: str) -> tuple[str, str]:
+    """An objective flag ``metric:min`` or ``metric:max``; the direction defaults to min."""
+    name, separator, direction = raw.strip().rpartition(":")
+    if not separator:
+        name, direction = raw.strip(), "min"
+    else:
+        name, direction = name.strip(), direction.strip().lower()
+    if not name:
+        raise ValueError(f"an objective needs a metric name, got {raw!r}")
+    if direction not in ("min", "max"):
+        raise ValueError(f"the objective direction must be min or max, got {direction!r}")
+    return name, direction
+
+
+def _recorded_metric(record: dict[str, Any], name: str) -> float | None:
+    """A recorded value of one metric for a joined asset: metrics, outcome, or the cost."""
+    for container in (record.get("metrics"), record.get("outcome")):
+        if isinstance(container, dict):
+            value = container.get(name)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                return float(value)
+    if name == "cost":
+        value = record.get("cost")
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            return float(value)
+    return None
+
+
+def _pareto_plot_points(store: Store, ranked: list[dict[str, Any]],
+                        objectives: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Join the compact ranking with each point's recorded values, so the page can
+    draw the whole ranking and not only the front (whose points already carry
+    everything). Values are read back from the same fields the analysis read
+    them from: ``metrics``, ``outcome``, and ``cost`` beside them."""
+    ids = [pt["asset_id"] for pt in ranked if pt.get("asset_id")]
+    recorded: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(ids), 400):
+        chunk = ids[start:start + 400]
+        marks = ",".join("?" * len(chunk))
+        for row in store.conn.execute(
+            "SELECT asset_id, "
+            "json_extract(fields_json, '$.params'), json_extract(fields_json, '$.metrics'), "
+            "json_extract(fields_json, '$.outcome'), json_extract(fields_json, '$.cost') "
+            f"FROM assets WHERE asset_id IN ({marks})",
+            chunk,
+        ):
+            recorded[row[0]] = {
+                "params": json.loads(row[1]) if row[1] else None,
+                "metrics": json.loads(row[2]) if row[2] else None,
+                "outcome": json.loads(row[3]) if row[3] else None,
+                "cost": row[4],
+            }
+    plot: list[dict[str, Any]] = []
+    for pt in ranked:
+        record = recorded.get(pt.get("asset_id"))
+        if record is None:
+            continue
+        metrics = record["metrics"] if isinstance(record["metrics"], dict) else record["outcome"]
+        plot.append({
+            "asset_id": pt.get("asset_id"), "run_id": pt.get("run_id"),
+            "rank": pt.get("rank"), "on_front": pt.get("on_front"),
+            "params": record["params"], "metrics": metrics, "cost": record["cost"],
+            "x": _recorded_metric(record, objectives[0][0]),
+            "y": _recorded_metric(record, objectives[1][0]),
+        })
+    return plot
+
+
+def _pareto_metrics(store: Store, template: str, *, allow_fake: bool) -> dict[str, Any]:
+    """The metrics a family's points actually record, so the UI can offer them.
+
+    Same gather the front is computed from: whole runs with their ``outcome``,
+    plus the trials and other records the cost prior is built from. A run that
+    never recorded a cost is not counted as cost 0 here either.
+    """
+    points, _fake_excluded = _gather_points(store, template, real_only=not allow_fake, limit=None)
+    _drop_unrecorded_cost(store, points)
+    counts: dict[str, int] = {}
+    for pt in points:
+        names: set[str] = set()
+        metrics = pt.get("metrics")
+        if isinstance(metrics, dict):
+            names.update(str(key) for key, value in metrics.items() if isinstance(value, (int, float)))
+        if isinstance(pt.get("cost"), (int, float)) and not isinstance(pt.get("cost"), bool):
+            names.add("cost")
+        for name in names:
+            counts[name] = counts.get(name, 0) + 1
+    return {
+        "template": template,
+        "n_points": len(points),
+        "metrics": [
+            {"metric": name, "n_points": counts[name]}
+            for name in sorted(counts, key=lambda item: (-counts[item], item))
+        ],
+    }
 
 
 def build_app(
@@ -728,6 +1425,74 @@ def build_app(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/curve":
+                asset_id = (qs.get("id") or [""])[0].strip()
+                if not asset_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "id parameter is required"})
+                    return
+                with lock:
+                    try:
+                        status, payload = _curve_payload(store, config, asset_id)
+                    except Exception as exc:  # noqa: BLE001 a drawing aid must answer, never 500
+                        status = HTTPStatus.OK
+                        payload = {
+                            "asset_id": asset_id, "title": None, "file": None, "format": None,
+                            "freq_hz": [], "db": {}, "s11": None, "band_ghz": None,
+                            "note": f"the curve could not be prepared: {exc}",
+                        }
+                self._send_json(status, payload)
+                return
+
+            if path == "/api/pareto":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                try:
+                    objectives = [_parse_objective(raw) for raw in qs.get("objective", []) if raw.strip()]
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if len(objectives) < 2:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {
+                        "error": "at least two objectives are needed, each given as objective=metric:min "
+                                 "or objective=metric:max",
+                    })
+                    return
+                if len({name for name, _direction in objectives}) != len(objectives):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "the same metric was given twice"})
+                    return
+                allow_fake = (qs.get("allow_fake") or ["false"])[0].lower() in ("1", "true", "yes")
+                raw_limit = (qs.get("limit") or [""])[0].strip()
+                try:
+                    limit = max(1, min(int(raw_limit), 20000)) if raw_limit else None
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
+                    return
+                parsed = [{"metric": name, "direction": direction} for name, direction in objectives]
+                with lock:
+                    try:
+                        res = compute_pareto_front(store, template, parsed, real_only=not allow_fake, limit=limit)
+                        # The whole ranking with each point's recorded values, so the page can
+                        # draw the dimmed tail and not only the front.
+                        res["plot_points"] = _pareto_plot_points(store, res["ranks"], objectives)
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                        return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/pareto-metrics":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                allow_fake = (qs.get("allow_fake") or ["false"])[0].lower() in ("1", "true", "yes")
+                with lock:
+                    res = _pareto_metrics(store, template, allow_fake=allow_fake)
                 self._send_json(HTTPStatus.OK, res)
                 return
 
