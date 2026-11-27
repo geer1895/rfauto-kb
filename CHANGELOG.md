@@ -136,6 +136,13 @@ behind a review queue.
   record by name. `dkb transfer-prior` uses it per recorded substrate — the
   thickness can also be read off a name like `ro4350b_h0.508` — and leaves a
   source unscaled, saying so, where nobody stated the numbers.
+- **Vector index backends.** Vectors are looked up through a pluggable index
+  (`[models] vector_index`): the exact scan, `usearch` (Apache-2.0) or
+  `sqlite-vec` (MIT/Apache-2.0) from the optional `ann` extra. An index file
+  carries a health stamp of the vectors table and is rebuilt, never trusted,
+  when they disagree. Empty (the default) stays with the exact scan up to
+  200,000 vectors: measured on a real library of 31,864, the approximate graph
+  was 1.75 times faster and missed 6–9% of the top ten on real questions.
 - **Documentation** under `docs/`, and this changelog.
 
 ### Hardening

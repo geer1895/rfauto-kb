@@ -97,7 +97,7 @@ package talks to a model. OpenAI-compatible chat endpoints; see
 | `vision_model` | `""` | Model for pictures; empty means `chat_model`. |
 | `vector_encoder` | `""` | `"hashing"` (the built-in), or the folder of a local ONNX model (see [vectors](models.md#vectors)). Used by `dkb embed`, `dkb similar`, and automatic hybrid search/context when vectors are present. |
 | `reranker` | `""` | Optional folder of a local ONNX cross-encoder (reads optional `dkb_reranker.json`). When set, rescores top hybrid candidates in `dkb search`, `dkb context`, `dkb eval`, and MCP tools. |
-| `vector_index` | `""` | Where vectors are looked up: empty picks an approximate index when the `ann` extra is installed and otherwise scans exactly in memory; `"flat"` always scans exactly; `"usearch"` or `"sqlite-vec"` name a backend and fail clearly when that extra is missing. |
+| `vector_index` | `""` | Where vectors are looked up. Empty: the exact in-memory scan up to 200,000 vectors, an approximate index above (see [search](search.md)); `"flat"` always scans exactly; `"usearch"` or `"sqlite-vec"` name a backend from the `ann` extra and fail clearly when it is missing. |
 
 ## `[search]` — query-time retrieval options
 

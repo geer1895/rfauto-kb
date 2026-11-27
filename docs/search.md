@@ -137,3 +137,20 @@ a local ONNX cross-encoder folder, hybrid candidates are rescored before ranking
 expansion adds controlled alias candidates unless `--no-expand` is passed or
 `--min-coverage` is set above 0. Passing `--min-coverage` above 0
 always enforces strict word coverage.
+
+The vectors themselves are looked up through the index named under
+`[models] vector_index`. Empty (the default) is the exact in-memory scan while
+the encoder has at most 200,000 vectors, and an approximate index above that.
+That threshold is where measurement stopped being in favour of the exact scan,
+not where the approximate one was measured: on a real library of 31,864 vectors
+in 1024 dimensions the exact scan answered in 2.6–3.4 ms, an HNSW graph
+(`usearch`) was only 1.75 times faster and missed 6–9% of the top ten on real
+questions, and `sqlite-vec` was exact but a hundred times slower. Name a
+backend explicitly to use it at any size (`"usearch"`, `"sqlite-vec"`, both
+from the `ann` extra; `"flat"` is always the exact scan). A search filtered to
+a small set of assets (at most 2,000 ids and 2% of the index) reads exactly
+those vectors instead of searching any index. Index files live under
+`<library>/index/` with a health sidecar; when the sidecar no longer describes
+the vectors table — added, changed or deleted vectors, another encoder or
+dimension, a damaged file — the index is rebuilt from the table on the next
+search. The exact scan writes nothing.
