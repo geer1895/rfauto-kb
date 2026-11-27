@@ -422,6 +422,10 @@ def search(
         bool | None,
         typer.Option("--expand/--no-expand", help="Use RF bilingual synonym query expansion (default: from config)."),
     ] = None,
+    graph: Annotated[
+        bool,
+        typer.Option("--graph", help="Follow the relations from the best hits and add what they lead to."),
+    ] = False,
     json_output: JsonFlag = False,
 ) -> None:
     """Search the library. Uses hybrid word + vector ranking when vectors are available."""
@@ -447,6 +451,7 @@ def search(
                 limit=limit,
                 offset=offset,
                 min_coverage=min_coverage,
+                graph_expand=graph,
             ),
             encoder=encoder,
             reranker=reranker,
@@ -469,6 +474,9 @@ def search(
         rr = f", rr {hit['rerank_score']:.3f}" if "rerank_score" in hit else ""
         typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']}{held}{sim}{rr})")
         typer.echo(f"   {location}  {hit['locator']}  id={hit['asset_id']}")
+        if hit.get("graph"):
+            walk = " > ".join(f"{step['rel']} {step['id'][:12]}" for step in hit["graph"]["path"])
+            typer.echo(f"   reached through: {walk}")
         if hit["snippet"]:
             typer.echo(f"   {hit['snippet']}")
 

@@ -133,3 +133,49 @@ def test_relations_that_cannot_be_derived_do_not_cost_the_scan(tmp_path: Path, h
     assert store.conn.execute("SELECT COUNT(*) FROM assets WHERE kind = 'design_run'").fetchone()[0] == 1
     assert store.edge_stats()["edges"] == 0
     store.close()
+
+
+def test_search_can_follow_the_relations_and_say_how_it_got_there(tmp_path: Path) -> None:
+    from design_kb.graph import build
+    from design_kb.search import SearchQuery, hybrid_search
+    from design_kb.store import Store
+    from test_graph import _seed
+
+    store = Store.open(tmp_path / "lib.sqlite3")
+    ids = _seed(store)
+    build(store)
+
+    def run(**options):
+        return hybrid_search(store, SearchQuery(text="rule R009", **options), mode="word")[0]
+
+    plain = run(limit=12)
+    # The three rules, and the run: its text holds "r1", which is one of the three tokens asked for.
+    assert {hit["asset_id"] for hit in plain} == {ids["rule_r2"], ids["rule_r3"], ids["rule_r9"], ids["run"]}
+    assert all("graph" not in hit for hit in plain)  # off unless asked for
+
+    # The run is among the hits; its trial and its curve are reached through it, each with the path.
+    hits = run(limit=12, graph_expand=True)
+    linked = [hit for hit in hits if hit.get("retrieval_mode") == "graph"]
+    assert [hit["asset_id"] for hit in hits[: len(plain)]] == [hit["asset_id"] for hit in plain]  # first pass first
+    assert {ids["trial"], ids["curve"]} <= {hit["asset_id"] for hit in linked} and len(linked) <= 4  # the last third
+    walk = next(hit for hit in linked if hit["asset_id"] == ids["trial"])["graph"]
+    # reached from the run by walking the trial's "derived_from" edge the other way
+    assert walk["hops"] == 1 and walk["path"][0] == {"id": ids["trial"], "rel": f"~{REL_DERIVED_FROM}"}
+    assert all(0 < hit["graph"]["score"] <= 1 for hit in linked)
+
+    # A filter is honoured by what the relations lead to; a second page is left alone.
+    filtered = run(limit=12, graph_expand=True, kinds=["rule", "design_run"])
+    assert all(hit["kind"] in ("rule", "design_run") for hit in filtered)
+    assert ids["trial"] not in {hit["asset_id"] for hit in filtered}
+    assert all("graph" not in hit for hit in run(limit=3, offset=3, graph_expand=True))
+
+    # A design note that takes part is reached through its evidence, and the evidence rides along.
+    notes, _total = hybrid_search(
+        store, SearchQuery(text="section one", limit=12, graph_expand=True), mode="word")
+    found = [hit for hit in notes if hit["kind"] == "design_note"]
+    assert found and found[0]["asset_id"] == f"note:{ids['note']}" and found[0]["graph"]["path"]
+    assert found[0]["evidence"][0]["asset_id"] == ids["s1"] and found[0]["method"] == "person"
+    only_sections, _total = hybrid_search(
+        store, SearchQuery(text="section one", kinds=["section"], limit=12, graph_expand=True), mode="word")
+    assert all(hit["kind"] == "section" for hit in only_sections)  # a kind filter keeps notes out
+    store.close()

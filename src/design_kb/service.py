@@ -63,6 +63,8 @@ def summarize(hit: dict[str, Any]) -> dict[str, Any]:
         **({"similarity": hit["similarity"]} if "similarity" in hit else {}),
         **({"rerank_score": hit["rerank_score"]} if "rerank_score" in hit else {}),
         **({"retrieval_mode": hit["retrieval_mode"]} if "retrieval_mode" in hit else {}),
+        **({"graph": hit["graph"]} if "graph" in hit else {}),  # how the relations led to it
+        **({"evidence": hit["evidence"]} if hit["kind"] == "design_note" else {}),
         "files": files,
         "fields": fields,
     }
@@ -85,13 +87,14 @@ def search_assets(
     mode: str = "auto",
     expand: bool = True,
     extra_synonyms: tuple[tuple[str, ...], ...] = (),
+    graph_expand: bool = False,
 ) -> dict[str, Any]:
     hits, total = hybrid_search(
         store,
         SearchQuery(
             text=text, kinds=list(kinds or []), roots=list(roots or []),
             exts=list(exts or []), where=list(where or []), limit=limit, offset=offset,
-            min_coverage=min_coverage,
+            min_coverage=min_coverage, graph_expand=graph_expand,
         ),
         encoder=encoder,
         reranker=reranker,

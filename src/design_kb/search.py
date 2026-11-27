@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from .graph import ppr_expand
 from .store import Store, embed_text
 from .synonyms import SynonymGroup, expand_terms
 from .textutil import make_snippet, match_terms
@@ -34,6 +35,10 @@ _OP_NAMES = {">=": "ge", "<=": "le", "!=": "ne", "==": "eq", "=": "eq", ">": "gt
              ":": "contains", "~": "contains"}
 _NUMBER = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 _RANGE_OPS = ("ge", "le", "gt", "lt")
+# The graph expansion: the best hits are the seeds, what the relations lead to comes after them.
+_GRAPH_SEEDS = 8
+_GRAPH_WEIGHT = 0.3  # relative to the first hit's score
+_NOTE_PREFIX = "note:"
 
 
 def parse_where(text: str) -> tuple[str, str, str]:
@@ -96,6 +101,7 @@ class SearchQuery:
     limit: int = 20
     offset: int = 0
     min_coverage: float = 0.0  # the share of the query's words a hit must hold; 1.0: every word
+    graph_expand: bool = False  # follow the relations from the best hits and add what they lead to
 
 
 def _field_condition(key: str, op: str, value: str) -> tuple[str, list[Any]]:
@@ -323,6 +329,67 @@ def _hit_from_asset(
     }
 
 
+def _note_hit(store: Store, note_id: str, query_text: str | None, score: float) -> dict[str, Any] | None:
+    """A design note that takes part, shaped like a hit: its claim, and the files its evidence comes from."""
+    note = store.get_note(note_id)
+    if note is None or note["status"] != "approved" or note["evidence_missing"]:
+        return None
+    claim = note["claim"]
+    files: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in note["evidence"]:
+        for origin in store.asset_files([item["asset_id"]]).get(item["asset_id"], []):
+            if (origin["root"], origin["rel_path"]) not in seen:
+                seen.add((origin["root"], origin["rel_path"]))
+                files.append(origin)
+    return {
+        "asset_id": f"{_NOTE_PREFIX}{note_id}", "kind": "design_note", "title": claim[:120], "level": 4,
+        "method": "llm" if note["origin"] == "model" else "person", "locator": "note", "text": claim,
+        "score": round(score, 6), "coverage": None, "covered": None, "tags": ["design_note", note["status"]],
+        "fields": {key: note[key] for key in ("scope_template", "scope_band", "status", "valid_at", "model")},
+        "evidence": note["evidence"], "snippet": make_snippet(claim, query_text), "files": files,
+        "retrieval_mode": "graph",
+    }
+
+
+def _with_graph(
+    store: Store, query: SearchQuery, found: tuple[list[dict[str, Any]], int]
+) -> tuple[list[dict[str, Any]], int]:
+    """Add what the relations lead to from the best hits, in the last third of the room."""
+    hits, total = found
+    seeds = [hit["asset_id"] for hit in hits[:_GRAPH_SEEDS] if not hit["asset_id"].startswith(_NOTE_PREFIX)]
+    if not seeds:
+        return found
+    allowed = matching_asset_ids(store, replace(query, text=None, limit=1, offset=0)) if (query.kinds or query.roots) else None
+    known = {hit["asset_id"] for hit in hits}
+    top = max((float(hit.get("score") or 0.0) for hit in hits), default=0.0)
+    extra: list[dict[str, Any]] = []
+    for item in ppr_expand(store, seeds, top_k=_GRAPH_SEEDS * 3):
+        node = item["id"]
+        if node in known:
+            continue
+        if node.startswith(_NOTE_PREFIX):
+            if query.kinds:
+                continue  # a kind filter was asked for: notes are not slipped in
+            hit = _note_hit(store, node[len(_NOTE_PREFIX):], query.text, _GRAPH_WEIGHT * top * item["score"])
+        else:
+            if allowed is not None and node not in allowed:
+                continue
+            hit = _hit_from_asset(store, node, query.text, score=_GRAPH_WEIGHT * top * item["score"],
+                                  terms=0, mode="graph")
+        if hit is None:
+            continue
+        hit["graph"] = {"score": round(item["score"], 6), "hops": item["hops"], "path": item["path"]}
+        extra.append(hit)
+        known.add(node)
+    if not extra:
+        return found
+    room = max(2, query.limit // 3) if query.limit >= 3 else 0
+    added = extra[:room]
+    kept = hits[: max(query.limit - len(added), 0)]
+    return [*kept, *added], total + len(added)
+
+
 def _dedupe_key(kind: str, text: str) -> tuple[str, str] | None:
     """Collapse near-identical long passage clones without merging short distinct items."""
     norm = " ".join((text or "").split())
@@ -428,10 +495,34 @@ def hybrid_search(
     mode: str = "auto",
     expand: bool = True,
     extra_synonyms: tuple[SynonymGroup, ...] = (),
+    graph_expand: bool | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Run word, vector, or RRF hybrid search (with optional local reranker) depending on ``mode``."""
+    """Run word, vector, or RRF hybrid search (with optional local reranker) depending on ``mode``.
+
+    With ``graph_expand`` (default: the query's own flag) the best hits of the first pass are
+    taken as seeds and the relations are walked from them: what they lead to is added after the
+    hits, in the last third of the room, each with the path it was reached by under ``graph``.
+    """
     if mode not in ("auto", "word", "vector", "hybrid"):
         raise ValueError(f"unknown search mode {mode!r}; expected auto, word, vector, or hybrid")
+    found = _search(store, query, encoder=encoder, reranker=reranker, mode=mode, expand=expand,
+                    extra_synonyms=extra_synonyms)
+    wanted = query.graph_expand if graph_expand is None else graph_expand
+    if not wanted or not query.text or query.offset:
+        return found
+    return _with_graph(store, query, found)
+
+
+def _search(
+    store: Store,
+    query: SearchQuery,
+    *,
+    encoder: Encoder | None,
+    reranker: Reranker | None,
+    mode: str,
+    expand: bool,
+    extra_synonyms: tuple[SynonymGroup, ...],
+) -> tuple[list[dict[str, Any]], int]:
     if not query.text or query.min_coverage > 0:
         return run_search(store, query)
     expansion = expand_terms(query.text, extra_groups=extra_synonyms) if expand else None
