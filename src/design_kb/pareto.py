@@ -1,0 +1,371 @@
+"""Multi-objective trade-offs between recorded metrics (Pareto fronts).
+
+Takes recorded points (each carrying its ``params`` and ``metrics`` exactly as
+some run wrote them) and orders them by non-dominated sorting with crowding
+distance — the ordering NSGA-II made standard. The idea is borrowed from
+pymoo (Apache-2.0) and the sensitivity-analysis literature (SALib, MIT); the
+implementation here is plain NumPy, no new dependency.
+
+What comes back is bookkeeping, not physics. Rank 0 is the set of points that
+no recorded metric can improve on without another recorded metric getting
+worse. The crowding distance says how isolated a point is among its rank:
+``null`` marks a boundary point of its rank (an infinite distance in NSGA-II
+terms). Front ranges and pairwise trade-offs are derived views of recorded
+values: nothing is rescaled and no new performance number is invented. Every
+returned point keeps its ``asset_id`` so each number on it can be checked
+against the record it came from.
+
+A point missing any objective metric, or carrying a non-finite one, is left
+out of the analysis, counted, and reported back with the reason. A cost is
+comparable only within the objective that produced it; mixing channels or
+objectives in one front is the caller's decision and the caller's risk.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from .priors import _is_num
+from .store import Store
+
+_DERIVED_METHOD = (
+    "non_dominated_sorting_with_crowding_distance over recorded metric values; "
+    "ranks, crowding and ranges are bookkeeping on recorded numbers, not physics"
+)
+
+# The pack gathers every candidate of the family when asked without a limit.
+_UNCAPPED = 20000
+
+
+def _parse_objectives(objectives: Any) -> list[tuple[str, str]]:
+    if not isinstance(objectives, (list, tuple)) or len(objectives) < 2:
+        raise ValueError("pareto analysis needs at least two objectives")
+    parsed: list[tuple[str, str]] = []
+    for obj in objectives:
+        if not isinstance(obj, dict) or not str(obj.get("metric") or "").strip():
+            raise ValueError(f"each objective needs a 'metric' name, got {obj!r}")
+        direction = str(obj.get("direction") or "min").lower()
+        if direction not in ("min", "max"):
+            raise ValueError(f"objective direction must be 'min' or 'max', got {direction!r}")
+        parsed.append((str(obj["metric"]).strip(), direction))
+    return parsed
+
+
+def _point_values(point: dict[str, Any], parsed: list[tuple[str, str]]) -> list[float] | None:
+    """Objective values all turned to 'smaller is better'; None when any is unusable."""
+    metrics = point.get("metrics")
+    if not isinstance(metrics, dict):
+        return None
+    out: list[float] = []
+    for name, direction in parsed:
+        value = metrics.get(name)
+        if not _is_num(value):
+            return None
+        value = float(value)
+        out.append(-value if direction == "max" else value)
+    return out
+
+
+def _first_bad_metric(point: dict[str, Any], parsed: list[tuple[str, str]]) -> str:
+    metrics = point.get("metrics") if isinstance(point.get("metrics"), dict) else {}
+    for name, _direction in parsed:
+        if not _is_num(metrics.get(name)):
+            return name
+    return parsed[0][0]
+
+
+def _point_label(point: dict[str, Any], index: int) -> str:
+    return str(point.get("asset_id") or point.get("run_id") or f"point#{index}")
+
+
+def pareto_front(points: list[dict[str, Any]], objectives: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rank every input point by non-dominated sorting with crowding distance.
+
+    A point is ``{"params": {...}, "metrics": {...}, ...}``; an objective is
+    ``{"metric": name, "direction": "min" | "max"}`` and at least two are
+    needed. Returns every input point, augmented:
+
+    - ``rank``: 0 is the Pareto front; higher ranks are progressively dominated.
+    - ``crowding``: NSGA-II crowding distance within the point's rank, or
+      ``None`` for a boundary point of its rank (an infinite distance).
+    - ``on_front``: whether ``rank == 0``.
+    - ``objective_values``: the recorded values used, per objective.
+    - ``extreme_of``: objective names for which this front point is the best
+      recorded value (front points only, when it is extreme of any).
+    - ``excluded_reason``: set instead of ``rank`` when a metric was missing or
+      non-finite; the point takes no part in the analysis.
+
+    Output is ordered by rank, then by descending crowding (boundary points
+    last within a rank); excluded points come after everything, input order.
+    Pure function: the input is not mutated. Fewer points than objectives,
+    duplicate points, and any number of objectives are all handled; duplicates
+    share their rank (identical vectors do not dominate each other).
+    """
+    parsed = _parse_objectives(objectives)
+    inputs = list(points)
+    if not inputs:
+        return []
+    import numpy as np
+
+    values: dict[int, list[float]] = {}
+    raws: dict[int, dict[str, float]] = {}
+    reasons: dict[int, str] = {}
+    for i, pt in enumerate(inputs):
+        vals = _point_values(pt, parsed)
+        if vals is None:
+            name = _first_bad_metric(pt, parsed)
+            reasons[i] = f"objective metric {name!r} is missing or not a finite recorded number"
+        else:
+            values[i] = vals
+            raws[i] = {name: float((pt.get("metrics") or {})[name]) for name, _d in parsed}
+
+    idxs = sorted(values)
+    n = len(idxs)
+    ranks = np.full(n, -1, dtype=int)
+    crowd = np.zeros(n)
+    extreme_of: dict[int, list[str]] = {}
+    if n:
+        f_mat = np.array([values[i] for i in idxs], dtype=float)
+        dominated_by = (f_mat[:, None, :] <= f_mat[None, :, :]).all(axis=2) & (
+            f_mat[:, None, :] < f_mat[None, :, :]
+        ).any(axis=2)
+        active = np.arange(n)
+        rank_no = 0
+        while active.size:
+            front_mask = ~dominated_by[np.ix_(active, active)].any(axis=0)
+            ranks[active[front_mask]] = rank_no
+            active = active[~front_mask]
+            rank_no += 1
+        for r in range(int(ranks.max()) + 1):
+            members = np.flatnonzero(ranks == r)
+            if members.size <= 2:
+                crowd[members] = math.inf  # every member is a boundary point
+                continue
+            for j in range(f_mat.shape[1]):
+                order = members[np.argsort(f_mat[members, j], kind="stable")]
+                crowd[order[0]] = math.inf  # boundary of this rank on this objective
+                crowd[order[-1]] = math.inf
+                span = float(f_mat[order[-1], j] - f_mat[order[0], j])
+                if span <= 0.0:
+                    continue  # the whole rank shares one value here: no distance to add
+                for k in range(1, order.size - 1):
+                    crowd[order[k]] += float(f_mat[order[k + 1], j] - f_mat[order[k - 1], j]) / span
+        front_rows = np.flatnonzero(ranks == 0)
+        if front_rows.size:
+            for j, (name, _d) in enumerate(parsed):
+                col = f_mat[front_rows, j]
+                best = float(col.min())
+                tol = 1e-12 * max(1.0, abs(best))
+                for row in front_rows[col <= best + tol]:
+                    extreme_of.setdefault(int(row), []).append(name)
+
+    def sort_key(row: int) -> tuple[int, int, float]:
+        finite = math.isfinite(crowd[row])
+        return (int(ranks[row]), 0 if finite else 1, -crowd[row] if finite else 0.0)
+
+    out: list[dict[str, Any]] = []
+    for row in sorted(range(n), key=sort_key):
+        i = idxs[row]
+        entry = dict(inputs[i])
+        entry["rank"] = int(ranks[row])
+        entry["crowding"] = round(float(crowd[row]), 6) if math.isfinite(crowd[row]) else None
+        entry["on_front"] = int(ranks[row]) == 0
+        entry["objective_values"] = raws[i]
+        if entry["on_front"] and extreme_of.get(row):
+            entry["extreme_of"] = sorted(extreme_of[row])
+        out.append(entry)
+    for i in sorted(reasons):
+        entry = dict(inputs[i])
+        entry["rank"] = None
+        entry["crowding"] = None
+        entry["on_front"] = False
+        entry["excluded_reason"] = reasons[i]
+        out.append(entry)
+    return out
+
+
+def pareto_front_summary(front: list[dict[str, Any]], objectives: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per-objective ranges on the front and the trade-off between each pair.
+
+    ``front`` is the rank-0 part of what :func:`pareto_front` returned (raw
+    points with a ``metrics`` dict work too). For each pair of objectives the
+    front is projected onto the two axes, both normalised to ``[0, 1]`` with
+    smaller-is-better, and classified: ``bowed_toward_ideal`` when the middle
+    front points beat the straight line between the two extremes (the front
+    bends toward the corner where both objectives are at their best),
+    ``bowed_away_from_ideal`` when they fall short of it, ``mixed`` when both
+    happen, and ``two_point_extremes`` when the pair has only two points.
+    Derived, like everything here: ranges and slopes are views of recorded
+    values.
+    """
+    parsed = _parse_objectives(objectives)
+    import numpy as np
+
+    rows: list[tuple[str, list[float]]] = []
+    for i, pt in enumerate(front):
+        vals = _point_values(pt, parsed)
+        if vals is not None:
+            rows.append((_point_label(pt, i), vals))
+    per_objective: dict[str, dict[str, Any]] = {}
+    if rows:
+        # Recorded values for the ranges; the min/max direction flip below is only used
+        # to normalise the trade-off projections to smaller-is-better.
+        f_rec = np.array([
+            [float((pt.get("metrics") or {})[name]) for name, _d in parsed]
+            for pt in front
+            if _point_values(pt, parsed) is not None
+        ], dtype=float)
+        for j, (name, direction) in enumerate(parsed):
+            col = f_rec[:, j]
+            best = float(col.min() if direction == "min" else col.max())
+            tol = 1e-12 * max(1.0, abs(best))
+            per_objective[name] = {
+                "direction": direction,
+                "min": round(float(col.min()), 6),
+                "max": round(float(col.max()), 6),
+                "range": round(float(col.max() - col.min()), 6),
+                "extreme_points": [rows[int(r)][0] for r in np.flatnonzero(
+                    np.abs(col - best) <= tol
+                )],
+            }
+
+    tradeoffs: list[dict[str, Any]] = []
+    for a in range(len(parsed)):
+        for b in range(a + 1, len(parsed)):
+            name_a, name_b = parsed[a][0], parsed[b][0]
+            entry: dict[str, Any] = {"objectives": [name_a, name_b]}
+            if len(rows) < 2:
+                entry["bend"] = "not_enough_points"
+                tradeoffs.append(entry)
+                continue
+            flip_a = -1.0 if parsed[a][1] == "max" else 1.0
+            flip_b = -1.0 if parsed[b][1] == "max" else 1.0
+            u = np.array([flip_a * vals[a] for _label, vals in rows], dtype=float)
+            w = np.array([flip_b * vals[b] for _label, vals in rows], dtype=float)
+            uspan, wspan = float(u.max() - u.min()), float(w.max() - w.min())
+            extremes = {
+                name_a: rows[int(np.argmin(u))][0],
+                name_b: rows[int(np.argmin(w))][0],
+            }
+            entry["extreme_points"] = extremes
+            if uspan <= 0.0 or wspan <= 0.0:
+                entry["bend"] = "degenerate_constant_objective"
+                entry["end_to_end_slope"] = None
+                tradeoffs.append(entry)
+                continue
+            un = (u - u.min()) / uspan
+            wn = (w - w.min()) / wspan
+            order = np.argsort(un, kind="stable")
+            entry["end_to_end_slope"] = round(float((wn[order[-1]] - wn[order[0]]) / (un[order[-1]] - un[order[0]])), 6)
+            if order.size < 3:
+                entry["bend"] = "two_point_extremes"
+                tradeoffs.append(entry)
+                continue
+            chord = wn[order[0]] + (wn[order[-1]] - wn[order[0]]) * (un[order[1:-1]] - un[order[0]])
+            dev = wn[order[1:-1]] - chord
+            tol = 1e-9
+            if (dev < -tol).all():
+                entry["bend"] = "bowed_toward_ideal"
+            elif (dev > tol).all():
+                entry["bend"] = "bowed_away_from_ideal"
+            else:
+                entry["bend"] = "mixed"
+            tradeoffs.append(entry)
+
+    return {
+        "derived": True,
+        "derived_method": _DERIVED_METHOD,
+        "n_front": len(rows),
+        "per_objective": per_objective,
+        "tradeoffs": tradeoffs,
+        **({"note": "no point carried every objective metric; the front is empty"} if not rows else {}),
+    }
+
+
+def compute_pareto_front(
+    store: Store,
+    template: str,
+    objectives: list[dict[str, Any]],
+    *,
+    real_only: bool = True,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Pareto analysis over one template family's recorded points.
+
+    The points are gathered by the existing pack functions: ``prior_pack`` for
+    the family's candidates (real-solver filter, duplicate collapse, house
+    ranking) and ``enrich_pack_metrics`` to attach each point's recorded
+    ``metrics``. ``real_only`` keeps the stand-in (``fake``) channel out; set
+    it to False only to look at a pipeline. ``limit`` caps the analysis at the
+    first ``limit`` points in the pack's own ranking order.
+
+    Returns ``{"template", "objectives", "n_points", "n_excluded", "front",
+    "ranks", "summary", "excluded", "derived", "derived_method", "notes"}``:
+    ``front`` lists the rank-0 points in full (each with ``asset_id``,
+    ``run_id`` and ``study`` as recorded), ``ranks`` lists every analysed
+    point compactly, ``summary`` carries the front's ranges and pairwise
+    trade-offs (see :func:`pareto_front_summary`).
+    """
+    from .priors import enrich_pack_metrics
+    from .service import prior_pack
+
+    parsed = _parse_objectives(objectives)
+    top_k = max(int(limit), 1) if limit else _UNCAPPED
+    pack = prior_pack(store, template, top_k=top_k, allow_fake=not real_only)
+    points = enrich_pack_metrics(store, pack).get("points") or []
+
+    augmented = pareto_front(points, objectives)
+    front = [pt for pt in augmented if pt.get("on_front")]
+    summary = pareto_front_summary(front, objectives)
+    excluded = [
+        {"asset_id": pt.get("asset_id"), "run_id": pt.get("run_id"), "reason": pt.get("excluded_reason")}
+        for pt in augmented
+        if pt.get("excluded_reason")
+    ]
+
+    notes = [
+        "Metrics are copied from the records; ranks and crowding are bookkeeping on them, not physics.",
+        "Each cost was computed by its own run under its own objective and is comparable only "
+        "within one objective; mixing metrics from different channels or objectives in one front "
+        "is the caller's decision.",
+    ]
+    fake_excluded = int((pack.get("excluded") or {}).get("fake_channel") or 0)
+    if fake_excluded and real_only:
+        notes.append(
+            f"{fake_excluded} point(s) from the stand-in channel were left out by the real-solver "
+            "filter. They validate a pipeline, not a design."
+        )
+    if not real_only:
+        notes.append(
+            "Stand-in (fake) channel points are included by request. They validate a pipeline, "
+            "not a design, and a cost recorded there is tied to the tool commit that produced it."
+        )
+    if excluded:
+        notes.append(f"{len(excluded)} point(s) were left out: an objective metric was missing or not finite.")
+
+    return {
+        "template": template,
+        "objectives": [{"metric": name, "direction": direction} for name, direction in parsed],
+        "n_points": len(augmented) - len(excluded),
+        "n_candidates": pack.get("n_candidates"),
+        "n_excluded": len(excluded),
+        "front": front,
+        "ranks": [
+            {
+                "asset_id": pt.get("asset_id"),
+                "run_id": pt.get("run_id"),
+                "study": pt.get("study"),
+                "rank": pt.get("rank"),
+                "crowding": pt.get("crowding"),
+                "on_front": bool(pt.get("on_front")),
+            }
+            for pt in augmented
+            if not pt.get("excluded_reason")
+        ],
+        "excluded": excluded,
+        "summary": summary,
+        "derived": True,
+        "derived_method": _DERIVED_METHOD,
+        "notes": notes,
+    }
