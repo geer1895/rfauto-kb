@@ -82,6 +82,11 @@ substrate agreement, solver fidelity, then recorded cost. Nothing is
 rescaled; stand-in-channel points are left out unless `--allow-fake`. See
 [rfauto](rfauto.md) for what a template family is.
 
+### `dkb prior-spec TEMPLATE_FAMILY [--f0 GHZ] [--band LOW HIGH] [--substrate NAME] [--target-bound PARAM=LOW:HIGH]... [--method iqr|minmax] [--seeds N] [--include-outcomes/--no-outcomes] [--fidelity TIER] [--allow-fake] [--json]`
+Export empirical PiBO/Optuna prior distributions (`optuna_search_space`,
+`pibo_priors`), cross-vintage box drift checks (`drift_guard`), farthest-point
+`diverse_seeds`, and `verify`-ready citations.
+
 ### `dkb context QUERY [--budget CHARS] [--items N] [--allow-fake] [--json]`
 Gather the material for one question: the family's runs (three first, three
 more later), its best recorded points, then passages for whatever the

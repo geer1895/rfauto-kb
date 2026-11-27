@@ -30,6 +30,7 @@ INSTRUCTIONS = (
     "dkb_get to read one result in full, dkb_stats and dkb_coverage to see what the "
     "library holds, dkb_context to gather the runs, points and passages for one question in plain "
     "words, dkb_prior_pack for historical design points of one template family, "
+    "dkb_prior_spec for PiBO/Optuna prior distributions with drift checks and diverse seeds, "
     "dkb_diagnose for troubleshooting rules, sensitivity rankings and bounded prior ranges, and "
     "dkb_verify_citations to check verbatim quotes and parameter provenance before citing them. "
     "Every result names the file it came from; quote that path when you cite it. The library "
@@ -59,6 +60,7 @@ def build_server(home: str | Path | None = None) -> Any:
     from .search import SearchQuery
     from .service import (
         diagnose_design_issue,
+        export_prior_spec,
         group_stats,
         library_coverage,
         prior_pack,
@@ -365,6 +367,43 @@ def build_server(home: str | Path | None = None) -> Any:
                 expand=config.search.query_expansion,
                 extra_synonyms=extra,
             )
+
+    @server.tool()
+    def dkb_prior_spec(
+        template_family: str,
+        target_bounds: dict[str, Any] | None = None,
+        band_ghz: list[float] | None = None,
+        f0_ghz: float | None = None,
+        substrate: str | None = None,
+        fidelity: str | None = None,
+        allow_fake: bool = False,
+        include_outcomes: bool = True,
+        method: str = "iqr",
+        n_diverse_seeds: int = 3,
+    ) -> dict[str, Any]:
+        """Export optimizer-ready PiBO/Optuna prior search space, drift guard, and diverse seeds.
+
+        Returns truncated-Gaussian ``pibo_priors``, ``optuna_search_space``,
+        cross-vintage ``drift_guard`` against optional ``target_bounds``,
+        farthest-point ``diverse_seeds``, and verbatim ``citations``.
+        """
+        with _LOCK:
+            try:
+                return export_prior_spec(
+                    store,
+                    template_family,
+                    target_bounds=target_bounds,
+                    band_ghz=band_ghz,
+                    f0_ghz=f0_ghz,
+                    substrate=substrate,
+                    fidelity=fidelity,
+                    allow_fake=allow_fake,
+                    include_outcomes=include_outcomes,
+                    method=method,
+                    n_diverse_seeds=n_diverse_seeds,
+                )
+            except ValueError as exc:
+                return {"error": str(exc), "template_family": template_family}
 
     @server.resource("dkb://status")
     def status_resource() -> str:

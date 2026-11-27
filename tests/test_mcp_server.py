@@ -18,7 +18,7 @@ pytest.importorskip("mcp")
 
 TOOLS = {
     "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
-    "dkb_prior_pack", "dkb_context", "dkb_graph", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
+    "dkb_prior_pack", "dkb_prior_spec", "dkb_context", "dkb_graph", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
 }
 
 
@@ -194,6 +194,17 @@ async def test_diagnose_tool_returns_rules_and_verifiable_citations(library: Pat
     assert res["citations"]
     ver = await call(server, "dkb_verify_citations", {"citations": res["citations"]})
     assert ver["failed"] == 0 and ver["verified"] == ver["total"]
+
+
+async def test_prior_spec_tool_returns_pibo_priors_and_drift_guard(library: Path) -> None:
+    server = build_server(library)
+    res = await call(
+        server,
+        "dkb_prior_spec",
+        {"template_family": "wilkinson_power_divider", "target_bounds": {"series_w_mm": [0.55, 0.75]}},
+    )
+    assert res["derived"] is True and res["pibo_priors"]
+    assert res["drift_guard"]["safe_to_tighten"] is False
 
 
 def test_client_registration_snippet() -> None:

@@ -41,6 +41,7 @@ the network.
 | `dkb_get` | `asset_id` | One asset in full: every field, the complete text, every file that holds it (paths relative to their root; the root's absolute folder is in `dkb_status`). |
 | `dkb_stats` | `by` (field to group by), plus the filters of `dkb_search` | Counts per field value; assets lacking the field are counted under null. |
 | `dkb_prior_pack` | `template_family`, `band_ghz` (`[low, high]`), `f0_ghz`, `substrate`, `top_k` (default 5), `fidelity`, `allow_fake` | Historical design points, ranked, with provenance: params, cost, solver tier, band, tool commit. Nothing rescaled; stand-in points excluded unless asked. |
+| `dkb_prior_spec` | `template_family`, `target_bounds`, `band_ghz`, `f0_ghz`, `substrate`, `fidelity`, `allow_fake`, `include_outcomes`, `method`, `n_diverse_seeds` | PiBO/Optuna prior distributions, vintage `drift_guard`, farthest-point `diverse_seeds`, and citations. |
 | `dkb_context` | `query`, `budget_chars` (default 6000), `max_items` (default 14), `allow_fake` | The material for one question: runs, best points, passages; each with its origin; the pack says which facets it used. |
 | `dkb_graph` | `asset_id`, `hops` (1 or 2) | What the asset states links to: points, curves, family, document. |
 | `dkb_scan` | `root` (name; omit for all), `dry_run` (default true — reports and writes nothing) | Scan report(s). |

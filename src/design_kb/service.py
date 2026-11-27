@@ -564,3 +564,43 @@ def diagnose_design_issue(
         expand=expand,
         extra_synonyms=extra_synonyms,
     )
+
+
+def export_prior_spec(
+    store: Store,
+    template_family: str,
+    *,
+    target_bounds: dict[str, Any] | None = None,
+    band_ghz: list[float] | None = None,
+    f0_ghz: float | None = None,
+    substrate: str | None = None,
+    fidelity: str | None = None,
+    allow_fake: bool = False,
+    include_outcomes: bool = True,
+    method: str = "iqr",
+    margin_ratio: float = 0.15,
+    top_k: int = 15,
+    n_diverse_seeds: int = 3,
+    metric_key: str = "s11_db_max_in_band",
+    exclude_target_le: float | None = None,
+) -> dict[str, Any]:
+    """Export an optimizer-ready prior spec with PiBO distributions, drift guard, and diverse seeds."""
+    from .prior_export import build_prior_spec
+
+    return build_prior_spec(
+        store,
+        template_family,
+        target_bounds=target_bounds,
+        band_ghz=band_ghz,
+        f0_ghz=f0_ghz,
+        substrate=substrate,
+        fidelity=fidelity,
+        allow_fake=allow_fake,
+        include_outcomes=include_outcomes,
+        method=method,
+        margin_ratio=margin_ratio,
+        top_k=top_k,
+        n_diverse_seeds=n_diverse_seeds,
+        metric_key=metric_key,
+        exclude_target_le=exclude_target_le,
+    )

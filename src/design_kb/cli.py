@@ -506,6 +506,52 @@ def prior(
     _emit(pack, json_output)
 
 
+@app.command("prior-spec")
+def prior_spec(
+    ctx: typer.Context,
+    template_family: Annotated[str, typer.Argument(help="Template family, e.g. branchline_coupler.")],
+    f0: Annotated[float | None, typer.Option("--f0", help="Target centre frequency in GHz.")] = None,
+    band: Annotated[tuple[float, float] | None, typer.Option("--band", help="LOW HIGH band in GHz.")] = None,
+    substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name as recorded.")] = None,
+    target_bound: Annotated[
+        list[str] | None,
+        typer.Option("--target-bound", help="Recipe bound PARAM=LOW:HIGH for vintage drift check. Repeatable."),
+    ] = None,
+    method: Annotated[str, typer.Option("--method", help="Bounds derivation: iqr or minmax.")] = "iqr",
+    seeds: Annotated[int, typer.Option("--seeds", help="Diverse warm-start seeds to select.")] = 3,
+    include_outcomes: Annotated[
+        bool, typer.Option("--include-outcomes/--no-outcomes", help="Include single-run design_run outcomes.")
+    ] = True,
+    fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | fake | mixed | unknown")] = None,
+    allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Print the prior spec as JSON.")] = True,
+) -> None:
+    """Export PiBO/Optuna prior search space, drift guard, and diverse warm-start seeds."""
+    from .prior_export import parse_bound_flag
+    from .service import export_prior_spec
+
+    session: Session = ctx.obj
+    try:
+        parsed_targets = dict(parse_bound_flag(item) for item in (target_bound or []))
+        spec = export_prior_spec(
+            session.store(),
+            template_family,
+            target_bounds=parsed_targets or None,
+            band_ghz=list(band) if band else None,
+            f0_ghz=f0,
+            substrate=substrate,
+            fidelity=fidelity,
+            allow_fake=allow_fake,
+            include_outcomes=include_outcomes,
+            method=method,
+            n_diverse_seeds=seeds,
+        )
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    _emit(spec, json_output)
+
+
 @app.command()
 def context(
     ctx: typer.Context,
