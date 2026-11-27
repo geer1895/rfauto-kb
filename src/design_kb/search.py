@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .store import Store, embed_text
+from .synonyms import SynonymGroup, expand_terms
 from .textutil import make_snippet, match_terms
 
 if TYPE_CHECKING:
@@ -361,6 +362,42 @@ def _dedupe_items(
     return out
 
 
+def _word_search_with_aliases(store: Store, query: SearchQuery, alias_text: str) -> tuple[list[dict[str, Any]], int]:
+    """Supplement low-coverage word hits with alias hits without demoting strong exact matches."""
+    need = max(query.limit + query.offset, 1)
+    pool = max(need * 2, 40)
+    primary, total = run_search(store, replace(query, limit=pool, offset=0))
+    alias_hits, alias_total = run_search(store, replace(query, text=alias_text, limit=pool, offset=0))
+    if not alias_hits:
+        return primary[query.offset : query.offset + query.limit], total
+    strong = [hit for hit in primary if float(hit.get("coverage") or 0.0) >= 0.5]
+    weak = [hit for hit in primary if float(hit.get("coverage") or 0.0) < 0.5]
+    seen = {hit["asset_id"] for hit in strong}
+    merged: list[dict[str, Any]] = list(strong)
+    tail: list[dict[str, Any]] = []
+    for hit in weak:
+        aid = hit["asset_id"]
+        if aid not in seen:
+            seen.add(aid)
+            tail.append(hit)
+    n_terms = len(match_terms(query.text))
+    for hit in alias_hits:
+        aid = hit["asset_id"]
+        if aid in seen:
+            continue
+        seen.add(aid)
+        item = dict(hit)
+        acov = float(item.get("coverage") or 0.0)
+        item["coverage"] = 0.0 if n_terms else None
+        if n_terms:
+            item["covered"] = {"terms": 0, "of": n_terms}
+        item["score"] = round(0.25 * acov * max(float(item.get("score") or 0.1), 0.1), 6)
+        item["expanded_match"] = True
+        tail.append(item)
+    merged.extend(tail)
+    return merged[query.offset : query.offset + query.limit], max(total, len(merged), alias_total)
+
+
 def hybrid_search(
     store: Store,
     query: SearchQuery,
@@ -368,16 +405,23 @@ def hybrid_search(
     encoder: Encoder | None = None,
     reranker: Reranker | None = None,
     mode: str = "auto",
+    expand: bool = True,
+    extra_synonyms: tuple[SynonymGroup, ...] = (),
 ) -> tuple[list[dict[str, Any]], int]:
     """Run word, vector, or RRF hybrid search (with optional local reranker) depending on ``mode``."""
     if mode not in ("auto", "word", "vector", "hybrid"):
         raise ValueError(f"unknown search mode {mode!r}; expected auto, word, vector, or hybrid")
-    if not query.text or mode == "word" or query.min_coverage > 0:
+    if not query.text or query.min_coverage > 0:
         return run_search(store, query)
+    expansion = expand_terms(query.text, extra_groups=extra_synonyms) if expand else None
+    alias_text = " ".join(expansion.added_terms) if expansion and expansion.added_terms else ""
+
     has_vectors = encoder is not None and store.vector_count(encoder.name) > 0
-    if mode == "auto":
-        if not has_vectors:
+    if mode == "word" or (mode == "auto" and not has_vectors):
+        if not alias_text:
             return run_search(store, query)
+        return _word_search_with_aliases(store, query, alias_text)
+    if mode == "auto":
         effective = "hybrid"
     else:
         if encoder is None:
@@ -392,6 +436,11 @@ def hybrid_search(
 
     if effective == "vector":
         raw_ranked = vector_rank(store, encoder, query.text, k=max(need * 4, 80), allowed_ids=allowed)
+        if alias_text:
+            by_sim: dict[str, float] = dict(raw_ranked)
+            for aid, sim in vector_rank(store, encoder, alias_text, k=max(need * 2, 40), allowed_ids=allowed):
+                by_sim[aid] = max(by_sim.get(aid, -1e9), 0.88 * sim)
+            raw_ranked = sorted(by_sim.items(), key=lambda item: -item[1])
         texts_map = _asset_texts(store, [aid for aid, _sim in raw_ranked])
         ranked = _dedupe_items(raw_ranked, lambda item: item[0], texts_map)
         page = ranked[query.offset : query.offset + query.limit]
@@ -402,18 +451,31 @@ def hybrid_search(
                 hits.append(hit)
         return hits, len(ranked)
 
-    # Hybrid: deduplicate cloned passages, combine word + vector by coverage-squared RRF,
-    # then optionally rescore an adaptive candidate pool with a local cross-encoder reranker.
+    # Hybrid: deduplicate cloned passages, combine word + vector (+ optional alias recall)
+    # by coverage-squared RRF, then optionally rescore an adaptive candidate pool.
     pool = max(need * 2, 60)
     word_hits, word_total = run_search(store, replace(query, limit=pool, offset=0))
     vec_ranked = vector_rank(store, encoder, query.text, k=pool, allowed_ids=allowed)
-    if not vec_ranked and reranker is None:
+    alias_hits: list[dict[str, Any]] = []
+    alias_vec: list[tuple[str, float]] = []
+    if alias_text:
+        alias_pool = max(pool // 2, 30)
+        alias_hits, _ = run_search(store, replace(query, text=alias_text, limit=alias_pool, offset=0))
+        alias_vec = vector_rank(store, encoder, alias_text, k=alias_pool, allowed_ids=allowed)
+    if not vec_ranked and not alias_vec and reranker is None:
         return word_hits[query.offset : query.offset + query.limit], word_total
 
-    all_ids = [hit["asset_id"] for hit in word_hits] + [aid for aid, _sim in vec_ranked]
+    all_ids = (
+        [hit["asset_id"] for hit in word_hits]
+        + [aid for aid, _sim in vec_ranked]
+        + [hit["asset_id"] for hit in alias_hits]
+        + [aid for aid, _sim in alias_vec]
+    )
     texts_map = _asset_texts(store, all_ids)
     wh_dedup = _dedupe_items(word_hits, lambda h: h["asset_id"], texts_map)
     vec_dedup = _dedupe_items(vec_ranked, lambda item: item[0], texts_map)
+    awh_dedup = _dedupe_items(alias_hits, lambda h: h["asset_id"], texts_map)
+    avec_dedup = _dedupe_items(alias_vec, lambda item: item[0], texts_map)
 
     word_by_id = {hit["asset_id"]: hit for hit in wh_dedup}
     cov_by_id = {
@@ -428,12 +490,18 @@ def hybrid_search(
         votes[aid] = votes.get(aid, 0.0) + (1.4 * (cov ** 2)) / (60 + pos + 1)
     for pos, (aid, _sim) in enumerate(vec_dedup):
         votes[aid] = votes.get(aid, 0.0) + 1.0 / (60 + pos + 1)
+    for pos, hit in enumerate(awh_dedup):
+        aid = hit["asset_id"]
+        acov = float(hit["coverage"]) if hit.get("coverage") is not None else 1.0
+        votes[aid] = votes.get(aid, 0.0) + (0.65 * (acov ** 2)) / (60 + pos + 1)
+    for pos, (aid, _sim) in enumerate(avec_dedup):
+        votes[aid] = votes.get(aid, 0.0) + 0.45 / (60 + pos + 1)
     fused_raw = sorted(votes.items(), key=lambda item: -item[1])
     fused = _dedupe_items(fused_raw, lambda item: item[0], texts_map)
 
     final_order: list[tuple[str, float, float | None]]
     if reranker is not None and fused and query.offset < max(need, 16):
-        pool_rerank = max(need, 16)
+        pool_rerank = max(need, 24 if alias_text else 16)
         top_cov = max((cov_by_id.get(h["asset_id"], 0.0) for h in wh_dedup[:3]), default=0.0)
         w_take, v_take = (8, 8) if top_cov >= 0.75 else (4, 12)
         rerank_ids: list[str] = []
@@ -459,6 +527,15 @@ def hybrid_search(
             if len(rerank_ids) >= pool_rerank:
                 break
             _add_pool(aid)
+        if alias_text:
+            for hit in awh_dedup[:4]:
+                if len(rerank_ids) >= pool_rerank:
+                    break
+                _add_pool(hit["asset_id"])
+            for aid, _sim in avec_dedup[:4]:
+                if len(rerank_ids) >= pool_rerank:
+                    break
+                _add_pool(aid)
         for aid, _score in fused:
             if len(rerank_ids) >= pool_rerank:
                 break

@@ -90,6 +90,15 @@ package talks to a model. OpenAI-compatible chat endpoints; see
 | `vector_encoder` | `""` | `"hashing"` (the built-in), or the folder of a local ONNX model (see [vectors](models.md#vectors)). Used by `dkb embed`, `dkb similar`, and automatic hybrid search/context when vectors are present. |
 | `reranker` | `""` | Optional folder of a local ONNX cross-encoder (reads optional `dkb_reranker.json`). When set, rescores top hybrid candidates in `dkb search`, `dkb context`, `dkb eval`, and MCP tools. |
 
+## `[search]` — query-time retrieval options
+
+Written only when changed from defaults.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `query_expansion` | `true` | Enable bilingual RF/EM domain synonym expansion in search, `dkb eval`, and MCP `dkb_search` (ignored when `--min-coverage > 0`). |
+| `synonyms_file` | `""` | Optional YAML, JSON, or TOML file (relative to library home or absolute) with extra synonym groups. |
+
 ## Environment
 
 | Variable | Meaning |

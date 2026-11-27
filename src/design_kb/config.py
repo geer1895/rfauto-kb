@@ -89,12 +89,21 @@ class ModelSettings:
 
 
 @dataclass
+class SearchSettings:
+    """Query-time search options."""
+
+    query_expansion: bool = True  # bilingual RF/EM synonym recall in hybrid/word search
+    synonyms_file: str = ""  # optional path (relative to library home or absolute) to extra synonym groups
+
+
+@dataclass
 class LibraryConfig:
     home: Path
     roots: list[RootConfig] = field(default_factory=list)
     ingest: IngestSettings = field(default_factory=IngestSettings)
     connectors_disabled: list[str] = field(default_factory=list)
     models: ModelSettings = field(default_factory=ModelSettings)
+    search: SearchSettings = field(default_factory=SearchSettings)
 
     @property
     def path(self) -> Path:
@@ -115,6 +124,11 @@ class LibraryConfig:
             for key in ModelSettings.__dataclass_fields__:
                 if key in raw.get("models", {}):
                     setattr(config.models, key, str(raw["models"][key]))
+            search_raw = raw.get("search", {})
+            if "query_expansion" in search_raw:
+                config.search.query_expansion = bool(search_raw["query_expansion"])
+            if "synonyms_file" in search_raw:
+                config.search.synonyms_file = str(search_raw["synonyms_file"])
         return config
 
     def save(self) -> None:
@@ -140,6 +154,10 @@ class LibraryConfig:
         if any(asdict(self.models).values()):
             lines += ["", "[models]"]
             lines += [f"{key} = {quote(value)}" for key, value in asdict(self.models).items() if value]
+        if not self.search.query_expansion or self.search.synonyms_file:
+            lines += ["", "[search]", f"query_expansion = {'true' if self.search.query_expansion else 'false'}"]
+            if self.search.synonyms_file:
+                lines.append(f"synonyms_file = {quote(self.search.synonyms_file)}")
         for root in self.roots:
             lines += ["", "[[roots]]", f"name = {quote(root.name)}",
                       f"path = {quote(root.path)}", f"nda = {'true' if root.nda else 'false'}",

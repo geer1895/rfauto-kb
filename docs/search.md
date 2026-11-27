@@ -92,5 +92,7 @@ passage clones and combine word and vector search by coverage-squared
 reciprocal rank fusion (`--mode word` forces word-only search, and
 `--mode vector` searches vectors only). When `[models] reranker` also points to
 a local ONNX cross-encoder folder, hybrid candidates are rescored before ranking
-(pass `--no-rerank` to `dkb eval` to ablate). Passing `--min-coverage` above 0
+(pass `--no-rerank` to `dkb eval` to ablate). Bilingual RF/EM domain synonym
+expansion adds controlled alias candidates unless `--no-expand` is passed or
+`--min-coverage` is set above 0. Passing `--min-coverage` above 0
 always enforces strict word coverage.

@@ -67,7 +67,7 @@ written by an older version is re-stemmed automatically on open.)
 
 ## Asking questions
 
-### `dkb search [query] [--kind KIND]... [--root NAME]... [--ext EXT]... [--where COND]... [--limit N] [--offset N] [--min-coverage F] [--mode auto|word|vector|hybrid] [--json]`
+### `dkb search [query] [--kind KIND]... [--root NAME]... [--ext EXT]... [--where COND]... [--limit N] [--offset N] [--min-coverage F] [--mode auto|word|vector|hybrid] [--expand|--no-expand] [--json]`
 Search. Ranking: hits that hold more of the query's words come first, then
 bm25 — or combined with vector similarity via RRF when vectors are available
 (`--mode auto`, default). Without a query, filters alone. See [search](search.md)
@@ -140,7 +140,7 @@ manifest.
 
 ## Evaluation and demo
 
-### `dkb eval --set FILE.yaml [--k N] [--min-recall F] [--mode auto|word|vector|hybrid] [--encoder SPEC] [--rerank|--no-rerank] [--json]`
+### `dkb eval --set FILE.yaml [--k N] [--min-recall F] [--mode auto|word|vector|hybrid] [--encoder SPEC] [--rerank|--no-rerank] [--expand|--no-expand] [--json]`
 Score search against an evaluation set. Exit 1 below the mark
 (default 0.9), 2 on an unreadable set. See [search](search.md#the-evaluation-set-dkb-eval).
 

@@ -52,6 +52,8 @@ def evaluate(
     encoder: Any = None,
     reranker: Any = None,
     mode: str = "auto",
+    expand: bool = True,
+    extra_synonyms: tuple[tuple[str, ...], ...] = (),
 ) -> dict[str, Any]:
     """Answer every case with word, vector, or hybrid search and see whether what was expected came back in the first k."""
     texts: dict[str, str] = {}
@@ -63,7 +65,13 @@ def evaluate(
                             "reason": f"needs: {', '.join(missing)}"})
             continue
         hits, total = hybrid_search(
-            store, SearchQuery(text=case["query"], limit=k), encoder=encoder, reranker=reranker, mode=mode
+            store,
+            SearchQuery(text=case["query"], limit=k),
+            encoder=encoder,
+            reranker=reranker,
+            mode=mode,
+            expand=expand,
+            extra_synonyms=extra_synonyms,
         )
         rank = None
         for position, hit in enumerate(hits, start=1):

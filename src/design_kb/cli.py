@@ -416,10 +416,15 @@ def search(
         str,
         typer.Option("--mode", help="Retrieval mode: auto (hybrid when vectors exist), word, vector, or hybrid."),
     ] = "auto",
+    expand: Annotated[
+        bool | None,
+        typer.Option("--expand/--no-expand", help="Use RF bilingual synonym query expansion (default: from config)."),
+    ] = None,
     json_output: JsonFlag = False,
 ) -> None:
     """Search the library. Uses hybrid word + vector ranking when vectors are available."""
     from .search import hybrid_search
+    from .synonyms import load_library_synonyms
 
     session: Session = ctx.obj
     try:
@@ -427,6 +432,8 @@ def search(
         cfg = session.config()
         encoder = _configured_encoder(cfg) if mode != "word" else None
         reranker = _configured_reranker(cfg) if mode != "word" else None
+        use_expand = cfg.search.query_expansion if expand is None else expand
+        extra_synonyms = load_library_synonyms(cfg) if use_expand else ()
         hits, total = hybrid_search(
             session.store(),
             SearchQuery(
@@ -442,6 +449,8 @@ def search(
             encoder=encoder,
             reranker=reranker,
             mode=mode,
+            expand=use_expand,
+            extra_synonyms=extra_synonyms,
         )
     except (ValueError, RuntimeError, OSError) as exc:
         typer.secho(str(exc), err=True)
@@ -800,6 +809,10 @@ def eval_set(
     rerank: Annotated[
         bool, typer.Option("--rerank/--no-rerank", help="Use configured [models].reranker when available.")
     ] = True,
+    expand: Annotated[
+        bool | None,
+        typer.Option("--expand/--no-expand", help="Use RF bilingual synonym query expansion (default: from config)."),
+    ] = None,
     json_output: JsonFlag = False,
 ) -> None:
     """Score search against an evaluation set: is what was expected among the first k hits?
@@ -808,6 +821,7 @@ def eval_set(
     locator, a passage). `dkb demo` writes a set next to its sample files.
     """
     from .eval import evaluate, load_cases
+    from .synonyms import load_library_synonyms
 
     session: Session = ctx.obj
     try:
@@ -819,7 +833,12 @@ def eval_set(
         cfg = session.config()
         enc = _configured_encoder(cfg, encoder) if mode != "word" else None
         rr = _configured_reranker(cfg, enabled=rerank) if mode not in ("word", "vector") else None
-        scored = evaluate(session.store(), cases, k=k, encoder=enc, reranker=rr, mode=mode)
+        use_expand = cfg.search.query_expansion if expand is None else expand
+        extra_synonyms = load_library_synonyms(cfg) if use_expand else ()
+        scored = evaluate(
+            session.store(), cases, k=k, encoder=enc, reranker=rr, mode=mode,
+            expand=use_expand, extra_synonyms=extra_synonyms,
+        )
     except (ValueError, RuntimeError, OSError) as exc:
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=2) from exc

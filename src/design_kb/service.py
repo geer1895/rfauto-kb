@@ -83,6 +83,8 @@ def search_assets(
     encoder: Any = None,
     reranker: Any = None,
     mode: str = "auto",
+    expand: bool = True,
+    extra_synonyms: tuple[tuple[str, ...], ...] = (),
 ) -> dict[str, Any]:
     hits, total = hybrid_search(
         store,
@@ -94,6 +96,8 @@ def search_assets(
         encoder=encoder,
         reranker=reranker,
         mode=mode,
+        expand=expand,
+        extra_synonyms=extra_synonyms,
     )
     return {
         "total": total,

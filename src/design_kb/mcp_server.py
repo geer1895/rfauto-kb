@@ -118,6 +118,7 @@ def build_server(home: str | Path | None = None) -> Any:
         offset: int = 0,
         min_coverage: float = 0.0,
         mode: str = "auto",
+        expand: bool | None = None,
     ) -> dict[str, Any]:
         """Search the library and get ranked results with their sources.
 
@@ -141,19 +142,25 @@ def build_server(home: str | Path | None = None) -> Any:
             min_coverage: Drop hits holding less than this share of the query's
                 words (1 = every word must appear).
             mode: Retrieval mode: auto (default), word, vector, or hybrid.
+            expand: Use bilingual RF synonym expansion (defaults to library config).
 
         Returns total count and hits. Each hit has an asset_id for dkb_get, the
         file path and root it came from, a snippet, its coverage, and its main fields.
         """
         with _LOCK:
             try:
+                from .synonyms import load_library_synonyms
+
                 conditions = parse(where)
                 encoder = get_encoder() if mode != "word" else None
                 reranker = get_reranker() if mode != "word" else None
+                use_expand = config.search.query_expansion if expand is None else expand
+                extra = load_library_synonyms(config) if use_expand else ()
                 return search_assets(
                     store, text=query or None, kinds=kinds, roots=root, where=conditions,
                     limit=limit, offset=offset, min_coverage=min_coverage,
                     encoder=encoder, reranker=reranker, mode=mode,
+                    expand=use_expand, extra_synonyms=extra,
                 )
             except (ValueError, RuntimeError, OSError) as exc:
                 return {"error": str(exc), "total": 0, "hits": [], "where": where}
