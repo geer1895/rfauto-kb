@@ -93,10 +93,10 @@ person's approval before it is searchable (see [the model layer](models.md)).
 
 ## What the store holds
 
-SQLite (WAL mode) with FTS5. Schema version 6. Assets are the searchable
+SQLite (WAL mode) with FTS5. Schema version 7. Assets are the searchable
 unit — a section, a table, a curve, a run, a netlist subcircuit — each with
 kind, title, locator, text, JSON fields, tags, evidence, and links to every
-file that holds it. Relations, design notes, reviews, vectors and
+file that holds it. Relations, copies, design notes, reviews, vectors and
 promotions have their own tables. Every asset id is derived from its
 content and its file, so a re-scan of an unchanged tree reproduces the
 same ids. A library made by an older version is brought up to date when
@@ -119,6 +119,7 @@ by a model:
 | `governs_param` | a sensitivity ranking → the template whose parameters it ranks | `template` |
 | `part_of` | a passage, table or figure → the document it sits in | the file's asset tree |
 | `supported_by` | a design note → each asset it quotes | the note's evidence |
+| `near_duplicate_of` | a copy → the asset standing for it, and back | the table of copies (below) |
 
 Edges only ever join an asset to a *hub* (a template, a rule, a document,
 a run); assets that merely share an attribute are never linked to each
@@ -130,7 +131,28 @@ scan derives them for what it writes, in the same transaction, and
 Retrieval can walk them. Personalized PageRank starts from the best hits
 and spreads over the relations in both directions; what it reaches comes
 back with the path it was reached by (`dkb search --graph`,
-`dkb graph neighbors`, the `related` list of a diagnosis).
+`dkb graph neighbors`, the `related` list of a diagnosis). The walk does
+not follow `near_duplicate_of`: a copy adds nothing to what a hit said.
+`dkb graph neighbors` shows them all the same, for seeing where else a
+text is.
+
+## Copies
+
+An engineering data lake holds many documents several times: mirrored
+folders, generated snapshots, regenerated documentation, copies inside
+archives. A copy is the same text, and one asset is chosen to stand for
+the others. `dkb dedup` finds them (an exact match of the normalised text,
+or a near match of word fingerprints, within one asset kind) and records
+which asset stands for which; nothing is deleted and no copy is called
+the true one. The asset that stands for the others is chosen by fixed
+rules of place — an established folder before a snapshot or a generated
+preview, a shallower path before a deeper one — so that a new copy
+arriving in a temporary folder changes nothing.
+
+Until copies are marked, nothing else changes. Once they are, search
+folds them into one hit and lists the others on it, `dkb embed` gives a
+vector to the one asset that stands for them, and an evaluation case is
+answered by any copy of what it expects.
 
 ## Design notes
 

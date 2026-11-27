@@ -41,7 +41,26 @@ linked items as well. A design note that takes part is reached through its
 evidence and comes back as kind `design_note`, with its quotes on it.
 
 It is off by default, and `dkb eval` measures the ranking only.
-measure the word and hybrid ranking.
+
+## Copies of one text
+
+A data lake holds many documents several times — mirrored folders,
+generated snapshots, regenerated documentation. Without help, copies of one
+passage take several of the top places and push out other sources; measured
+on a real library, that alone lost three of 32 evaluation questions.
+
+Two things fold them. Always on: passages of one kind that share their first
+300 characters are one candidate. After `dkb dedup mark` (see
+[Architecture](architecture.md#copies)): every asset the near-duplicate pass
+found to be a copy of another folds into one candidate, whichever list it
+came from — word, vector or alias — so copies never take more than one place.
+The copy that ranked best is the hit; on it, `canonical_id` names the asset
+that stands for the family, `copies` lists the other assets (ids, at most ten)
+and `copy_count` says how many there are. A page stays full: more is ranked
+than asked for and the fold happens before the page is cut.
+
+An evaluation case is answered by any copy of what it expects: the same text
+is the same information.
 
 ## Structured filters
 
