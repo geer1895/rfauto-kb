@@ -279,6 +279,29 @@ def test_what_cannot_be_read_here_is_registered_with_the_reason(tmp_path: Path) 
     assert CadConnector().extensions.count("dwg") == 1 and default_registry().resolve("step", big) is not None
 
 
+def test_a_file_that_should_be_text_but_is_binary_is_registered_not_read_as_text(tmp_path: Path) -> None:
+    import gzip
+    import struct
+
+    # The binary Wavefront form: records of float32, no keywords at all.
+    obj = tmp_path / "ground_truth.obj"
+    obj.write_bytes(b"".join(struct.pack("<3f", 1.5, -0.25, 3.0) for _ in range(40)))
+    (draft,) = read(obj, tmp_path)
+    assert draft.level == Level.CATALOG and "binary OBJ" in draft.fields["note"]
+    assert "counts" not in draft.fields  # its bytes never become "keywords"
+
+    packed = tmp_path / "scene.wrl"
+    packed.write_bytes(gzip.compress(b"#VRML V2.0 utf8\nShape { }\n"))
+    (draft,) = read(packed, tmp_path)
+    assert draft.level == Level.CATALOG and "VRML" in draft.fields["note"]
+
+    plain = tmp_path / "box.obj"  # the text form is still read
+    plain.write_text("o box\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+    (draft,) = read(plain, tmp_path)
+    assert draft.level == Level.PARSED and draft.fields["format"] == "OBJ"
+    assert draft.fields["counts"] == {"v": 3, "f": 1, "o": 1}
+
+
 def test_a_corrupt_container_is_reported_not_swallowed(tmp_path: Path) -> None:
     broken = tmp_path / "broken.3mf"
     broken.write_bytes(b"PK\x03\x04not really a zip")

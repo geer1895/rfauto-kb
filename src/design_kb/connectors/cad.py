@@ -65,9 +65,18 @@ class _Unread(Exception):
     """The file is one of ours but cannot be opened here. The message says why."""
 
 
+def _is_binary(ctx: ExtractContext, size: int = 8192) -> bool:
+    """Whether a file that should be text holds binary data instead: a binary OBJ, a gzipped VRML.
+
+    Read as text, such a file turns its bytes into "keywords" and "names" that mean nothing.
+    """
+    head = ctx.read_bytes(limit=size)
+    return b"\0" in head or head[:2] == b"\x1f\x8b"
+
+
 class CadConnector:
     id = "cad"
-    version = "2"
+    version = "3"
     extensions = ("step", "stp", "iges", "igs", "stl", "obj", "ply", "3mf", "dxf", "dwg", "x_t", "x_b", "sat",
                   "sab", "fcstd", "wrl")
 
@@ -235,6 +244,8 @@ def _stl(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
 
 
 def _obj(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    if _is_binary(ctx):
+        raise _Unread("a binary OBJ, not the text form: registered, not parsed")
     counts: Counter[str] = Counter()
     names: list[str] = []
     libraries: list[str] = []
@@ -275,6 +286,8 @@ def _ply(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
 
 
 def _wrl(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    if _is_binary(ctx):
+        raise _Unread("a binary or compressed VRML file: registered, not parsed")
     text = ctx.read_text(encoding="utf-8", errors="replace")
     counts = Counter(_WRL_NODES.findall(text))
     names = [name[:200] for name in re.findall(r"\bDEF\s+(\S+)", text)]
