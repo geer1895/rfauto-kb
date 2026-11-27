@@ -35,9 +35,20 @@ band pairs, and a text is verified only against the anchors it shares a pair
 with. At the default ``similarity`` of 0.9 that finds every eligible pair with
 no exception at all, while meeting a handful of candidates instead of the
 whole kind (thresholds below 0.875 fall back to single-band lookup, which is
-probabilistic). A candidate joins a cluster only if it is at least
-``similarity`` similar to the cluster's *anchor* — the first text of the
-cluster — so A near B near C does not chain A together with C.
+probabilistic). A candidate joins the cluster whose anchor — its first text —
+it is closest to, when it is at least ``similarity`` similar to that anchor.
+Where no anchor is close enough but a text that already joined a cluster is,
+it joins through that text: a copy of a copy is still a copy of what the
+cluster holds. Versions of one passage drift apart, and without this step an
+earlier, looser anchor split two texts that were near copies of each other
+(measured on a real library: four versions of one passage, any two 0.97
+alike, in two groups). So a cluster can hold two texts that are not near
+copies of each other; every member is a near copy of some other member.
+
+Texts shorter than ``min_chars`` (200 by default) are not fingerprinted: too
+little to tell a copy from a passage on the same subject. They are grouped
+only as exact copies — same kind, same title, same words — which is what a
+rule, a card's small table or a template's head line needs.
 
 Which copy stands for the others is a location choice, decided per cluster,
 in order:
@@ -315,6 +326,44 @@ class _pair_index:
         return found
 
 
+class _band_index:
+    """Single-band lookup of every unit of one kind, anchors and joined members alike.
+
+    Two units within seven differing bits share at least one whole band, so a
+    query here meets every unit that close. Its buckets are far larger than the
+    pair index's (a family of near boilerplate lands in the same few buckets),
+    so it is asked only where no anchor is close enough, which is rare.
+    """
+
+    __slots__ = ("_bands",)
+
+    def __init__(self) -> None:
+        self._bands: dict[int, list[int]] = {}
+
+    @staticmethod
+    def _keys(fp: int) -> list[int]:
+        return [
+            band * _BAND_KEYS | ((fp >> (_BAND_BITS * band)) & (_BAND_KEYS - 1))
+            for band in range(_N_BANDS)
+        ]
+
+    def add(self, position: int, fp: int) -> None:
+        bands = self._bands
+        for key in self._keys(fp):
+            bands.setdefault(key, []).append(position)
+
+    def query(self, fp: int) -> set[int]:
+        bands = self._bands
+        get = bands.get
+        found: set[int] = set()
+        update = found.update
+        for key in self._keys(fp):
+            hit = get(key)
+            if hit:
+                update(hit)
+        return found
+
+
 # -------------------------------------------------------------------- report
 @dataclass
 class DuplicateCluster:
@@ -348,6 +397,7 @@ class DedupReport:
     fingerprinted: int
     skipped_short: int
     seconds: float
+    short_groups: int = 0  # clusters of exact copies among the texts too short to fingerprint
     clusters: list[DuplicateCluster] = field(default_factory=list)
 
     @property
@@ -405,6 +455,8 @@ def find_duplicates(
     records.sort()
 
     clusters = _cluster(records, agree, progress)
+    long_clusters = len(clusters)
+    clusters.extend(_short_exact(store, short, kind_list))
     _elect(store, clusters)
     return DedupReport(
         similarity=agree,
@@ -413,12 +465,70 @@ def find_duplicates(
         fingerprinted=len(records),
         skipped_short=int(skipped),
         seconds=round(time.monotonic() - started, 3),
+        short_groups=len(clusters) - long_clusters,
         clusters=sorted(clusters, key=lambda c: (-len(c.members), c.canonical_id)),
     )
 
 
+def _short_exact(store: Store, short: int, kind_list: list[str] | None) -> list[DuplicateCluster]:
+    """Exact copies among the texts too short to fingerprint.
+
+    A short text cannot be judged for nearness, but it needs no fingerprint to be an exact
+    copy: same kind, same title, same words — a rule, a card's small table, a template's head
+    line. Nothing finer is claimed for them.
+    """
+    groups: dict[tuple[str, str, str], list[str]] = {}
+    for asset_id, kind, title, text in store.conn.execute(
+        f"SELECT asset_id, kind, title, text FROM assets WHERE length(text) > 0 AND length(text) < ?"
+        f"{_kind_sql(kind_list)}",
+        [short, *kind_list] if kind_list else [short],
+    ):
+        key = (str(kind), " ".join((title or "").split()), " ".join((text or "").split()))
+        groups.setdefault(key, []).append(str(asset_id))
+    return [
+        DuplicateCluster(
+            kind=kind, canonical_id="", canonical_reason="",
+            members=[{"asset_id": asset_id, "similarity": 1.0, "method": "exact"} for asset_id in sorted(ids)],
+        )
+        for (kind, _title, _text), ids in sorted(groups.items())
+        if len(ids) > 1
+    ]
+
+
 def _kind_sql(kind_list: list[str] | None) -> str:
     return f" AND kind IN ({', '.join('?' * len(kind_list))})" if kind_list else ""
+
+
+def _nearest(candidates: set[int], fingerprints: list[int], fp: int) -> tuple[int, int]:
+    """The candidate closest to ``fp`` as ``(position, distance)``; ``(-1, 65)`` when there is none."""
+    best, best_distance = -1, _BITS + 1
+    for candidate in sorted(candidates):
+        distance = (fp ^ fingerprints[candidate]).bit_count()
+        if distance < best_distance:
+            best, best_distance = candidate, distance
+            if distance == 0:
+                break  # identical fingerprints: no candidate can do better
+    return best, best_distance
+
+
+def _nearest_member(
+    candidates: set[int], fingerprints: list[int], cluster_of: dict[int, int], fp: int, max_distance: int
+) -> tuple[int, int]:
+    """The cluster of the joined member closest to ``fp``: ``(anchor, distance to that member)``.
+
+    Only units that already joined a cluster are looked at; the anchors were tried before.
+    """
+    best, best_distance = -1, max_distance + 1
+    for candidate in sorted(candidates):
+        anchor = cluster_of.get(candidate)
+        if anchor is None:
+            continue
+        distance = (fp ^ fingerprints[candidate]).bit_count()
+        if distance < best_distance:
+            best, best_distance = anchor, distance
+            if distance == 0:
+                break
+    return best, best_distance
 
 
 def _cluster(
@@ -440,48 +550,26 @@ def _cluster(
     for kind_index, kind in enumerate(kinds_in_order):
         same_kind = [k for k in order if k[0] == kind]
         kind_fps = [fps[unit] for unit in same_kind]  # list, not dict: one lookup per candidate
-        cluster_of: dict[int, tuple[int, float]] = {}  # unit position -> (anchor, similarity)
-        if max_distance <= _PAIR_MAX_DISTANCE:
-            index = _pair_index()
-            for position, fp in enumerate(kind_fps):
-                candidates = index.query(fp)
-                best_anchor, best_distance = -1, _BITS + 1
-                for candidate in sorted(candidates):
-                    distance = (fp ^ kind_fps[candidate]).bit_count()
-                    if distance < best_distance:
-                        best_anchor, best_distance = candidate, distance
-                        if distance == 0:
-                            break  # identical fingerprints: no candidate can do better
-                if best_anchor >= 0 and best_distance <= max_distance:
-                    cluster_of[position] = (best_anchor, 1.0 - best_distance / _BITS)
-                else:
-                    index.add(position, fp)
-        else:
-            bands: dict[int, list[int]] = {}  # (band << 8 | value) -> anchor positions
-            bands_get = bands.get
-            bands_setdefault = bands.setdefault
-            for position, fp in enumerate(kind_fps):
-                candidates: set[int] = set()
-                for band in range(_N_BANDS):
-                    candidates.update(
-                        bands_get(band * _BAND_KEYS | ((fp >> (_BAND_BITS * band)) & (_BAND_KEYS - 1)), ())
-                    )
-                best_anchor, best_distance = -1, _BITS + 1
-                for candidate in sorted(candidates):
-                    distance = (fp ^ kind_fps[candidate]).bit_count()
-                    if distance < best_distance:
-                        best_anchor, best_distance = candidate, distance
-                        if distance == 0:
-                            break
-                if best_anchor >= 0 and best_distance <= max_distance:
-                    cluster_of[position] = (best_anchor, 1.0 - best_distance / _BITS)
-                else:
-                    for band in range(_N_BANDS):
-                        bands_setdefault(
-                            band * _BAND_KEYS | ((fp >> (_BAND_BITS * band)) & (_BAND_KEYS - 1)), []
-                        ).append(position)
+        cluster_of: dict[int, int] = {}  # unit position -> the anchor of its cluster
+        # Anchors are looked up by band pairs up to six differing bits (tight buckets); at a lower
+        # threshold, where that guarantee ends, by single bands.
+        index = _pair_index() if max_distance <= _PAIR_MAX_DISTANCE else _band_index()
+        members = _band_index()  # every unit, asked only where no anchor is close enough
+        for position, fp in enumerate(kind_fps):
+            best_anchor, best_distance = _nearest(index.query(fp), kind_fps, fp)
+            if best_distance > max_distance:
+                # No anchor is close enough. A member of a cluster may still be: versions of one
+                # passage drift apart, and a near copy of a copy is still a copy of what the cluster holds.
+                best_anchor, best_distance = _nearest_member(
+                    members.query(fp), kind_fps, cluster_of, fp, max_distance
+                )
+            if best_distance <= max_distance:
+                cluster_of[position] = best_anchor
+            else:
+                index.add(position, fp)
+            members.add(position, fp)
         groups: dict[int, list[int]] = {}  # anchor position -> member positions
-        for position, (anchor, _sim) in cluster_of.items():
+        for position, anchor in cluster_of.items():
             groups.setdefault(anchor, []).append(position)
         # every unit that did not join is an anchor, the first text of its own cluster;
         # a unit of exact copies is a cluster even when nothing joined it
@@ -577,6 +665,7 @@ def report_to_dict(report: DedupReport) -> dict[str, Any]:
         "kinds": report.kinds,
         "fingerprinted": report.fingerprinted,
         "skipped_short": report.skipped_short,
+        "short_groups": report.short_groups,
         "n_clusters": len(report.clusters),
         "copies": report.copies,
         "seconds": report.seconds,
@@ -600,7 +689,8 @@ def report_text(report: DedupReport, store: Store, *, limit: int = 20) -> str:
     lines = [
         f"similarity {report.similarity:.2f}  min_chars {report.min_chars:,}  "
         f"kinds: {', '.join(report.kinds) if report.kinds else 'all'}",
-        f"fingerprinted {report.fingerprinted:,}  skipped as too short {report.skipped_short:,}  "
+        f"fingerprinted {report.fingerprinted:,}  too short to fingerprint {report.skipped_short:,} "
+        f"(exact groups among them: {report.short_groups:,})  "
         f"clusters {len(report.clusters):,}  copies {report.copies:,}  in {report.seconds:.1f} s",
     ]
     if not report.clusters:

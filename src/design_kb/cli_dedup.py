@@ -121,6 +121,7 @@ def mark(
                 "kinds": found.kinds,
                 "fingerprinted": found.fingerprinted,
                 "skipped_short": found.skipped_short,
+                "short_groups": found.short_groups,
                 "seconds": found.seconds,
                 **written,
             },

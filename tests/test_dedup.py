@@ -215,7 +215,7 @@ def test_near_copy_joins_and_far_copy_does_not(store: Store) -> None:
     assert cluster.members[0]["rel_path"] == "base.md"
 
 
-def test_no_chaining_through_a_near_copy(store: Store) -> None:
+def test_a_copy_of_a_copy_joins_through_the_copy(store: Store) -> None:
     a = make_text(36)
     b = swap_words(a, 36, 100, 6)
     c = swap_words(b, 36, 400, 6)
@@ -227,10 +227,34 @@ def test_no_chaining_through_a_near_copy(store: Store) -> None:
     put(store, "runs", "tmp2/c.md", [draft("section", c, "s-c")], sha="f3")
     store.commit()
     report = find_duplicates(store)
-    for cluster in report.clusters:
-        ids = {m["asset_id"] for m in cluster.members}
-        assert not ("s-a" in ids and "s-c" in ids)  # never chained through b
-    assert report.copies == 1  # only b stands behind a; c is its own text here
+    # One cluster: c is a near copy of b, which stands behind a. The cluster then holds a and c, which
+    # are not near copies of each other; what it claims is that every member is a near copy of another.
+    assert len(report.clusters) == 1 and report.copies == 2
+    cluster = report.clusters[0]
+    assert cluster.canonical_id == "s-a"
+    assert [(m["asset_id"], m["method"]) for m in cluster.members[1:]] == [("s-b", "near"), ("s-c", "near")]
+    assert cluster.members[1]["similarity"] >= 0.9 and cluster.members[2]["similarity"] < 0.9  # to the anchor
+
+
+def test_a_near_copy_of_a_member_joins_however_far_the_anchor_is(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shape a real library showed: four versions of one passage, any two 0.97 alike, in two groups,
+    because an earlier text had taken one of them and the others were too far from that anchor."""
+    from design_kb import dedup
+
+    fingerprints = {"anchor": 0x00, "member": 0x3F, "late": 0xFF}  # member is 6 bits from the anchor, late 2 from member, 8 from anchor
+    texts = {name: f"{name} " + "word " * 60 for name in fingerprints}
+    monkeypatch.setattr(dedup, "_sign", lambda text: (fingerprints[text.split()[0]], text))
+    # Read in this order: the anchor, then the text that joins it, then the one that is near only the second.
+    for number, name in enumerate(fingerprints):
+        put(store, "runs", f"{name}.md", [draft("section", texts[name], f"s-{number}-{name}")], sha=name)
+    store.commit()
+    report = dedup.find_duplicates(store)
+    assert len(report.clusters) == 1  # and not two, as an anchor-only pass made of it
+    members = {m["asset_id"]: m for m in report.clusters[0].members}
+    assert set(members) == {"s-0-anchor", "s-1-member", "s-2-late"}
+    # The similarity on a copy is the one to the anchor, which for the late text is below the threshold.
+    assert members["s-1-member"]["similarity"] == pytest.approx(1 - 6 / 64)
+    assert members["s-2-late"]["similarity"] == pytest.approx(1 - 8 / 64)
 
 
 def test_kinds_never_cluster_together(store: Store) -> None:
@@ -250,6 +274,29 @@ def test_short_texts_are_skipped(store: Store) -> None:
     report = find_duplicates(store)
     assert report.fingerprinted == 0 and report.skipped_short == 2 and report.clusters == []
     assert find_duplicates(store, min_chars=10).fingerprinted == 2
+
+
+def test_short_texts_group_only_as_exact_copies(store: Store) -> None:
+    """A rule or a card's small table is too short to judge for nearness, but an exact copy needs no fingerprint."""
+    rule = "R001 · Wilkinson arm: lambda/4, er_eff from the substrate record"
+
+    def rule_asset(asset_id: str, title: str, text: str) -> AssetDraft:
+        return AssetDraft(kind="rule", title=title, text=text, asset_id=asset_id)
+
+    put(store, "docs", "knowledge/rules.yaml", [rule_asset("r-docs", "rule R001", rule)], sha="f1")
+    put(store, "runs", "_snap/knowledge/rules.yaml", [rule_asset("r-snap", "rule R001", rule)], sha="f2")
+    # The same words under another name, or a near text under the same name: nothing is claimed.
+    put(store, "runs", "tmp/x.yaml", [rule_asset("r-elsewhere", "rule R777", rule)], sha="f3")
+    put(store, "runs", "tmp/y.yaml", [rule_asset("r-near", "rule R001", rule.replace("lambda/4", "lambda/2"))], sha="f4")
+    store.commit()
+    report = find_duplicates(store)
+    assert report.fingerprinted == 0 and report.skipped_short == 4 and report.short_groups == 1
+    cluster = report.clusters[0]
+    assert cluster.canonical_id == "r-docs" and [m["asset_id"] for m in cluster.members] == ["r-docs", "r-snap"]
+    assert cluster.members[1]["method"] == "exact" and cluster.members[1]["similarity"] == 1.0
+    assert "exact groups among them: 1" in report_text(report, store)
+    marked = mark_duplicates(store, report)
+    assert marked == {"copies": 1, "clusters": 1} and store.canonical_map(["r-snap"]) == {"r-snap": "r-docs"}
 
 
 def test_progress_callback_reports_events(store: Store) -> None:
