@@ -1,0 +1,66 @@
+{
+  "vectors": {
+    "source_name": "onnx:multilingual-e5-small-qint8.npz",
+    "n": 51893,
+    "dim": 384,
+    "unit_norm_range": [
+      0.9999998807907104,
+      1.0000001192092896
+    ]
+  },
+  "encoder": "onnx:multilingual-e5-small-qint8",
+  "queries": 54,
+  "probes": 200,
+  "k": 10,
+  "candidate_shape": "max(10*4, 64) then truncate to 10",
+  "recall_note": "Recall@10 vs the exact flat scores; a returned hit counts when its exact score is above the 10th best positive score or ties it while tied slots remain, so duplicate passages (exact score ties) do not penalise any backend.",
+  "rounds": 3,
+  "versions": {
+    "python": "3.12.16",
+    "numpy": "2.5.5",
+    "usearch": "2.26.6",
+    "sqlite_vec": "0.1.9"
+  },
+  "hardware_acceleration": "serial",
+  "backends": [
+    {
+      "backend": "flat",
+      "build_seconds": 0.036,
+      "index_bytes": 0,
+      "recall_at10_queries": 1.0,
+      "recall_at10_probes": 1.0,
+      "latency_p50_ms": 1.677,
+      "latency_p95_ms": 2.243,
+      "latency_samples": 762,
+      "open_from_disk_seconds": 0.0,
+      "loaded_from_disk": false,
+      "rss_delta_mb": 3.9
+    },
+    {
+      "backend": "usearch",
+      "build_seconds": 3.486,
+      "index_bytes": 89223661,
+      "recall_at10_queries": 0.9148,
+      "recall_at10_probes": 0.9945,
+      "latency_p50_ms": 0.853,
+      "latency_p95_ms": 1.475,
+      "latency_samples": 762,
+      "open_from_disk_seconds": 0.022,
+      "loaded_from_disk": true,
+      "rss_delta_mb": 9.9
+    },
+    {
+      "backend": "sqlite-vec",
+      "build_seconds": 0.561,
+      "index_bytes": 85086434,
+      "recall_at10_queries": 1.0,
+      "recall_at10_probes": 1.0,
+      "latency_p50_ms": 161.045,
+      "latency_p95_ms": 230.47,
+      "latency_samples": 762,
+      "open_from_disk_seconds": 0.019,
+      "loaded_from_disk": true,
+      "rss_delta_mb": 11.1
+    }
+  ]
+}

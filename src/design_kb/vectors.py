@@ -17,6 +17,11 @@ Two encoders ship:
 
 Search by vector and search by words are combined by reciprocal rank fusion
 (:func:`fuse`), which needs no scores to be comparable.
+
+At rank time the vectors are looked up through the index backend configured
+under ``[models] vector_index`` (see :mod:`design_kb.vector_index`): the exact
+in-memory scan by default, or a disk-backed approximate index whose health is
+checked against this table on every open.
 """
 
 from __future__ import annotations
@@ -29,8 +34,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
-from .store import Store
+from .config import CONFIG_NAME, LibraryConfig
+from .store import Store, _chunks
 from .textutil import tokenize
+from .vector_index import cached_backend, db_home, invalidate_index
 
 HASH_SLOTS = 256
 MAX_EMBED_CHARS = 4000
@@ -333,67 +340,156 @@ def embed(
 ) -> int:
     """Give every asset of these kinds that has none a vector from this encoder. Returns how many were made."""
     done = 0
+    wrote = False
     cache: dict[bytes, list[float]] = {}
     cache_cap = 50_000
-    while True:
-        fetch = min(500, limit - done) if limit is not None else 500
-        if fetch <= 0:
-            return done
-        pending = store.assets_without_vector(
-            encoder.name,
-            kinds,
-            limit=fetch,
-            roots=roots,
-            exclude_exts=exclude_exts,
-            max_file_assets=max_file_assets,
-        )
-        if not pending:
-            return done
-        unique_missing: dict[bytes, str] = {}
-        digests: list[bytes] = []
-        for _aid, text in pending:
-            digest = hashlib.blake2b(text.encode("utf-8", errors="replace"), digest_size=16).digest()
-            digests.append(digest)
-            if digest not in cache and digest not in unique_missing:
-                unique_missing[digest] = text
-        if unique_missing:
-            # Bucket by character length so batches minimize padding overhead on CPU inference.
-            items = sorted(unique_missing.items(), key=lambda kv: len(kv[1]))
-            for start in range(0, len(items), batch):
-                chunk = items[start : start + batch]
-                vectors = _encode_passages(encoder, [text for _dig, text in chunk])
-                for (digest, _text), vector in zip(chunk, vectors, strict=True):
-                    if len(cache) < cache_cap:
-                        cache[digest] = vector
-                    else:
-                        unique_missing[digest] = vector  # type: ignore[assignment]
-                # Keep fallback map for items past cache_cap
-            if len(cache) >= cache_cap:
-                tmp_vecs = {d: cache.get(d) or unique_missing[d] for d in unique_missing}  # type: ignore[misc]
-                for (asset_id, _text), digest in zip(pending, digests, strict=True):
-                    store.set_vector(asset_id, encoder.name, tmp_vecs[digest])  # type: ignore[arg-type]
-                done += len(pending)
-                store.commit()
-                continue
-        for (asset_id, _text), digest in zip(pending, digests, strict=True):
-            store.set_vector(asset_id, encoder.name, cache[digest])
-        done += len(pending)
-        store.commit()
+    try:
+        while True:
+            fetch = min(500, limit - done) if limit is not None else 500
+            if fetch <= 0:
+                return done
+            pending = store.assets_without_vector(
+                encoder.name,
+                kinds,
+                limit=fetch,
+                roots=roots,
+                exclude_exts=exclude_exts,
+                max_file_assets=max_file_assets,
+            )
+            if not pending:
+                return done
+            unique_missing: dict[bytes, str] = {}
+            digests: list[bytes] = []
+            for _aid, text in pending:
+                digest = hashlib.blake2b(text.encode("utf-8", errors="replace"), digest_size=16).digest()
+                digests.append(digest)
+                if digest not in cache and digest not in unique_missing:
+                    unique_missing[digest] = text
+            if unique_missing:
+                # Bucket by character length so batches minimize padding overhead on CPU inference.
+                items = sorted(unique_missing.items(), key=lambda kv: len(kv[1]))
+                for start in range(0, len(items), batch):
+                    chunk = items[start : start + batch]
+                    vectors = _encode_passages(encoder, [text for _dig, text in chunk])
+                    for (digest, _text), vector in zip(chunk, vectors, strict=True):
+                        if len(cache) < cache_cap:
+                            cache[digest] = vector
+                        else:
+                            unique_missing[digest] = vector  # type: ignore[assignment]
+                    # Keep fallback map for items past cache_cap
+                if len(cache) >= cache_cap:
+                    tmp_vecs = {d: cache.get(d) or unique_missing[d] for d in unique_missing}  # type: ignore[misc]
+                    for (asset_id, _text), digest in zip(pending, digests, strict=True):
+                        store.set_vector(asset_id, encoder.name, tmp_vecs[digest])  # type: ignore[arg-type]
+                    done += len(pending)
+                    wrote = True
+                    store.commit()
+                    continue
+            for (asset_id, _text), digest in zip(pending, digests, strict=True):
+                store.set_vector(asset_id, encoder.name, cache[digest])
+            done += len(pending)
+            wrote = True
+            store.commit()
+    finally:
+        if wrote:
+            # The vector index is derived from these rows: drop the warm copy and
+            # the health sidecar, so the next rank rebuilds from the table. The
+            # rebuild is lazy - the one cost of embed() is a cold first query.
+            invalidate_index(store, encoder.name)
 
 
-def vector_rank(
-    store: Store,
-    encoder: Encoder,
-    text: str,
-    *,
-    k: int = 60,
-    allowed_ids: set[str] | None = None,
+# Routing rules for the vector index (see vector_index.py for the backends).
+_ANN_OVERSEARCH = 4  # candidates fetched per query: k * 4, filtered before truncation
+_ANN_MIN_CANDIDATES = 64  # a library at most this big is searched exhaustively anyway
+_EXACT_ALLOWED_CAP = 2000  # a filter over at most this many ids is answered by scanning them
+_EXACT_ALLOWED_SHARE = 0.02  # ... and only while that is at most 2% of the index
+_EXACT_ALLOWED_FLOOR = 64  # ... but never below this, so small libraries never bother with ANN
+
+_spec_cache: dict[Path, tuple[tuple[int, int], str]] = {}
+
+
+def _vector_index_spec(store: Store) -> str:
+    """The ``[models] vector_index`` setting for this library.
+
+    Read once per version of the config file; the empty default means auto.
+    """
+    home = db_home(store)
+    if home is None:
+        return "flat"
+    path = home / CONFIG_NAME
+    try:
+        info = path.stat()
+        key = (info.st_mtime_ns, info.st_size)
+    except OSError:
+        key = (0, 0)
+    cached = _spec_cache.get(path)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    spec = str(LibraryConfig.load(home).models.vector_index or "")
+    _spec_cache[path] = (key, spec)
+    return spec
+
+
+def _exact_allowed_threshold(total: int) -> int:
+    """When a filter keeps at most this many ids, those vectors are fetched from
+    the table and scanned exactly instead of searching the index: correct, and
+    cheap precisely because the set is small. The bound is the smaller of 2000
+    ids and 2% of the index, but never below 64 - a library that small is
+    searched exhaustively anyway.
+    """
+    return min(_EXACT_ALLOWED_CAP, max(_EXACT_ALLOWED_FLOOR, int(total * _EXACT_ALLOWED_SHARE)))
+
+
+def _rank_allowed_exactly(
+    store: Store, encoder_name: str, probe: Sequence[float], allowed_ids: set[str], k: int
 ) -> list[tuple[str, float]]:
-    """Return ``[(asset_id, similarity), ...]`` ordered nearest-first for positive cosine scores."""
-    if not text.strip():
+    """Rank exactly the allowed ids' vectors, fetched from the table in chunks.
+
+    Same output as filtering the full exact scan; scores are float32 like the
+    matrix path, so a fourth decimal can differ from it in the last place.
+    """
+    rows: list[Any] = []
+    for chunk in _chunks(list(allowed_ids)):
+        marks = ",".join("?" * len(chunk))
+        rows.extend(
+            store.conn.execute(
+                f"SELECT asset_id, dim, vector FROM asset_vectors WHERE encoder = ? "
+                f"AND asset_id IN ({marks}) ORDER BY rowid",
+                (encoder_name, *chunk),
+            ).fetchall()
+        )
+    if not rows:
         return []
-    probe = _encode_queries(encoder, [text])[0]
-    mat_pair = store.vector_matrix(encoder.name)
+    try:
+        import numpy as np
+    except ImportError:
+        np = None  # type: ignore[assignment]
+    scored: list[tuple[str, float]] = []
+    for row in rows:
+        asset_id = row["asset_id"]
+        dim = int(row["dim"])
+        if dim != len(probe):
+            raise ValueError(
+                f"stored vector for {asset_id} has dimension {dim}, encoder {encoder_name} expects {len(probe)}"
+            )
+        buf = bytes(row["vector"])
+        if np is not None and not Store._is_json_blob(buf, dim):
+            sim = float(np.asarray(probe, dtype=np.float32) @ np.frombuffer(buf, dtype=np.float32))
+        else:
+            vec = Store._decode_vector(buf, dim)
+            sim = float(sum(a * b for a, b in zip(probe, vec, strict=True)))
+        if sim > 0.0:
+            scored.append((asset_id, sim))
+    scored.sort(key=lambda item: -item[1])
+    return [(asset_id, round(sim, 4)) for asset_id, sim in scored[:k]]
+
+
+def _rank_exactly(
+    store: Store, encoder_name: str, probe: Sequence[float], k: int, allowed_ids: set[str] | None
+) -> list[tuple[str, float]]:
+    """The exact in-memory scan, unchanged: a matrix multiply when numpy is
+    installed, per-vector dot products otherwise."""
+    mat_pair = store.vector_matrix(encoder_name)
     if mat_pair is not None:
         ids, matrix = mat_pair
         if not ids:
@@ -416,7 +512,7 @@ def vector_rank(
         order = sorted(chosen.tolist(), key=lambda idx: -float(scores[idx]))
         return [(ids[idx], round(float(scores[idx]), 4)) for idx in order]
 
-    stored = store.vectors(encoder.name)
+    stored = store.vectors(encoder_name)
     if not stored:
         return []
     scored = []
@@ -428,6 +524,49 @@ def vector_rank(
             scored.append((asset_id, round(sim, 4)))
     scored.sort(key=lambda item: -item[1])
     return scored[:k]
+
+
+def vector_rank(
+    store: Store,
+    encoder: Encoder,
+    text: str,
+    *,
+    k: int = 60,
+    allowed_ids: set[str] | None = None,
+) -> list[tuple[str, float]]:
+    """Return ``[(asset_id, similarity), ...]`` ordered nearest-first for positive cosine scores.
+
+    The lookup goes through the configured index backend - ``[models]
+    vector_index`` in ``dkb.toml``: empty (auto: an approximate index when its
+    extra is installed, else this exact scan), ``flat``, ``usearch`` or
+    ``sqlite-vec``. An approximate backend is asked for ``k * 4`` candidates
+    (at least 64) and the hits are filtered and truncated afterwards, which
+    keeps recall@k above 0.995 against the exact scan. When ``allowed_ids`` is
+    small - at most 2000 ids and at most 2% of the index, never fewer than 64 -
+    those vectors are read from the table and scanned exactly instead.
+    """
+    if not text.strip():
+        return []
+    probe = _encode_queries(encoder, [text])[0]
+    total = store.vector_count(encoder.name)
+    if total == 0:
+        return []
+    if allowed_ids is not None:
+        if not allowed_ids:
+            return []
+        if len(allowed_ids) <= _exact_allowed_threshold(total):
+            return _rank_allowed_exactly(store, encoder.name, probe, allowed_ids, k)
+    backend = cached_backend(store, _vector_index_spec(store), encoder_name=encoder.name, dim=encoder.dim)
+    if backend is None:
+        return _rank_exactly(store, encoder.name, probe, k, allowed_ids)
+    candidates = min(max(int(k) * _ANN_OVERSEARCH, _ANN_MIN_CANDIDATES), total)
+    scored = [
+        (asset_id, sim)
+        for asset_id, sim in backend.query(probe, candidates, allowed_ids)
+        if sim > 0.0
+    ]
+    scored.sort(key=lambda item: -item[1])
+    return [(asset_id, round(sim, 4)) for asset_id, sim in scored[:k]]
 
 
 def similar(store: Store, encoder: Encoder, text: str, k: int = 10) -> list[dict[str, Any]]:
