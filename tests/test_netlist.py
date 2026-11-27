@@ -273,8 +273,9 @@ def test_an_ltspice_drawing_is_read_for_its_symbols_flags_and_directives(tmp_pat
 def test_what_cannot_be_read_is_reported_and_nothing_is_invented(tmp_path: Path) -> None:
     binary = tmp_path / "blob.sp"
     binary.write_bytes(b"\x00\x01\x02\xff\xfe binary")
-    with pytest.raises(ValueError, match="Netlist file could not be read: not a text file"):
-        read(NetlistConnector(), binary, tmp_path)
+    # Bytes that are not text are not a netlist that failed to parse: registered, with the reason.
+    (held,) = read(NetlistConnector(), binary, tmp_path)
+    assert held.level == Level.CATALOG and "binary file" in held.fields["note"]
     with pytest.raises(ValueError, match="Verilog-A file could not be read: no module or include found"):
         read(NetlistConnector(), written(tmp_path / "notes.va", "some prose, no module\n"), tmp_path)
     assert read(NetlistConnector(), written(tmp_path / "empty.cir", " \n\t\n"), tmp_path) == []
@@ -288,3 +289,12 @@ def test_a_file_over_the_size_limit_is_registered_with_a_note(tmp_path: Path, mo
     assert entry.kind == "file" and entry.level == Level.CATALOG
     assert entry.fields["note"] == "larger than 0 MB: registered, not parsed"
     assert "subcircuits" not in entry.fields
+
+
+def test_a_compiled_library_with_the_netlist_extension_is_registered_not_reported_unreadable(tmp_path: Path) -> None:
+    """Windows static libraries are called .lib too: that is not a netlist that failed to parse."""
+    source = tmp_path / "mupdfcpp64.lib"
+    source.write_bytes(b"!<arch>\n" + bytes(range(256)) * 20)
+    (draft,) = read(NetlistConnector(), source, tmp_path)
+    assert draft.level == Level.CATALOG and "binary file" in draft.fields["note"]
+

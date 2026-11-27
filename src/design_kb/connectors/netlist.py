@@ -27,7 +27,7 @@ from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, Level
 from ..textutil import text_hash
-from .catalog import catalog_fields
+from .catalog import catalog_draft, catalog_fields
 from .hdl import (
     _C_COMMENT,
     _STRING,
@@ -440,7 +440,7 @@ _SPICE_HINTS = re.compile(
 
 class NetlistConnector:
     id = "netlist"
-    version = "2"
+    version = "3"
     extensions = ("sp", "spi", "cir", "ckt", "net", "spice", "mod", "lib", "scs", "cdl", "dspf",
                   "va", "vams", "asc", "sub", "spf")
 
@@ -465,6 +465,13 @@ class NetlistConnector:
         rec = ctx.file
         if rec.size > MAX_MB << 20:
             yield _too_large(rec, MAX_MB)
+            return
+        if b"\x00" in ctx.read_bytes(limit=4096):
+            # A compiled library: Windows gives static libraries the same .lib name. Not a failure to
+            # read a netlist, so it is not recorded as one.
+            draft = catalog_draft(rec)
+            draft.fields["note"] = "a binary file, not a text netlist: registered, not parsed"
+            yield draft
             return
         text = _source(ctx, "Netlist")
         if rec.ext in ("va", "vams"):
