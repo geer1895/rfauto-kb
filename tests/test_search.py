@@ -196,6 +196,30 @@ def test_copies_marked_by_the_near_duplicate_pass_fold_behind_one_hit(tmp_path: 
     page, _total = hybrid_search(library, SearchQuery(text="isolation", limit=1, offset=1), mode="word")
     assert len(page) == 1  # a page stays full: the fold takes from a wider ranking, not from the page
 
+    # The same fold in hybrid search, through every candidate list and through the reranker's pool.
+    from design_kb.vectors import TokenHashingEncoder, embed
+
+    class _ByKeyword:
+        name = "by-keyword"
+
+        def score(self, query: str, passages: list[str]) -> list[float]:
+            return [1.0 if "isolation resistor" in passage else 0.1 for passage in passages]
+
+    encoder = TokenHashingEncoder()
+    embed(library, encoder, ["section"])
+    marks = [(copies[1], copies[0], 1.0, "exact"), (copies[2], copies[0], 1.0, "exact")]
+    for reranker in (None, _ByKeyword()):
+        library.replace_duplicates([])
+        library.commit()
+        hits, _total = hybrid_search(library, SearchQuery(text="isolation resistor", limit=5),
+                                     encoder=encoder, reranker=reranker, mode="hybrid")
+        assert sum(hit["asset_id"] in copies for hit in hits) == 3  # unmarked: a copy takes each place
+        library.replace_duplicates(marks)
+        library.commit()
+        hits, _total = hybrid_search(library, SearchQuery(text="isolation resistor", limit=5),
+                                     encoder=encoder, reranker=reranker, mode="hybrid")
+        assert len(hits) == 2 and next(hit for hit in hits if hit["asset_id"] in copies)["copy_count"] == 2
+
     # A copy lying in the expected file answers an evaluation case as well as the asset itself:
     # the hit kept is never the one in that file, so only the copies behind it can answer.
     elsewhere = next(folder for folder, asset_id in zip(folders, copies, strict=True) if asset_id != kept["asset_id"])
