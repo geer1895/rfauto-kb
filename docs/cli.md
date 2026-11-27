@@ -91,6 +91,10 @@ Export empirical PiBO/Optuna prior distributions (`optuna_search_space`,
 Side-by-side comparison across 2 to 10 recorded runs or points, showing common vs
 varying parameters, recorded metrics, labeled empirical deltas, and citations.
 
+### `dkb find-design [--f0 GHZ] [--band LOW HIGH] [--s11-max DB] [--s21-min DB] [--ports N] [--substrate NAME] [--template FAMILY] [--fidelity TIER] [--allow-fake] [--limit N] [--json]`
+Filter historical designs, trials, and S-parameters by explicit electrical specs
+(band coverage, S11/S21 thresholds, ports, substrate) with margins and citations.
+
 ### `dkb context QUERY [--budget CHARS] [--items N] [--allow-fake] [--json]`
 Gather the material for one question: the family's runs (three first, three
 more later), its best recorded points, then passages for whatever the

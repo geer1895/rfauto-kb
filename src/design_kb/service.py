@@ -611,3 +611,37 @@ def compare_design_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
     from .compare import compare_assets
 
     return compare_assets(store, asset_ids)
+
+
+def find_designs_by_spec(
+    store: Store,
+    *,
+    f0_ghz: float | None = None,
+    band_ghz: list[float] | None = None,
+    s11_max_db: float | None = None,
+    s21_min_db: float | None = None,
+    n_ports: int | None = None,
+    substrate: str | None = None,
+    template_family: str | None = None,
+    fidelity: str | None = None,
+    allow_fake: bool = False,
+    kinds: list[str] | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Find recorded designs, trials, and S-parameters matching explicit target specs."""
+    from .finder import find_by_spec
+
+    return find_by_spec(
+        store,
+        f0_ghz=f0_ghz,
+        band_ghz=band_ghz,
+        s11_max_db=s11_max_db,
+        s21_min_db=s21_min_db,
+        n_ports=n_ports,
+        substrate=substrate,
+        template_family=template_family,
+        fidelity=fidelity,
+        allow_fake=allow_fake,
+        kinds=kinds,
+        limit=limit,
+    )

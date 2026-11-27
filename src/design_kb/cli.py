@@ -570,6 +570,41 @@ def compare(
     _emit(rep, json_output)
 
 
+@app.command("find-design")
+def find_design(
+    ctx: typer.Context,
+    f0: Annotated[float | None, typer.Option("--f0", help="Target centre frequency in GHz.")] = None,
+    band: Annotated[tuple[float, float] | None, typer.Option("--band", help="LOW HIGH band in GHz.")] = None,
+    s11_max: Annotated[float | None, typer.Option("--s11-max", help="Require S11 <= this dB (e.g. -15).")] = None,
+    s21_min: Annotated[float | None, typer.Option("--s21-min", help="Require S21 >= this dB (e.g. -4).")] = None,
+    ports: Annotated[int | None, typer.Option("--ports", help="Required number of ports.")] = None,
+    substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name substring.")] = None,
+    template: Annotated[str | None, typer.Option("--template", help="Template family.")] = None,
+    fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | fake | mixed | unknown")] = None,
+    allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+    limit: Annotated[int, typer.Option("--limit", help="Maximum matches to return.")] = 20,
+    json_output: Annotated[bool, typer.Option("--json", help="Print results as JSON.")] = True,
+) -> None:
+    """Find historical designs, trials, and S-parameter records matching target RF specs."""
+    from .service import find_designs_by_spec
+
+    session: Session = ctx.obj
+    rep = find_designs_by_spec(
+        session.store(),
+        f0_ghz=f0,
+        band_ghz=list(band) if band else None,
+        s11_max_db=s11_max,
+        s21_min_db=s21_min,
+        n_ports=ports,
+        substrate=substrate,
+        template_family=template,
+        fidelity=fidelity,
+        allow_fake=allow_fake,
+        limit=limit,
+    )
+    _emit(rep, json_output)
+
+
 @app.command()
 def context(
     ctx: typer.Context,

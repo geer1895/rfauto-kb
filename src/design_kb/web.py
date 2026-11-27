@@ -12,7 +12,16 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .config import LibraryConfig
 from .context import context_pack
-from .service import diagnose_design_issue, prior_bounds, search_assets, verify_answer_citations
+from .prior_export import parse_bound_flag
+from .service import (
+    compare_design_assets,
+    diagnose_design_issue,
+    export_prior_spec,
+    find_designs_by_spec,
+    prior_bounds,
+    search_assets,
+    verify_answer_citations,
+)
 from .store import Store
 from .synonyms import load_library_synonyms
 from .vectors import encoder_cached, reranker_cached
@@ -76,6 +85,7 @@ _HTML = """<!doctype html>
     <button class="tab active" data-tab="search">检索 / Context</button>
     <button class="tab" data-tab="prior">先验范围 (Prior Pack)</button>
     <button class="tab" data-tab="diagnose">调参诊断 (Diagnose)</button>
+    <button class="tab" data-tab="find">按指标找设计 (Find / Compare)</button>
     <button class="tab" data-tab="verify">引文核验 (Verify)</button>
   </div>
 
@@ -143,6 +153,20 @@ _HTML = """<!doctype html>
     <textarea id="vJson" placeholder='[{"claim": "S11 rule", "asset_id": "<id>", "quote": "检查馈电位置是否过短"}]'></textarea>
     <div class="meta" id="vMeta">粘贴引用列表 JSON，点击批量校验以核对每个参数与引文的真实出处。</div>
     <div id="vBody"></div>
+  </section>
+
+  <section class="pane" id="pane-find">
+    <div class="bar">
+      <input id="fBand" placeholder="频带 LOW,HIGH GHz (如 2.3,2.5)" style="width:185px">
+      <input id="fS11" placeholder="S11上限 dB (如 -15)" style="width:145px">
+      <input id="fS21" placeholder="S21下限 dB (如 -4)" style="width:145px">
+      <input id="fSub" placeholder="基板 (如 ro4350b)" style="width:150px">
+      <input id="fTpl" placeholder="模板 (可选)" style="width:160px">
+      <button id="btnFind">按指标检索</button>
+      <button id="btnDoCmp" class="sec" style="display:none">对比选中项</button>
+    </div>
+    <div class="meta" id="fMeta">输入电气指标反查满足条件的历史真实设计，勾选 2–10 项可横向对比参数差异与经验斜率。</div>
+    <div id="fBody"></div>
   </section>
 </main>
 <dialog id="dlg">
@@ -363,6 +387,43 @@ $('btnVerify').onclick = () => {
 };
 $('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
 $('dq').addEventListener('keydown', (e) => { if (e.key === 'Enter') doDiagnose(); });
+async function doFind() {
+  const p = new URLSearchParams({limit: '25'});
+  if ($('fBand').value.trim()) p.set('band', $('fBand').value.trim());
+  if ($('fS11').value.trim()) p.set('s11_max', $('fS11').value.trim());
+  if ($('fS21').value.trim()) p.set('s21_min', $('fS21').value.trim());
+  if ($('fSub').value.trim()) p.set('substrate', $('fSub').value.trim());
+  if ($('fTpl').value.trim()) p.set('template', $('fTpl').value.trim());
+  $('fMeta').textContent = '筛选匹配设计中...';
+  const r = await fetch('/api/find?' + p.toString());
+  const d = await r.json();
+  if (d.error) { $('fMeta').textContent = '错误: ' + d.error; return; }
+  $('fMeta').textContent = `扫描 ${d.scanned} 条，共命中 ${d.total_matches} 条（显示 ${d.hits.length} 条）`;
+  const box = $('fBody'); box.innerHTML = '';
+  $('btnDoCmp').style.display = d.hits.length >= 2 ? 'inline-block' : 'none';
+  for (const h of (d.hits || [])) {
+    const el = document.createElement('div'); el.className = 'hit';
+    const src = (h.files || []).map(f => `${f.root}:${f.path}`).join(' | ');
+    el.innerHTML = `<div class="hit-head"><div><input type="checkbox" class="cmp-chk" value="${h.asset_id}" style="width:auto;margin-right:8px" onclick="event.stopPropagation()"><span class="kind">${h.kind}</span><span class="title">${h.template_family || h.title}</span></div><span class="scores">${h.fidelity_tier} · s11=${h.metrics?.s11_db ?? '-'} dB · margin=${h.spec_check?.s11_margin_db ?? '-'} dB</span></div><div class="src">${src}  id=${h.asset_id}</div><div class="snip">${JSON.stringify(h.params || {})}</div>`;
+    el.onclick = () => openAsset(h.asset_id);
+    box.appendChild(el);
+  }
+}
+async function doCompareSelected() {
+  const checked = Array.from(document.querySelectorAll('.cmp-chk:checked')).map(c => c.value);
+  if (checked.length < 2) { $('fMeta').textContent = '请至少勾选 2 条记录进行对比。'; return; }
+  const r = await fetch('/api/compare?' + new URLSearchParams({ids: checked.slice(0, 10).join(',')}).toString());
+  const d = await r.json();
+  if (d.error) { $('fMeta').textContent = '对比错误: ' + d.error; return; }
+  const box = $('fBody');
+  const card = document.createElement('div'); card.className = 'box-card';
+  const vRows = Object.entries(d.varying_params || {}).map(([k, v]) => `<tr><td>${k}</td><td>${(v.values||[]).join(', ')}</td><td>Δ=${v.delta ?? '-'}</td></tr>`).join('');
+  const dRows = (d.empirical_deltas || []).slice(0, 5).map(x => `<div><code>${x.param} -> ${x.metric}</code>: ${x.pearson_r !== undefined ? 'r=' + x.pearson_r : 'slope=' + x.slope}</div>`).join('');
+  card.innerHTML = `<h4>对比 ${d.n_assets} 项 (${d.shared_template_family || 'mixed'})</h4>` + (vRows ? `<table><tr><th>差异参数</th><th>各资产值</th><th>变化</th></tr>${vRows}</table>` : '') + (dRows ? `<h4>经验趋势 (derived)</h4>${dRows}` : '');
+  box.prepend(card);
+}
+$('btnFind').onclick = doFind;
+$('btnDoCmp').onclick = doCompareSelected;
 loadStatus();
 </script>
 </body>
@@ -582,6 +643,87 @@ def build_app(
                             reranker=_reranker(),
                             expand=config.search.query_expansion,
                             extra_synonyms=_synonyms(),
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/prior-spec":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                allow_fake = (qs.get("allow_fake") or ["false"])[0].lower() in ("1", "true", "yes")
+                method = (qs.get("method") or ["iqr"])[0].strip() or "iqr"
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                fidelity = (qs.get("fidelity") or [""])[0].strip() or None
+                try:
+                    f0 = _parse_float((qs.get("f0") or [""])[0])
+                    seeds = max(0, min(int((qs.get("seeds") or ["3"])[0]), 20))
+                    raw_band = (qs.get("band") or [""])[0].strip()
+                    band = [float(x) for x in raw_band.split(",") if x.strip()] if raw_band else None
+                    t_bounds = dict(parse_bound_flag(item) for item in qs.get("target_bound", []) if item.strip())
+                    with lock:
+                        res = export_prior_spec(
+                            store,
+                            template,
+                            target_bounds=t_bounds or None,
+                            band_ghz=band,
+                            f0_ghz=f0,
+                            substrate=substrate,
+                            fidelity=fidelity,
+                            allow_fake=allow_fake,
+                            method=method,
+                            n_diverse_seeds=seeds,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/compare":
+                raw_ids = list(qs.get("id", []))
+                for csv_ids in qs.get("ids", []):
+                    raw_ids.extend(part.strip() for part in csv_ids.split(",") if part.strip())
+                try:
+                    with lock:
+                        res = compare_design_assets(store, raw_ids)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/find":
+                allow_fake = (qs.get("allow_fake") or ["false"])[0].lower() in ("1", "true", "yes")
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                template = (qs.get("template") or [""])[0].strip() or None
+                fidelity = (qs.get("fidelity") or [""])[0].strip() or None
+                try:
+                    f0 = _parse_float((qs.get("f0") or [""])[0])
+                    s11_max = _parse_float((qs.get("s11_max") or [""])[0])
+                    s21_min = _parse_float((qs.get("s21_min") or [""])[0])
+                    ports_raw = (qs.get("ports") or [""])[0].strip()
+                    ports = int(ports_raw) if ports_raw else None
+                    limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
+                    raw_band = (qs.get("band") or [""])[0].strip()
+                    band = [float(x) for x in raw_band.split(",") if x.strip()] if raw_band else None
+                    with lock:
+                        res = find_designs_by_spec(
+                            store,
+                            f0_ghz=f0,
+                            band_ghz=band,
+                            s11_max_db=s11_max,
+                            s21_min_db=s21_min,
+                            n_ports=ports,
+                            substrate=substrate,
+                            template_family=template,
+                            fidelity=fidelity,
+                            allow_fake=allow_fake,
+                            limit=limit,
                         )
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

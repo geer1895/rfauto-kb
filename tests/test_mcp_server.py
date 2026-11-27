@@ -18,7 +18,7 @@ pytest.importorskip("mcp")
 
 TOOLS = {
     "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
-    "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_context", "dkb_graph", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
+    "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_find_design", "dkb_context", "dkb_graph", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
 }
 
 
@@ -216,6 +216,13 @@ async def test_compare_tool_compares_runs(library: Path) -> None:
     assert res["n_assets"] == 2 and len(res["items"]) == 2
     ver = await call(server, "dkb_verify_citations", {"citations": res["citations"]})
     assert ver["failed"] == 0
+
+
+async def test_find_design_tool_matches_specs(library: Path) -> None:
+    server = build_server(library)
+    res = await call(server, "dkb_find_design", {"band_ghz": [2.3, 2.5], "allow_fake": False})
+    assert res["total_matches"] >= 1
+    assert all(h["fidelity_tier"] != "fake" for h in res["hits"])
 
 
 def test_client_registration_snippet() -> None:

@@ -32,6 +32,7 @@ INSTRUCTIONS = (
     "words, dkb_prior_pack for historical design points of one template family, "
     "dkb_prior_spec for PiBO/Optuna prior distributions with drift checks and diverse seeds, "
     "dkb_compare for side-by-side comparison and empirical deltas across recorded runs or points, "
+    "dkb_find_design to filter recorded designs matching target frequency, S11/S21, port count or substrate, "
     "dkb_diagnose for troubleshooting rules, sensitivity rankings and bounded prior ranges, and "
     "dkb_verify_citations to check verbatim quotes and parameter provenance before citing them. "
     "Every result names the file it came from; quote that path when you cite it. The library "
@@ -63,6 +64,7 @@ def build_server(home: str | Path | None = None) -> Any:
         compare_design_assets,
         diagnose_design_issue,
         export_prior_spec,
+        find_designs_by_spec,
         group_stats,
         library_coverage,
         prior_pack,
@@ -420,6 +422,42 @@ def build_server(home: str | Path | None = None) -> Any:
                 return compare_design_assets(store, asset_ids)
             except ValueError as exc:
                 return {"error": str(exc), "asset_ids": asset_ids}
+
+    @server.tool()
+    def dkb_find_design(
+        f0_ghz: float | None = None,
+        band_ghz: list[float] | None = None,
+        s11_max_db: float | None = None,
+        s21_min_db: float | None = None,
+        n_ports: int | None = None,
+        substrate: str | None = None,
+        template_family: str | None = None,
+        fidelity: str | None = None,
+        allow_fake: bool = False,
+        kinds: list[str] | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """Find recorded designs, eval points, or S-parameters matching explicit RF specifications.
+
+        Filters only against recorded fields (never invents missing specs),
+        computes S11/S21 pass margins, ranks real-solver hits first, and returns
+        verify-ready ``citations``.
+        """
+        with _LOCK:
+            return find_designs_by_spec(
+                store,
+                f0_ghz=f0_ghz,
+                band_ghz=band_ghz,
+                s11_max_db=s11_max_db,
+                s21_min_db=s21_min_db,
+                n_ports=n_ports,
+                substrate=substrate,
+                template_family=template_family,
+                fidelity=fidelity,
+                allow_fake=allow_fake,
+                kinds=kinds,
+                limit=limit,
+            )
 
     @server.resource("dkb://status")
     def status_resource() -> str:

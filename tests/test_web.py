@@ -163,6 +163,18 @@ def test_local_web_ui_serves_search_prior_diagnose_and_verify(tmp_path: Path, ho
 
         bad_code, _ = _post(f"{base}/api/verify", {"citations": "bad"})
         assert bad_code == 400
+
+        c_ps, _, raw_ps = _get(f"{base}/api/prior-spec?template=wilkinson_power_divider&method=iqr")
+        assert c_ps == 200 and json.loads(raw_ps)["derived"] is True
+
+        c_fd, _, raw_fd = _get(f"{base}/api/find?band=2.3,2.5&substrate=ro4350b")
+        fd = json.loads(raw_fd)
+        assert c_fd == 200 and fd["total_matches"] >= 1
+
+        run_hits = json.loads(_get(f"{base}/api/search?kind=design_run&mode=word")[2])["hits"]
+        pt_hits = json.loads(_get(f"{base}/api/search?kind=eval_point&mode=word")[2])["hits"]
+        c_cmp, _, raw_cmp = _get(f"{base}/api/compare?ids={run_hits[0]['asset_id']},{pt_hits[0]['asset_id']}")
+        assert c_cmp == 200 and json.loads(raw_cmp)["n_assets"] == 2
     finally:
         server.shutdown()
         server.server_close()
