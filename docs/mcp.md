@@ -44,6 +44,7 @@ the network.
 | `dkb_context` | `query`, `budget_chars` (default 6000), `max_items` (default 14), `allow_fake` | The material for one question: runs, best points, passages; each with its origin; the pack says which facets it used. |
 | `dkb_graph` | `asset_id`, `hops` (1 or 2) | What the asset states links to: points, curves, family, document. |
 | `dkb_scan` | `root` (name; omit for all), `dry_run` (default true — reports and writes nothing) | Scan report(s). |
+| `dkb_diagnose` | `query`, `template_family`, `symptom`, `f0_ghz`, `band_ghz`, `substrate`, `top_k`, `fidelity`, `allow_fake`, `bounds_method` | Troubleshooting `rules`, `sensitivities`, IQR `recommended_bounds`, `top_points`, `passages`, `citations`, and `notes`. |
 | `dkb_verify_citations` | `citations` (list of `{asset_id, quote, claim?, expected_path?}`) | Per-citation verbatim verification against text/fields and linked provenance. |
 
 Two resources expose the same reports as documents: `dkb://status` and

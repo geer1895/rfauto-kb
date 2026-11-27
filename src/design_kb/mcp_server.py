@@ -29,7 +29,8 @@ INSTRUCTIONS = (
     "hybrid word + vector ranking when local vectors are embedded) or structured filters, "
     "dkb_get to read one result in full, dkb_stats and dkb_coverage to see what the "
     "library holds, dkb_context to gather the runs, points and passages for one question in plain "
-    "words, dkb_prior_pack for historical design points of one template family, and "
+    "words, dkb_prior_pack for historical design points of one template family, "
+    "dkb_diagnose for troubleshooting rules, sensitivity rankings and bounded prior ranges, and "
     "dkb_verify_citations to check verbatim quotes and parameter provenance before citing them. "
     "Every result names the file it came from; quote that path when you cite it. The library "
     "reports what files record and never computes physics."
@@ -57,6 +58,7 @@ def build_server(home: str | Path | None = None) -> Any:
     from .pipeline import Ingestor
     from .search import SearchQuery
     from .service import (
+        diagnose_design_issue,
         group_stats,
         library_coverage,
         prior_pack,
@@ -320,6 +322,49 @@ def build_server(home: str | Path | None = None) -> Any:
         structured fields. Use this before stating design recommendations or values."""
         with _LOCK:
             return verify_answer_citations(store, citations)
+
+    @server.tool()
+    def dkb_diagnose(
+        query: str = "",
+        template_family: str | None = None,
+        symptom: str = "",
+        f0_ghz: float | None = None,
+        band_ghz: list[float] | None = None,
+        substrate: str | None = None,
+        top_k: int = 5,
+        fidelity: str | None = None,
+        allow_fake: bool = False,
+        bounds_method: str = "iqr",
+    ) -> dict[str, Any]:
+        """Diagnose a design issue with rules, sensitivity rankings, IQR bounds, and citations.
+
+        Combines troubleshooting rules, sensitivity parameter rankings, bounded
+        prior parameter ranges (via ``priors.derive_prior_bounds``), supporting
+        passages, and a ready-to-verify ``citations`` list suitable for
+        ``dkb_verify_citations``. Missing sensitivity rankings are reported
+        explicitly in ``notes`` rather than fabricated.
+        """
+        with _LOCK:
+            from .synonyms import load_library_synonyms
+
+            extra = load_library_synonyms(config) if config.search.query_expansion else ()
+            return diagnose_design_issue(
+                store,
+                query=query,
+                template_family=template_family,
+                symptom=symptom,
+                f0_ghz=f0_ghz,
+                band_ghz=band_ghz,
+                substrate=substrate,
+                top_k=top_k,
+                fidelity=fidelity,
+                allow_fake=allow_fake,
+                bounds_method=bounds_method,
+                encoder=get_encoder(),
+                reranker=get_reranker(),
+                expand=config.search.query_expansion,
+                extra_synonyms=extra,
+            )
 
     @server.resource("dkb://status")
     def status_resource() -> str:

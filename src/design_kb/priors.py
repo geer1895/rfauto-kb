@@ -1,0 +1,188 @@
+"""Prior parameter range derivation from historical design points.
+
+Supports outlier-resistant quantile/IQR bounding as well as full min-max
+envelope bounding, with explicit leakage filtering and provenance tracking.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+from typing import Any
+
+from .store import Store
+
+
+def _is_num(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _linear_quantile(sorted_vals: list[float], q: float) -> float:
+    """Compute linear-interpolated quantile ``q`` in ``[0, 1]`` for non-empty sorted values."""
+    n = len(sorted_vals)
+    if n == 1:
+        return sorted_vals[0]
+    pos = q * (n - 1)
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, n - 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def enrich_pack_metrics(store: Store, pack: dict[str, Any]) -> dict[str, Any]:
+    """Attach stored ``fields.metrics`` onto ``prior_pack`` points from SQLite without mutating stored data."""
+    out = copy.deepcopy(pack)
+    points = out.get("points") or []
+    aids = [pt["asset_id"] for pt in points if pt.get("asset_id")]
+    metrics_by_id: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(aids), 400):
+        chunk = aids[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        for row in store.conn.execute(
+            f"SELECT asset_id, fields_json FROM assets WHERE asset_id IN ({marks})", chunk
+        ):
+            data = json.loads(row["fields_json"] or "{}")
+            if isinstance(data.get("metrics"), dict):
+                metrics_by_id[row["asset_id"]] = data["metrics"]
+    for pt in points:
+        aid = pt.get("asset_id")
+        if aid and aid in metrics_by_id and "metrics" not in pt:
+            pt["metrics"] = metrics_by_id[aid]
+    return out
+
+
+def derive_prior_bounds(
+    pack: dict[str, Any],
+    *,
+    param_names: list[str] | tuple[str, ...] | None = None,
+    cold_bounds: dict[str, tuple[float, float]] | None = None,
+    method: str = "iqr",
+    margin_ratio: float = 0.15,
+    top_k: int = 15,
+    exclude_target_le: float | None = None,
+    metric_key: str = "s11_db_max_in_band",
+) -> dict[str, Any]:
+    """Derive bounded search ranges from historical ``prior_pack`` points.
+
+    Args:
+        pack: Output of ``prior_pack`` (optionally enriched via ``enrich_pack_metrics``).
+        param_names: Ordered parameter names to bound; defaults to recorded/cold bounds.
+        cold_bounds: Fallback outer bounds ``{param: (low, high)}`` used for clipping/fallback.
+        method: ``"iqr"`` (25th-75th quantile + adaptive margin when >= 4 points,
+            falling back to ``"minmax"`` when fewer than 4 survive) or ``"minmax"``.
+        margin_ratio: Fractional margin applied around the selected spread.
+        top_k: Maximum top-ranked candidate points used to fit bounds.
+        exclude_target_le: Optional anti-leakage threshold; points whose
+            ``metric_key <= exclude_target_le`` are excluded before selection.
+        metric_key: Metric name checked for ``exclude_target_le`` and tie-breaking.
+    """
+    if method not in ("iqr", "minmax"):
+        raise ValueError(f"unknown bounds method {method!r}; expected 'iqr' or 'minmax'")
+
+    recorded = pack.get("recorded_bounds") or {}
+    base_bounds: dict[str, tuple[float, float]] = {}
+    if cold_bounds:
+        for k, (lo, hi) in cold_bounds.items():
+            base_bounds[k] = (float(lo), float(hi))
+    for k, span in recorded.items():
+        if isinstance(span, dict) and _is_num(span.get("low")) and _is_num(span.get("high")):
+            if k not in base_bounds:
+                base_bounds[k] = (float(span["low"]), float(span["high"]))
+
+    target_params = list(param_names) if param_names else list(base_bounds.keys())
+    if not target_params:
+        target_params = sorted(
+            {
+                str(k)
+                for pt in (pack.get("points") or [])
+                if isinstance(pt.get("params"), dict)
+                for k, v in pt["params"].items()
+                if _is_num(v)
+            }
+        )
+
+    stats = {"given": 0, "excluded_leakage": 0, "excluded_incomplete": 0, "kept": 0}
+    candidates: list[dict[str, Any]] = []
+    for pt in pack.get("points") or []:
+        stats["given"] += 1
+        metrics = pt.get("metrics") or {}
+        metric_val = metrics.get(metric_key)
+        if exclude_target_le is not None and _is_num(metric_val) and float(metric_val) <= float(exclude_target_le):
+            stats["excluded_leakage"] += 1
+            continue
+        params = pt.get("params") or {}
+        if not target_params or not all(_is_num(params.get(name)) for name in target_params):
+            stats["excluded_incomplete"] += 1
+            continue
+        cost_val = float(pt["cost"]) if _is_num(pt.get("cost")) else float("inf")
+        sort_metric = float(metric_val) if _is_num(metric_val) else cost_val
+        candidates.append({"point": pt, "cost": cost_val, "metric": sort_metric})
+
+    candidates.sort(key=lambda item: (item["cost"], item["metric"], str(item["point"].get("asset_id") or "")))
+    chosen = candidates[: max(top_k, 1)]
+    stats["kept"] = len(chosen)
+
+    derived: dict[str, dict[str, float]] = {}
+    if not chosen:
+        for name in target_params:
+            if name in base_bounds:
+                lo, hi = base_bounds[name]
+                derived[name] = {"low": round(lo, 6), "high": round(hi, 6)}
+        return {
+            "method": "fallback",
+            "bounds": derived,
+            "fallback": True,
+            "stats": stats,
+            "sources": [],
+            "provenance": [],
+        }
+
+    use_iqr = method == "iqr" and len(chosen) >= 4
+    effective_method = "iqr" if use_iqr else "minmax"
+    for name in target_params:
+        vals = sorted(float(item["point"]["params"][name]) for item in chosen)
+        vmin, vmax = vals[0], vals[-1]
+        rec = recorded.get(name)
+        if isinstance(rec, dict) and _is_num(rec.get("low")) and _is_num(rec.get("high")):
+            clip_lo, clip_hi = float(rec["low"]), float(rec["high"])
+        elif name in base_bounds:
+            clip_lo, clip_hi = base_bounds[name]
+        else:
+            clip_lo, clip_hi = -float("inf"), float("inf")
+        full_span = vmax - vmin
+        box_w = (clip_hi - clip_lo) if math.isfinite(clip_hi - clip_lo) else max(full_span, 1.0)
+        if use_iqr:
+            core_lo = _linear_quantile(vals, 0.25)
+            core_hi = _linear_quantile(vals, 0.75)
+            pad = float(margin_ratio) * max(core_hi - core_lo, 0.08 * box_w)
+        else:
+            core_lo, core_hi = vmin, vmax
+            pad = float(margin_ratio) * max(full_span, 0.05 * box_w)
+        lo = max(clip_lo, core_lo - pad)
+        hi = min(clip_hi, core_hi + pad)
+        derived[name] = {"low": round(lo, 6), "high": round(hi, 6)}
+
+    sources = sorted({
+        str(item["point"].get("run_id") or item["point"].get("asset_id") or "")
+        for item in chosen
+        if item["point"].get("run_id") or item["point"].get("asset_id")
+    })
+    provenance = [
+        {
+            "asset_id": pt.get("asset_id"),
+            "run_id": pt.get("run_id"),
+            "cost": pt.get("cost"),
+            "fidelity_tier": pt.get("fidelity_tier"),
+            "source_file": pt.get("source_file"),
+        }
+        for pt in (item["point"] for item in chosen[:20])
+    ]
+    return {
+        "method": effective_method,
+        "bounds": derived,
+        "fallback": False,
+        "stats": stats,
+        "sources": sources[:20],
+        "provenance": provenance,
+    }

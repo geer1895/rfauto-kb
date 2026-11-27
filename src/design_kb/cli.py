@@ -987,6 +987,73 @@ def reindex(ctx: typer.Context) -> None:
 
 
 @app.command()
+def diagnose(
+    ctx: typer.Context,
+    query: Annotated[str, typer.Argument(help="Design question or symptom, e.g. '2.4GHz 功分器 S11 谐振偏高'.")] = "",
+    template: Annotated[str | None, typer.Option("--template", help="Template family, e.g. wilkinson_power_divider.")] = None,
+    symptom: Annotated[str, typer.Option("--symptom", help="Observed issue or symptom text.")] = "",
+    f0: Annotated[float | None, typer.Option("--f0", help="Target centre frequency in GHz.")] = None,
+    band: Annotated[tuple[float, float] | None, typer.Option("--band", help="LOW HIGH band in GHz.")] = None,
+    substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
+    top: Annotated[int, typer.Option("--top", help="Historical design points to include.")] = 5,
+    fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | fake | mixed | unknown")] = None,
+    allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+    verify_flag: Annotated[bool, typer.Option("--verify", help="Verify generated citations and exit 1 if any fail.")] = False,
+    json_output: JsonFlag = False,
+) -> None:
+    """Combine troubleshooting rules, sensitivity rankings, and IQR prior bounds with provenance."""
+    from .service import diagnose_design_issue, verify_answer_citations
+    from .synonyms import load_library_synonyms
+
+    session: Session = ctx.obj
+    cfg = session.config()
+    extra_syn = load_library_synonyms(cfg) if cfg.search.query_expansion else ()
+    rep = diagnose_design_issue(
+        session.store(),
+        query=query,
+        template_family=template,
+        symptom=symptom,
+        f0_ghz=f0,
+        band_ghz=list(band) if band else None,
+        substrate=substrate,
+        top_k=top,
+        fidelity=fidelity,
+        allow_fake=allow_fake,
+        encoder=_configured_encoder(cfg),
+        reranker=_configured_reranker(cfg),
+        expand=cfg.search.query_expansion,
+        extra_synonyms=extra_syn,
+    )
+    if verify_flag:
+        rep["verification"] = verify_answer_citations(session.store(), rep["citations"])
+    if json_output:
+        _emit(rep, True)
+    else:
+        facets = rep["facets"]
+        typer.echo(f"template: {facets['template_family'] or '-'}  f0: {facets['f0_ghz'] or '-'} GHz  symptom: {facets['symptom'] or '-'}")
+        if rep["rules"]:
+            typer.echo("\nRules:")
+            for r in rep["rules"]:
+                typer.echo(f"  - [{r['id']}] {r['description']} -> {r.get('formula') or ''}")
+        if rep["sensitivities"]:
+            typer.echo("\nSensitivity:")
+            for s in rep["sensitivities"]:
+                top_r = ", ".join(f"{x['param']}={x['score']}" for x in (s.get("ranking") or [])[:5])
+                typer.echo(f"  - {s['template']}: {top_r}")
+        if rep["recommended_bounds"]:
+            typer.echo(f"\nRecommended bounds ({rep['bounds_meta'].get('method')}):")
+            for k, span in rep["recommended_bounds"].items():
+                typer.echo(f"  - {k}: [{span['low']}, {span['high']}]")
+        if rep["notes"]:
+            typer.echo("\nNotes: " + "; ".join(rep["notes"]))
+        if verify_flag:
+            ver = rep["verification"]
+            typer.echo(f"\nCitations verified: {ver['verified']}/{ver['total']} (failed {ver['failed']})")
+    if verify_flag and rep["verification"]["failed"] > 0:
+        raise typer.Exit(code=1)
+
+
+@app.command()
 def verify(
     ctx: typer.Context,
     file: Annotated[Path, typer.Option("--file", help="JSON file holding a list of citation objects.")],

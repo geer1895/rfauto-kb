@@ -37,6 +37,7 @@ from benchmarks.warm_start.rfauto_cli import (
     trials_of,
 )
 from design_kb.connectors.rfauto_common import redact
+from design_kb.priors import derive_prior_bounds, enrich_pack_metrics
 from design_kb.service import prior_pack
 from design_kb.store import Store
 
@@ -46,110 +47,6 @@ DEFAULT_SEEDS = (101, 202, 303, 404, 505, 606)
 
 def _is_num(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
-
-
-def enrich_pack_metrics(store: Store, pack: dict[str, Any]) -> dict[str, Any]:
-    """Attach stored ``fields.metrics`` onto ``prior_pack`` points from SQLite without mutating stored data."""
-    out = copy.deepcopy(pack)
-    points = out.get("points") or []
-    aids = [pt["asset_id"] for pt in points if pt.get("asset_id")]
-    metrics_by_id: dict[str, dict[str, Any]] = {}
-    for start in range(0, len(aids), 400):
-        chunk = aids[start : start + 400]
-        marks = ",".join("?" * len(chunk))
-        for row in store.conn.execute(
-            f"SELECT asset_id, fields_json FROM assets WHERE asset_id IN ({marks})", chunk
-        ):
-            data = json.loads(row["fields_json"] or "{}")
-            if isinstance(data.get("metrics"), dict):
-                metrics_by_id[row["asset_id"]] = data["metrics"]
-    for pt in points:
-        aid = pt.get("asset_id")
-        if aid and aid in metrics_by_id and "metrics" not in pt:
-            pt["metrics"] = metrics_by_id[aid]
-    return out
-
-
-def derive_prior_bounds(
-    pack: dict[str, Any],
-    *,
-    param_names: list[str] | tuple[str, ...] | None = None,
-    cold_bounds: dict[str, tuple[float, float]] | None = None,
-    margin_ratio: float = 0.15,
-    top_k: int = 15,
-    exclude_target_le: float | None = -35.0,
-    metric_key: str = "s11_db_max_in_band",
-) -> dict[str, Any]:
-    """Derive bounded search ranges from historical ``prior_pack`` points with anti-leakage filtering.
-
-    Points whose recorded ``metric_key`` already meets or exceeds ``exclude_target_le``
-    (e.g. ``<= -35.0`` dB when benchmarking a ``-40 dB`` target) are excluded so
-    the derived box uses only earlier, looser runs and never peeks at solutions
-    that already solved the strict target.
-    """
-    recorded = pack.get("recorded_bounds") or {}
-    base_bounds: dict[str, tuple[float, float]] = {}
-    if cold_bounds:
-        for k, (lo, hi) in cold_bounds.items():
-            base_bounds[k] = (float(lo), float(hi))
-    for k, span in recorded.items():
-        if isinstance(span, dict) and _is_num(span.get("low")) and _is_num(span.get("high")):
-            if k not in base_bounds:
-                base_bounds[k] = (float(span["low"]), float(span["high"]))
-
-    target_params = list(param_names) if param_names else list(base_bounds.keys())
-    stats = {"given": 0, "excluded_leakage": 0, "excluded_incomplete": 0, "kept": 0}
-    candidates: list[dict[str, Any]] = []
-    for pt in pack.get("points") or []:
-        stats["given"] += 1
-        metrics = pt.get("metrics") or {}
-        metric_val = metrics.get(metric_key)
-        if exclude_target_le is not None and _is_num(metric_val) and float(metric_val) <= float(exclude_target_le):
-            stats["excluded_leakage"] += 1
-            continue
-        params = pt.get("params") or {}
-        if not all(_is_num(params.get(name)) for name in target_params):
-            stats["excluded_incomplete"] += 1
-            continue
-        cost_val = float(pt["cost"]) if _is_num(pt.get("cost")) else float("inf")
-        sort_metric = float(metric_val) if _is_num(metric_val) else cost_val
-        candidates.append({"point": pt, "cost": cost_val, "metric": sort_metric})
-
-    candidates.sort(key=lambda item: (item["cost"], item["metric"], str(item["point"].get("asset_id") or "")))
-    chosen = candidates[: max(top_k, 1)]
-    stats["kept"] = len(chosen)
-
-    derived: dict[str, dict[str, float]] = {}
-    if not chosen:
-        for name in target_params:
-            if name in base_bounds:
-                lo, hi = base_bounds[name]
-                derived[name] = {"low": round(lo, 6), "high": round(hi, 6)}
-        return {"bounds": derived, "fallback": True, "stats": stats, "sources": []}
-
-    for name in target_params:
-        vals = [float(item["point"]["params"][name]) for item in chosen]
-        vmin, vmax = min(vals), max(vals)
-        span = vmax - vmin
-        rec = recorded.get(name)
-        if isinstance(rec, dict) and _is_num(rec.get("low")) and _is_num(rec.get("high")):
-            clip_lo, clip_hi = float(rec["low"]), float(rec["high"])
-        elif name in base_bounds:
-            clip_lo, clip_hi = base_bounds[name]
-        else:
-            clip_lo, clip_hi = -float("inf"), float("inf")
-        box_w = (clip_hi - clip_lo) if math.isfinite(clip_hi - clip_lo) else max(span, 1.0)
-        pad = float(margin_ratio) * max(span, 0.05 * box_w)
-        lo = max(clip_lo, vmin - pad)
-        hi = min(clip_hi, vmax + pad)
-        derived[name] = {"low": round(lo, 6), "high": round(hi, 6)}
-
-    sources = sorted({
-        str(item["point"].get("run_id") or item["point"].get("asset_id") or "")
-        for item in chosen
-        if item["point"].get("run_id") or item["point"].get("asset_id")
-    })
-    return {"bounds": derived, "fallback": False, "stats": stats, "sources": sources[:20]}
 
 
 @dataclass
@@ -338,6 +235,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--adapter", default="openems")
     p.add_argument("--pairs", type=int, default=4)
     p.add_argument("--budget", type=int, default=6)
+    p.add_argument("--bounds-method", choices=("iqr", "minmax"), default="iqr")
     p.add_argument("--margin-ratio", type=float, default=0.15)
     p.add_argument("--top-k", type=int, default=15)
     p.add_argument("--exclude-target-le", type=float, default=-35.0)
@@ -360,6 +258,7 @@ def main(argv: list[str] | None = None) -> None:
         enriched,
         param_names=list(cold_bounds.keys()),
         cold_bounds=cold_bounds_tuples,
+        method=args.bounds_method,
         margin_ratio=args.margin_ratio,
         top_k=args.top_k,
         exclude_target_le=args.exclude_target_le,

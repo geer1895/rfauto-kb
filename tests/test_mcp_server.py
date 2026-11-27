@@ -18,7 +18,7 @@ pytest.importorskip("mcp")
 
 TOOLS = {
     "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
-    "dkb_prior_pack", "dkb_context", "dkb_graph", "dkb_scan", "dkb_verify_citations",
+    "dkb_prior_pack", "dkb_context", "dkb_graph", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
 }
 
 
@@ -184,6 +184,16 @@ async def test_verify_citations_tool_checks_quotes_and_fields(library: Path) -> 
     )
     assert res["total"] == 2 and res["verified"] == 1 and res["failed"] == 1
     assert res["items"][0]["ok"] is True and res["items"][1]["ok"] is False
+
+
+async def test_diagnose_tool_returns_rules_and_verifiable_citations(library: Path) -> None:
+    server = build_server(library)
+    res = await call(server, "dkb_diagnose", {"query": "2.4GHz wilkinson", "allow_fake": False})
+    assert res["facets"]["template_family"] == "wilkinson_power_divider"
+    assert res["recommended_bounds"]
+    assert res["citations"]
+    ver = await call(server, "dkb_verify_citations", {"citations": res["citations"]})
+    assert ver["failed"] == 0 and ver["verified"] == ver["total"]
 
 
 def test_client_registration_snippet() -> None:

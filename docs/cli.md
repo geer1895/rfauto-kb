@@ -88,6 +88,12 @@ more later), its best recorded points, then passages for whatever the
 question named that was not recognised. Each item carries its origin; the
 pack says which facets were used.
 
+### `dkb diagnose [QUERY] [--template FAMILY] [--symptom TEXT] [--f0 GHZ] [--band LOW HIGH] [--substrate NAME] [--top N] [--fidelity TIER] [--allow-fake] [--verify] [--json]`
+Assemble matching troubleshooting rules, parameter sensitivity rankings,
+quantile/IQR prior parameter bounds, and supporting passages with
+`verify`-ready citations. Pass `--verify` to run verbatim citation checking
+and exit 1 on any mismatch.
+
 ### `dkb graph ASSET_ID [--hops 1|2] [--json]`
 What an asset is linked to: its file's other assets, its template family,
 its run or points. `--hops 2` adds other runs of the same family.

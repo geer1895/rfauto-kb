@@ -473,3 +473,94 @@ def verify_answer_citations(store: Store, claims: list[dict[str, Any]]) -> dict[
     from .citations import verify_citations
 
     return verify_citations(store, claims)
+
+
+def prior_bounds(
+    store: Store,
+    template_family: str,
+    *,
+    band_ghz: list[float] | None = None,
+    f0_ghz: float | None = None,
+    substrate: str | None = None,
+    top_k: int = 15,
+    fidelity: str | None = None,
+    allow_fake: bool = False,
+    method: str = "iqr",
+    margin_ratio: float = 0.15,
+    exclude_target_le: float | None = None,
+) -> dict[str, Any]:
+    """Compute bounded prior ranges alongside ranked historical points for a template."""
+    from .priors import derive_prior_bounds, enrich_pack_metrics
+
+    pack = prior_pack(
+        store,
+        template_family,
+        band_ghz=band_ghz,
+        f0_ghz=f0_ghz,
+        substrate=substrate,
+        top_k=max(top_k, 25),
+        fidelity=fidelity,
+        allow_fake=allow_fake,
+    )
+    if not pack["points"]:
+        return {**pack, "recommended_bounds": {}, "bounds_meta": {"method": "fallback", "fallback": True}}
+    enriched = enrich_pack_metrics(store, pack)
+    derived = derive_prior_bounds(
+        enriched,
+        method=method,
+        margin_ratio=margin_ratio,
+        top_k=max(top_k, 15),
+        exclude_target_le=exclude_target_le,
+    )
+    pack["points"] = pack["points"][:top_k]
+    return {
+        **pack,
+        "recommended_bounds": derived["bounds"],
+        "bounds_meta": {
+            "method": derived["method"],
+            "fallback": derived["fallback"],
+            "stats": derived["stats"],
+            "sources": derived["sources"],
+            "provenance": derived["provenance"],
+        },
+    }
+
+
+def diagnose_design_issue(
+    store: Store,
+    *,
+    query: str = "",
+    template_family: str | None = None,
+    symptom: str = "",
+    f0_ghz: float | None = None,
+    band_ghz: list[float] | None = None,
+    substrate: str | None = None,
+    top_k: int = 5,
+    fidelity: str | None = None,
+    allow_fake: bool = False,
+    bounds_method: str = "iqr",
+    encoder: Any = None,
+    reranker: Any = None,
+    expand: bool = True,
+    extra_synonyms: tuple[tuple[str, ...], ...] = (),
+) -> dict[str, Any]:
+    """Assemble troubleshooting rules, sensitivity rankings, and prior bounds with citations."""
+    from .diagnose import diagnose_design
+
+    return diagnose_design(
+        store,
+        query=query,
+        template_family=template_family,
+        symptom=symptom,
+        f0_ghz=f0_ghz,
+        band_ghz=band_ghz,
+        substrate=substrate,
+        top_k=top_k,
+        fidelity=fidelity,
+        allow_fake=allow_fake,
+        bounds_method=bounds_method,
+        encoder=encoder,
+        reranker=reranker,
+        expand=expand,
+        extra_synonyms=extra_synonyms,
+    )
