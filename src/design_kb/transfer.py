@@ -89,6 +89,7 @@ def _template_substrate_map(store: Store) -> dict[str, dict[str, Any]]:
         er, h = sub.get("er"), sub.get("h_mm")
         entry = {
             "family": str(name),
+            "name": str(sub["name"]) if sub.get("name") else None,
             "er": float(er) if _is_num(er) else None,
             "h_mm": float(h) if _is_num(h) else None,
             "template_asset_id": row["asset_id"],
@@ -101,15 +102,111 @@ def _template_substrate_map(store: Store) -> dict[str, dict[str, Any]]:
     return out
 
 
-def _resolve_substrate(
-    store: Store, requested: str | dict[str, Any] | None, tmap: dict[str, dict[str, Any]]
+def _name_without_thickness(name: str) -> str:
+    """``ro4350b_h0.508`` -> ``ro4350b``: the material part of a recorded substrate name."""
+    return _H_IN_NAME.sub("", name)
+
+
+def _table_substrate(
+    name: str | None, table: dict[str, dict[str, Any]] | None
+) -> tuple[float | None, float | None, list[str]]:
+    """``(er, h_mm, how)`` the user attested for this substrate in ``[substrates]``.
+
+    Looked up by the full recorded name, then by the name without its thickness
+    suffix, so one entry serves every thickness of a material.
+    """
+    if not name or not table:
+        return None, None, []
+    material = _name_without_thickness(name)
+    for key, how in ((name, "its full name"), (material, "its name without the thickness suffix")):
+        if key and key in table:
+            entry = table[key] if isinstance(table[key], dict) else {}
+            er, h = entry.get("er"), entry.get("h_mm")
+            return (
+                float(er) if _is_num(er) else None,
+                float(h) if _is_num(h) else None,
+                [f"from the library configuration [substrates], matched by {how}"],
+            )
+    return None, None, []
+
+
+def substrate_numbers(
+    name: Any,
+    template: dict[str, Any] | None = None,
+    table: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """er / h_mm for a requested substrate: given directly, or via template assets.
+    """Which ``er`` and ``h_mm`` the substrate a design recorded can be given, and where each came from.
+
+    The record decides, in this order:
+
+    1. the library configuration (``[substrates]``): numbers a person attested for a
+       material, matched by the full recorded name or by the name without its
+       thickness suffix;
+    2. the family's template asset: it is the family's recipe, so its substrate is
+       taken as the family's — unless it names a laminate the design does not
+       record, in which case it was not written for this design;
+    3. the thickness parsed from the name itself (``ro4350b_h0.508`` -> 0.508 mm).
+
+    A number nobody stated stays ``None``: the library does not look up material
+    constants. ``how`` lists, in the same order, where each number came from.
+    """
+    info: dict[str, Any] = {"name": None, "er": None, "h_mm": None, "how": []}
+    if isinstance(name, dict):  # a design that recorded its substrate as more than a name
+        if name.get("name"):
+            info["name"] = str(name["name"]).strip() or None
+        if _is_num(name.get("er")):
+            info["er"] = float(name["er"])
+            info["how"].append("er recorded with the design")
+        if _is_num(name.get("h_mm")):
+            info["h_mm"] = float(name["h_mm"])
+            info["how"].append("h_mm recorded with the design")
+    elif isinstance(name, str) and name.strip():
+        info["name"] = name.strip()
+    elif name:
+        info["name"] = str(name)
+    er, h, how = _table_substrate(info["name"], table)
+    if info["er"] is None:
+        info["er"] = er
+    if info["h_mm"] is None:
+        info["h_mm"] = h
+    info["how"].extend(how)
+    if template and (template.get("er") is not None or template.get("h_mm") is not None):
+        own = template.get("name")
+        # The template is the family's recipe, so its substrate is taken as the family's — unless it
+        # names a laminate and the design records another: then it was not written for this design.
+        another_laminate = bool(info["name"]) and isinstance(own, str) and bool(own) and not (
+            substrate_key(own) in substrate_key(info["name"]) or substrate_key(info["name"]) in substrate_key(own)
+        )
+        if not another_laminate:
+            why = ("taken because the design records no substrate of its own" if not info["name"]
+                   else "the family's recipe; it names no laminate of its own" if not own
+                   else "whose substrate carries this name")
+            if info["er"] is None and template.get("er") is not None:
+                info["er"] = float(template["er"])
+                info["how"].append(f"er from the family's template asset, {why}")
+            if info["h_mm"] is None and template.get("h_mm") is not None:
+                info["h_mm"] = float(template["h_mm"])
+                info["how"].append(f"h_mm from the family's template asset, {why}")
+    from_name = _H_IN_NAME.search(info["name"]) if info["name"] else None
+    if from_name and info["h_mm"] is None:
+        info["h_mm"] = float(from_name.group(1))
+        info["how"].append("h_mm parsed from the recorded name")
+    return info
+
+
+def _resolve_substrate(
+    store: Store,
+    requested: str | dict[str, Any] | None,
+    tmap: dict[str, dict[str, Any]],
+    table: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """er / h_mm for a requested substrate: given directly, in ``[substrates]``, or via template assets.
 
     A name is matched against the substrate strings recorded on ``design_run``
     assets (same matcher the finder uses); the er and h come from the matched
-    family's template asset. A name like ``ro4350b_h0.508`` also gives h by
-    parsing, which is stated in the result.
+    family's template asset. The library configuration is asked first, and a
+    name like ``ro4350b_h0.508`` also gives h by parsing; each is stated in
+    the result.
     """
     info: dict[str, Any] = {
         "requested": requested,
@@ -135,8 +232,14 @@ def _resolve_substrate(
         return info
     name = str(requested).strip()
     info["name"] = name
+    table_er, table_h, table_how = _table_substrate(name, table)
+    info["how"].extend(table_how)
+    if table_er is not None:
+        info["er"], info["er_known"] = table_er, True
+    if table_h is not None:
+        info["h_mm"], info["h_known"] = table_h, True
     from_name = _H_IN_NAME.search(name)
-    if from_name:
+    if from_name and not info["h_known"]:
         info["h_mm"], info["h_known"] = float(from_name.group(1)), True
         info["how"].append("h_mm parsed from the recorded name")
 
@@ -154,9 +257,10 @@ def _resolve_substrate(
     for family in sorted(set(families)):
         entry = tmap.get(family)
         if entry and (entry.get("er") is not None or entry.get("h_mm") is not None):
-            if entry.get("er") is not None:
+            # fills in what is still unknown: a number the user attested stands
+            if entry.get("er") is not None and not info["er_known"]:
                 info["er"], info["er_known"] = float(entry["er"]), True
-            if entry.get("h_mm") is not None:
+            if entry.get("h_mm") is not None and not info["h_known"]:
                 info["h_mm"], info["h_known"] = float(entry["h_mm"]), True
             info["via_asset_ids"].append(entry["template_asset_id"])
             info["how"].append(
@@ -218,6 +322,7 @@ def match_source_tasks(
     substrate: str | dict[str, Any] | None = None,
     top_k: int = 5,
     allow_fake: bool = False,
+    substrates: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Candidate source tasks for a transfer, best first.
 
@@ -231,7 +336,7 @@ def match_source_tasks(
     bookkeeping on recorded bands, names and substrate constants.
     """
     tmap = _template_substrate_map(store)
-    target_sub = _resolve_substrate(store, substrate, tmap)
+    target_sub = _resolve_substrate(store, substrate, tmap, substrates)
     f_target = _center_ghz(band_ghz)
     points_by_run = _eval_points_by_run(store)
 
@@ -251,8 +356,8 @@ def match_source_tasks(
         else:
             band_dist = abs(center - f_target)
         sub_entry = tmap.get(str(family)) if family else None
-        er_src = sub_entry.get("er") if sub_entry else None
-        h_src = sub_entry.get("h_mm") if sub_entry else None
+        source_sub = substrate_numbers(fields.get("substrate"), sub_entry, substrates)
+        er_src, h_src = source_sub["er"], source_sub["h_mm"]
 
         er_dist = h_dist = None
         name_match: bool | None = None
@@ -290,6 +395,7 @@ def match_source_tasks(
                 "substrate": fields.get("substrate"),
                 "substrate_er": er_src,
                 "substrate_h_mm": h_src,
+                "substrate_how": source_sub["how"],  # where each of the two numbers came from
                 "template_asset_id": sub_entry.get("template_asset_id") if sub_entry else None,
                 "cost": cost,
                 "fidelity_tier": tier or None,
@@ -571,6 +677,7 @@ def suggest_scaled_bounds(
     target_band_ghz: list[float] | float,
     target_substrate: str | dict[str, Any] | None = None,
     real_only: bool = True,
+    substrates: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """First-order guided-wavelength scaling of a family's recorded lengths.
 
@@ -585,10 +692,12 @@ def suggest_scaled_bounds(
     with ``f`` in GHz. When ``target_substrate`` is not given the sources keep
     their own recorded substrates and the permittivity factor cancels (the
     factor is exactly the frequency ratio). When a substrate change is
-    requested, both the source family's and the target's ``er`` **and**
-    ``h_mm`` must be known from recorded template assets (or given directly):
-    wherever one of them is unknown the affected dimensions are left
-    unscaled, and the result says so.
+    requested, the target's ``er`` **and** ``h_mm`` must be known (given
+    directly, in the library's ``[substrates]`` table, or from a template
+    asset), and so must they for each source's own recorded substrate — see
+    :func:`substrate_numbers` for where a number may come from. A source
+    whose substrate is not fully known is left unscaled, and the result
+    says which and why.
 
     The return always carries ``derived=True``, ``cross_task_transfer=True``,
     ``derived_method="first_order_guided_wavelength_scaling"``, the source
@@ -606,9 +715,22 @@ def suggest_scaled_bounds(
         raise ValueError(f"no recorded design points for template {template!r}")
     tmap = _template_substrate_map(store)
     family_sub = tmap.get(str(template))
-    target_sub = _resolve_substrate(store, target_substrate, tmap)
+    target_sub = _resolve_substrate(store, target_substrate, tmap, substrates)
     substrate_change = target_substrate is not None
 
+    # What each source recorded for its substrate, and which numbers can be had for it. Sources of
+    # one family need not share a laminate, so each is resolved on its own record.
+    source_subs = [substrate_numbers(pt.get("substrate"), family_sub, substrates) for pt in sources]
+    recorded: dict[str, dict[str, Any]] = {}
+    for info in source_subs:
+        entry = recorded.setdefault(str(info["name"] or "(none)"), {"er": None, "h_mm": None, "how": [], "n_sources": 0})
+        entry["n_sources"] += 1
+        for key in ("er", "h_mm"):
+            if info[key] is not None:
+                entry[key] = info[key]
+        for line in info["how"]:
+            if line not in entry["how"]:
+                entry["how"].append(line)
     er_src = family_sub.get("er") if family_sub else None
     h_src = family_sub.get("h_mm") if family_sub else None
     substrate_block: dict[str, Any] = {
@@ -619,6 +741,8 @@ def suggest_scaled_bounds(
             "er_known": er_src is not None,
             "h_known": h_src is not None,
             "template_asset_id": family_sub.get("template_asset_id") if family_sub else None,
+            # Per recorded substrate name: the numbers its sources are scaled with, and where they came from.
+            "recorded": recorded,
         },
         "target": target_sub,
     }
@@ -632,12 +756,22 @@ def suggest_scaled_bounds(
     substrate_ready = True
     reasons: list[str] = []
     if substrate_change:
-        needed = (("source er", er_src is not None), ("source h_mm", h_src is not None),
-                  ("target er", target_sub["er_known"]), ("target h_mm", target_sub["h_known"]))
-        for label, known in needed:
+        for label, known in (("target er", target_sub["er_known"]), ("target h_mm", target_sub["h_known"])):
             if not known:
                 substrate_ready = False
                 reasons.append(f"{label} of the substrate is unknown, so affected dimensions are left unscaled")
+        if target_sub["er_known"] and target_sub["h_known"]:
+            # Each source is scaled only when both numbers are known for the substrate it recorded
+            # (source_factor decides per source); the ones that are not are named here.
+            for substrate_name, entry in sorted(recorded.items()):
+                missing = [label for label, key in (("er", "er"), ("h_mm", "h_mm")) if entry[key] is None]
+                if missing:
+                    what = "the substrate" if substrate_name == "(none)" else f"substrate {substrate_name!r}"
+                    reasons.append(
+                        f"source {' and '.join(missing)} of {what} is unknown, so its "
+                        f"{entry['n_sources']} source(s) are left unscaled: give the numbers in "
+                        "[substrates] of the library configuration, or record them on the template"
+                    )
 
     warnings: list[str] = [_SOLVER_WARNING, _ER_PROXY_WARNING]
     warnings.extend(reasons)
@@ -653,7 +787,7 @@ def suggest_scaled_bounds(
     for pt in sources:
         names.update(str(k) for k, v in (pt.get("params") or {}).items() if _is_num(v))
 
-    def source_factor(pt: dict[str, Any]) -> float | None:
+    def source_factor(pt: dict[str, Any], info: dict[str, Any]) -> float | None:
         band = pt.get("band_ghz")
         f_src = _center_ghz(band if isinstance(band, (list, tuple)) and len(band) == 2 else None)
         if f_src is None:
@@ -663,7 +797,9 @@ def suggest_scaled_bounds(
             no_band_source_ids.add(str(pt.get("asset_id") or pt.get("run_id")))
             return None
         if substrate_change:
-            return (f_src * math.sqrt(er_src)) / (f_target * math.sqrt(target_sub["er"]))
+            if info["er"] is None or info["h_mm"] is None:
+                return None  # this source's substrate is not fully known: not scaled, and said so
+            return (f_src * math.sqrt(info["er"])) / (f_target * math.sqrt(target_sub["er"]))
         return f_src / f_target
 
     for name in sorted(names):
@@ -683,11 +819,11 @@ def suggest_scaled_bounds(
         scaled_vals: list[float] = []
         factors: list[float] = []
         blocked = 0
-        for pt in sources:
+        for pt, info in zip(sources, source_subs, strict=True):
             value = (pt.get("params") or {}).get(name)
             if not _is_num(value):
                 continue
-            factor = source_factor(pt) if substrate_ready else None
+            factor = source_factor(pt, info) if substrate_ready else None
             if factor is None:
                 blocked += 1
                 continue
@@ -728,8 +864,11 @@ def suggest_scaled_bounds(
             }
 
     if substrate_change:
-        if not substrate_ready:
+        if not factors_all:
             warnings.append("Nothing was scaled: the substrate record is incomplete (see the reasons).")
+        elif reasons:
+            warnings.append("Some sources were left unscaled because their substrate is not fully "
+                            "known (see the reasons); the rest were scaled.")
     elif not factors_all and sources:
         warnings.append(
             "No source carries a recorded band to scale from, so no dimension was scaled."
@@ -750,8 +889,9 @@ def suggest_scaled_bounds(
                         "assumed proportional to lambda_g",
             "formula": "d_target = d_source * (f_source_GHz * sqrt(er_source)) / "
                        "(f_target_GHz * sqrt(er_target))",
-            "eps_eff_approximation": "eps_eff is approximated by the substrate er recorded on the "
-                                     "template asset; for microstrip eps_eff is lower than er and "
+            "eps_eff_approximation": "eps_eff is approximated by the substrate er a source or the "
+                                     "target has on record (template asset, the [substrates] table, "
+                                     "or given directly); for microstrip eps_eff is lower than er and "
                                      "depends on line width, so the factor is approximate",
             "length_rule": "a parameter scales when its recorded name ends with '_mm' and is not "
                            "thickness-like ('h_mm', 'thick', 'substrate', 'sub_')",

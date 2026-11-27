@@ -560,9 +560,11 @@ def build_server(home: str | Path | None = None) -> Any:
 
             try:
                 sources = match_source_tasks(
-                    store, template=template_family, band_ghz=band_ghz, substrate=substrate, top_k=top_k)
+                    store, template=template_family, band_ghz=band_ghz, substrate=substrate, top_k=top_k,
+                    substrates=config.substrates)
                 scaled = suggest_scaled_bounds(
-                    store, template_family, target_band_ghz=band_ghz, target_substrate=substrate)
+                    store, template_family, target_band_ghz=band_ghz, target_substrate=substrate,
+                    substrates=config.substrates)
             except (ValueError, RuntimeError) as exc:
                 return {"error": str(exc), "template_family": template_family, "sources": []}
             result: dict[str, Any] = {

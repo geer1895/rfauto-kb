@@ -442,3 +442,98 @@ def test_module_docstring_states_scaling_scope() -> None:
     doc = module.__doc__ or ""
     assert "lambda_g" in doc and "first order" in doc
     assert "substrate thickness" in doc and "metal thickness" in doc
+
+
+def _seed_named_substrates(tmp_path: Path) -> Store:
+    """Runs that record their laminate only by name, on a template that states no constants: the
+    shape a real library has."""
+    store = Store.open(tmp_path / "named.sqlite3")
+    runs = tmp_path / "named"
+    runs.mkdir()
+    store.upsert_root("runs", "runs", str(runs), False, {})
+    _add_file(store, runs, "template.json", [AssetDraft(
+        kind="template", title="template coupler", locator="root", text="coupler template",
+        fields={"template": "branchline_coupler", "params": ["arm_len_mm"]},
+    )])
+    rows = [("n1", "ro4350b_h0.508", 18.0), ("n2", "ro4350b_h0.508", 19.0), ("n3", "fr4_h1.6", 16.0)]
+    _add_file(store, runs, "runs.json", [AssetDraft(
+        kind="design_run", title=f"run {run_id}", locator=run_id,
+        fields={"run_id": run_id, "template_family": "branchline_coupler", "band_ghz": [2.3, 2.5],
+                "substrate": name, "params": {"arm_len_mm": length}, "outcome": {"s11_db_max_in_band": -15.0},
+                "fidelity_tier": "openems", "channel": "openems"},
+    ) for run_id, name, length in rows])
+    store.commit()
+    return store
+
+
+def test_substrate_numbers_come_from_the_users_table_then_the_record() -> None:
+    from design_kb.transfer import substrate_numbers
+
+    table = {"ro4350b": {"er": 3.66}}
+    # One entry serves every thickness: matched by the name without its thickness suffix.
+    info = substrate_numbers("ro4350b_h0.508", None, table)
+    assert info == {
+        "name": "ro4350b_h0.508", "er": 3.66, "h_mm": 0.508,
+        "how": ["from the library configuration [substrates], matched by its name without the thickness suffix",
+                "h_mm parsed from the recorded name"],
+    }
+    # The table comes before the template, and a template that names another laminate is not used.
+    other = substrate_numbers("ro4350b_h0.76", {"name": "fr4", "er": 4.4, "h_mm": 1.6}, table)
+    assert other["er"] == 3.66 and other["h_mm"] == 0.76
+    assert not any("template" in line for line in other["how"])
+    assert substrate_numbers("fr4_h1.6", {"name": "fr4", "er": 4.4, "h_mm": 1.6}, None)["er"] == 4.4
+    # A template that states constants for the whole family stands in where a design names nothing ...
+    bare = substrate_numbers(None, {"name": None, "er": 4.4, "h_mm": 0.508}, None)
+    assert bare["er"] == 4.4 and bare["h_mm"] == 0.508 and bare["name"] is None
+    # ... and nobody invents a number that was never stated.
+    unknown = substrate_numbers("unobtanium", None, None)
+    assert unknown == {"name": "unobtanium", "er": None, "h_mm": None, "how": []}
+    assert substrate_numbers({"name": "ro4350b", "er": 3.66})["how"] == ["er recorded with the design"]
+
+
+def test_scaling_uses_the_numbers_a_person_attested_per_recorded_substrate(tmp_path: Path) -> None:
+    from design_kb.transfer import match_source_tasks
+
+    store = _seed_named_substrates(tmp_path)
+    target = {"er": 2.2, "h_mm": 0.508}
+
+    # Nobody attested the permittivities: the thicknesses are read off the names, nothing is scaled, and it says why.
+    blind = suggest_scaled_bounds(store, "branchline_coupler", target_band_ghz=[5.7, 5.9], target_substrate=target)
+    recorded = blind["substrate"]["source_family"]["recorded"]
+    assert set(recorded) == {"ro4350b_h0.508", "fr4_h1.6"}
+    assert recorded["ro4350b_h0.508"]["h_mm"] == 0.508 and recorded["ro4350b_h0.508"]["er"] is None
+    arm = blind["scaled_params"]["arm_len_mm"]
+    assert arm["scaled"] is False
+    assert "source er of substrate 'ro4350b_h0.508' is unknown, so its 2 source(s) are left unscaled" in arm["reason"]
+    assert "source er of substrate 'fr4_h1.6' is unknown, so its 1 source(s)" in arm["reason"]
+    assert any("Nothing was scaled" in warning for warning in blind["warnings"])
+
+    # With the laminate attested, the two sources on it are scaled; the one on the other laminate still is not.
+    attested = {"ro4350b": {"er": 3.66}}
+    res = suggest_scaled_bounds(store, "branchline_coupler", target_band_ghz=[5.7, 5.9], target_substrate=target,
+                                substrates=attested)
+    arm = res["scaled_params"]["arm_len_mm"]
+    factor = (2.4 * math.sqrt(3.66)) / (5.8 * math.sqrt(2.2))
+    assert arm["scaled"] is True and arm["n_sources"] == 2
+    assert arm["scale_factor"]["median"] == pytest.approx(round(factor, 6))
+    assert arm["suggested_range"] == {"low": round(18.0 * factor, 6), "high": round(19.0 * factor, 6)}
+    assert res["n_sources_used"] == 2 and res["derived"] is True and res["cross_task_transfer"] is True
+    shown = res["substrate"]["source_family"]["recorded"]["ro4350b_h0.508"]
+    assert shown["er"] == 3.66 and shown["n_sources"] == 2 and "h_mm parsed from the recorded name" in shown["how"]
+    assert any("Some sources were left unscaled" in warning for warning in res["warnings"])
+    assert any("fr4_h1.6" in warning for warning in res["warnings"])
+
+    # Source matching states the same numbers, and where they came from.
+    by_run = {source["run_id"]: source for source in match_source_tasks(
+        store, template="branchline_coupler", band_ghz=[5.7, 5.9], substrate=target, top_k=5, substrates=attested)}
+    assert by_run["n1"]["substrate_er"] == 3.66 and by_run["n1"]["substrate_h_mm"] == 0.508
+    assert any("[substrates]" in line for line in by_run["n1"]["substrate_how"])
+    assert by_run["n3"]["substrate_er"] is None and by_run["n3"]["substrate_h_mm"] == 1.6
+
+    # A target named like a record is looked up in the table too.
+    by_name = suggest_scaled_bounds(store, "branchline_coupler", target_band_ghz=[5.7, 5.9],
+                                    target_substrate="ro4350b_h0.76", substrates=attested)
+    assert by_name["substrate"]["target"]["er"] == 3.66 and by_name["substrate"]["target"]["h_mm"] == 0.76
+    assert by_name["scaled_params"]["arm_len_mm"]["scale_factor"]["median"] == pytest.approx(
+        round(2.4 / 5.8, 6))  # the same laminate: only the band moves
+    store.close()

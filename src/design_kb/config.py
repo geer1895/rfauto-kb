@@ -123,6 +123,9 @@ class LibraryConfig:
     models: ModelSettings = field(default_factory=ModelSettings)
     search: SearchSettings = field(default_factory=SearchSettings)
     dedup: DedupSettings = field(default_factory=DedupSettings)
+    # Substrate constants a person attested, by the name designs record for the substrate (or by the
+    # material part of it): name -> {"er": ..., "h_mm": ...}. The library never looks these up itself.
+    substrates: dict[str, dict[str, float]] = field(default_factory=dict)
 
     @property
     def path(self) -> Path:
@@ -152,6 +155,11 @@ class LibraryConfig:
             for key in DedupSettings.__dataclass_fields__:
                 if key in dedup_raw:
                     setattr(config.dedup, key, dedup_raw[key])
+            for name, entry in raw.get("substrates", {}).items():
+                numbers = {key: float(entry[key]) for key in ("er", "h_mm")
+                           if isinstance(entry, dict) and isinstance(entry.get(key), (int, float))}
+                if numbers:
+                    config.substrates[str(name)] = numbers
         return config
 
     def save(self) -> None:
@@ -185,6 +193,9 @@ class LibraryConfig:
         if dedup != asdict(DedupSettings()):
             lines += ["", "[dedup]"]
             lines += [f"{key} = {value}" for key, value in dedup.items()]
+        for name, numbers in self.substrates.items():
+            lines += ["", f"[substrates.{quote(name)}]"]
+            lines += [f"{key} = {value}" for key, value in numbers.items()]
         for root in self.roots:
             lines += ["", "[[roots]]", f"name = {quote(root.name)}",
                       f"path = {quote(root.path)}", f"nda = {'true' if root.nda else 'false'}",

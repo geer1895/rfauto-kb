@@ -1642,9 +1642,9 @@ def transfer_prior(
             wanted["h_mm" if key.strip() in ("h", "h_mm") else "er"] = float(value)
     try:
         sources = match_source_tasks(session.store(), template=template, band_ghz=list(band) if band else None,
-                                     substrate=wanted, top_k=top_k)
+                                     substrate=wanted, top_k=top_k, substrates=session.config().substrates)
         scaled = suggest_scaled_bounds(session.store(), template, target_band_ghz=list(band) if band else None,
-                                       target_substrate=wanted)
+                                       target_substrate=wanted, substrates=session.config().substrates)
     except (ValueError, RuntimeError) as exc:
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=1) from exc
