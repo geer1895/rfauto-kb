@@ -6,11 +6,14 @@ mean value, are written nowhere in the file. They are worked out from the cells
 that were read, so they are kept under ``derived`` next to the way they were
 found. They sum up what the file records; nothing is computed from them.
 
-Arrays are read for their names, shapes and types, never for their values. NPY
-and NPZ need numpy; Parquet, HDF5 and MAT need libraries the core does not
-install. When one is missing the file is still registered, and the asset says
-which extra would read it. Nothing is ever unpickled: an array of Python
-objects is reported from its header and left alone.
+Arrays are read for their names, shapes and types. NPY and NPZ need numpy;
+Parquet, HDF5 and MAT need libraries the core does not install. When one is
+missing the file is still registered, and the asset says which extra would read
+it. Nothing is ever unpickled: an array of Python objects is reported from its
+header and left alone. The values themselves are read only for the small
+summaries under ``derived`` — count, smallest, largest, mean, NaN count — and
+only for arrays of a real integer or float type that stay within a strict
+value budget; anything larger is skipped and the asset says so.
 """
 
 from __future__ import annotations
@@ -45,6 +48,9 @@ MAX_ARRAYS = 500  # arrays listed; a larger archive or tree is cut here
 MAX_ATTRIBUTES = 100
 MAX_HEADER_BYTES = 4 << 20  # an .npy header is a plain literal, but it is still not read without bound
 MAX_ARRAY_FILE_MB = 256  # above this an array file is registered, not opened
+MAX_SUM_VALUES = 2_000_000  # values summarized per array; a larger one is skipped with a note
+MAX_SUM_TOTAL = 8_000_000  # values summarized per file; the budget runs out and the rest is skipped
+_FREQ_HINTS = ("freq", "f_ghz", "f_hz")  # a name containing one of these reads as a frequency axis
 
 _DELIMITERS = (",", "\t", ";", "|")
 _BOMS = ((codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
@@ -325,7 +331,7 @@ class Reading(NamedTuple):
 
 class ArrayConnector:
     id = "array"
-    version = "1"
+    version = "2"
     extensions = ("npy", "npz", "parquet", "h5", "hdf5", "mat")
     # The readers it reads through, by import name. The pipeline appends the ones it finds to the
     # version it records, so installing one later has these files read again by an ordinary scan.
@@ -357,13 +363,14 @@ class ArrayConnector:
         if pickled:
             notes.append(f"holds pickled Python objects ({', '.join(pickled[:20])}): their headers were "
                          "read, their values were not; nothing is ever unpickled")
+        derived: dict[str, Any] = {
+            "method": "elements counted from the shape each header states",
+            "n_arrays": len(arrays),
+            "elements": sum(prod(entry["shape"]) for entry in arrays if "shape" in entry),
+            **(_array_summaries(rec, arrays, reading.reader) or {}),
+        }
         fields: dict[str, Any] = {
-            **catalog_fields(rec), "arrays": arrays, **reading.extra,
-            "derived": {
-                "method": "elements counted from the shape each header states; no value was read",
-                "n_arrays": len(arrays),
-                "elements": sum(prod(entry["shape"]) for entry in arrays if "shape" in entry),
-            },
+            **catalog_fields(rec), "arrays": arrays, **reading.extra, "derived": derived,
         }
         if any(notes):
             fields["note"] = "; ".join(note for note in notes if note)
@@ -384,6 +391,124 @@ def _title(rec, arrays: list[dict[str, Any]]) -> str:
     shape = "x".join(str(n) for n in arrays[0]["shape"]) or "scalar"
     kind = f"{len(arrays[0]['fields'])} fields" if "fields" in arrays[0] else arrays[0]["dtype"]
     return f"{rec.name} ({kind} {shape})"
+
+
+# ------------------------------------------------------------------ array summaries
+
+
+def _values_of(rec, reader: str):
+    """A function that reads one array's values, or None when this reader cannot.
+
+    The size is checked before this is called; the reader here only opens what
+    the header described. Pickled arrays never reach it.
+    """
+    np = library("numpy")
+    if np is None:
+        return None
+    if reader == "numpy":
+        if rec.ext == "npy":
+            return lambda entry: np.load(rec.path, mmap_mode="r", allow_pickle=False)
+        return lambda entry: np.load(rec.path, allow_pickle=False)[entry["name"]]
+    if reader == "h5py":
+        def read(entry):
+            h5py = library("h5py")
+            with h5py.File(rec.path, "r") as handle:
+                return handle[entry["name"]][()]
+        return read
+    if reader == "scipy.io.whosmat":
+        def read(entry):
+            scipy = library("scipy.io")
+            return scipy.loadmat(rec.path, variable_names=[entry["name"]])[entry["name"]]
+        return read
+    return None
+
+
+def _number(value) -> Any:
+    """One recorded value as a JSON-safe number; infinity and NaN are written out."""
+    value = float(value)
+    return value if math.isfinite(value) else str(value)
+
+
+def _summary(np, name: str, values) -> dict[str, Any] | None:
+    """count, min, max, mean and NaN count of one array's values; first and last of a frequency axis.
+
+    An array whose name suggests it holds the sweep's frequency axis (one
+    containing ``freq``, ``f_ghz`` or ``f_hz``) keeps its first and last value,
+    which is where a sweep starts and ends. Only arrays of a real integer or
+    float type are summarized; a bool, complex or structured one returns None.
+    """
+    kind = getattr(values.dtype, "kind", "")
+    if kind not in ("i", "u", "f"):
+        return None
+    flat = values.ravel()
+    out: dict[str, Any] = {"count": int(flat.size)}
+    if not flat.size:
+        return out
+    finite = flat if kind != "f" else flat[np.isfinite(flat)]
+    nan = int(flat.size) - int(finite.size)
+    if nan > 0:
+        out["nan"] = nan
+    if finite.size:
+        out["min"] = _number(finite.min())
+        out["max"] = _number(finite.max())
+        out["mean"] = float(f"{finite.mean():.6g}")
+    if any(hint in name.lower() for hint in _FREQ_HINTS):
+        out["first"] = _number(flat[0])
+        out["last"] = _number(flat[-1])
+    return out
+
+
+def _as_array(np, values):
+    return values if hasattr(values, "ravel") and hasattr(values, "dtype") else np.asarray(values)
+
+
+def _array_summaries(rec, arrays: list[dict[str, Any]], reader: str) -> dict[str, Any] | None:
+    """The bounded summaries of an array file's numeric arrays, and the sentence saying how.
+
+    Nothing larger than the budget is read; what was skipped is said, with why.
+    """
+    np = library("numpy")
+    load = _values_of(rec, reader)
+    if np is None or load is None or not arrays:
+        return None
+    summaries: dict[str, Any] = {}
+    skipped: dict[str, str] = {}
+    budget = MAX_SUM_TOTAL
+    for entry in arrays:
+        name = entry["name"]
+        if entry.get("pickled"):
+            skipped[name] = "an array of Python objects is never unpickled"
+            continue
+        if "fields" in entry:
+            skipped[name] = "a structured array is not summarized"
+            continue
+        count = prod(entry["shape"]) if entry.get("shape") else 1
+        if count > MAX_SUM_VALUES:
+            skipped[name] = f"more than {MAX_SUM_VALUES:,} values"
+            continue
+        if count > budget:
+            skipped[name] = "the file's summary budget ran out"
+            continue
+        budget -= count
+        try:
+            summary = _summary(np, name, _as_array(np, load(entry)))
+        except Exception as exc:
+            skipped[name] = f"could not be read: {type(exc).__name__}: {str(exc)[:80]}"
+            continue
+        if summary:
+            summaries[name] = summary
+    out: dict[str, Any] = {
+        "summaries_method": "count, min, max and mean of each array of a real integer or float "
+                            "type within the value budget, its NaN count when there is one, and "
+                            "the first and last value of a name that reads as a frequency axis "
+                            "(one containing freq, f_ghz or f_hz); nothing beyond the budget "
+                            "is read",
+    }
+    if summaries:
+        out["summaries"] = summaries
+    if skipped:
+        out["summaries_skipped"] = skipped
+    return out
 
 
 def _unread(reader: str, note: str) -> Reading:
@@ -582,6 +707,54 @@ def _footer_polars(polars, path):
 _FOOTERS = (("pyarrow.parquet", _footer_arrow), ("fastparquet", _footer_fastparquet), ("polars", _footer_polars))
 
 
+def _parquet_summaries(path: Path, n_rows: int) -> dict[str, Any]:
+    """The numeric columns' summaries, one column read at a time, within the value budget.
+
+    Only pyarrow's reader can take a single column; where fastparquet or polars
+    read the footer there are no summaries, and the asset does not pretend.
+    """
+    pa, parquet = library("pyarrow"), library("pyarrow.parquet")
+    np = library("numpy")
+    if pa is None or parquet is None or np is None:
+        return {}
+    summaries: dict[str, Any] = {}
+    skipped: dict[str, str] = {}
+    budget = MAX_SUM_TOTAL
+    file = parquet.ParquetFile(path)
+    try:
+        for field in file.schema_arrow:
+            if not (pa.types.is_integer(field.type) or pa.types.is_floating(field.type)):
+                continue
+            if n_rows > MAX_SUM_VALUES:
+                skipped[field.name] = f"more than {MAX_SUM_VALUES:,} values"
+                continue
+            if n_rows > budget:
+                skipped[field.name] = "the file's summary budget ran out"
+                continue
+            budget -= n_rows
+            try:
+                values = file.read(columns=[field.name]).column(0).to_numpy(zero_copy_only=False)
+                summary = _summary(np, field.name, _as_array(np, values))
+            except Exception as exc:
+                skipped[field.name] = f"could not be read: {type(exc).__name__}: {str(exc)[:80]}"
+                continue
+            if summary:
+                summaries[field.name] = summary
+    finally:
+        file.close()  # the source file is not held open one moment longer than the summaries take
+    out: dict[str, Any] = {
+        "summaries_method": "count, min, max and mean of each integer or float column within the "
+                            "value budget, its NaN count when there is one, and the first and "
+                            "last value of a name that reads as a frequency axis (one containing "
+                            "freq, f_ghz or f_hz); nothing beyond the budget is read",
+    }
+    if summaries:
+        out["summaries"] = summaries
+    if skipped:
+        out["summaries_skipped"] = skipped
+    return out
+
+
 def _parquet(ctx: ExtractContext) -> Iterator[AssetDraft]:
     """Column names and types, rows and row groups, from the footer, through whichever reader is installed."""
     rec = ctx.file
@@ -595,11 +768,17 @@ def _parquet(ctx: ExtractContext) -> Iterator[AssetDraft]:
         except Exception as exc:  # a reader that is installed but cannot open it: the next one may
             failures.append(f"{name}: {type(exc).__name__}: {str(exc)[:120]}")
             continue
+        fields: dict[str, Any] = {**catalog_fields(rec), "columns": list(types),
+                                  "column_types": types, **info}
+        if name == "pyarrow.parquet":
+            summaries = _parquet_summaries(rec.path, info["n_rows"])
+            if summaries:
+                fields["derived"] = summaries
         yield AssetDraft(
             kind="table", title=f"{rec.name} ({_count(info['n_rows'], 'row')} x "
                                 f"{_count(len(types), 'column')})", locator="root",
             text="\n".join([rec.name, *types]),
-            fields={**catalog_fields(rec), "columns": list(types), "column_types": types, **info},
+            fields=fields,
             tags=["table", rec.ext], level=Level.PARSED,
             evidence={"columns": len(types), "reader": name},
         )

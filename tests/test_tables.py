@@ -119,10 +119,12 @@ def test_npy_and_npz_report_names_shapes_and_types_from_their_headers(tmp_path: 
     (single,) = read(tables.ArrayConnector(), field, tmp_path)
     assert single.kind == "array" and single.title == "field.npy (float32 2x3)"
     assert single.fields["arrays"] == [{"name": "field.npy", "type": "array", "shape": [2, 3], "dtype": "float32"}]
-    assert single.fields["derived"] == {
-        "method": "elements counted from the shape each header states; no value was read",
-        "n_arrays": 1, "elements": 6,
+    rest = {key: value for key, value in single.fields["derived"].items() if not key.startswith("summaries")}
+    assert rest == {"method": "elements counted from the shape each header states", "n_arrays": 1, "elements": 6}
+    assert single.fields["derived"]["summaries"] == {
+        "field.npy": {"count": 6, "min": 0.0, "max": 5.0, "mean": 2.5},
     }
+    assert json.dumps(single.fields, allow_nan=False)
 
     archive = tmp_path / "run.npz"
     np.savez(archive, loss=np.zeros((4,), dtype=np.int16),
@@ -130,6 +132,10 @@ def test_npy_and_npz_report_names_shapes_and_types_from_their_headers(tmp_path: 
     (packed,) = read(tables.ArrayConnector(), archive, tmp_path)
     assert packed.title == "run.npz" and [a["name"] for a in packed.fields["arrays"]] == ["loss", "mask"]
     assert packed.fields["arrays"][1]["order"] == "F" and packed.fields["derived"]["elements"] == 8
+    assert packed.fields["derived"]["summaries"] == {
+        "loss": {"count": 4, "min": 0, "max": 0, "mean": 0.0},
+        "mask": {"count": 4, "min": 1, "max": 4, "mean": 2.5},
+    }
 
     for name, data in (("broken.npy", b"not a numpy file"), ("broken.npz", b"PK\x03\x04not a zip")):
         broken = tmp_path / name
@@ -356,6 +362,97 @@ def test_parquet_hdf5_and_mat_files_are_read_by_their_reader_where_it_is_install
             # scipy lists a string variable as one row of characters, not as 1 x len
             {"name": "name", "type": "variable", "shape": [1], "dtype": "char"},
         ]
+
+
+def test_arrays_within_the_budget_are_summarized_and_the_rest_is_said(tmp_path: Path,
+                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    np = pytest.importorskip("numpy")
+    source = tmp_path / "run.npz"
+    np.savez(source, freq_ghz=np.array([2.0, 2.5, 3.0]), gain_db=np.array([1.0, np.nan, -3.0]),
+             flags=np.array([True, False]))
+    (asset,) = read(tables.ArrayConnector(), source, tmp_path)
+    derived = asset.fields["derived"]
+    json.dumps(asset.fields, allow_nan=False)
+    assert derived["summaries"] == {
+        "freq_ghz": {"count": 3, "min": 2.0, "max": 3.0, "mean": 2.5, "first": 2.0, "last": 3.0},
+        "gain_db": {"count": 3, "min": -3.0, "max": 1.0, "mean": -1.0, "nan": 1},
+        # "flags" holds bools, not numbers: no summary, and none promised
+    }
+    assert "freq" in derived["summaries_method"] and "value budget" in derived["summaries_method"]
+    assert "summaries_skipped" not in derived
+
+    # A structured array is a table, not a numeric array: it is skipped, and the asset says so.
+    named = tmp_path / "named.npy"
+    np.save(named, np.array([("a", 1.5)], dtype=[("label", "U8"), ("value", "f4")]))
+    (one,) = read(tables.ArrayConnector(), named, tmp_path)
+    assert one.fields["derived"]["summaries_skipped"] == {"named.npy": "a structured array is not summarized"}
+
+    # The per-array and per-file budgets leave larger arrays unread, and the asset says which.
+    monkeypatch.setattr(tables, "MAX_SUM_VALUES", 4)
+    monkeypatch.setattr(tables, "MAX_SUM_TOTAL", 5)
+    archive = tmp_path / "big.npz"
+    np.savez(archive, small=np.zeros(3), wide=np.zeros(6), other=np.zeros(4))
+    (capped,) = read(tables.ArrayConnector(), archive, tmp_path)
+    assert capped.fields["derived"]["summaries"] == {"small": {"count": 3, "min": 0.0, "max": 0.0, "mean": 0.0}}
+    assert capped.fields["derived"]["summaries_skipped"] == {
+        "wide": "more than 4 values", "other": "the file's summary budget ran out",
+    }
+
+
+def test_hdf5_and_mat_arrays_are_summarized_where_their_reader_is_installed(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    h5py = tables.library("h5py")
+    source = tmp_path / "fields.h5"
+    if h5py is None:
+        source.write_bytes(HDF5)
+    else:
+        with h5py.File(source, "w") as handle:
+            handle.create_dataset("freq_hz", data=np.array([1e9, 2e9, 3e9]))
+            group = handle.create_group("mesh")
+            group.create_dataset("nodes", data=np.arange(4, dtype=np.float64).reshape(2, 2))
+    (asset,) = read(tables.ArrayConnector(), source, tmp_path)
+    if h5py is None:
+        assert asset.level == Level.CATALOG
+    else:
+        json.dumps(asset.fields, allow_nan=False)
+        assert asset.fields["derived"]["summaries"] == {
+            "freq_hz": {"count": 3, "min": 1e9, "max": 3e9, "mean": 2e9, "first": 1e9, "last": 3e9},
+            "mesh/nodes": {"count": 4, "min": 0.0, "max": 3.0, "mean": 1.5},
+        }
+
+    scipy = tables.library("scipy.io")
+    source = tmp_path / "data.mat"
+    if scipy is None:
+        source.write_bytes(b"MATLAB 5.0 MAT-file" + b"\0" * 16)
+    else:
+        scipy.savemat(source, {"s11": [[0.1, 0.2]], "name": "demo"})
+    (asset,) = read(tables.ArrayConnector(), source, tmp_path)
+    if scipy is None:
+        assert asset.level == Level.CATALOG
+    else:
+        json.dumps(asset.fields, allow_nan=False)
+        assert asset.fields["derived"]["summaries"] == {
+            "s11": {"count": 2, "min": 0.1, "max": 0.2, "mean": 0.15},
+        }
+        # The string variable is not a numeric array, so it has no summary and no excuse.
+
+
+def test_a_parquet_table_is_summarized_by_column_when_pyarrow_reads_it(tmp_path: Path) -> None:
+    if not tables.library("pyarrow.parquet") or not tables.library("numpy"):
+        pytest.skip("the summaries here are read with pyarrow")
+    pyarrow = pytest.importorskip("pyarrow")
+    parquet = pytest.importorskip("pyarrow.parquet")
+    source = tmp_path / "sweep.parquet"
+    parquet.write_table(pyarrow.table({"freq_ghz": [2.0, 2.5, 3.0], "gain_db": [1.0, None, -3.0],
+                                       "note": ["a", "b", "c"]}), source)
+    (asset,) = read(tables.ArrayConnector(), source, tmp_path)
+    derived = asset.fields["derived"]
+    json.dumps(asset.fields, allow_nan=False)
+    assert derived["summaries"] == {
+        "freq_ghz": {"count": 3, "min": 2.0, "max": 3.0, "mean": 2.5, "first": 2.0, "last": 3.0},
+        "gain_db": {"count": 3, "min": -3.0, "max": 1.0, "mean": -1.0, "nan": 1},
+    }
+    assert "summaries_method" in derived and "note" not in derived["summaries"]
 
 
 def test_the_table_limits_are_ingest_settings_and_changing_one_reads_the_tables_again(
