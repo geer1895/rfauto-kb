@@ -25,7 +25,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 STATUS_OK = "ok"
 STATUS_EMPTY = "empty"  # a connector ran and reported nothing: not a success
@@ -134,6 +134,46 @@ CREATE TABLE IF NOT EXISTS asset_vectors (
     vector BLOB NOT NULL,
     PRIMARY KEY (asset_id, encoder)
 );
+-- Relations stated between assets, derived deterministically from what the assets record
+-- (see graph.py). Derived data like the full-text index: rebuildable from the assets at any
+-- time. An id that starts with "note:" is a design note, not an asset.
+CREATE TABLE IF NOT EXISTS asset_edges (
+    src_id TEXT NOT NULL,
+    dst_id TEXT NOT NULL,
+    rel TEXT NOT NULL,
+    weight REAL NOT NULL DEFAULT 1.0,
+    source_method TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (src_id, dst_id, rel)
+);
+CREATE INDEX IF NOT EXISTS asset_edges_dst ON asset_edges (dst_id, rel);
+-- What was learned, held to the evidence for it. A note written by a model waits for a person;
+-- one written by a person at the command line stands as theirs. A note that a later finding or
+-- a person overturns is superseded, not deleted, and takes no part from then on. Whether the
+-- evidence is still in the library is checked when a note is read, never stored.
+CREATE TABLE IF NOT EXISTS design_notes (
+    note_id TEXT PRIMARY KEY,
+    scope_template TEXT NOT NULL DEFAULT '',
+    scope_band TEXT NOT NULL DEFAULT '',
+    claim TEXT NOT NULL,
+    status TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    valid_at TEXT NOT NULL,
+    invalid_at TEXT,
+    superseded_by TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS design_note_evidence (
+    note_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    asset_id TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    PRIMARY KEY (note_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS design_note_evidence_asset ON design_note_evidence (asset_id);
 """
 
 
@@ -500,8 +540,13 @@ class Store:
             self.fts_remove(asset_id)
             self.conn.execute("DELETE FROM assets WHERE asset_id = ?", (asset_id,))
             # Reviews are kept: they are the record of what was asked and what came back.
+            # So are design notes: whether their evidence is still there is checked when they are read.
             for table in ("asset_vectors", "promotions"):
                 self.conn.execute(f"DELETE FROM {table} WHERE asset_id = ?", (asset_id,))
+            # Relations are derived from the assets, so they go with the asset, both ways.
+            self.conn.execute(
+                "DELETE FROM asset_edges WHERE src_id = ? OR dst_id = ?", (asset_id, asset_id)
+            )
         if deleted:
             self._vec_cache.clear()
 
@@ -642,6 +687,160 @@ class Store:
         cursor = self.conn.execute("UPDATE reviews SET status = ?, reason = ? WHERE id = ?",
                                    (status, reason, review_id))
         return cursor.rowcount > 0
+
+    # -------------------------------------------------------------------- edges
+    def set_edges(self, edges: Iterable[Sequence[Any]]) -> int:
+        """Write relations: ``(src_id, dst_id, rel, weight, source_method)``. An existing one is updated."""
+        rows = [(str(src), str(dst), str(rel), float(weight), str(method), utcnow())
+                for src, dst, rel, weight, method in edges]
+        if rows:
+            self.conn.executemany(
+                "INSERT INTO asset_edges (src_id, dst_id, rel, weight, source_method, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(src_id, dst_id, rel) DO UPDATE SET weight = excluded.weight, "
+                "source_method = excluded.source_method, updated_at = excluded.updated_at",
+                rows,
+            )
+        return len(rows)
+
+    def clear_edges(self, src_ids: Sequence[str], *, rel: str | None = None) -> int:
+        """Forget the relations that start at these ids, optionally only of one kind."""
+        removed = 0
+        for chunk in _chunks(src_ids):
+            marks = ",".join("?" * len(chunk))
+            cursor = self.conn.execute(
+                f"DELETE FROM asset_edges WHERE src_id IN ({marks})" + (" AND rel = ?" if rel else ""),
+                (*chunk, rel) if rel else chunk,
+            )
+            removed += cursor.rowcount
+        return removed
+
+    def delete_edges(self, ids: Sequence[str]) -> int:
+        """Forget every relation that touches these ids, in either direction."""
+        removed = 0
+        for chunk in _chunks(ids):
+            marks = ",".join("?" * len(chunk))
+            cursor = self.conn.execute(
+                f"DELETE FROM asset_edges WHERE src_id IN ({marks}) OR dst_id IN ({marks})",
+                (*chunk, *chunk),
+            )
+            removed += cursor.rowcount
+        return removed
+
+    def edges_from(self, src_ids: Sequence[str], *, rel: str | None = None) -> list[sqlite3.Row]:
+        """Relations that start at these ids."""
+        return _edges(self.conn, "src_id", src_ids, rel)
+
+    def edges_to(self, dst_ids: Sequence[str], *, rel: str | None = None) -> list[sqlite3.Row]:
+        """Relations that end at these ids."""
+        return _edges(self.conn, "dst_id", dst_ids, rel)
+
+    def edge_stats(self) -> dict[str, Any]:
+        """How many relations there are, by kind, and how many ids they connect."""
+        by_rel = {
+            row["rel"]: row["n"] for row in self.conn.execute(
+                "SELECT rel, COUNT(*) AS n FROM asset_edges GROUP BY rel ORDER BY n DESC, rel"
+            )
+        }
+        nodes = self.conn.execute(
+            "SELECT COUNT(*) FROM (SELECT src_id AS id FROM asset_edges "
+            "UNION SELECT dst_id FROM asset_edges)"
+        ).fetchone()[0]
+        return {"edges": sum(by_rel.values()), "by_rel": by_rel, "nodes": nodes}
+
+    # ------------------------------------------------------------- design notes
+    def add_note(
+        self, claim: str, evidence: Sequence[Sequence[str]], *, scope_template: str = "",
+        scope_band: str = "", origin: str = "person", model: str = "", status: str | None = None,
+        valid_at: str | None = None, reason: str = "",
+    ) -> str:
+        """Record what was learned, with the evidence for it as ``(asset_id, quote)`` pairs.
+
+        A person's note stands as approved. A model's waits for a person (``pending_review``)
+        unless a status is given.
+        """
+        if not str(claim).strip():
+            raise ValueError("a note needs a claim")
+        if not evidence:
+            raise ValueError("a note needs evidence")
+        now = utcnow()
+        pairs = [(str(asset_id), str(quote)) for asset_id, quote in evidence]
+        note_id = short_id("note", claim, json.dumps(pairs, ensure_ascii=False), now)
+        state = status or ("approved" if origin == "person" else "pending_review")
+        self.conn.execute(
+            "INSERT INTO design_notes (note_id, scope_template, scope_band, claim, status, origin, model, "
+            "valid_at, reason, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (note_id, scope_template, scope_band, claim.strip(), state, origin, model,
+             valid_at or now, reason, now, now),
+        )
+        self.conn.executemany(
+            "INSERT INTO design_note_evidence (note_id, ordinal, asset_id, quote) VALUES (?, ?, ?, ?)",
+            [(note_id, ordinal, asset_id, quote) for ordinal, (asset_id, quote) in enumerate(pairs)],
+        )
+        return note_id
+
+    def get_note(self, note_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM design_notes WHERE note_id = ?", (note_id,)).fetchone()
+        return self._note(row) if row else None
+
+    def list_notes(
+        self, *, status: str | None = None, scope_template: str | None = None, retired: bool = False,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Notes, oldest first. Unless ``retired``, only those that still take part: not superseded."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if scope_template:
+            clauses.append("scope_template = ?")
+            params.append(scope_template)
+        if not retired:
+            clauses.append("invalid_at IS NULL")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = self.conn.execute(
+            f"SELECT * FROM design_notes{where} ORDER BY created_at, rowid LIMIT ?", (*params, int(limit))
+        ).fetchall()
+        return [self._note(row) for row in rows]
+
+    def set_note_status(self, note_id: str, status: str, reason: str = "") -> bool:
+        cursor = self.conn.execute(
+            "UPDATE design_notes SET status = ?, reason = ?, updated_at = ? WHERE note_id = ?",
+            (status, reason, utcnow(), note_id),
+        )
+        return cursor.rowcount > 0
+
+    def supersede_note(self, note_id: str, by_note_id: str, reason: str = "") -> bool:
+        """Retire a note in favour of a later one. It stays on record and stops taking part."""
+        if self.get_note(by_note_id) is None:
+            return False
+        now = utcnow()
+        cursor = self.conn.execute(
+            "UPDATE design_notes SET status = 'superseded', superseded_by = ?, invalid_at = ?, reason = ?, "
+            "updated_at = ? WHERE note_id = ?",
+            (by_note_id, now, reason, now, note_id),
+        )
+        return cursor.rowcount > 0
+
+    def _note(self, row: sqlite3.Row) -> dict[str, Any]:
+        note = dict(row)
+        held = self.conn.execute(
+            "SELECT asset_id, quote FROM design_note_evidence WHERE note_id = ? ORDER BY ordinal",
+            (note["note_id"],),
+        ).fetchall()
+        present: set[str] = set()
+        for chunk in _chunks([item["asset_id"] for item in held]):
+            marks = ",".join("?" * len(chunk))
+            present.update(r[0] for r in self.conn.execute(
+                f"SELECT asset_id FROM assets WHERE asset_id IN ({marks})", chunk
+            ))
+        note["evidence"] = [
+            {"asset_id": item["asset_id"], "quote": item["quote"], "in_library": item["asset_id"] in present}
+            for item in held
+        ]
+        note["evidence_missing"] = [item["asset_id"] for item in held if item["asset_id"] not in present]
+        return note
 
     # ----------------------------------------------------------------- vectors
     def set_vector(self, asset_id: str, encoder: str, vector: list[float]) -> None:
@@ -826,6 +1025,11 @@ class Store:
                 (STATUS_OK,),
             )
         }
+        notes_by_status = {
+            r["status"]: r["n"] for r in self.conn.execute(
+                "SELECT status, COUNT(*) AS n FROM design_notes GROUP BY status"
+            )
+        }
         return {
             "roots": [dict(r) for r in self.list_roots()],
             "files": one("SELECT COUNT(*) FROM files"),
@@ -833,6 +1037,8 @@ class Store:
             "files_by_level": {str(k): v for k, v in sorted(by_level.items())},
             "assets": one("SELECT COUNT(*) FROM assets"),
             "assets_by_kind": by_kind,
+            "edges": self.edge_stats(),
+            "design_notes": notes_by_status,
         }
 
     def coverage(self, root_id: str | None = None) -> dict[str, Any]:
@@ -858,6 +1064,30 @@ class Store:
                 entry["by_level"].get(str(row["level"]), 0) + row["n"]
             )
         return {"per_ext": per_ext}
+
+
+def _chunks(ids: Iterable[str], size: int = 500) -> Iterable[list[str]]:
+    """Id lists short enough for SQLite's limit on the variables in one statement."""
+    chunk: list[str] = []
+    for asset_id in ids:
+        chunk.append(str(asset_id))
+        if len(chunk) >= size:
+            yield chunk
+            chunk = []
+    if chunk:
+        yield chunk
+
+
+def _edges(conn: sqlite3.Connection, column: str, ids: Iterable[str], rel: str | None) -> list[sqlite3.Row]:
+    out: list[sqlite3.Row] = []
+    for chunk in _chunks(ids):
+        marks = ",".join("?" * len(chunk))
+        out.extend(conn.execute(
+            f"SELECT * FROM asset_edges WHERE {column} IN ({marks})" + (" AND rel = ?" if rel else "")
+            + f" ORDER BY rel, {column}",
+            (*chunk, rel) if rel else chunk,
+        ).fetchall())
+    return out
 
 
 def _review(row: sqlite3.Row) -> dict[str, Any]:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from design_kb.contracts import AssetDraft
 from design_kb.search import SearchQuery, run_search
 from design_kb.store import SCHEMA_VERSION, Store
@@ -202,3 +204,115 @@ def test_an_index_made_without_stemming_is_made_again_and_keeps_working(tmp_path
     store._delete_assets(ids)  # and the remembered row ids are those of the new index
     assert store.conn.execute("SELECT COUNT(*) FROM assets_fts").fetchone()[0] == 0
     assert store.conn.execute("SELECT COUNT(*) FROM fts_rows").fetchone()[0] == 0
+
+
+# ------------------------------------------------- relations and design notes (schema 6)
+def _three(store: Store) -> list[str]:
+    return store.replace_assets(
+        "f1", [
+            AssetDraft(kind="design_run", title="run", locator="run", text="a run", fields={"run_id": "r1"}),
+            AssetDraft(kind="template", title="wilkinson", locator="t", text="a template"),
+            AssetDraft(kind="section", title="how", locator="s1", text="The resistor sits within 0.5 mm."),
+        ],
+        content_sha256="h", connector_id="c", connector_version="1",
+    )
+
+
+def test_a_library_from_schema_5_gets_the_relation_and_note_tables_and_keeps_its_assets(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite3"
+    store = Store.open(path)
+    ids = _three(store)
+    store.commit()
+    # As schema 5 left it: no relations, no notes.
+    store.conn.executescript(
+        "DROP TABLE asset_edges; DROP TABLE design_note_evidence; DROP TABLE design_notes;"
+        "PRAGMA user_version = 5;"
+    )
+    store.close()
+
+    store = Store.open(path)
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 6
+    tables = {row[0] for row in store.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"asset_edges", "design_notes", "design_note_evidence"} <= tables
+    assert [row[0] for row in store.conn.execute("SELECT asset_id FROM assets ORDER BY rowid")] == ids
+    assert store.edge_stats() == {"edges": 0, "by_rel": {}, "nodes": 0} and store.list_notes() == []
+
+
+def test_relations_are_written_read_and_forgotten_with_their_assets(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "lib.sqlite3")
+    run, template, section = _three(store)
+    written = store.set_edges([
+        (run, template, "uses_template", 1.0, "template_family field"),
+        (section, run, "derived_from", 0.5, "same file"),
+        ("note:n1", section, "supported_by", 1.0, "design note evidence"),
+    ])
+    assert written == 3
+    assert store.set_edges([(run, template, "uses_template", 2.0, "re-read")]) == 1  # an update, not a fourth row
+    assert store.edge_stats() == {"edges": 3, "by_rel": {"derived_from": 1, "supported_by": 1, "uses_template": 1},
+                                  "nodes": 4}
+    assert [(row["dst_id"], row["weight"], row["source_method"]) for row in store.edges_from([run])] == [
+        (template, 2.0, "re-read")]
+    assert [row["src_id"] for row in store.edges_to([run])] == [section]
+    assert [row["rel"] for row in store.edges_to([section], rel="supported_by")] == ["supported_by"]
+    assert store.edges_from([]) == [] and store.clear_edges([]) == 0
+
+    assert store.clear_edges([section]) == 1
+    assert store.edge_stats()["edges"] == 2
+    assert store.delete_edges([run]) == 1  # only what touches the run, both ways; the note edge stays
+    assert store.edge_stats()["edges"] == 1
+
+    store.set_edges([(run, template, "uses_template", 1.0, "again")])
+    store._delete_assets([template])  # an asset takes its relations with it
+    assert store.edge_stats()["edges"] == 1 and store.edges_to([template]) == []
+    report = store.status()
+    assert report["edges"]["edges"] == 1 and report["design_notes"] == {}
+    store.close()
+
+
+def test_design_notes_stand_on_their_evidence_and_are_superseded_not_deleted(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "lib.sqlite3")
+    _run, _template, section = _three(store)
+    other = store.replace_assets(
+        "f2", [AssetDraft(kind="rule", title="R002", locator="rules.R002", text="S11 resonance is high.")],
+        content_sha256="h2", connector_id="c", connector_version="1")[0]
+
+    with pytest.raises(ValueError, match="claim"):
+        store.add_note("  ", [(section, "0.5 mm")])
+    with pytest.raises(ValueError, match="evidence"):
+        store.add_note("a claim", [])
+    mine = store.add_note("The resistor goes within 0.5 mm of the ports.", [(section, "within 0.5 mm")],
+                          scope_template="wilkinson_power_divider", scope_band="2.3-2.5")
+    theirs = store.add_note("Resonance was traced to the feedback capacitor.", [(other, "resonance"), (section, "x")],
+                             origin="model", model="m", scope_template="wilkinson_power_divider")
+    note = store.get_note(mine)
+    assert note["status"] == "approved" and note["origin"] == "person" and note["superseded_by"] is None
+    assert note["evidence"] == [{"asset_id": section, "quote": "within 0.5 mm", "in_library": True}]
+    assert note["evidence_missing"] == [] and note["valid_at"] == note["created_at"]
+    assert store.get_note(theirs)["status"] == "pending_review" and store.get_note(theirs)["model"] == "m"
+    # What the store cannot check: that the quote is in the asset. It only says whether the asset is still there.
+    assert store.get_note(theirs)["evidence_missing"] == [] and len(store.get_note(theirs)["evidence"]) == 2
+
+    assert [n["note_id"] for n in store.list_notes()] == [mine, theirs]
+    assert [n["note_id"] for n in store.list_notes(status="approved")] == [mine]
+    assert [n["note_id"] for n in store.list_notes(scope_template="wilkinson_power_divider", retired=True)] == [
+        mine, theirs]
+    assert store.list_notes(scope_template="patch_antenna") == []
+
+    assert store.set_note_status(theirs, "approved", "looked at it") and not store.set_note_status("nope", "approved")
+    later = store.add_note("Within 0.3 mm: the second prototype measured better isolation.",
+                           [(section, "0.5 mm")], scope_template="wilkinson_power_divider")
+    assert not store.supersede_note(mine, "no-such-note")  # the successor has to exist
+    assert store.supersede_note(mine, later, "second prototype")
+    retired = store.get_note(mine)
+    assert retired["status"] == "superseded" and retired["superseded_by"] == later
+    assert retired["invalid_at"] and retired["reason"] == "second prototype"
+    assert [n["note_id"] for n in store.list_notes(status="approved")] == [theirs, later]  # retired takes no part
+    assert [n["note_id"] for n in store.list_notes(status="superseded", retired=True)] == [mine]  # but stays on record
+    assert store.status()["design_notes"] == {"approved": 2, "superseded": 1}
+
+    store._delete_assets([section])  # evidence gone: said when the note is read, and only then
+    assert store.get_note(later)["evidence_missing"] == [section]
+    theirs_now = store.get_note(theirs)  # it cited the same passage, and one that is still there
+    assert theirs_now["evidence_missing"] == [section] and theirs_now["evidence"][0]["in_library"] is True
+    assert store.status()["design_notes"]["approved"] == 2  # the notes themselves are not touched
+    store.close()
