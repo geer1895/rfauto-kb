@@ -84,8 +84,9 @@ def evaluate(
             "number": case["number"], "query": case["query"], "status": "passed" if rank else "failed",
             "rank": rank, "total_hits": total,
             "top": [{"kind": hit["kind"], "title": hit["title"],
-                     "file": hit["files"][0]["rel_path"] if hit.get("files") else None}
-                    for hit in hits[:3]],
+                     "file": hit["files"][0]["rel_path"] if hit.get("files") else None,
+                     "via": hit.get("retrieval_mode")}
+                    for hit in hits[:k]],
         })
     scored = [item for item in results if item["status"] != "skipped"]
     found = [item for item in scored if item["rank"]]

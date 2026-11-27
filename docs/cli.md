@@ -59,7 +59,8 @@ re-running is safe. Options:
 | `--embed` | After scanning, compute vectors for any newly added text assets. |
 
 While a root is scanned, this process cannot create, change, rename or delete
-anything inside it.
+anything inside it. A scan also derives the relations between the assets it
+wrote (`edges written` in the report), in the same transaction as the assets.
 
 ### `dkb reindex`
 Rebuild the full-text index from the assets table. (A library whose index was
@@ -67,14 +68,17 @@ written by an older version is re-stemmed automatically on open.)
 
 ## Asking questions
 
-### `dkb search [query] [--kind KIND]... [--root NAME]... [--ext EXT]... [--where COND]... [--limit N] [--offset N] [--min-coverage F] [--mode auto|word|vector|hybrid] [--expand|--no-expand] [--json]`
+### `dkb search [query] [--kind KIND]... [--root NAME]... [--ext EXT]... [--where COND]... [--limit N] [--offset N] [--min-coverage F] [--mode auto|word|vector|hybrid] [--expand|--no-expand] [--graph] [--json]`
 Search. Ranking: hits that hold more of the query's words come first, then
 bm25 — or combined with vector similarity via RRF when vectors are available
 (`--mode auto`, default). Without a query, filters alone. See [search](search.md)
-for the condition syntax.
+for the condition syntax. With `--graph`, the relations are walked from the
+best hits and what they lead to is listed after them (`linked` in JSON),
+each saying how it was reached; the hits themselves are the same as without.
 
 ### `dkb get ASSET_ID [--json]`
-One asset in full: fields, text, every file that holds it.
+One asset in full: fields, text, every file that holds it. A design note
+(its id starts with `note:`) is shown with its claim, status and evidence.
 
 ### `dkb prior TEMPLATE_FAMILY [--band LOW HIGH] [--f0 GHZ] [--substrate NAME] [--top N] [--fidelity TIER] [--allow-fake] [--json]`
 Historical design points of one template family, ranked by band closeness,
@@ -98,23 +102,86 @@ Filter historical designs, trials, and S-parameters by explicit electrical specs
 ### `dkb context QUERY [--budget CHARS] [--items N] [--allow-fake] [--json]`
 Gather the material for one question: the family's runs (three first, three
 more later), its best recorded points, then passages for whatever the
-question named that was not recognised. Each item carries its origin; the
-pack says which facets were used.
+question named that was not recognised, then the design notes that take part
+for this family and band, then what the relations lead to from all of the
+above (each with the path it was reached by). Each item carries its origin;
+the pack says which facets were used.
 
 ### `dkb diagnose [QUERY] [--template FAMILY] [--symptom TEXT] [--f0 GHZ] [--band LOW HIGH] [--substrate NAME] [--top N] [--fidelity TIER] [--allow-fake] [--verify] [--json]`
 Assemble matching troubleshooting rules, parameter sensitivity rankings,
 quantile/IQR prior parameter bounds, and supporting passages with
-`verify`-ready citations. Pass `--verify` to run verbatim citation checking
-and exit 1 on any mismatch.
+`verify`-ready citations. The answer also carries `design_notes` (what was
+learned for this family and still stands, each quote added to the citations)
+and `related` (what the relations lead to from the rules, rankings and points
+above). Pass `--verify` to run verbatim citation checking and exit 1 on any
+mismatch.
 
-### `dkb graph ASSET_ID [--hops 1|2] [--json]`
-What an asset is linked to: its file's other assets, its template family,
-its run or points. `--hops 2` adds other runs of the same family.
+### `dkb graph build [--id ASSET_ID]...`
+Derive the relations between assets from what they record: a run uses a
+template and fired on rules, a trial is derived from its run, a curve
+measures a run, a passage is part of its document, a rule applies to a
+template family, a design note is supported by its evidence. A scan does
+this for whatever it writes; run this without `--id` to make every relation
+again (on a library made before relations existed, or after a connector
+changed what it records), or with `--id` for a few assets.
+
+### `dkb graph stats [--json]`
+How many relations there are of each kind, and which assets have none.
+
+### `dkb graph neighbors ASSET_ID... [--hops 1..3] [--limit N] [--json]`
+What the relations lead to from these assets, each with the relation and the
+id it was reached from.
+
+### `dkb graph show ASSET_ID [--hops 1|2] [--json]`
+What an asset states about itself, read from its own record: its file's
+other assets, its template family, its run or points. `--hops 2` adds other
+runs of the same family.
 
 ### `dkb promote ASSET_ID [--note TEXT]` / `dkb unpromote ASSET_ID`
 Record your judgement that a design (or point) is good. A promoted design
 comes first in prior and context packs. This is recorded as yours; the
 library judges nothing itself.
+
+## Design notes
+
+A design note is what was learned about a design, with the evidence for it:
+quotes that must appear word for word in the assets they cite. A note
+entered here stands as yours and takes part at once, in context packs,
+diagnoses and the relations. A note a model records over MCP waits for your
+approval. A note a later finding overturns is superseded, not deleted.
+
+### `dkb note add CLAIM --evidence "ASSET_ID: quote" [-e ...] [--evidence-json JSON|FILE] [--template FAMILY] [--band LOW-HIGH]`
+Record a note. Every quote is checked against its asset's text or fields;
+if one fails, nothing is written and each failure is printed. Exits 1 on a
+refusal, 2 on a malformed argument.
+
+### `dkb note list [--status STATE] [--template FAMILY] [--retired] [--json]`
+The notes on record, superseded ones only with `--retired`.
+
+### `dkb note show NOTE_ID [--json]`
+One note with its evidence.
+
+### `dkb note approve NOTE_ID [--reason TEXT]` / `dkb note reject NOTE_ID [--reason TEXT]`
+Let a note take part (you stand behind its evidence), or turn it down.
+Approving is refused when the evidence has left the library.
+
+### `dkb note supersede NOTE_ID CLAIM --evidence "ASSET_ID: quote" [-e ...] [--template FAMILY] [--band LOW-HIGH] [--reason TEXT]`
+Record what holds now and retire the old note. The new evidence is checked
+first; when it fails, the old note is left as it was.
+
+## Trade-offs and transfer
+
+### `dkb pareto TEMPLATE_FAMILY --objective "METRIC:min|max" -o ... [--allow-fake] [--limit N] [--json]`
+The Pareto front of a family's recorded points over at least two metrics
+(`cost` or any recorded metric name). Every point keeps its asset id; the
+result says it is derived. A description of what was tried, not a verdict.
+
+### `dkb transfer-prior TEMPLATE_FAMILY --band LOW HIGH [--substrate NAME|"er=E,h=H"] [--trials FILE.json] [--top N] [--json]`
+For a band or substrate with no exact match: the nearest recorded tasks with
+their distances, their ranking-consistency weights when the target's own
+trials are given, and a first-order scaling of the recorded lengths with the
+guided wavelength. A derived starting range, labelled as one on every
+number, to be checked with a solver.
 
 ## The optional model layer
 
@@ -161,6 +228,13 @@ original folders. Roots marked NDA never leave. Everything is scrubbed of
 machine details and then checked; while the check still recognises anything,
 the pack is refused (exit 1) — `--force` writes it anyway and says so in the
 manifest.
+
+### `dkb export-dataset TEMPLATE_FAMILY --out DIR [--format jsonl|parquet] [--split-by run|study] [--allow-fake] [--fractions T V T] [--seed N]`
+Write a training set for a surrogate model: one row per recorded trial
+(features are the parameters, labels the metrics), split by whole runs or
+studies so that no group lands in two splits. A `dataset_card.json` sits
+next to the data. Nothing is written while the privacy check still finds a
+user folder, an address or a secret in the rows.
 
 ## Evaluation and demo
 

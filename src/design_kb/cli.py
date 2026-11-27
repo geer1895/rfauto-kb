@@ -428,7 +428,7 @@ def search(
     ] = None,
     graph: Annotated[
         bool,
-        typer.Option("--graph", help="Follow the relations from the best hits and add what they lead to."),
+        typer.Option("--graph", help="Also list what the relations lead to from the best hits (after them)."),
     ] = False,
     json_output: JsonFlag = False,
 ) -> None:
@@ -455,7 +455,6 @@ def search(
                 limit=limit,
                 offset=offset,
                 min_coverage=min_coverage,
-                graph_expand=graph,
             ),
             encoder=encoder,
             reranker=reranker,
@@ -466,8 +465,13 @@ def search(
     except (ValueError, RuntimeError, OSError) as exc:
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=2) from exc
+    linked = []
+    if graph and hits:
+        from .search import related_hits
+
+        linked = related_hits(session.store(), hits, query, kinds=list(kind or []), roots=list(root or []))
     if json_output:
-        _emit({"total": total, "hits": hits}, True)
+        _emit({"total": total, "hits": hits, "linked": linked}, True)
         return
     typer.echo(f"{_n(total)} hit(s); showing {len(hits)}")
     for index, hit in enumerate(hits, start=offset + 1):
@@ -478,11 +482,14 @@ def search(
         rr = f", rr {hit['rerank_score']:.3f}" if "rerank_score" in hit else ""
         typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']}{held}{sim}{rr})")
         typer.echo(f"   {location}  {hit['locator']}  id={hit['asset_id']}")
-        if hit.get("graph"):
-            walk = " > ".join(f"{step['rel']} {step['id'][:12]}" for step in hit["graph"]["path"])
-            typer.echo(f"   reached through: {walk}")
         if hit["snippet"]:
             typer.echo(f"   {hit['snippet']}")
+    if linked:
+        typer.echo(f"\nreached through the relations from the hits above ({len(linked)}):")
+        for hit in linked:
+            typer.echo(f"\n  [{hit['kind']}] {hit['title']}  id={hit['asset_id']}")
+            for step in hit["graph"]["path"]:
+                typer.echo(f"      {step['rel']}  {step['id']}")
 
 
 @app.command()

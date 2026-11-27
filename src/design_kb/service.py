@@ -12,7 +12,7 @@ import math
 import statistics
 from typing import Any
 
-from .search import SearchQuery, hybrid_search, run_stats
+from .search import SearchQuery, hybrid_search, related_hits, run_stats
 from .store import Store
 
 # Field names that make a hit heavy without helping anyone choose it. They stay
@@ -94,7 +94,7 @@ def search_assets(
         SearchQuery(
             text=text, kinds=list(kinds or []), roots=list(roots or []),
             exts=list(exts or []), where=list(where or []), limit=limit, offset=offset,
-            min_coverage=min_coverage, graph_expand=graph_expand,
+            min_coverage=min_coverage,
         ),
         encoder=encoder,
         reranker=reranker,
@@ -102,10 +102,13 @@ def search_assets(
         expand=expand,
         extra_synonyms=extra_synonyms,
     )
+    linked = related_hits(store, hits, text, kinds=kinds or None, roots=roots or None) if graph_expand else []
     return {
         "total": total,
         "offset": offset,
         "hits": hits if full else [summarize(hit) for hit in hits],
+        # What the relations lead to from the hits: alongside them, never in their place.
+        "linked": linked if full else [summarize(hit) for hit in linked],
     }
 
 

@@ -37,21 +37,52 @@ the network.
 |---|---|---|
 | `dkb_status` | — | Files and assets by kind, level, status; which roots exist. |
 | `dkb_coverage` | — | Per family: how far files were understood; extensions with no connector. |
-| `dkb_search` | `query` (free text; omit to filter only), `kinds` (list), `where` (list of field conditions), `root` (list of root names), `limit` (default 10), `offset`, `min_coverage` | `total` and ranked hits, each with `asset_id`, the file and root it came from, a snippet, its `coverage`, and its main fields. |
-| `dkb_get` | `asset_id` | One asset in full: every field, the complete text, every file that holds it (paths relative to their root; the root's absolute folder is in `dkb_status`). |
+| `dkb_search` | `query` (free text; omit to filter only), `kinds` (list), `where` (list of field conditions), `root` (list of root names), `limit` (default 10), `offset`, `min_coverage`, `mode`, `expand`, `graph_expand` | `total` and ranked hits, each with `asset_id`, the file and root it came from, a snippet, its `coverage`, and its main fields. With `graph_expand` the relations are walked from the best hits and what they lead to comes back as `linked`, besides the hits and never in their place, each with its path under `graph`. |
+| `dkb_get` | `asset_id` | One asset in full: every field, the complete text, every file that holds it (paths relative to their root; the root's absolute folder is in `dkb_status`). A design note (`note:...`) comes back in the same shape with its claim, status and evidence. |
 | `dkb_stats` | `by` (field to group by), plus the filters of `dkb_search` | Counts per field value; assets lacking the field are counted under null. |
 | `dkb_prior_pack` | `template_family`, `band_ghz` (`[low, high]`), `f0_ghz`, `substrate`, `top_k` (default 5), `fidelity`, `allow_fake` | Historical design points, ranked, with provenance: params, cost, solver tier, band, tool commit. Nothing rescaled; stand-in points excluded unless asked. |
 | `dkb_prior_spec` | `template_family`, `target_bounds`, `band_ghz`, `f0_ghz`, `substrate`, `fidelity`, `allow_fake`, `include_outcomes`, `method`, `n_diverse_seeds` | PiBO/Optuna prior distributions, vintage `drift_guard`, farthest-point `diverse_seeds`, and citations. |
 | `dkb_compare` | `asset_ids` (2–10 asset ids) | Common vs varying parameters, recorded metrics, empirical deltas (`derived=true`), sensitivities, and citations. |
 | `dkb_find_design` | `f0_ghz`, `band_ghz`, `s11_max_db`, `s21_min_db`, `n_ports`, `substrate`, `template_family`, `fidelity`, `allow_fake`, `kinds`, `limit` | Matching historical designs ranked by solver fidelity, band closeness, and spec margin, with citations. |
 | `dkb_context` | `query`, `budget_chars` (default 6000), `max_items` (default 14), `allow_fake` | The material for one question: runs, best points, passages; each with its origin; the pack says which facets it used. |
-| `dkb_graph` | `asset_id`, `hops` (1 or 2) | What the asset states links to: points, curves, family, document. |
+| `dkb_graph` | `asset_id`, `hops` (1 or 2) | What the asset states links to, from its own record: points, curves, family, document. |
+| `dkb_graph_neighbors` | `asset_ids` (list), `hops` (1 to 3), `limit` (default 200) | What the relations lead to: `nodes` (kind, title, hops, and `why`: the relation and the id it came from), `edges`, and `notes` (design notes reached, in full). |
 | `dkb_scan` | `root` (name; omit for all), `dry_run` (default true — reports and writes nothing) | Scan report(s). |
 | `dkb_diagnose` | `query`, `template_family`, `symptom`, `f0_ghz`, `band_ghz`, `substrate`, `top_k`, `fidelity`, `allow_fake`, `bounds_method` | Troubleshooting `rules`, `sensitivities`, IQR `recommended_bounds`, `top_points`, `passages`, `citations`, and `notes`. |
 | `dkb_verify_citations` | `citations` (list of `{asset_id, quote, claim?, expected_path?}`) | Per-citation verbatim verification against text/fields and linked provenance. |
+| `dkb_pareto_front` | `template_family`, `objectives` (at least two `{metric, direction}`), `allow_fake`, `limit` | The Pareto front of a family's recorded points (`front`, `ranks`, `summary`), every point with its `asset_id`; `derived: true`. |
+| `dkb_transfer_prior` | `template_family`, `band_ghz`, `substrate` (name or `{er, h_mm}`), `target_trials` (optional), `top_k` | For a band or substrate with no exact match: `sources` (nearest recorded tasks with distances), optional `weights` (ranking consistency), `scaled_bounds` (first-order wavelength scaling); `derived: true`, with its warnings. |
+| `dkb_record_note` | `claim`, `evidence` (list of `{asset_id, quote}`), `scope_template`, `scope_band`, `model` | Records what was learned and returns the note with status `pending_review`, or `{error, verification}` when a quote does not check out (then nothing is written). The only tool besides `dkb_scan` that writes. |
+
+## Resources and prompts
 
 Two resources expose the same reports as documents: `dkb://status` and
-`dkb://coverage`.
+`dkb://coverage`. Four more are templates an agent reads lazily, so a big
+library is fetched piece by piece instead of arriving as one huge tool
+result:
+
+| Resource | Content |
+|---|---|
+| `dkb://asset/{asset_id}` | One asset in full: text, fields, tags, evidence, files. |
+| `dkb://template/{name}/summary` | The family's capability card: its template record, the sensitivity rankings recorded for it, recorded bounds and a prior summary, the rules that apply to it, and the design notes that take part for it. |
+| `dkb://prior/{template}` | The prior pack of a family, as `dkb_prior_pack` returns it. |
+| `dkb://rules/{topic}` | The rules on a topic (symptom words, category or family), each naming its asset id and source file. |
+
+Three prompts state the workflows that recur in RF assistance, so every
+client walks them the same way:
+
+| Prompt | Arguments | Workflow |
+|---|---|---|
+| `rf-design-kickoff` | `template`, `band`, `substrate` | Starting a design: what to ask the library first, which tools in which order, what must be cited, how to record what was learned. |
+| `rf-debug-s-param` | `symptom`, `template` | Diagnosing an S-parameter symptom with rules, sensitivity and bounds, verifying every quote before concluding. |
+| `rf-post-run-review` | `asset_id` | What to record after a simulation, including how a design note must cite its evidence. |
+
+Every tool carries annotations (`readOnlyHint`, `destructiveHint`,
+`idempotentHint`): all read, `dkb_scan` writes into the library only and is
+safe to repeat, `dkb_record_note` writes and is not idempotent. The four
+tools an agent calls most (`dkb_search`, `dkb_get`, `dkb_context`,
+`dkb_prior_pack`) also publish a JSON Schema for their result, so a client
+can validate `structuredContent` on its side.
 
 A malformed `where` condition is returned as an `error` in the answer, not as
 a crashed tool. Every result names the file it came from; an agent should
@@ -85,4 +116,5 @@ Structured results are always JSON objects, never bare lists.
 
 No write access to anything but the library folder; no shell; no tool that
 reads arbitrary paths. The scan tool runs guarded (the process cannot write
-into the roots it scans) whenever it is not a dry run.
+into the roots it scans) whenever it is not a dry run. A note a model
+records waits for a person's approval before it takes part in anything.

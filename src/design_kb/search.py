@@ -35,9 +35,9 @@ _OP_NAMES = {">=": "ge", "<=": "le", "!=": "ne", "==": "eq", "=": "eq", ">": "gt
              ":": "contains", "~": "contains"}
 _NUMBER = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 _RANGE_OPS = ("ge", "le", "gt", "lt")
-# The graph expansion: the best hits are the seeds, what the relations lead to comes after them.
+# What the relations lead to: the best hits are the seeds of the walk.
 _GRAPH_SEEDS = 8
-_GRAPH_WEIGHT = 0.3  # relative to the first hit's score
+_GRAPH_WEIGHT = 0.3  # relative to the best hit's score
 _NOTE_PREFIX = "note:"
 
 
@@ -101,7 +101,6 @@ class SearchQuery:
     limit: int = 20
     offset: int = 0
     min_coverage: float = 0.0  # the share of the query's words a hit must hold; 1.0: every word
-    graph_expand: bool = False  # follow the relations from the best hits and add what they lead to
 
 
 def _field_condition(key: str, op: str, value: str) -> tuple[str, list[Any]]:
@@ -352,42 +351,53 @@ def _note_hit(store: Store, note_id: str, query_text: str | None, score: float) 
     }
 
 
-def _with_graph(
-    store: Store, query: SearchQuery, found: tuple[list[dict[str, Any]], int]
-) -> tuple[list[dict[str, Any]], int]:
-    """Add what the relations lead to from the best hits, in the last third of the room."""
-    hits, total = found
+def related_hits(
+    store: Store,
+    hits: list[dict[str, Any]],
+    query_text: str | None = None,
+    *,
+    limit: int = 4,
+    kinds: list[str] | None = None,
+    roots: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """What the relations lead to from these hits: a supplement to them, never a replacement.
+
+    The best hits are the seeds. Personalized PageRank spreads from them over the relations in
+    both directions, and what it reaches that was not already among the hits comes back best
+    first, at most ``limit`` of them, each carrying the relations walked under ``graph`` and
+    ``retrieval_mode: "graph"``. A design note that takes part is reached through its evidence
+    and comes back as kind ``design_note`` with its quotes on it; a kind filter keeps notes out.
+    The ranking of the hits themselves is not touched: measured on a real library, letting these
+    take the last places of a result pushed out hits that answered the question.
+    """
     seeds = [hit["asset_id"] for hit in hits[:_GRAPH_SEEDS] if not hit["asset_id"].startswith(_NOTE_PREFIX)]
-    if not seeds:
-        return found
-    allowed = matching_asset_ids(store, replace(query, text=None, limit=1, offset=0)) if (query.kinds or query.roots) else None
+    if not seeds or limit <= 0:
+        return []
+    allowed = matching_asset_ids(store, SearchQuery(kinds=list(kinds or []), roots=list(roots or []))) or None
     known = {hit["asset_id"] for hit in hits}
     top = max((float(hit.get("score") or 0.0) for hit in hits), default=0.0)
-    extra: list[dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for item in ppr_expand(store, seeds, top_k=_GRAPH_SEEDS * 3):
+        if len(out) >= limit:
+            break
         node = item["id"]
         if node in known:
             continue
         if node.startswith(_NOTE_PREFIX):
-            if query.kinds:
-                continue  # a kind filter was asked for: notes are not slipped in
-            hit = _note_hit(store, node[len(_NOTE_PREFIX):], query.text, _GRAPH_WEIGHT * top * item["score"])
+            if kinds:
+                continue
+            hit = _note_hit(store, node[len(_NOTE_PREFIX):], query_text, _GRAPH_WEIGHT * top * item["score"])
         else:
             if allowed is not None and node not in allowed:
                 continue
-            hit = _hit_from_asset(store, node, query.text, score=_GRAPH_WEIGHT * top * item["score"],
+            hit = _hit_from_asset(store, node, query_text, score=_GRAPH_WEIGHT * top * item["score"],
                                   terms=0, mode="graph")
         if hit is None:
             continue
         hit["graph"] = {"score": round(item["score"], 6), "hops": item["hops"], "path": item["path"]}
-        extra.append(hit)
+        out.append(hit)
         known.add(node)
-    if not extra:
-        return found
-    room = max(2, query.limit // 3) if query.limit >= 3 else 0
-    added = extra[:room]
-    kept = hits[: max(query.limit - len(added), 0)]
-    return [*kept, *added], total + len(added)
+    return out
 
 
 def _dedupe_key(kind: str, text: str) -> tuple[str, str] | None:
@@ -495,34 +505,10 @@ def hybrid_search(
     mode: str = "auto",
     expand: bool = True,
     extra_synonyms: tuple[SynonymGroup, ...] = (),
-    graph_expand: bool | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Run word, vector, or RRF hybrid search (with optional local reranker) depending on ``mode``.
-
-    With ``graph_expand`` (default: the query's own flag) the best hits of the first pass are
-    taken as seeds and the relations are walked from them: what they lead to is added after the
-    hits, in the last third of the room, each with the path it was reached by under ``graph``.
-    """
+    """Run word, vector, or RRF hybrid search (with optional local reranker) depending on ``mode``."""
     if mode not in ("auto", "word", "vector", "hybrid"):
         raise ValueError(f"unknown search mode {mode!r}; expected auto, word, vector, or hybrid")
-    found = _search(store, query, encoder=encoder, reranker=reranker, mode=mode, expand=expand,
-                    extra_synonyms=extra_synonyms)
-    wanted = query.graph_expand if graph_expand is None else graph_expand
-    if not wanted or not query.text or query.offset:
-        return found
-    return _with_graph(store, query, found)
-
-
-def _search(
-    store: Store,
-    query: SearchQuery,
-    *,
-    encoder: Encoder | None,
-    reranker: Reranker | None,
-    mode: str,
-    expand: bool,
-    extra_synonyms: tuple[SynonymGroup, ...],
-) -> tuple[list[dict[str, Any]], int]:
     if not query.text or query.min_coverage > 0:
         return run_search(store, query)
     expansion = expand_terms(query.text, extra_groups=extra_synonyms) if expand else None

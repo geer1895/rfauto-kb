@@ -60,9 +60,21 @@ never touched. The full walk-through is in [docs/quickstart.md](docs/quickstart.
 - **Context packs.** One command gathers, for a question in plain words, the
   runs of the family it names, the best points recorded, and the passages
   that speak to the rest — each with its origin, within a character budget.
+- **Relations between assets.** Read out of the records by fixed rules: a
+  run uses a template and fired on rules, a trial belongs to a run, a passage
+  is part of its document. Search can follow them from its best hits, and each
+  result says how it was reached.
+- **Design notes held to their evidence.** What was learned goes in with
+  verbatim quotes that are checked first; a model's note waits for a person;
+  a note a later finding overturns is superseded, never deleted.
+- **Trade-offs, transfer, training sets.** The Pareto front of a family's
+  recorded points, a first-order scaling to a band or substrate with no exact
+  match (labelled as derived on every number), and leak-free dataset exports —
+  each saying that it describes what was recorded, not what is true.
 - **MCP server.** The same library over stdio for IDEs and agents, or over
-  HTTP (loopback by default) for a web front end, with the tool list an
-  integration needs and nothing more.
+  HTTP (loopback by default) for a web front end: tools with annotations and
+  output schemas, read-only resources, and the prompts for the workflows that
+  recur in RF work.
 - **Read-only sources.** A scan opens the source tree only for reading, and
   the process is made unable to write into it while it runs. Interrupting and
   re-running a scan is safe; one broken file never stops it.

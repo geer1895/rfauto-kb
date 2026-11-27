@@ -157,13 +157,14 @@ def build_server(home: str | Path | None = None) -> Any:
                 words (1 = every word must appear).
             mode: Retrieval mode: auto (default), word, vector, or hybrid.
             expand: Use bilingual RF synonym expansion (defaults to library config).
-            graph_expand: Follow the relations from the best hits (a rule to the runs it
-                fired on, a run to its template, curve and points) and add what they lead
-                to after the hits, each with its path under "graph". Approved design
-                notes are reached through their evidence.
+            graph_expand: Also list what the relations lead to from the best hits (a rule
+                to the family it is written for, a run to its template, curve and points):
+                returned as "linked", after the hits, never in their place, each with its
+                path under "graph". Approved design notes are reached through their evidence.
 
         Returns total count and hits. Each hit has an asset_id for dkb_get, the
         file path and root it came from, a snippet, its coverage, and its main fields.
+        With graph_expand an empty-or-not "linked" list comes besides them.
         """
         with _LOCK:
             try:

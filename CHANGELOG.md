@@ -79,6 +79,34 @@ behind a review queue.
   history-fed vs random-fed) with per-pair histories, post-call checks and
   recorded results; on the one task measured so far, warm-starting from
   history saved nothing.
+- **Relations between assets (schema 6).** Read out of what the assets record
+  by fixed rules: a run uses a template and fired on rules, a trial is derived
+  from its run, a curve measures a run, a passage is part of its document, a
+  rule applies to a family, a design note is supported by its evidence. A
+  scan derives them for what it writes; `dkb graph build | stats | neighbors`
+  make and show them. `dkb search --graph` and `graph_expand` over MCP walk
+  them from the best hits (Personalized PageRank) and list what they lead to
+  besides the hits, each with its path; the ranking of the hits is unchanged.
+- **Design notes.** What was learned, held to verbatim quotes that are
+  checked before anything is written. `dkb note add | list | show | approve |
+  reject | supersede`; over MCP `dkb_record_note` records a model's note as
+  `pending_review` until a person approves it. Superseded notes stay on record
+  and stop taking part. Context packs and diagnoses carry the notes that take
+  part.
+- **Trade-offs and transfer.** `dkb pareto` / `dkb_pareto_front`: the Pareto
+  front of a family's recorded points over several metrics, every point with
+  its asset id. `dkb transfer-prior` / `dkb_transfer_prior`: the nearest
+  recorded tasks for a band or substrate with no exact match, ranking-
+  consistency weights, and a first-order wavelength scaling — labelled as
+  derived on every number, to be checked with a solver.
+- **Training sets.** `dkb export-dataset`: one row per trial, split by whole
+  runs or studies so no group lands in two splits, with a dataset card; the
+  privacy check can refuse the whole export.
+- **MCP 2.x.** Four read-only resource templates (`dkb://asset/{id}`,
+  `dkb://template/{name}/summary`, `dkb://prior/{template}`,
+  `dkb://rules/{topic}`), three workflow prompts (`rf-design-kickoff`,
+  `rf-debug-s-param`, `rf-post-run-review`), annotations on every tool and
+  output schemas on the four most used ones.
 - **Documentation** under `docs/`, and this changelog.
 
 ### Hardening
@@ -105,6 +133,17 @@ behind a review queue.
 
 ### Changed
 
+- `dkb graph ASSET_ID` became `dkb graph show ASSET_ID`; `dkb graph` is now a
+  group with `build`, `stats`, `neighbors` and `show`.
+- `dkb status` reports the relations (`edges`) and the design notes.
+- CAD assets say in words what was counted ("STL 2 facets 6 points"), so that
+  it can be searched for; a binary OBJ and a compressed VRML are registered,
+  not read as text.
+- An archive member is stale only when the connector that actually read it
+  changed. Before, several connectors sharing an extension made the archive
+  expand again on every scan.
+- The table connector's limits (`table_max_mb`, `table_max_rows`) are ingest
+  settings and part of its version stamp.
 - Since the first internal commits: ranking by query-word coverage with
   stop words removed; the full-text index gained English stemming (schema
   5, older libraries are rebuilt automatically); `dkb search --min-coverage`

@@ -289,7 +289,10 @@ async def test_a_note_a_model_records_is_checked_and_waits_for_a_person(library:
     assert not any(edge["src"].startswith("note:") for edge in around["edges"])
 
     linked = await call(server, "dkb_search", {"query": "wilkinson", "graph_expand": True, "limit": 12})
-    assert isinstance(linked["total"], int) and "hits" in linked
+    assert isinstance(linked["total"], int) and "hits" in linked and isinstance(linked["linked"], list)
+    plain = await call(server, "dkb_search", {"query": "wilkinson", "limit": 12})
+    assert [hit["asset_id"] for hit in plain["hits"]] == [hit["asset_id"] for hit in linked["hits"]]
+    assert plain["linked"] == []  # off unless asked for, and then the hits are the same
 
 
 def test_client_registration_snippet() -> None:

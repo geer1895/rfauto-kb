@@ -10,7 +10,7 @@ libraries that know nothing of each other.
 ```
 <library>/
   dkb.sqlite3      the database: roots, files, assets, the full-text index,
-                   reviews, vectors, promotions
+                   relations, design notes, reviews, vectors, promotions
   dkb.toml         configuration, written by `dkb`, safe to edit by hand
   derived/         persistent by-products (extracted figures, OCR text), keyed
                    by root and file
@@ -93,19 +93,68 @@ person's approval before it is searchable (see [the model layer](models.md)).
 
 ## What the store holds
 
-SQLite (WAL mode) with FTS5. Schema version 5. Assets are the searchable
+SQLite (WAL mode) with FTS5. Schema version 6. Assets are the searchable
 unit — a section, a table, a curve, a run, a netlist subcircuit — each with
 kind, title, locator, text, JSON fields, tags, evidence, and links to every
-file that holds it. Reviews, vectors and promotions have their own tables.
-Every asset id is derived from its content and its file, so a re-scan of an
-unchanged tree reproduces the same ids.
+file that holds it. Relations, design notes, reviews, vectors and
+promotions have their own tables. Every asset id is derived from its
+content and its file, so a re-scan of an unchanged tree reproduces the
+same ids. A library made by an older version is brought up to date when
+it is opened; the additions are tables, never changes to existing ones.
+
+## Relations
+
+Besides what each asset records for itself, the library states relations
+between assets. They are read out of the records by fixed rules, never
+by a model:
+
+| Relation | From → to | Read from |
+|---|---|---|
+| `uses_template` | a run, trial, point, curve, recipe or verified design → the template it names | `template_family` |
+| `has_substrate` | a run → the templates that name the same substrate | `substrate` |
+| `triggered_rule` | a run → the rules its diagnosis names | `diagnosis` |
+| `applies_to_template` | a rule → the family it is written for | `applicable_models`, `applicable_templates` |
+| `measured_by` | a run or point → the curve that measured it | `run_id`, folder and file |
+| `derived_from` | a trial, curve or ranking → the run or point it belongs to | `run_id`, `source_run` |
+| `governs_param` | a sensitivity ranking → the template whose parameters it ranks | `template` |
+| `part_of` | a passage, table or figure → the document it sits in | the file's asset tree |
+| `supported_by` | a design note → each asset it quotes | the note's evidence |
+
+Edges only ever join an asset to a *hub* (a template, a rule, a document,
+a run); assets that merely share an attribute are never linked to each
+other, so the graph stays small (about one relation per asset on a large
+library). Like the full-text index, the relations are derived data: a
+scan derives them for what it writes, in the same transaction, and
+`dkb graph build` makes all of them again from the assets.
+
+Retrieval can walk them. Personalized PageRank starts from the best hits
+and spreads over the relations in both directions; what it reaches comes
+back with the path it was reached by (`dkb search --graph`,
+`dkb graph neighbors`, the `related` list of a diagnosis).
+
+## Design notes
+
+A design note is what was learned about a design, with the evidence for
+it: quotes that must appear word for word in the assets they cite. One
+quote that does not check out and nothing is written. A note entered at
+the command line stands as the person's and takes part at once; a note a
+model records over MCP waits as `pending_review` until a person approves
+it. A note a later finding overturns is superseded, not deleted: it stays
+on record and stops taking part. Notes are never assets and are not
+full-text indexed; context packs, diagnoses and the relations ask for the
+ones that take part, scoped to a template family and a band.
 
 ## Where the other pieces sit
 
 ```
 cli.py  mcp_server.py      the two front doors; both call service.py
+mcp_content.py             MCP resources, prompts and the tools' annotations and output schemas
 service.py  search.py      retrieval: ranking, stats, coverage, prior packs
-context.py                 context packs and the asset graph
+context.py                 context packs and what an asset states about itself
+graph.py                   the relations between assets and the PageRank walk over them
+memory.py                  design notes and their evidence
+pareto.py  transfer.py     trade-offs between recorded metrics; scaling to a new band or substrate
+dataset_export.py          leak-free training sets for surrogate models
 pipeline.py  registry.py   ingestion and connector routing
 connectors/                one module per file family (see docs/connectors.md)
 models.py  review.py       the optional model layer (see docs/models.md)

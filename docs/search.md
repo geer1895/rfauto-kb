@@ -21,6 +21,28 @@ query's words. For common words that number is large by design; it is the
 pool the ranking picked from, not the number of answers. Page with
 `--offset`, or narrow (below).
 
+## Following the relations (`--graph`)
+
+A search ranks what matches the words. `--graph` (MCP: `graph_expand`) also
+walks the relations from the best hits: a rule to the runs that fired on it
+and the family it is written for, a run to its template, its trials and its
+curve, a trial back to its run. The walk is Personalized PageRank over the
+relations in both directions (see
+[Architecture](architecture.md#relations)).
+
+What it reaches is returned **besides** the hits, as a `linked` list (at most
+four). The ranking of the hits is not touched. An earlier design let the linked
+items take the last places of the result, and on a real library that pushed
+out hits that answered the question, so it was changed. Each linked item
+carries `retrieval_mode: "graph"` and a `graph` block with the score, the
+number of hops and the path, the relations walked and the ids along the way,
+so a reader can see why it came back. Filters (`--kind`, `--root`) apply to the
+linked items as well. A design note that takes part is reached through its
+evidence and comes back as kind `design_note`, with its quotes on it.
+
+It is off by default, and `dkb eval` measures the ranking only.
+measure the word and hybrid ranking.
+
 ## Structured filters
 
 `--where` adds conditions on the JSON fields of an asset, repeatable:
