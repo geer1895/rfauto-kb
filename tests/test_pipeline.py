@@ -36,6 +36,11 @@ def _bump_mtime(path: Path) -> None:
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
 
 
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def test_first_scan_understands_each_file_as_far_as_it_can(tmp_path: Path, home: Path, data: Path) -> None:
     build_tree(data)
     before = snapshot(data)
@@ -595,3 +600,47 @@ def test_watch_roots_detects_new_file_and_ingests_incrementally(tmp_path: Path, 
     assert seen_cycles[0]["scanned"][0]["ok"] == 1
     assert seen_cycles[1]["scanned"] == []
     assert store.get_file("demo", "second.md")["status"] == "ok"
+
+
+def test_what_a_scan_reports_as_missing_counts_only_what_went_missing_and_stayed(tmp_path: Path, home: Path, data: Path) -> None:
+    _write(data / "noise/x.txt", "scratch\n")
+    _write(data / "keep/y.txt", "kept\n")
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data))
+    (data / "keep/y.txt").unlink()  # one file is really gone
+
+    # The other falls under a new rule in the same scan: it is forgotten, and must not cancel the missing one out.
+    report = ingestor.scan(_root(data, exclude=["noise/**"]))
+    assert (report.forgotten, report.missing) == (1, 1)
+    assert file_row(store, "demo", "keep/y.txt")["status"] == "missing"
+    assert store.get_file("demo", "noise/x.txt") is None
+    again = ingestor.scan(_root(data, exclude=["noise/**"]))
+    assert (again.forgotten, again.missing) == (0, 0)  # nothing new: nothing reported
+    store.close()
+
+
+def test_a_file_inside_a_folder_its_owner_now_leaves_out_is_forgotten_not_left_missing(tmp_path: Path, home: Path, data: Path) -> None:
+    class Owner(TextConnector):
+        """A trigger connector that owns its folder and leaves one subfolder out on purpose."""
+        id = "folder_owner"
+        version = "1"
+        extensions = ()
+        triggers = ("owner.txt",)
+
+        def extract(self, ctx):
+            folder = ctx.file.path.parent
+            ctx.claim(*(entry.name for entry in folder.iterdir() if entry.is_file() and entry.name != ctx.file.name))
+            ctx.ignore_dir("cache")
+            yield AssetDraft(kind="record", title="folder record", locator="root", text=ctx.read_text())
+
+    _write(data / "cache/optuna.db", "x" * 16)
+    _write(data / "a.txt", "kept file\n")
+    store, ingestor = make_ingestor(home, build_registry((Owner(), TextConnector(), CatalogConnector())))
+    assert ingestor.scan(_root(data)).ok == 2  # read on their own: nobody owned the folder yet
+
+    _write(data / "owner.txt", "the owner moves in\n")
+    report = ingestor.scan(_root(data))
+    assert (report.ok, report.claimed, report.forgotten, report.missing) == (1, 1, 1, 0)
+    assert file_row(store, "demo", "a.txt")["status"] == "claimed"
+    assert store.get_file("demo", "cache/optuna.db") is None  # its folder is left out on purpose now
+    store.close()

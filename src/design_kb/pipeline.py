@@ -310,10 +310,13 @@ class Ingestor:
                 self._fold_log()
                 self.store.conn.execute("PRAGMA wal_autocheckpoint = 1000")
         if report.complete and not dry_run:
-            gone = self.store.mark_missing(root.name, seen)
-            # A record under a new exclusion rule is dropped, not left as "missing".
-            report.forgotten = self._forget_left_out(root)
-            report.missing = gone - report.forgotten
+            missing_before = {row["file_id"] for row in self.store.missing_files(root.name)}
+            self.store.mark_missing(root.name, seen)
+            # A record under an exclusion rule is dropped, not left as "missing".
+            report.forgotten += self._forget_left_out(root)
+            # What went missing in this scan and is kept on record (what a rule took is forgotten, above).
+            report.missing = sum(1 for row in self.store.missing_files(root.name)
+                                 if row["file_id"] not in missing_before)
             self.store.commit()
             self._rebuild_graph(report)
         report.finished = time.time()
@@ -325,13 +328,20 @@ class Ingestor:
         A file that is merely gone stays on record as missing. A file that is
         skipped because of a rule (a virtual environment, a scratch folder) was
         never meant to be in the library, so its record is removed outright.
+        The same for a file inside a folder its owner now leaves out on purpose
+        (a solver's cache folder inside a run). An archive member follows its
+        outermost archive, whatever its depth.
         """
         forgotten = 0
         exclude = list(root.exclude)
         exclude_dirs = set(self.settings.exclude_dirs)
         for row in self.store.missing_files(root.name):
-            target = row["container"].split("#", 1)[0] if row["container"] else row["rel_path"]
-            if path_left_out(target, exclude, exclude_dirs):
+            if row["container"]:
+                left_out = path_left_out(row["container"].split("#", 1)[0], exclude, exclude_dirs)
+            else:
+                _claim, ignored = self._claim_for(root.name, row["rel_path"])
+                left_out = ignored or path_left_out(row["rel_path"], exclude, exclude_dirs)
+            if left_out:
                 self.store.forget_file(row["file_id"])
                 forgotten += 1
         return forgotten
@@ -604,6 +614,7 @@ class Ingestor:
                 # Solver output with thousands of files: not worth a row each.
                 if existing is not None and not dry_run:
                     self.store.forget_file(existing["file_id"])
+                    report.forgotten += 1  # a record the folder's owner now leaves out on purpose
                 report.ignored += 1
                 return
             if dry_run:
