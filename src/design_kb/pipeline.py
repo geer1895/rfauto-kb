@@ -84,10 +84,17 @@ def dir_excluded(name: str, exclude_dirs: set[str]) -> bool:
     return lowered in exclude_dirs or lowered == "site-packages" or lowered.endswith("venv")
 
 
-def _any_parent_matches(posix: PurePosixPath, pattern: str) -> bool:
+def _any_parent_matches(posix: PurePosixPath, pattern: str, *, by_name: bool = False) -> bool:
+    """Whether a folder on the way down matches ``pattern``: a place counted from the root.
+
+    With ``by_name`` the pattern is a folder *name* (``.optuna``): the walk skips a folder of
+    that name wherever it meets it, so a recorded path under one matches at any depth. Measured
+    on a real lake, eight records under ``<study>/runs/.optuna/`` stayed "missing" forever
+    because only the top-level folder was recognised.
+    """
     parent = posix.parent
     while str(parent) not in (".", ""):
-        if fnmatch.fnmatchcase(str(parent), pattern):
+        if fnmatch.fnmatchcase(str(parent), pattern) or (by_name and fnmatch.fnmatchcase(parent.name, pattern)):
             return True
         parent = parent.parent
     return False
@@ -120,7 +127,7 @@ def _excluded(rel: str, patterns: list[str]) -> bool:
             if prefix and (
                 fnmatch.fnmatchcase(rel, prefix)
                 or fnmatch.fnmatchcase(posix.name, prefix)
-                or _any_parent_matches(posix, prefix)
+                or _any_parent_matches(posix, prefix, by_name="/" not in prefix)
             ):
                 return True
         if fnmatch.fnmatchcase(rel, pattern) or fnmatch.fnmatchcase(posix.name, pattern):

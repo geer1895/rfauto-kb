@@ -528,6 +528,27 @@ def test_root_anchored_exclusions_and_directory_pruning(
     assert store.get_file("demo", "run_01/_rfauto_runner.py")["status"] == "ok"
 
 
+def test_a_rule_that_names_a_folder_covers_it_at_any_depth(tmp_path: Path, home: Path, data: Path) -> None:
+    data.mkdir()
+    cache = data / "study" / "campaign" / "runs" / ".optuna"
+    cache.mkdir(parents=True)
+    (cache / "optuna.db").write_bytes(b"SQLite format 3\x00" + bytes(64))
+    (cache / "trial.json").write_text('{"number": 7}\n', encoding="utf-8")
+    _write(data / "study" / "summary.json", '{"ok": true}\n')
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(_root(data))
+    inside = ("study/campaign/runs/.optuna/optuna.db", "study/campaign/runs/.optuna/trial.json")
+    assert all(store.get_file("demo", rel) is not None for rel in inside)
+
+    # ``.optuna/**`` names a folder, not a place. The walk skips that folder wherever it is;
+    # what was recorded under it before the rule goes with it, instead of staying "missing".
+    report = ingestor.scan(_root(data, exclude=[".optuna/**"]))
+    assert (report.forgotten, report.missing) == (len(inside), 0)
+    assert all(store.get_file("demo", rel) is None for rel in inside)
+    assert store.get_file("demo", "study/summary.json")["status"] == "ok"
+    assert store.conn.execute("SELECT COUNT(*) FROM files WHERE status = 'missing'").fetchone()[0] == 0
+
+
 def test_excluded_archive_also_forgets_its_members_at_every_depth(tmp_path: Path, home: Path, data: Path) -> None:
     data.mkdir()
     nested = data / "_nested.zip"
