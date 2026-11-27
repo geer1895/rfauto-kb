@@ -1029,8 +1029,13 @@ class Store:
         roots: Sequence[str] | None = None,
         exclude_exts: Sequence[str] | None = None,
         max_file_assets: int | None = None,
+        skip_copies: bool = False,
     ) -> list[tuple[str, str]]:
-        """(asset_id, embed_text) of assets of these kinds that have no vector for this encoder yet."""
+        """(asset_id, embed_text) of assets of these kinds that have no vector for this encoder yet.
+
+        With ``skip_copies`` the assets marked as copies of another are left out: the asset
+        standing for them is the one given a vector, and search reaches the copies through it.
+        """
         kinds = list(kinds)
         if not kinds:
             return []
@@ -1061,14 +1066,30 @@ class Store:
                 "WHERE fa.asset_id = a.asset_id AND f.status != 'missing' AND f.n_assets <= ?)"
             )
             params.append(int(max_file_assets))
+        copy_sql = (
+            " AND NOT EXISTS (SELECT 1 FROM asset_duplicates d WHERE d.asset_id = a.asset_id)" if skip_copies else ""
+        )
         params.append(limit)
         rows = self.conn.execute(
             f"SELECT a.asset_id, a.title, a.text FROM assets a WHERE a.kind IN ({marks}) AND a.text != '' "
             "AND NOT EXISTS (SELECT 1 FROM asset_vectors v WHERE v.asset_id = a.asset_id AND v.encoder = ?)"
-            f"{root_sql}{ext_sql}{size_sql} ORDER BY a.created_at DESC LIMIT ?",
+            f"{root_sql}{ext_sql}{size_sql}{copy_sql} ORDER BY a.created_at DESC LIMIT ?",
             params,
         ).fetchall()
         return [(row["asset_id"], embed_text(row["title"] or "", row["text"] or "")) for row in rows]
+
+    def count_copies_without_vector(self, encoder: str, kinds: Iterable[str]) -> int:
+        """Marked copies of these kinds, with text, that have no vector for this encoder."""
+        kinds = list(kinds)
+        if not kinds:
+            return 0
+        marks = ", ".join("?" * len(kinds))
+        return int(self.conn.execute(
+            f"SELECT COUNT(*) FROM assets a JOIN asset_duplicates d ON d.asset_id = a.asset_id "
+            f"WHERE a.kind IN ({marks}) AND a.text != '' "
+            "AND NOT EXISTS (SELECT 1 FROM asset_vectors v WHERE v.asset_id = a.asset_id AND v.encoder = ?)",
+            [*kinds, encoder],
+        ).fetchone()[0])
 
     def get_asset(self, asset_id: str) -> dict[str, Any] | None:
         row = self.conn.execute(

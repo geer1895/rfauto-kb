@@ -225,4 +225,14 @@ def test_copies_marked_by_the_near_duplicate_pass_fold_behind_one_hit(tmp_path: 
     elsewhere = next(folder for folder, asset_id in zip(folders, copies, strict=True) if asset_id != kept["asset_id"])
     case = [{"number": 1, "query": "isolation resistor", "expect": {"file": f"{elsewhere}/guide.md"}}]
     assert evaluate(library, case, k=5, mode="word")["recall_at_k"] == 1.0
+
+    # Embedding gives a vector to the asset that stands for the passage, not to every copy of it.
+    library.conn.execute("DELETE FROM asset_vectors")
+    library._vec_cache.clear()
+    library.commit()
+    assert embed(library, encoder, ["section"]) == 2  # one for the passage, one for the other section
+    assert library.count_copies_without_vector(encoder.name, ["section"]) == 2
+    assert embed(library, encoder, ["section"]) == 0  # nothing else to do
+    assert embed(library, encoder, ["section"], skip_copies=False) == 2  # unless asked for every copy
+    assert library.count_copies_without_vector(encoder.name, ["section"]) == 0
     library.close()

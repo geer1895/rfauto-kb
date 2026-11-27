@@ -213,12 +213,15 @@ Check a list of answer-level citations (`asset_id`, verbatim `quote`, optional
 `claim` and `expected_path`) against the recorded text and structured fields
 in the library. Exits 1 when any citation fails verification.
 
-### `dkb embed [--encoder hashing|MODEL_DIR] [--kind KIND]... [--root NAME]... [--exclude-ext EXT]... [--max-file-assets N] [--limit N]`
+### `dkb embed [--encoder hashing|MODEL_DIR] [--kind KIND]... [--root NAME]... [--exclude-ext EXT]... [--max-file-assets N] [--limit N] [--include-copies]`
 Vectorise the library's text (title + body across `EMBED_KINDS`, including
 figures). `hashing` is the built-in word-hashing encoder; `MODEL_DIR` is a
 folder holding `model.onnx` and `tokenizer.json`. Use `--max-file-assets` to
 skip assets only recorded inside huge reference manuals while keeping them in
-full-text search. Nothing is downloaded.
+full-text search. Assets that `dkb dedup mark` found to be copies of another
+get no vector — the asset standing for them carries the same text — unless
+`--include-copies` is passed; the command then says how many were left.
+Nothing is downloaded.
 
 ### `dkb similar QUERY [--k N] [--encoder ...] [--json]`
 The assets nearest to a text by vector. Needs `dkb embed` first.

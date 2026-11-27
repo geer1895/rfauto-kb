@@ -830,8 +830,15 @@ def embed(
     limit: Annotated[
         int | None, typer.Option("--limit", help="Maximum assets to embed in this run.")
     ] = None,
+    include_copies: Annotated[
+        bool, typer.Option("--include-copies", help="Also embed assets marked as copies of another (dkb dedup mark).")
+    ] = False,
 ) -> None:
-    """Give the library's text a vector from an encoder, for hybrid search and `dkb similar`. Optional."""
+    """Give the library's text a vector from an encoder, for hybrid search and `dkb similar`. Optional.
+
+    Assets that `dkb dedup mark` found to be copies of another get none: they are the same text as
+    the asset standing for them.
+    """
     import time
 
     from .vectors import embed as embed_assets
@@ -849,12 +856,16 @@ def embed(
             exclude_exts=exclude_ext or None,
             max_file_assets=max_file_assets,
             limit=limit,
+            skip_copies=not include_copies,
         )
+        left = 0 if include_copies else session.store().count_copies_without_vector(enc.name, kind or EMBED_KINDS)
     except (RuntimeError, OSError) as exc:
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=1) from exc
     session.store().commit()
     typer.echo(f"{made} asset(s) embedded with {enc.name} in {time.perf_counter() - t0:.2f} s")
+    if left:
+        typer.echo(f"{left:,} marked copy/copies left without a vector: the asset standing for them carries the text")
 
 
 @app.command()

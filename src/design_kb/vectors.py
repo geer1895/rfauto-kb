@@ -337,8 +337,13 @@ def embed(
     exclude_exts: Sequence[str] | None = None,
     max_file_assets: int | None = None,
     limit: int | None = None,
+    skip_copies: bool = True,
 ) -> int:
-    """Give every asset of these kinds that has none a vector from this encoder. Returns how many were made."""
+    """Give every asset of these kinds that has none a vector from this encoder. Returns how many were made.
+
+    Assets marked as copies of another (``dkb dedup mark``) are left out unless ``skip_copies``
+    is False: they are the same text as the asset standing for them, so its vector is theirs.
+    """
     done = 0
     wrote = False
     cache: dict[bytes, list[float]] = {}
@@ -355,6 +360,7 @@ def embed(
                 roots=roots,
                 exclude_exts=exclude_exts,
                 max_file_assets=max_file_assets,
+                skip_copies=skip_copies,
             )
             if not pending:
                 return done
