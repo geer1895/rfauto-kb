@@ -482,6 +482,10 @@ def hybrid_search(
         hit["asset_id"]: (float(hit["coverage"]) if hit.get("coverage") is not None else 1.0)
         for hit in wh_dedup
     }
+    alias_cov_by_id = {
+        hit["asset_id"]: (float(hit["coverage"]) if hit.get("coverage") is not None else 1.0)
+        for hit in awh_dedup
+    }
     sim_by_id = dict(vec_dedup)
     votes: dict[str, float] = {}
     for pos, hit in enumerate(wh_dedup):
@@ -492,10 +496,10 @@ def hybrid_search(
         votes[aid] = votes.get(aid, 0.0) + 1.0 / (60 + pos + 1)
     for pos, hit in enumerate(awh_dedup):
         aid = hit["asset_id"]
-        acov = float(hit["coverage"]) if hit.get("coverage") is not None else 1.0
-        votes[aid] = votes.get(aid, 0.0) + (0.65 * (acov ** 2)) / (60 + pos + 1)
+        acov = alias_cov_by_id[aid]
+        votes[aid] = votes.get(aid, 0.0) + (0.9 * (acov ** 2)) / (60 + pos + 1)
     for pos, (aid, _sim) in enumerate(avec_dedup):
-        votes[aid] = votes.get(aid, 0.0) + 0.45 / (60 + pos + 1)
+        votes[aid] = votes.get(aid, 0.0) + 0.5 / (60 + pos + 1)
     fused_raw = sorted(votes.items(), key=lambda item: -item[1])
     fused = _dedupe_items(fused_raw, lambda item: item[0], texts_map)
 
@@ -503,7 +507,10 @@ def hybrid_search(
     if reranker is not None and fused and query.offset < max(need, 16):
         pool_rerank = max(need, 24 if alias_text else 16)
         top_cov = max((cov_by_id.get(h["asset_id"], 0.0) for h in wh_dedup[:3]), default=0.0)
-        w_take, v_take = (8, 8) if top_cov >= 0.75 else (4, 12)
+        if alias_text and top_cov < 0.75:
+            w_take, v_take, aw_take, av_take = 4, 8, 8, 4
+        else:
+            w_take, v_take, aw_take, av_take = 8, 8, 4, 4
         rerank_ids: list[str] = []
         seen_pool: set[Any] = set()
 
@@ -528,11 +535,11 @@ def hybrid_search(
                 break
             _add_pool(aid)
         if alias_text:
-            for hit in awh_dedup[:4]:
+            for hit in awh_dedup[:aw_take]:
                 if len(rerank_ids) >= pool_rerank:
                     break
                 _add_pool(hit["asset_id"])
-            for aid, _sim in avec_dedup[:4]:
+            for aid, _sim in avec_dedup[:av_take]:
                 if len(rerank_ids) >= pool_rerank:
                     break
                 _add_pool(aid)
@@ -549,7 +556,9 @@ def hybrid_search(
         rescored: list[tuple[str, float, float]] = []
         for aid, rr in zip(rerank_ids, rr_scores, strict=True):
             cov = cov_by_id.get(aid, 0.0)
-            bonus = (0.15 * cov) if cov >= 0.99 else (0.05 * cov)
+            word_bonus = (0.15 * cov) if cov >= 0.99 else (0.05 * cov)
+            alias_bonus = 0.08 * (alias_cov_by_id.get(aid, 0.0) ** 2)
+            bonus = max(word_bonus, alias_bonus)
             rescored.append((aid, 0.85 * float(rr) + bonus, float(rr)))
         rescored.sort(key=lambda item: -item[1])
         reranked_ids = {aid for aid, _s, _r in rescored}

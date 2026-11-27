@@ -77,6 +77,13 @@ def test_expand_terms_respects_word_boundaries_and_caps() -> None:
     capped = expand_terms("介电常数 特征阻抗 反射系数", max_added=3)
     assert len(capped.added_terms) == 3
 
+    # Trigger-span deduplication: "两节分支线耦合器" triggers 2-section group
+    # and suppresses the subsumed 1-section "分支线耦合器" group.
+    sec2 = expand_terms("两节分支线耦合器的特征阻抗")
+    assert "branchline_2sect" in sec2.added_terms
+    assert "branchline" not in sec2.added_terms
+    assert "z0" in sec2.added_terms
+
 
 def test_word_and_hybrid_search_use_synonyms_without_breaking_strict_matches(tmp_path: Path) -> None:
     store = _seed_store(tmp_path)

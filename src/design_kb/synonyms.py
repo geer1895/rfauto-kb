@@ -25,41 +25,38 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
 
 SynonymGroup = tuple[str, ...]
 
-# General RF, microwave, EM solver, and engineering knowledge-base terminology.
+# High-IDF RF, microwave, EM solver, and engineering knowledge-base terminology.
+# Specific multi-word groups appear before general ones so trigger-span
+# deduplication avoids firing both "branchline_2sect" and 1-section "branchline".
 DEFAULT_SYNONYM_GROUPS: tuple[SynonymGroup, ...] = (
-    ("介电常数", "相对介电常数", "permittivity", "dielectric constant", "eps_r", "dk", "nrw"),
-    ("损耗角正切", "介电损耗", "loss tangent", "tan_delta", "tand"),
-    ("特征阻抗", "特性阻抗", "characteristic impedance", "impedance", "z0"),
-    ("反射系数", "回波损耗", "return loss", "reflection coefficient", "s11"),
+    ("两节分支线耦合器", "两节分支线", "two-section branchline", "branchline_2sect"),
+    ("分支线耦合器", "branchline coupler", "branch-line coupler", "branchline"),
+    ("介电常数", "相对介电常数", "permittivity", "dielectric constant", "eps_r", "nrw", "nrw_extract"),
+    ("损耗角正切", "loss tangent", "tan_delta"),
+    ("特征阻抗", "特性阻抗", "characteristic impedance", "z0"),
+    ("反射系数", "回波损耗", "return loss", "s11"),
     ("插入损耗", "插损", "insertion loss", "s21"),
     ("隔离度", "isolation", "s32", "s41"),
-    ("驻波比", "电压驻波比", "vswr", "swr"),
-    ("谐振频率", "共振频率", "共振点", "resonant frequency", "resonance", "f0"),
-    ("频率偏高", "谐振偏高", "往高频移动", "偏高", "higher than expected", "shifted high"),
-    ("频率偏低", "谐振偏低", "往低频移动", "偏低", "lower than expected", "shifted low"),
-    ("馈电", "馈电位置", "feed", "feed offset"),
-    ("功分器", "功率分配器", "power divider", "wilkinson", "wilkinson_power_divider"),
-    ("分支线耦合器", "分支线", "branchline", "branch-line", "coupler", "branchline_coupler"),
-    ("两节分支线", "两节耦合器", "two-section branchline", "branchline_2sect"),
-    ("贴片天线", "微带天线", "patch antenna", "patch", "patch_antenna"),
-    ("微带线", "传输线", "microstrip", "transmission line", "mline"),
+    ("驻波比", "vswr"),
+    ("谐振频率", "共振点", "resonant frequency", "f0"),
+    ("频率偏高", "谐振偏高", "往高频移动", "higher than expected", "shifted high"),
+    ("频率偏低", "谐振偏低", "往低频移动", "lower than expected", "shifted low"),
+    ("馈电位置", "馈电", "feed_offset"),
+    ("功分器", "功率分配器", "power divider", "wilkinson"),
+    ("贴片天线", "微带天线", "patch antenna", "patch"),
+    ("微带线", "microstrip", "mline"),
     ("共面波导", "coplanar waveguide", "cpw"),
-    ("名义参数", "标称参数", "nominal", "baseline parameters"),
-    ("线宽", "宽度", "width", "widths"),
+    ("名义参数", "nominal"),
+    ("series and shunt", "series_w_mm", "shunt_w_mm", "arm_len_mm"),
     ("串联支臂", "串联臂", "series arm", "series_w_mm"),
-    ("并联支臂", "并联臂", "分支臂", "shunt arm", "shunt_w_mm"),
-    ("臂长", "支臂长度", "arm length", "arm_len_mm"),
-    ("基板", "介质板", "substrate"),
+    ("并联支臂", "并联臂", "shunt arm", "shunt_w_mm", "arm_len_mm"),
     ("无源性", "passivity", "EnforcePassivity"),
-    ("误差容限", "容限", "error tolerance", "tolerance", "PassivityErrorTolerance"),
-    ("插值扫频", "interpolating sweep", "interpolating"),
-    ("S参数", "散射参数", "反射传输", "s-parameter", "s-parameters", "s11", "s21"),
-    ("反推", "提取", "extract", "extraction", "nrw_extract"),
-    ("只读", "零写入", "写保护", "反向修改", "修改或污染", "read-only", "write guard"),
-    ("伴生知识库", "先验引擎", "design-kb", "prior engine", "rfauto"),
-    ("并发", "并发数", "并发请求", "不限并发", "concurrency", "concurrent"),
-    ("向量嵌入", "嵌入服务", "本地嵌入", "embedding", "ollama"),
-    ("能力卡", "capability card", "nominal"),
+    ("误差容限", "PassivityErrorTolerance"),
+    ("插值扫频", "Interpolating"),
+    ("反向修改", "修改或污染", "零写入", "只读", "read-only"),
+    ("伴生知识库", "伴生先验引擎", "先验引擎", "rfauto"),
+    ("限制并发", "并发请求", "不限并发", "embedding_concurrent_requests"),
+    ("向量嵌入", "嵌入服务", "本地嵌入", "ollama"),
 )
 
 _ASCII_WORD = re.compile(r"^[a-z0-9_.\-+]+$", re.IGNORECASE)
@@ -77,14 +74,26 @@ class ExpandedQuery:
         return bool(self.added_terms)
 
 
-def _contains_term(lowered_query: str, term: str) -> bool:
+def _find_spans(lowered_query: str, term: str) -> list[tuple[int, int]]:
     needle = term.lower().strip()
     if not needle:
-        return False
+        return []
     if _ASCII_WORD.match(needle):
         pattern = rf"(?<![a-z0-9_]){re.escape(needle)}(?![a-z0-9_])"
-        return re.search(pattern, lowered_query) is not None
-    return needle in lowered_query
+        return [(m.start(), m.end()) for m in re.finditer(pattern, lowered_query)]
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while True:
+        idx = lowered_query.find(needle, pos)
+        if idx < 0:
+            break
+        spans.append((idx, idx + len(needle)))
+        pos = idx + len(needle)
+    return spans
+
+
+def _contains_term(lowered_query: str, term: str) -> bool:
+    return bool(_find_spans(lowered_query, term))
 
 
 def _coerce_groups(payload: Any) -> list[SynonymGroup]:
@@ -140,27 +149,42 @@ def load_library_synonyms(config: LibraryConfig) -> tuple[SynonymGroup, ...]:
     return load_synonyms(candidate)
 
 
+def _inside_covered(span: tuple[int, int], covered: list[tuple[int, int]]) -> bool:
+    start, end = span
+    return any(c_start <= start and end <= c_end for c_start, c_end in covered)
+
+
 def expand_terms(
     query_text: str,
     *,
     extra_groups: tuple[SynonymGroup, ...] = (),
     base_groups: tuple[SynonymGroup, ...] = DEFAULT_SYNONYM_GROUPS,
-    max_added: int = 16,
+    max_added: int = 10,
 ) -> ExpandedQuery:
-    """Return bounded domain aliases triggered by terms inside ``query_text``."""
+    """Return bounded domain aliases triggered by non-subsumed spans in ``query_text``."""
     raw = (query_text or "").strip()
     if not raw or max_added <= 0:
         return ExpandedQuery(original=raw, added_terms=(), expanded=raw, matched_groups=())
     lowered = raw.lower()
     groups = (*base_groups, *extra_groups)
     added: list[str] = []
-    seen_added = set()
+    seen_added: set[str] = set()
     matched_labels: list[str] = []
+    covered_spans: list[tuple[int, int]] = []
+
     for group in groups:
-        hits = [term for term in group if _contains_term(lowered, term)]
-        if not hits:
+        matches: list[tuple[str, list[tuple[int, int]]]] = []
+        for term in sorted(group, key=len, reverse=True):
+            spans = _find_spans(lowered, term)
+            if spans:
+                matches.append((term, spans))
+        if not matches:
             continue
-        matched_labels.append(hits[0])
+        fresh_spans = [sp for _t, sps in matches for sp in sps if not _inside_covered(sp, covered_spans)]
+        if not fresh_spans:
+            continue
+        covered_spans.extend(fresh_spans)
+        matched_labels.append(matches[0][0])
         for candidate in group:
             low = candidate.lower()
             if _contains_term(lowered, candidate) or low in seen_added:
@@ -171,6 +195,7 @@ def expand_terms(
                 break
         if len(added) >= max_added:
             break
+
     expanded = f"{raw} {' '.join(added)}".strip() if added else raw
     return ExpandedQuery(
         original=raw,
