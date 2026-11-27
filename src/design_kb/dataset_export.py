@@ -27,6 +27,7 @@ import os
 import random
 import shutil
 import statistics
+import time
 from pathlib import Path
 from typing import Any
 
@@ -270,6 +271,26 @@ def _write_parquet(path: Path, rows: list[dict[str, Any]], columns: list[str]) -
     pq.write_table(table, path)
 
 
+_PUBLISH_ATTEMPTS = 6  # waits 0.2, 0.4, 0.6, 0.8 and 1.0 s between them: three seconds in all
+
+
+def _publish(partial: Path, out: Path) -> None:
+    """Move the finished folder into place under its final name.
+
+    Retried: on Windows a virus scanner or the file indexer holds a handle on a
+    file that was just written for a moment, and the rename is refused until it
+    lets go — seen whenever the machine was busy, never on a quiet one.
+    """
+    for attempt in range(_PUBLISH_ATTEMPTS):
+        try:
+            os.replace(partial, out)
+            return
+        except PermissionError:
+            if attempt == _PUBLISH_ATTEMPTS - 1:
+                raise
+            time.sleep(0.2 * (attempt + 1))
+
+
 def export_dataset(
     store: Store,
     out_dir: str | Path,
@@ -359,7 +380,7 @@ def export_dataset(
         (partial / "dataset_card.json").write_text(
             json.dumps(cleaned["card"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-        os.replace(partial, out)
+        _publish(partial, out)
     except BaseException:
         if partial.exists():
             shutil.rmtree(partial, ignore_errors=True)

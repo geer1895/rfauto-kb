@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
+from design_kb import dataset_export
 from design_kb.contracts import AssetDraft, FileRecord
 from design_kb.dataset_export import DatasetRefused, export_dataset
 from design_kb.store import Store
@@ -306,4 +308,37 @@ def test_real_only_false_includes_stand_in_points(tmp_path: Path) -> None:
     assert res["card"]["filters"]["real_only"] is False
     groups = {row["group"] for name in ("train", "val", "test") for row in _read_jsonl(out / f"{name}.jsonl")}
     assert "run_fake" in groups
+    store.close()
+
+
+def test_publishing_the_folder_waits_out_a_handle_held_on_a_fresh_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows a virus scanner or the indexer refuses, for a moment, the rename of a folder that
+    was just written. Seen on every full test run while the machine was busy; never on a quiet one."""
+    store = _seed_dataset_store(tmp_path)
+    real_replace, refusals, sleeps = os.replace, [2], []
+
+    def flaky_replace(src: Path, dst: Path) -> None:
+        if str(src).endswith(".partial") and refusals[0] > 0:
+            refusals[0] -= 1
+            raise PermissionError(13, "Access is denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(dataset_export.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(dataset_export.os, "replace", flaky_replace)
+    res = export_dataset(store, tmp_path / "ds", template="wilkinson_power_divider")
+    assert res["rows"] == 17 and (tmp_path / "ds" / "dataset_card.json").is_file()
+    # The two refusals were waited out (a real one may add a wait: this machine is busy right now).
+    assert sleeps[:2] == [0.2, 0.4] and len(sleeps) < 5 and not (tmp_path / "ds.partial").exists()
+
+    def always_refused(src: Path, dst: Path) -> None:
+        raise PermissionError(13, "Access is denied")
+
+    sleeps.clear()
+    monkeypatch.setattr(dataset_export.os, "replace", always_refused)
+    with pytest.raises(PermissionError):
+        export_dataset(store, tmp_path / "ds2", template="wilkinson_power_divider")
+    assert sleeps == [0.2, 0.4, pytest.approx(0.6), 0.8, 1.0]  # five waits, then the refusal stands
+    assert not (tmp_path / "ds2").exists() and not (tmp_path / "ds2.partial").exists()
     store.close()
