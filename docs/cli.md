@@ -119,6 +119,11 @@ List the queue (pending, approved, rejected, failed), or settle one item.
 Approving turns the checked content into an asset of its own at level 4,
 marked as the model's, with the review as evidence.
 
+### `dkb models check [--ping] [--json]`
+Inspect configured OpenAI-compatible chat/vision endpoints, API key environment
+variable presence (never printing keys), and local ONNX encoder/reranker folders.
+Pass `--ping` to probe `GET /models`; see [automation](automation.md).
+
 ### `dkb verify --file CLAIMS.json [--json]`
 Check a list of answer-level citations (`asset_id`, verbatim `quote`, optional
 `claim` and `expected_path`) against the recorded text and structured fields

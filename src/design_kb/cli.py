@@ -28,7 +28,9 @@ app = typer.Typer(
     help="design-kb: a local knowledge base for engineering design files.",
 )
 roots_app = typer.Typer(no_args_is_help=True, help="Manage the folders that get scanned.")
+models_app = typer.Typer(no_args_is_help=True, help="Inspect and test optional model endpoints.")
 app.add_typer(roots_app, name="root")
+app.add_typer(models_app, name="models")
 
 JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
 
@@ -642,6 +644,31 @@ def extract(
         raise typer.Exit(code=1) from exc
     session.store().commit()
     _emit(review, True)
+
+
+@models_app.command("check")
+def models_check(
+    ctx: typer.Context,
+    ping: Annotated[bool, typer.Option("--ping", help="Probe configured HTTP endpoints via GET /models.")] = False,
+    json_output: JsonFlag = False,
+) -> None:
+    """Check configured [models] endpoints, API key env vars, and local ONNX model paths."""
+    from .models import check_models
+
+    session: Session = ctx.obj
+    report = check_models(session.config(), ping=ping)
+    if json_output:
+        _emit(report, True)
+    else:
+        chat = report["chat"]
+        vis = report["vision"]
+        typer.echo(f"chat:   configured={chat.get('configured')} model={chat.get('model') or '-'} base={chat.get('base_url') or '-'}")
+        typer.echo(f"vision: configured={vis.get('configured')} inherits_chat={vis.get('inherits_chat')} model={vis.get('model') or '-'}")
+        typer.echo(f"vector: {report['vector_encoder'].get('spec') or 'hashing'}  reranker: {report['reranker'].get('spec') or 'off'}")
+        if report["issues"]:
+            typer.echo("issues: " + "; ".join(report["issues"]))
+    if not report["ok"]:
+        raise typer.Exit(code=1)
 
 
 @app.command()

@@ -69,6 +69,107 @@ class Provider:
         """The endpoint and model, for the record: never the key."""
         return f"{self.model} at {self.base_url}"
 
+    def check(self, *, ping: bool = False) -> dict[str, Any]:
+        """Inspect endpoint configuration and optionally ping ``GET /models`` (never exposes API keys)."""
+        info: dict[str, Any] = {
+            "configured": bool(self.base_url and self.model),
+            "base_url": self.base_url,
+            "model": self.model,
+            "has_api_key": bool(self.api_key),
+            "pinged": False,
+            "reachable": None,
+            "status_code": None,
+            "model_listed": None,
+            "error": None,
+        }
+        if not ping or not info["configured"]:
+            return info
+        info["pinged"] = True
+        headers = {"Accept": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        request = urllib.request.Request(
+            self.base_url.rstrip("/") + "/models",
+            method="GET",
+            headers=headers,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=min(self.timeout_s, 10)) as response:
+                raw = response.read().decode("utf-8", "replace")
+                info["status_code"] = getattr(response, "status", 200)
+                info["reachable"] = True
+                try:
+                    payload = json.loads(raw)
+                    ids = {
+                        str(item.get("id"))
+                        for item in (payload.get("data") or [])
+                        if isinstance(item, dict) and item.get("id")
+                    }
+                    if ids:
+                        info["model_listed"] = self.model in ids
+                except ValueError:
+                    pass
+        except urllib.error.HTTPError as exc:
+            info["status_code"] = exc.code
+            info["reachable"] = exc.code in (401, 403, 404, 405)
+            info["error"] = f"HTTP {exc.code}: {exc.read()[:160].decode('utf-8', 'replace')}"
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            info["reachable"] = False
+            info["error"] = str(exc)
+        return info
+
+
+def check_models(config: Any, *, ping: bool = False) -> dict[str, Any]:
+    """Check chat/vision OpenAI-compatible endpoints, key env vars, and local ONNX paths."""
+    settings = config.models
+    key_env = str(settings.chat_api_key_env or "")
+    key_present = bool(os.environ.get(key_env)) if key_env else None
+    chat_provider = provider_from(config, "chat")
+    vision_provider = provider_from(config, "vision")
+    chat_res = (
+        chat_provider.check(ping=ping)
+        if chat_provider is not None
+        else {"configured": False, "base_url": settings.chat_base_url, "model": settings.chat_model, "reachable": None}
+    )
+    vision_separate = bool(settings.vision_base_url or settings.vision_model)
+    vision_res = (
+        vision_provider.check(ping=ping)
+        if vision_provider is not None
+        else {"configured": False, "base_url": settings.vision_base_url, "model": settings.vision_model, "reachable": None}
+    )
+
+    def _local_spec(spec: str) -> dict[str, Any]:
+        if not spec:
+            return {"configured": False, "spec": "", "exists": None}
+        if spec == "hashing":
+            return {"configured": True, "spec": spec, "exists": True}
+        return {"configured": True, "spec": spec, "exists": Path(spec).exists()}
+
+    issues: list[str] = []
+    if key_env and not key_present:
+        issues.append(f"environment variable {key_env!r} is not set")
+    if ping and chat_res.get("configured") and not chat_res.get("reachable"):
+        issues.append(f"chat endpoint unreachable: {chat_res.get('error') or chat_res.get('status_code')}")
+    if ping and vision_separate and vision_res.get("configured") and not vision_res.get("reachable"):
+        issues.append(f"vision endpoint unreachable: {vision_res.get('error') or vision_res.get('status_code')}")
+    vec_info = _local_spec(str(settings.vector_encoder or ""))
+    rr_info = _local_spec(str(settings.reranker or ""))
+    if vec_info["configured"] and vec_info["exists"] is False:
+        issues.append(f"vector_encoder folder not found: {vec_info['spec']}")
+    if rr_info["configured"] and rr_info["exists"] is False:
+        issues.append(f"reranker folder not found: {rr_info['spec']}")
+
+    return {
+        "ok": len(issues) == 0,
+        "issues": issues,
+        "api_key_env": key_env or None,
+        "api_key_present": key_present,
+        "chat": chat_res,
+        "vision": {"inherits_chat": not vision_separate, **vision_res},
+        "vector_encoder": vec_info,
+        "reranker": rr_info,
+    }
+
 
 def provider_from(config: Any, kind: str = "chat") -> Provider | None:
     """The endpoint the user configured, or None when there is none.

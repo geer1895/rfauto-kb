@@ -1,4 +1,4 @@
-"""Minimal read-only local loopback web UI for searching and inspecting a library."""
+"""Minimal read-only local loopback web UI for searching, priors, diagnosis, and verification."""
 
 from __future__ import annotations
 
@@ -12,8 +12,9 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .config import LibraryConfig
 from .context import context_pack
-from .service import search_assets
+from .service import diagnose_design_issue, prior_bounds, search_assets, verify_answer_citations
 from .store import Store
+from .synonyms import load_library_synonyms
 from .vectors import encoder_cached, reranker_cached
 
 _HTML = """<!doctype html>
@@ -23,27 +24,43 @@ _HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>design-kb · Local Library</title>
 <style>
-  :root { --bg: #0f1419; --card: #182028; --ink: #e8eef4; --muted: #93a1b0; --accent: #38bdf8; --line: #27323f; }
+  :root { --bg: #0f1419; --card: #182028; --ink: #e8eef4; --muted: #93a1b0; --accent: #38bdf8; --ok: #22c55e; --bad: #ef4444; --line: #27323f; }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.5; }
-  header { padding: 16px 24px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+  header { padding: 14px 24px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
   header h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
   .pill { font-size: 12px; color: var(--muted); background: var(--card); border: 1px solid var(--line); padding: 4px 10px; border-radius: 999px; }
-  main { max-width: 1080px; margin: 20px auto; padding: 0 20px 40px; }
-  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-  input, select, button { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; font-size: 14px; }
-  input#q { flex: 1 1 320px; }
+  main { max-width: 1120px; margin: 18px auto; padding: 0 20px 48px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  .tab { background: var(--card); color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; cursor: pointer; font-size: 13px; font-weight: 600; }
+  .tab.active { background: var(--accent); color: #081018; border-color: var(--accent); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .chip { background: var(--card); color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+  .chip.active, .chip:hover { color: var(--accent); border-color: var(--accent); }
+  input, select, textarea, button { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 8px 11px; font-size: 14px; }
+  input#q, input#dq { flex: 1 1 300px; }
+  textarea { width: 100%; min-height: 130px; font-family: monospace; font-size: 12px; }
   button { background: var(--accent); color: #081018; font-weight: 600; border: none; cursor: pointer; }
   button.sec { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
-  .meta { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
-  .hit { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; cursor: pointer; }
+  .meta { color: var(--muted); font-size: 13px; margin: 10px 0 12px; }
+  .hit { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 13px 16px; margin-bottom: 10px; cursor: pointer; }
   .hit:hover { border-color: var(--accent); }
   .hit-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; justify-content: space-between; }
   .kind { font-size: 11px; text-transform: uppercase; color: var(--accent); border: 1px solid var(--accent); padding: 1px 6px; border-radius: 4px; }
+  .badge-ok { font-size: 11px; color: var(--ok); border: 1px solid var(--ok); padding: 1px 6px; border-radius: 4px; }
+  .badge-bad { font-size: 11px; color: var(--bad); border: 1px solid var(--bad); padding: 1px 6px; border-radius: 4px; }
   .title { font-weight: 600; margin-left: 6px; }
   .scores { font-size: 12px; color: var(--muted); font-family: monospace; }
   .src { font-size: 12px; color: var(--muted); margin-top: 4px; word-break: break-all; }
   .snip { margin-top: 8px; font-size: 13px; color: #cfd8e3; white-space: pre-wrap; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .box-card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  .box-card h4 { margin: 0 0 6px; font-size: 13px; color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; }
   dialog { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; max-width: 860px; width: 92%; max-height: 85vh; padding: 20px; }
   dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
   pre { background: #0b0f14; border: 1px solid var(--line); border-radius: 6px; padding: 12px; overflow: auto; max-height: 36vh; font-size: 12px; white-space: pre-wrap; }
@@ -55,21 +72,78 @@ _HTML = """<!doctype html>
   <div class="pill" id="models"></div>
 </header>
 <main>
-  <div class="bar">
-    <input id="q" placeholder="输入工程问题、参数或报错（支持中英文跨语言检索）..." autofocus>
-    <select id="mode">
-      <option value="auto">auto (hybrid)</option>
-      <option value="hybrid">hybrid</option>
-      <option value="vector">vector</option>
-      <option value="word">word</option>
-    </select>
-    <input id="kind" placeholder="kind (可选)" style="width:120px">
-    <input id="root" placeholder="root (可选)" style="width:120px">
-    <button id="btnSearch">检索</button>
-    <button id="btnCtx" class="sec">Context Pack</button>
+  <div class="tabs">
+    <button class="tab active" data-tab="search">检索 / Context</button>
+    <button class="tab" data-tab="prior">先验范围 (Prior Pack)</button>
+    <button class="tab" data-tab="diagnose">调参诊断 (Diagnose)</button>
+    <button class="tab" data-tab="verify">引文核验 (Verify)</button>
   </div>
-  <div class="meta" id="meta">输入关键词回车开始检索。</div>
-  <div id="results"></div>
+
+  <section class="pane active" id="pane-search">
+    <div class="bar">
+      <input id="q" placeholder="输入工程问题、参数或报错（支持中英文跨语言检索）..." autofocus>
+      <select id="mode">
+        <option value="auto">auto (hybrid)</option>
+        <option value="hybrid">hybrid</option>
+        <option value="vector">vector</option>
+        <option value="word">word</option>
+      </select>
+      <input id="kind" placeholder="kind (可选)" style="width:120px">
+      <input id="root" placeholder="root (可选)" style="width:120px">
+      <button id="btnSearch">检索</button>
+      <button id="btnCtx" class="sec">Context Pack</button>
+    </div>
+    <div class="chips" id="kindChips">
+      <span class="chip active" data-kind="">全部</span>
+      <span class="chip" data-kind="design_run">design_run</span>
+      <span class="chip" data-kind="eval_point">eval_point</span>
+      <span class="chip" data-kind="rule">rule</span>
+      <span class="chip" data-kind="sensitivity_ranking">sensitivity_ranking</span>
+      <span class="chip" data-kind="verified_design">verified_design</span>
+      <span class="chip" data-kind="section">section</span>
+    </div>
+    <div class="meta" id="meta">输入关键词回车开始检索，或点击上方快捷筛选标签。</div>
+    <div id="results"></div>
+  </section>
+
+  <section class="pane" id="pane-prior">
+    <div class="bar">
+      <select id="pTpl"><option value="">选择模板 (template_family)...</option></select>
+      <input id="pF0" placeholder="中心频率 f0 GHz (可选)" style="width:170px">
+      <input id="pSub" placeholder="基板 substrate (可选)" style="width:170px">
+      <select id="pMethod">
+        <option value="iqr">IQR 分位数界定 (iqr)</option>
+        <option value="minmax">极值包络 (minmax)</option>
+      </select>
+      <label class="pill"><input type="checkbox" id="pFake" style="width:auto;margin-right:4px">allow_fake</label>
+      <button id="btnPrior">获取先验包</button>
+    </div>
+    <div class="meta" id="pMeta">选择模板并查询历史最优点与推荐搜索范围。</div>
+    <div id="pBody"></div>
+  </section>
+
+  <section class="pane" id="pane-diagnose">
+    <div class="bar">
+      <input id="dq" placeholder="描述现象或需求，例如: 2.4GHz 功分器 S11 谐振偏高...">
+      <input id="dTpl" placeholder="template (可选)" style="width:160px">
+      <button id="btnDiag">生成调参诊断</button>
+      <button id="btnDiagVerify" class="sec" style="display:none">一键核验全部引文</button>
+    </div>
+    <div class="meta" id="dMeta">串联规则 (rule)、敏感度排序 (sensitivity_ranking) 与先验推荐范围。</div>
+    <div id="dBody"></div>
+  </section>
+
+  <section class="pane" id="pane-verify">
+    <div class="bar">
+      <input id="vId" placeholder="单个快速校验: asset_id" style="width:220px">
+      <input id="vQuote" placeholder="原文 quote 片段" style="flex:1 1 240px">
+      <button id="btnVerifySingle" class="sec">单条校验并填入</button>
+      <button id="btnVerify">批量校验 JSON</button>
+    </div>
+    <textarea id="vJson" placeholder='[{"claim": "S11 rule", "asset_id": "<id>", "quote": "检查馈电位置是否过短"}]'></textarea>
+    <div class="meta" id="vMeta">粘贴引用列表 JSON，点击批量校验以核对每个参数与引文的真实出处。</div>
+    <div id="vBody"></div>
+  </section>
 </main>
 <dialog id="dlg">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
@@ -84,11 +158,33 @@ _HTML = """<!doctype html>
 </dialog>
 <script>
 const $ = (id) => document.getElementById(id);
+let lastCitations = [];
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
+}
+document.querySelectorAll('.tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+document.querySelectorAll('#kindChips .chip').forEach(ch => {
+  ch.onclick = () => {
+    document.querySelectorAll('#kindChips .chip').forEach(x => x.classList.remove('active'));
+    ch.classList.add('active');
+    $('kind').value = ch.dataset.kind || '';
+    if ($('q').value.trim() || $('kind').value) doSearch();
+  };
+});
 async function loadStatus() {
   const r = await fetch('/api/status');
   const d = await r.json();
   $('stats').textContent = `${d.files.toLocaleString()} files · ${d.assets.toLocaleString()} assets · ${d.roots.map(x=>x.name).join(', ')}`;
-  $('models').textContent = `enc: ${d.models.vector_encoder || 'off'} | rr: ${d.models.reranker || 'off'}`;
+  $('models').textContent = `enc: ${d.models.vector_encoder || 'off'} | rr: ${d.models.reranker || 'off'} | exp: ${d.search?.query_expansion ? 'on' : 'off'}`;
+  const sel = $('pTpl');
+  if (Array.isArray(d.templates) && d.templates.length) {
+    for (const tpl of d.templates) {
+      const opt = document.createElement('option');
+      opt.value = tpl; opt.textContent = tpl;
+      sel.appendChild(opt);
+    }
+  }
 }
 function fmtScores(h) {
   const p = [];
@@ -164,14 +260,133 @@ async function doContext() {
     box.appendChild(el);
   }
 }
+async function doPrior() {
+  const tpl = $('pTpl').value.trim();
+  if (!tpl) { $('pMeta').textContent = '请先选择一个模板名称。'; return; }
+  const p = new URLSearchParams({template: tpl, method: $('pMethod').value, top: '8'});
+  if ($('pF0').value.trim()) p.set('f0', $('pF0').value.trim());
+  if ($('pSub').value.trim()) p.set('substrate', $('pSub').value.trim());
+  if ($('pFake').checked) p.set('allow_fake', '1');
+  $('pMeta').textContent = '计算先验范围中...';
+  const r = await fetch('/api/prior?' + p.toString());
+  const d = await r.json();
+  if (d.error) { $('pMeta').textContent = '错误: ' + d.error; return; }
+  $('pMeta').textContent = `${tpl} · 命中 ${d.points.length} 个历史点 · 范围方法: ${d.bounds_meta?.method || '-'} · ${d.notes.join(' | ')}`;
+  const body = $('pBody');
+  body.innerHTML = '';
+  const bcard = document.createElement('div');
+  bcard.className = 'box-card';
+  const bEntries = Object.entries(d.recommended_bounds || {});
+  bcard.innerHTML = `<h4>推荐搜索范围 (recommended_bounds)</h4>` + (bEntries.length
+    ? `<table><tr><th>Parameter</th><th>Low</th><th>High</th></tr>` + bEntries.map(([k, v]) => `<tr><td>${k}</td><td>${v.low}</td><td>${v.high}</td></tr>`).join('') + `</table>`
+    : `<div class="src">暂无推荐区间。</div>`);
+  body.appendChild(bcard);
+  for (const pt of (d.points || [])) {
+    const el = document.createElement('div');
+    el.className = 'hit';
+    el.innerHTML = `<div class="hit-head"><div><span class="kind">${pt.fidelity_tier || 'unknown'}</span><span class="title">cost ${pt.cost}</span></div><span class="scores">${pt.band_ghz || ''} · ${pt.substrate || ''}</span></div><div class="src">run=${pt.run_id || '-'} trial=${pt.trial_number} id=${pt.asset_id}</div><div class="snip">${JSON.stringify(pt.params || {})}</div>`;
+    el.onclick = () => openAsset(pt.asset_id);
+    body.appendChild(el);
+  }
+}
+async function doDiagnose() {
+  const q = $('dq').value.trim();
+  const tpl = $('dTpl').value.trim();
+  if (!q && !tpl) return;
+  const p = new URLSearchParams();
+  if (q) p.set('q', q);
+  if (tpl) p.set('template', tpl);
+  $('dMeta').textContent = '诊断分析中...';
+  const r = await fetch('/api/diagnose?' + p.toString());
+  const d = await r.json();
+  if (d.error) { $('dMeta').textContent = '错误: ' + d.error; return; }
+  lastCitations = d.citations || [];
+  $('btnDiagVerify').style.display = lastCitations.length ? 'inline-block' : 'none';
+  $('dMeta').textContent = `template=${d.facets.template_family || '-'} · f0=${d.facets.f0_ghz || '-'} GHz · 规则 ${(d.rules||[]).length} · 敏感度 ${(d.sensitivities||[]).length} · 引文 ${lastCitations.length}`;
+  const body = $('dBody');
+  body.innerHTML = '';
+  const grid = document.createElement('div');
+  grid.className = 'grid';
+  const sCard = document.createElement('div'); sCard.className = 'box-card';
+  sCard.innerHTML = `<h4>参数敏感度</h4>` + ((d.sensitivities || []).length
+    ? d.sensitivities.map(s => `<div><strong>${s.template}</strong>: ${(s.ranking||[]).slice(0,4).map(x=>`${x.param}(${x.score})`).join(', ')}</div>`).join('')
+    : `<div class="src">${(d.notes||[]).find(n=>n.includes('sensitivity')) || '无记录敏感度'}</div>`);
+  const bCard = document.createElement('div'); bCard.className = 'box-card';
+  const bEnt = Object.entries(d.recommended_bounds || {});
+  bCard.innerHTML = `<h4>推荐范围 (${d.bounds_meta?.method || '-'})</h4>` + (bEnt.length
+    ? bEnt.map(([k, v]) => `<div><code>${k}</code>: [${v.low}, ${v.high}]</div>`).join('')
+    : `<div class="src">未识别模板或无历史点</div>`);
+  grid.appendChild(sCard); grid.appendChild(bCard);
+  body.appendChild(grid);
+  for (const rl of (d.rules || [])) {
+    const el = document.createElement('div'); el.className = 'hit';
+    el.innerHTML = `<div class="hit-head"><div><span class="kind">rule</span><span class="title">${rl.id} · ${rl.description}</span></div><span class="scores">${rl.category || ''}</span></div><div class="snip">${rl.formula || ''}</div><div class="src">id=${rl.asset_id}</div>`;
+    el.onclick = () => openAsset(rl.asset_id);
+    body.appendChild(el);
+  }
+}
+async function runVerifyPayload(claims) {
+  const r = await fetch('/api/verify', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({citations: claims}) });
+  const d = await r.json();
+  if (d.error) { $('vMeta').textContent = '错误: ' + d.error; return; }
+  $('vMeta').textContent = `核验通过 ${d.verified}/${d.total} (失败 ${d.failed}, ratio=${d.ratio})`;
+  const body = $('vBody'); body.innerHTML = '';
+  for (const it of (d.items || [])) {
+    const el = document.createElement('div'); el.className = 'hit';
+    el.innerHTML = `<div class="hit-head"><div><span class="${it.ok ? 'badge-ok' : 'badge-bad'}">${it.ok ? 'VERIFIED' : 'FAILED'}</span><span class="title">${it.claim || it.asset_id}</span></div><span class="scores">${it.matched_in || it.reason}</span></div><div class="src">asset_id=${it.asset_id}</div><div class="snip">${it.quote}</div>`;
+    if (it.asset_id) el.onclick = () => openAsset(it.asset_id);
+    body.appendChild(el);
+  }
+}
 $('btnSearch').onclick = doSearch;
 $('btnCtx').onclick = doContext;
+$('btnPrior').onclick = doPrior;
+$('btnDiag').onclick = doDiagnose;
+$('btnDiagVerify').onclick = () => {
+  $('vJson').value = JSON.stringify(lastCitations, null, 2);
+  switchTab('verify');
+  runVerifyPayload(lastCitations);
+};
+$('btnVerifySingle').onclick = () => {
+  const aid = $('vId').value.trim(); const quote = $('vQuote').value.trim();
+  if (!aid || !quote) return;
+  const arr = [{asset_id: aid, quote}];
+  $('vJson').value = JSON.stringify(arr, null, 2);
+  runVerifyPayload(arr);
+};
+$('btnVerify').onclick = () => {
+  try {
+    const parsed = JSON.parse($('vJson').value);
+    const list = Array.isArray(parsed) ? parsed : (parsed.citations || []);
+    runVerifyPayload(list);
+  } catch (e) { $('vMeta').textContent = 'JSON 解析失败: ' + e; }
+};
 $('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+$('dq').addEventListener('keydown', (e) => { if (e.key === 'Enter') doDiagnose(); });
 loadStatus();
 </script>
 </body>
 </html>
 """
+
+
+def _known_templates(store: Store) -> list[str]:
+    names: set[str] = set()
+    for row in store.conn.execute(
+        "SELECT fields_json FROM assets WHERE kind IN ('design_run', 'sensitivity_ranking')"
+    ):
+        fields = json.loads(row["fields_json"] or "{}")
+        for key in ("template_family", "template"):
+            val = fields.get(key)
+            if isinstance(val, str) and val.strip():
+                names.add(val.strip())
+    return sorted(names)
+
+
+def _parse_float(raw: str | None) -> float | None:
+    if raw is None or not raw.strip():
+        return None
+    return float(raw.strip())
 
 
 def build_app(
@@ -192,6 +407,9 @@ def build_app(
     def _reranker():
         spec = config.models.reranker
         return reranker_cached(spec) if spec else None
+
+    def _synonyms():
+        return load_library_synonyms(config) if config.search.query_expansion else ()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -223,9 +441,14 @@ def build_app(
             if path == "/api/status":
                 with lock:
                     data = store.status()
+                    data["templates"] = _known_templates(store)
                 data["models"] = {
                     "vector_encoder": config.models.vector_encoder,
                     "reranker": config.models.reranker,
+                }
+                data["search"] = {
+                    "query_expansion": config.search.query_expansion,
+                    "synonyms_file": bool(config.search.synonyms_file),
                 }
                 self._send_json(HTTPStatus.OK, data)
                 return
@@ -235,6 +458,12 @@ def build_app(
                 mode = (qs.get("mode") or ["auto"])[0]
                 kinds = [v.strip() for v in qs.get("kind", []) if v.strip()]
                 roots = [v.strip() for v in qs.get("root", []) if v.strip()]
+                expand_param = (qs.get("expand") or [""])[0].strip().lower()
+                use_expand = (
+                    expand_param in ("1", "true", "yes")
+                    if expand_param
+                    else config.search.query_expansion
+                )
                 try:
                     limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
                     offset = max(0, int((qs.get("offset") or ["0"])[0]))
@@ -245,6 +474,7 @@ def build_app(
                     try:
                         enc = _encoder() if mode != "word" else None
                         rr = _reranker() if mode not in ("word", "vector") else None
+                        extra = _synonyms() if use_expand else ()
                         res = search_assets(
                             store,
                             text=q,
@@ -255,6 +485,8 @@ def build_app(
                             encoder=enc,
                             reranker=rr,
                             mode=mode,
+                            expand=use_expand,
+                            extra_synonyms=extra,
                         )
                     except (ValueError, RuntimeError, OSError) as exc:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "total": 0, "hits": []})
@@ -290,7 +522,100 @@ def build_app(
                 self._send_json(HTTPStatus.OK, pack)
                 return
 
+            if path == "/api/prior":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                allow_fake = (qs.get("allow_fake") or ["false"])[0].lower() in ("1", "true", "yes")
+                method = (qs.get("method") or ["iqr"])[0].strip() or "iqr"
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                fidelity = (qs.get("fidelity") or [""])[0].strip() or None
+                try:
+                    f0 = _parse_float((qs.get("f0") or [""])[0])
+                    top = max(1, min(int((qs.get("top") or ["5"])[0]), 50))
+                    raw_band = (qs.get("band") or [""])[0].strip()
+                    band = [float(x) for x in raw_band.split(",") if x.strip()] if raw_band else None
+                    with lock:
+                        res = prior_bounds(
+                            store,
+                            template,
+                            band_ghz=band,
+                            f0_ghz=f0,
+                            substrate=substrate,
+                            top_k=top,
+                            fidelity=fidelity,
+                            allow_fake=allow_fake,
+                            method=method,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/diagnose":
+                q = (qs.get("q") or [""])[0].strip()
+                template = (qs.get("template") or [""])[0].strip() or None
+                symptom = (qs.get("symptom") or [""])[0].strip()
+                if not (q or template or symptom):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "provide q, template, or symptom"})
+                    return
+                allow_fake = (qs.get("allow_fake") or ["false"])[0].lower() in ("1", "true", "yes")
+                method = (qs.get("method") or ["iqr"])[0].strip() or "iqr"
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                try:
+                    f0 = _parse_float((qs.get("f0") or [""])[0])
+                    top = max(1, min(int((qs.get("top") or ["5"])[0]), 25))
+                    with lock:
+                        res = diagnose_design_issue(
+                            store,
+                            query=q,
+                            template_family=template,
+                            symptom=symptom,
+                            f0_ghz=f0,
+                            substrate=substrate,
+                            top_k=top,
+                            allow_fake=allow_fake,
+                            bounds_method=method,
+                            encoder=_encoder(),
+                            reranker=_reranker(),
+                            expand=config.search.query_expansion,
+                            extra_synonyms=_synonyms(),
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path != "/api/verify":
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {parsed.path}"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+                return
+            if length <= 0 or length > 1_048_576:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "request body must be 1..1048576 bytes"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"invalid JSON: {exc}"})
+                return
+            claims = payload if isinstance(payload, list) else payload.get("citations") if isinstance(payload, dict) else None
+            if not isinstance(claims, list):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "expected a JSON list or {'citations': [...]}"})
+                return
+            with lock:
+                report = verify_answer_citations(store, claims)
+            self._send_json(HTTPStatus.OK, report)
 
     server = ThreadingHTTPServer((host, int(port)), Handler)
     return server, store

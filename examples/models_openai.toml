@@ -1,0 +1,21 @@
+# Copy this [models] block into <library>/dkb.toml to enable optional LLM extraction and image captioning.
+# Keep API keys in environment variables only; never write raw secrets into dkb.toml.
+
+[models]
+# Local Ollama / vLLM / LM Studio endpoint (or an OpenAI-compatible remote base URL):
+chat_base_url = "http://localhost:11434/v1"
+chat_model = "qwen2.5:14b-instruct"
+# Name of the env var holding your Bearer key (leave "" for keyless local servers):
+chat_api_key_env = "OPENAI_API_KEY"
+
+# Optional separate vision endpoint for `dkb caption` (leave blank to reuse chat_* above):
+vision_base_url = "http://localhost:11434/v1"
+vision_model = "qwen2.5vl:7b"
+
+# Optional local ONNX embedding / cross-encoder folders:
+vector_encoder = ""
+reranker = ""
+
+[search]
+query_expansion = true
+synonyms_file = ""
