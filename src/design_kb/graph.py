@@ -56,11 +56,12 @@ The relation vocabulary (also in :data:`RELATIONS`, the machine-readable copy):
 - ``supersedes`` is deliberately absent: no run, recipe or verified-design
   record states that it replaces an earlier one, and ranking runs by cost would
   be this library's own judgement, not a record.
-- ``near_duplicate_of`` is added by a later stage through the same
-  ``store.set_edges``. All edges are derived data: a full ``build`` clears the
-  whole table first, so a stage that adds relations of its own must run again
-  after every full rebuild. A partial build clears only the outgoing edges of
-  the ids it re-extracts, whatever their relation.
+- ``near_duplicate_of``: a copy -> the asset chosen to stand for it, and that
+  asset -> each of its copies, read from ``asset_duplicates`` (filled by
+  ``dedup.py``). It says where else the same text is, nothing more. A full
+  ``build`` makes these edges again from the table; :func:`index_duplicates`
+  makes them alone. The PageRank walk leaves them out by default: a copy adds
+  nothing to what a hit already said.
 
 Path notation used by :func:`ppr_expand` and :func:`neighbors`: ``rel`` means the
 edge was walked forward (from its ``src_id`` to its ``dst_id``), ``~rel`` means
@@ -74,6 +75,7 @@ import re
 import time
 from collections.abc import Sequence
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from .store import Store
 
@@ -86,6 +88,7 @@ REL_GOVERNS_PARAM = "governs_param"
 REL_APPLIES_TO_TEMPLATE = "applies_to_template"
 REL_PART_OF = "part_of"
 REL_SUPPORTED_BY = "supported_by"
+REL_NEAR_DUPLICATE = "near_duplicate_of"
 
 #: The vocabulary above: relation -> one-line description (meaning and direction).
 RELATIONS: dict[str, str] = {
@@ -98,6 +101,7 @@ RELATIONS: dict[str, str] = {
     REL_APPLIES_TO_TEMPLATE: "rule -> template family it is written for",
     REL_PART_OF: "section/table/figure -> document asset of the same file",
     REL_SUPPORTED_BY: "note -> each evidence asset of an active note",
+    REL_NEAR_DUPLICATE: "copy <-> the asset that stands for it (dedup.py)",
 }
 
 _NOTE_PREFIX = "note:"
@@ -563,6 +567,9 @@ def build(store: Store, *, asset_ids: Sequence[str] | None = None) -> dict[str, 
         rows = [(src, dst, rel, weight, method)
                 for (src, dst, rel), (weight, method) in sorted(extractor.edges.items())]
         written = store.set_edges(rows)
+        if not partial:
+            # The table of copies was cleared with everything else: make its edges again.
+            written += _duplicate_edges(store)
         if joined:
             conn.execute("RELEASE SAVEPOINT dkb_graph")
         else:
@@ -577,6 +584,9 @@ def build(store: Store, *, asset_ids: Sequence[str] | None = None) -> dict[str, 
     by_rel: dict[str, int] = {}
     for _src, _dst, rel, _weight, _method in rows:
         by_rel[rel] = by_rel.get(rel, 0) + 1
+    copies = conn.execute("SELECT COUNT(*) FROM asset_duplicates").fetchone()[0]
+    if copies and not partial:
+        by_rel[REL_NEAR_DUPLICATE] = 2 * copies
     return {
         "edges": written,
         "by_rel": by_rel,
@@ -591,9 +601,74 @@ def index_assets(store: Store, asset_ids: Sequence[str]) -> dict[str, Any]:
     return build(store, asset_ids=asset_ids)
 
 
+def _duplicate_edges(store: Store) -> int:
+    """Write the ``near_duplicate_of`` edges again from ``asset_duplicates``; inside the caller's transaction."""
+    rows = store.conn.execute(
+        "SELECT asset_id, canonical_id, similarity, method FROM asset_duplicates ORDER BY asset_id"
+    ).fetchall()
+    edges = []
+    for copy, canonical, similarity, method in rows:
+        weight = float(similarity) if similarity is not None else 1.0
+        edges.append((copy, canonical, REL_NEAR_DUPLICATE, weight, f"dedup:{method}"))
+        edges.append((canonical, copy, REL_NEAR_DUPLICATE, weight, f"dedup:{method}"))
+    return store.set_edges(edges)
+
+
+def index_duplicates(store: Store) -> int:
+    """Make every ``near_duplicate_of`` edge again from what ``dkb dedup mark`` wrote.
+
+    Only these edges are touched, in one transaction. Call it after marking copies:
+    a partial rebuild of other assets' edges leaves them alone.
+    """
+    conn = store.conn
+    store.delete_edges_of(REL_NEAR_DUPLICATE)
+    written = _duplicate_edges(store)
+    conn.commit()
+    return written
+
+
 # ------------------------------------------------------------------------- PPR
+_Adjacency = dict[str, list[tuple[str, str, float]]]
+# The adjacency lists of the whole graph, kept per store while its relations do not change.
+# Reading every relation once costs a few hundred milliseconds on a real library; a walk from a
+# handful of seeds then costs little, and a server answers many walks in a row.
+_ADJACENCY: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def _adjacency(store: Store, skip: frozenset[str]) -> tuple[_Adjacency, _Adjacency]:
+    """``(forward, backward)`` adjacency lists: node -> sorted ``[(neighbour, rel, weight)]``.
+
+    Relations named in ``skip`` are left out. Kept until this connection writes a relation
+    (``store.edge_generation``) or another connection commits to the library (SQLite's
+    ``data_version``).
+    """
+    conn = store.conn
+    generation = (store.edge_generation, conn.execute("PRAGMA data_version").fetchone()[0], skip)
+    kept = _ADJACENCY.get(store)
+    if kept is not None and kept[0] == generation:
+        return kept[1], kept[2]
+    out_adj: _Adjacency = {}
+    in_adj: _Adjacency = {}
+    for src, dst, rel, weight in conn.execute("SELECT src_id, dst_id, rel, weight FROM asset_edges"):
+        if rel in skip:
+            continue
+        out_adj.setdefault(src, []).append((dst, rel, float(weight)))
+        in_adj.setdefault(dst, []).append((src, rel, float(weight)))
+    for adjacency in (out_adj, in_adj):
+        for entries in adjacency.values():
+            entries.sort()
+    _ADJACENCY[store] = (generation, out_adj, in_adj)
+    return out_adj, in_adj
+
+
 def ppr_expand(
-    store: Store, seed_ids: Sequence[str], *, alpha: float = 0.5, steps: int = 10, top_k: int = 12,
+    store: Store,
+    seed_ids: Sequence[str],
+    *,
+    alpha: float = 0.5,
+    steps: int = 10,
+    top_k: int = 12,
+    skip: Sequence[str] = (REL_NEAR_DUPLICATE,),
 ) -> list[dict[str, Any]]:
     """Personalized PageRank over the edges, walked in both directions.
 
@@ -604,19 +679,14 @@ def ppr_expand(
     the remaining ``top_k`` nodes are returned best first, ties broken by id,
     each with its hop count and the shortest path from the seed set: ``rel`` for
     a forward walk, ``~rel`` for a backward walk. Deterministic throughout.
+    Relations named in ``skip`` are not walked; by default that is
+    ``near_duplicate_of``, which only says where else a text is.
     """
     seeds = sorted({str(seed) for seed in seed_ids if str(seed)})
     if not seeds or steps < 0 or top_k <= 0:
         return []
     alpha = min(max(float(alpha), 0.0), 1.0)
-    out_adj: dict[str, list[tuple[str, str, float]]] = {}
-    in_adj: dict[str, list[tuple[str, str, float]]] = {}
-    for src, dst, rel, weight in store.conn.execute("SELECT src_id, dst_id, rel, weight FROM asset_edges"):
-        out_adj.setdefault(src, []).append((dst, rel, float(weight)))
-        in_adj.setdefault(dst, []).append((src, rel, float(weight)))
-    for adjacency in (out_adj, in_adj):
-        for entries in adjacency.values():
-            entries.sort()
+    out_adj, in_adj = _adjacency(store, frozenset(skip))
     seed_set = set(seeds)
     share = 1.0 / len(seeds)
     scores: dict[str, float] = {seed: share for seed in seeds}

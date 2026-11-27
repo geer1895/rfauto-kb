@@ -230,6 +230,14 @@ class Store:
         conn.row_factory = sqlite3.Row
         self.conn = conn
         self._vec_cache: dict[str, tuple[list[str], Any]] = {}
+        # Counts the changes made to the relations through this connection, so that a walk over
+        # them (graph.py) can keep its adjacency lists until the edges change.
+        self._edge_generation = 0
+
+    @property
+    def edge_generation(self) -> int:
+        """Changes each time relations are written or removed through this store."""
+        return self._edge_generation
 
     @classmethod
     def open(cls, db_path: str | Path, *, threaded: bool = False) -> Store:
@@ -564,6 +572,7 @@ class Store:
             )
         if deleted:
             self._vec_cache.clear()
+            self._edge_generation += 1
 
     def replace_assets(
         self,
@@ -716,6 +725,7 @@ class Store:
                 "source_method = excluded.source_method, updated_at = excluded.updated_at",
                 rows,
             )
+            self._edge_generation += 1
         return len(rows)
 
     def clear_edges(self, src_ids: Sequence[str], *, rel: str | None = None) -> int:
@@ -728,6 +738,8 @@ class Store:
                 (*chunk, rel) if rel else chunk,
             )
             removed += cursor.rowcount
+        if removed:
+            self._edge_generation += 1
         return removed
 
     def delete_edges(self, ids: Sequence[str]) -> int:
@@ -740,6 +752,15 @@ class Store:
                 (*chunk, *chunk),
             )
             removed += cursor.rowcount
+        if removed:
+            self._edge_generation += 1
+        return removed
+
+    def delete_edges_of(self, rel: str) -> int:
+        """Forget every relation of one kind, whatever it connects."""
+        removed = self.conn.execute("DELETE FROM asset_edges WHERE rel = ?", (rel,)).rowcount
+        if removed:
+            self._edge_generation += 1
         return removed
 
     def edges_from(self, src_ids: Sequence[str], *, rel: str | None = None) -> list[sqlite3.Row]:

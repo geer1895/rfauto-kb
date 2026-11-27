@@ -15,12 +15,14 @@ from design_kb.graph import (
     REL_GOVERNS_PARAM,
     REL_HAS_SUBSTRATE,
     REL_MEASURED_BY,
+    REL_NEAR_DUPLICATE,
     REL_PART_OF,
     REL_SUPPORTED_BY,
     REL_TRIGGERED_RULE,
     REL_USES_TEMPLATE,
     build,
     index_assets,
+    index_duplicates,
     neighbors,
     ppr_expand,
     stats,
@@ -508,3 +510,69 @@ def test_a_rule_is_joined_to_the_family_it_is_written_for(tmp_path: Path) -> Non
     assert ids["tpl_patch"] in {item["id"] for item in reached} and ids["run"] in {item["id"] for item in reached}
     assert ids["run"] not in {item["id"] for item in ppr_expand(store, [ids["generic"]], top_k=5)}
     store.close()
+
+
+def test_copies_are_joined_by_a_relation_of_their_own_and_not_walked_by_default(tmp_path: Path) -> None:
+    """What the near-duplicate pass marked becomes ``near_duplicate_of`` edges; a walk leaves them alone."""
+    store = Store.open(tmp_path / "lib.sqlite3")
+    ids: dict[str, str] = {}
+    ids["run"] = _put(store, "f_run", [_asset(
+        "design_run", "wilkinson run", "run", {"run_id": "r1", "template_family": "wilkinson_power_divider"})], sha="run")[0]
+    ids["section"], ids["copy_a"], ids["copy_b"] = _put(store, "f_doc", [
+        _asset("section", "how it is built", "s1", {}),
+        _asset("section", "how it is built (a copy)", "s2", {}),
+        _asset("section", "how it is built (another copy)", "s3", {}),
+    ], sha="d")
+    store.commit()
+    build(store)
+    assert not any(rel == REL_NEAR_DUPLICATE for _s, _d, rel in _edge_set(store))  # nothing was marked yet
+
+    store.replace_duplicates([(ids["copy_a"], ids["section"], 1.0, "exact"),
+                              (ids["copy_b"], ids["section"], 0.95, "simhash")])
+    store.commit()
+    assert index_duplicates(store) == 4  # both ways, for each copy
+    edges = _edge_meta(store)
+    assert edges[(ids["copy_a"], ids["section"], REL_NEAR_DUPLICATE)] == (1.0, "dedup:exact")
+    assert edges[(ids["section"], ids["copy_b"], REL_NEAR_DUPLICATE)] == (0.95, "dedup:simhash")
+    assert build(store)["by_rel"][REL_NEAR_DUPLICATE] == 4  # a full build makes them again from the table
+
+    # A partial rebuild of other assets leaves them alone.
+    index_assets(store, [ids["run"]])
+    assert sum(1 for _s, _d, rel in _edge_set(store) if rel == REL_NEAR_DUPLICATE) == 4
+
+    # The walk does not follow them unless asked: from one copy, its siblings are not "related work".
+    assert ppr_expand(store, [ids["copy_a"]], top_k=10) == []
+    assert {item["id"] for item in ppr_expand(store, [ids["copy_a"]], top_k=10, skip=())} == {
+        ids["section"], ids["copy_b"]}
+    # The neighbours view shows them all the same, so a person can see where else the text is.
+    shown = neighbors(store, [ids["section"]], hops=1)
+    assert {node["id"] for node in shown["nodes"]} == {ids["section"], ids["copy_a"], ids["copy_b"]}
+    assert len(shown["edges"]) == 4
+    store.close()
+
+
+def test_the_walk_keeps_its_adjacency_until_the_edges_change(seeded, tmp_path: Path) -> None:
+    """The adjacency lists are read once and kept; a write through this store, or through another
+    connection to the same library, makes the next walk read them again."""
+    store, ids = seeded
+    build(store)
+    first = ppr_expand(store, [ids["run"]], top_k=8)
+    assert ids["trial"] in {item["id"] for item in first}
+
+    # Through this connection.
+    extra = _put(store, "f_extra", [_asset("section", "added later", "s9", {})], sha="x")[0]
+    store.set_edges([(ids["run"], extra, "cited_by", 2.0, "test")])
+    store.commit()
+    assert extra in {item["id"] for item in ppr_expand(store, [ids["run"]], top_k=8)}
+
+    # Through another connection: SQLite's data_version moves when it commits.
+    other = Store.open(tmp_path / "dkb.sqlite3")
+    more = _put(other, "f_more", [_asset("section", "added elsewhere", "s10", {})], sha="y")[0]
+    other.set_edges([(ids["run"], more, "cited_by", 3.0, "test")])
+    other.commit()
+    reached = {item["id"] for item in ppr_expand(store, [ids["run"]], top_k=8)}
+    assert more in reached and extra in reached
+    # The two share the same relation and the newer one weighs more.
+    scores = {item["id"]: item["score"] for item in ppr_expand(store, [ids["run"]], top_k=8)}
+    assert scores[more] > scores[extra]
+    other.close()  # the fixture closes the first one
