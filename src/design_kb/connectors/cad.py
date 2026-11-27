@@ -74,9 +74,22 @@ def _is_binary(ctx: ExtractContext, size: int = 8192) -> bool:
     return b"\0" in head or head[:2] == b"\x1f\x8b"
 
 
+_COUNTED = (("n_facets", "facets"), ("n_solids", "solids"), ("n_faces", "faces"), ("n_points", "points"),
+            ("n_entities", "entities"))
+
+
+def _counted(fields: dict[str, Any]) -> list[str]:
+    """The counts a reader recorded, said in words, for the text that is searched: "STL 2 facets 6 points"."""
+    parts = [f"{fields[key]} {word}" for key, word in _COUNTED if isinstance(fields.get(key), int)]
+    for name, count in list((fields.get("counts") or {}).items())[:12]:
+        if isinstance(count, int) and count:
+            parts.append(f"{name} x{count}")
+    return [" ".join([str(fields.get("format", "")), *parts])] if parts else []
+
+
 class CadConnector:
     id = "cad"
-    version = "3"
+    version = "4"
     extensions = ("step", "stp", "iges", "igs", "stl", "obj", "ply", "3mf", "dxf", "dwg", "x_t", "x_b", "sat",
                   "sab", "fcstd", "wrl")
 
@@ -106,7 +119,8 @@ class CadConnector:
         shown = f" ({', '.join(names[:3])})" if names else ""
         yield AssetDraft(
             kind="cad", title=(rec.name + shown)[:300], locator="root",
-            text="\n".join([rec.name, *names, *rec.siblings]), fields={**base, **fields},
+            # What was counted goes into the text in words: "2 facets" is then a search that can find it.
+            text="\n".join([rec.name, *names, *_counted(fields), *rec.siblings]), fields={**base, **fields},
             tags=["cad", str(fields.get("format", rec.ext)).lower().replace(" ", "_")], level=Level.PARSED,
             method="deterministic",
             evidence={key: fields[key] for key in ("format", "n_entities", "n_points") if key in fields},

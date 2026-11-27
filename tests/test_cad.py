@@ -300,6 +300,8 @@ def test_a_file_that_should_be_text_but_is_binary_is_registered_not_read_as_text
     (draft,) = read(plain, tmp_path)
     assert draft.level == Level.PARSED and draft.fields["format"] == "OBJ"
     assert draft.fields["counts"] == {"v": 3, "f": 1, "o": 1}
+    # What was counted is said in words in the text, so that it can be searched for.
+    assert "OBJ 5 entities" in draft.text and "v x3" in draft.text and "f x1" in draft.text
 
 
 def test_a_corrupt_container_is_reported_not_swallowed(tmp_path: Path) -> None:
