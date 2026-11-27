@@ -436,6 +436,24 @@ def test_scaling_sources_without_band_are_counted(tmp_path: Path) -> None:
     store.close()
 
 
+def test_the_substrate_table_round_trips_through_the_configuration(tmp_path: Path) -> None:
+    from design_kb.config import LibraryConfig
+
+    config = LibraryConfig(home=tmp_path)
+    assert config.substrates == {}  # nothing attested, nothing written
+    config.save()
+    assert "[substrates" not in config.path.read_text(encoding="utf-8")
+    config.substrates["ro4350b"] = {"er": 3.66}
+    config.substrates["fr4_h1.6"] = {"er": 4.4, "h_mm": 1.6}
+    config.save()
+    loaded = LibraryConfig.load(tmp_path)
+    assert loaded.substrates == {"ro4350b": {"er": 3.66}, "fr4_h1.6": {"er": 4.4, "h_mm": 1.6}}
+    (tmp_path / "dkb.toml").write_text(
+        '[substrates."x"]\ner = "not a number"\n\n[substrates."y"]\nh_mm = 0.5\n\n[substrates.z]\ner = 2.2\n',
+        encoding="utf-8")
+    assert LibraryConfig.load(tmp_path).substrates == {"y": {"h_mm": 0.5}, "z": {"er": 2.2}}
+
+
 def test_module_docstring_states_scaling_scope() -> None:
     import design_kb.transfer as module
 

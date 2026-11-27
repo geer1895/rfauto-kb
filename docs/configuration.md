@@ -30,6 +30,8 @@ ansys_read = false
 ansys_version = ""
 ansys_timeout_s = 900
 ansys_copy_mb = 500
+pdf_backend = "default"
+docling_artifacts_dir = ""
 
 [connectors]
 disabled = []
@@ -71,6 +73,8 @@ changing a setting re-reads the affected files on the next scan.
 | `ansys_version` | `""` | AEDT version to ask for, e.g. `"2025.1"`; the newest installed when empty. Followed by `ansys`. |
 | `ansys_timeout_s` | 900 | Seconds before the AEDT probe gives up on one project. |
 | `ansys_copy_mb` | 500 | A project whose results folder is larger is not copied for reading; it is registered with a note instead. |
+| `pdf_backend` | `"default"` | `"docling"` reads PDFs through IBM Docling (reading order, borderless tables, formulas): needs the `docling` extra and a local folder of model artifacts in `docling_artifacts_dir`. Without either, the default reader is used and the document says so. Followed by `pdf`. |
+| `docling_artifacts_dir` | `""` | Folder holding Docling's model artifacts, already on disk. Nothing is ever downloaded at run time. Followed by `pdf`. |
 
 ## `[connectors]`
 
@@ -93,6 +97,7 @@ package talks to a model. OpenAI-compatible chat endpoints; see
 | `vision_model` | `""` | Model for pictures; empty means `chat_model`. |
 | `vector_encoder` | `""` | `"hashing"` (the built-in), or the folder of a local ONNX model (see [vectors](models.md#vectors)). Used by `dkb embed`, `dkb similar`, and automatic hybrid search/context when vectors are present. |
 | `reranker` | `""` | Optional folder of a local ONNX cross-encoder (reads optional `dkb_reranker.json`). When set, rescores top hybrid candidates in `dkb search`, `dkb context`, `dkb eval`, and MCP tools. |
+| `vector_index` | `""` | Where vectors are looked up: empty picks an approximate index when the `ann` extra is installed and otherwise scans exactly in memory; `"flat"` always scans exactly; `"usearch"` or `"sqlite-vec"` name a backend and fail clearly when that extra is missing. |
 
 ## `[search]` — query-time retrieval options
 
@@ -102,6 +107,32 @@ Written only when changed from defaults.
 |---|---|---|
 | `query_expansion` | `true` | Enable bilingual RF/EM domain synonym expansion in search, `dkb eval`, and MCP `dkb_search` (ignored when `--min-coverage > 0`). |
 | `synonyms_file` | `""` | Optional YAML, JSON, or TOML file (relative to library home or absolute) with extra synonym groups. |
+
+## `[dedup]` — copies of one text
+
+Written only when changed from defaults. `dkb dedup report` finds, and `dkb dedup mark`
+records, which assets are copies of which; search then folds the copies behind one hit and
+`dkb embed` skips them.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `similarity` | 0.9 | Fingerprint agreement from which two texts of one kind count as copies. Higher: only closer texts fold. |
+| `min_chars` | 200 | A shorter text is not fingerprinted: too little to tell a copy from a passage on the same subject. |
+
+## `[substrates]` — constants a person attested
+
+Designs record their substrate by name (`ro4350b_h0.508`). The library never looks up what
+a material is: to scale a recorded design onto another laminate (`dkb transfer-prior`), the
+permittivity has to come from somewhere, and this table is that somewhere — one block per
+material, matched by the full recorded name or by its name without the thickness suffix:
+
+```toml
+[substrates."ro4350b"]
+er = 3.66
+```
+
+`h_mm` may be given the same way; otherwise the thickness is read off the name when it is
+written there. Every number the tools use says where it came from.
 
 ## Environment
 
