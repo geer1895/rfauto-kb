@@ -1,0 +1,306 @@
+{
+  "tag": "offline_3d_iqr_openems_replay",
+  "generated_at": "2026-11-27T02:39:48+00:00",
+  "design_kb_version": "0.1.0",
+  "seeds": 200,
+  "budgets": [
+    15,
+    20
+  ],
+  "templates": [
+    {
+      "template_family": "wilkinson_power_divider",
+      "target_s11_le": -15.0,
+      "total_real_openems_points": 82,
+      "arms": {
+        "cold_wide": {
+          "bounds": {
+            "arm_len_mm": {
+              "low": 18.0,
+              "high": 23.0
+            },
+            "series_w_mm": {
+              "low": 0.25,
+              "high": 0.45
+            },
+            "shunt_w_mm": {
+              "low": 0.9,
+              "high": 1.3
+            }
+          },
+          "volume_ratio": 1.0,
+          "stats": {
+            "given": 82,
+            "excluded_leakage": 0,
+            "kept": 82
+          }
+        },
+        "prior_minmax": {
+          "bounds": {
+            "arm_len_mm": {
+              "low": 18.0,
+              "high": 23.0
+            },
+            "series_w_mm": {
+              "low": 0.332502,
+              "high": 0.45
+            },
+            "shunt_w_mm": {
+              "low": 0.9,
+              "high": 1.132229
+            }
+          },
+          "volume_ratio": 0.3411,
+          "stats": {
+            "given": 82,
+            "excluded_leakage": 2,
+            "excluded_incomplete": 0,
+            "kept": 15
+          }
+        },
+        "prior_iqr": {
+          "bounds": {
+            "arm_len_mm": {
+              "low": 18.309709,
+              "high": 21.235975
+            },
+            "series_w_mm": {
+              "low": 0.363509,
+              "high": 0.419836
+            },
+            "shunt_w_mm": {
+              "low": 0.94796,
+              "high": 1.063661
+            }
+          },
+          "volume_ratio": 0.0477,
+          "stats": {
+            "given": 82,
+            "excluded_leakage": 2,
+            "excluded_incomplete": 0,
+            "kept": 15
+          }
+        }
+      },
+      "by_budget": {
+        "15": {
+          "cold_wide": {
+            "pool_size": 82,
+            "target_count_in_pool": 2,
+            "effective_budget": 15,
+            "hit_rate": 0.34,
+            "hits": 68,
+            "seeds": 200,
+            "best_s11_median": -14.0472,
+            "best_s11_mean": -14.5401,
+            "trials_to_target_median": 8.0
+          },
+          "prior_minmax": {
+            "pool_size": 33,
+            "target_count_in_pool": 2,
+            "effective_budget": 15,
+            "hit_rate": 0.695,
+            "hits": 139,
+            "seeds": 200,
+            "best_s11_median": -15.7958,
+            "best_s11_mean": -15.5131,
+            "trials_to_target_median": 8
+          },
+          "prior_iqr": {
+            "pool_size": 7,
+            "target_count_in_pool": 1,
+            "effective_budget": 7,
+            "hit_rate": 1.0,
+            "hits": 200,
+            "seeds": 200,
+            "best_s11_median": -16.0316,
+            "best_s11_mean": -16.0316,
+            "trials_to_target_median": 4.0
+          }
+        },
+        "20": {
+          "cold_wide": {
+            "pool_size": 82,
+            "target_count_in_pool": 2,
+            "effective_budget": 20,
+            "hit_rate": 0.395,
+            "hits": 79,
+            "seeds": 200,
+            "best_s11_median": -14.9041,
+            "best_s11_mean": -14.7933,
+            "trials_to_target_median": 9
+          },
+          "prior_minmax": {
+            "pool_size": 33,
+            "target_count_in_pool": 2,
+            "effective_budget": 20,
+            "hit_rate": 0.86,
+            "hits": 172,
+            "seeds": 200,
+            "best_s11_median": -16.0316,
+            "best_s11_mean": -15.7739,
+            "trials_to_target_median": 9.0
+          },
+          "prior_iqr": {
+            "pool_size": 7,
+            "target_count_in_pool": 1,
+            "effective_budget": 7,
+            "hit_rate": 1.0,
+            "hits": 200,
+            "seeds": 200,
+            "best_s11_median": -16.0316,
+            "best_s11_mean": -16.0316,
+            "trials_to_target_median": 4.0
+          }
+        }
+      }
+    },
+    {
+      "template_family": "branchline_coupler",
+      "target_s11_le": -15.0,
+      "total_real_openems_points": 67,
+      "arms": {
+        "cold_wide": {
+          "bounds": {
+            "arm_len_mm": {
+              "low": 17.0,
+              "high": 21.0
+            },
+            "series_w_mm": {
+              "low": 1.5,
+              "high": 2.5
+            },
+            "shunt_w_mm": {
+              "low": 0.8,
+              "high": 1.5
+            }
+          },
+          "volume_ratio": 1.0,
+          "stats": {
+            "given": 67,
+            "excluded_leakage": 0,
+            "kept": 67
+          }
+        },
+        "prior_minmax": {
+          "bounds": {
+            "arm_len_mm": {
+              "low": 17.0,
+              "high": 21.0
+            },
+            "series_w_mm": {
+              "low": 1.5,
+              "high": 2.5
+            },
+            "shunt_w_mm": {
+              "low": 0.8,
+              "high": 1.5
+            }
+          },
+          "volume_ratio": 1.0,
+          "stats": {
+            "given": 67,
+            "excluded_leakage": 19,
+            "excluded_incomplete": 0,
+            "kept": 15
+          }
+        },
+        "prior_iqr": {
+          "bounds": {
+            "arm_len_mm": {
+              "low": 18.081166,
+              "high": 20.409569
+            },
+            "series_w_mm": {
+              "low": 1.782811,
+              "high": 2.211499
+            },
+            "shunt_w_mm": {
+              "low": 0.889149,
+              "high": 1.364969
+            }
+          },
+          "volume_ratio": 0.1696,
+          "stats": {
+            "given": 67,
+            "excluded_leakage": 19,
+            "excluded_incomplete": 0,
+            "kept": 15
+          }
+        }
+      },
+      "by_budget": {
+        "15": {
+          "cold_wide": {
+            "pool_size": 67,
+            "target_count_in_pool": 19,
+            "effective_budget": 15,
+            "hit_rate": 1.0,
+            "hits": 200,
+            "seeds": 200,
+            "best_s11_median": -19.4831,
+            "best_s11_mean": -19.6065,
+            "trials_to_target_median": 2.0
+          },
+          "prior_minmax": {
+            "pool_size": 67,
+            "target_count_in_pool": 19,
+            "effective_budget": 15,
+            "hit_rate": 1.0,
+            "hits": 200,
+            "seeds": 200,
+            "best_s11_median": -19.4831,
+            "best_s11_mean": -19.6065,
+            "trials_to_target_median": 2.0
+          },
+          "prior_iqr": {
+            "pool_size": 13,
+            "target_count_in_pool": 7,
+            "effective_budget": 13,
+            "hit_rate": 1.0,
+            "hits": 200,
+            "seeds": 200,
+            "best_s11_median": -19.8403,
+            "best_s11_mean": -19.8403,
+            "trials_to_target_median": 1.0
+          }
+        },
+        "20": {
+          "cold_wide": {
+            "pool_size": 67,
+            "target_count_in_pool": 19,
+            "effective_budget": 20,
+            "hit_rate": 1.0,
+            "hits": 200,
+            "seeds": 200,
+            "best_s11_median": -19.8403,
+            "best_s11_mean": -19.997,
+            "trials_to_target_median": 2.0
+          },
+          "prior_minmax": {
+            "pool_size": 67,
+            "target_count_in_pool": 19,
+            "effective_budget": 20,
+            "hit_rate": 1.0,
+            "hits": 200,
+            "seeds": 200,
+            "best_s11_median": -19.8403,
+            "best_s11_mean": -19.997,
+            "trials_to_target_median": 2.0
+          },
+          "prior_iqr": {
+            "pool_size": 13,
+            "target_count_in_pool": 7,
+            "effective_budget": 13,
+            "hit_rate": 1.0,
+            "hits": 200,
+            "seeds": 200,
+            "best_s11_median": -19.8403,
+            "best_s11_mean": -19.8403,
+            "trials_to_target_median": 1.0
+          }
+        }
+      }
+    }
+  ]
+}

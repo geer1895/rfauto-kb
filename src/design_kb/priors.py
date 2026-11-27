@@ -52,6 +52,65 @@ def enrich_pack_metrics(store: Store, pack: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def outcome_points_pack(
+    store: Store,
+    template_family: str,
+    *,
+    metric_key: str = "s11_db_max_in_band",
+    fidelity: str | None = None,
+    allow_fake: bool = False,
+) -> dict[str, Any]:
+    """Collect historical single-run ``design_run`` assets that record both ``params`` and ``outcome`` metrics."""
+    points: list[dict[str, Any]] = []
+    recorded_bounds: dict[str, dict[str, float]] = {}
+    rows = store.conn.execute(
+        "SELECT asset_id, fields_json FROM assets WHERE kind = 'design_run' AND json_extract(fields_json, '$.template_family') = ?",
+        (template_family,),
+    ).fetchall()
+    for row in rows:
+        fields = json.loads(row["fields_json"] or "{}")
+        tier = str(fields.get("fidelity_tier") or fields.get("channel") or "")
+        if not allow_fake and tier == "fake":
+            continue
+        if fidelity and tier != fidelity:
+            continue
+        params = fields.get("params")
+        outcome = fields.get("outcome")
+        if not isinstance(params, dict) or not isinstance(outcome, dict):
+            continue
+        metric_val = outcome.get(metric_key)
+        if not _is_num(metric_val):
+            continue
+        bounds = fields.get("bounds")
+        if isinstance(bounds, dict):
+            for k, span in bounds.items():
+                if isinstance(span, dict) and _is_num(span.get("low")) and _is_num(span.get("high")):
+                    cur = recorded_bounds.get(str(k))
+                    lo, hi = float(span["low"]), float(span["high"])
+                    recorded_bounds[str(k)] = (
+                        {"low": min(cur["low"], lo), "high": max(cur["high"], hi)} if cur else {"low": lo, "high": hi}
+                    )
+        raw_cost = fields.get("cost")
+        cost_val = float(raw_cost) if _is_num(raw_cost) else float(metric_val)
+        points.append({
+            "asset_id": row["asset_id"],
+            "run_id": fields.get("run_id"),
+            "fidelity_tier": tier or None,
+            "channel": fields.get("channel"),
+            "band_ghz": fields.get("band_ghz") or fields.get("freq_range_ghz"),
+            "substrate": fields.get("substrate"),
+            "cost": cost_val,
+            "params": {str(k): v for k, v in params.items()},
+            "metrics": {str(k): v for k, v in outcome.items()},
+        })
+    points.sort(key=lambda pt: (float(pt["cost"]), str(pt["asset_id"])))
+    return {
+        "template_family": template_family,
+        "recorded_bounds": recorded_bounds,
+        "points": points,
+    }
+
+
 def derive_prior_bounds(
     pack: dict[str, Any],
     *,

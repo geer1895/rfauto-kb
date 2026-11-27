@@ -1,0 +1,24 @@
+# Portable 3D Wilkinson Power Divider benchmark recipe for openEMS range-prior trials
+model: wilkinson_power_divider
+recipe_version: 1
+schema_version: 1
+notes: "2.4 GHz 3D Wilkinson power divider openEMS benchmark (arm_len + series_w + shunt_w)"
+params:
+  f0_ghz:      {value: 2.4, unit: GHz}
+  z0_ohm:      {value: 50, unit: ohm}
+  substrate:   rogers4350b_h0.508
+  division:    "1:1"
+  arm_len_mm:  {value: 20.5}
+  series_w_mm: {value: 0.35}
+  shunt_w_mm:  {value: 1.10}
+setup:
+  freq_range_ghz: [1.5, 3.5]
+  points: 101
+objectives:
+  - {metric: s11_db, band: [2.3, 2.5], op: max_below, value: -15}
+optimization:
+  params:
+    arm_len_mm:  {low: 18.0, high: 23.0}
+    series_w_mm: {low: 0.25, high: 0.45}
+    shunt_w_mm:  {low: 0.90, high: 1.30}
+limits: {max_trials: 30, max_wall_hours: 2}

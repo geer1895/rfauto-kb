@@ -1,0 +1,338 @@
+{
+  "tag": "wilkinson_2g4_3d_iqr_openems_range_prior",
+  "generated_at": "2026-11-27T02:49:19+00:00",
+  "design_kb_version": "0.1.0",
+  "rfauto_commit": "0a963eb17371a610b255f6d64c4ac750986ef6e0",
+  "adapter": "openems",
+  "pairs": 1,
+  "budget": 15,
+  "bounds_method": "iqr",
+  "prior_volume_ratio": 0.0477,
+  "task": {
+    "model": "wilkinson_power_divider",
+    "objectives": [
+      {
+        "metric": "s11_db",
+        "band": [
+          2.3,
+          2.5
+        ],
+        "op": "max_below",
+        "value": -15
+      }
+    ]
+  },
+  "cold_bounds": {
+    "arm_len_mm": {
+      "low": 18.0,
+      "high": 23.0
+    },
+    "series_w_mm": {
+      "low": 0.25,
+      "high": 0.45
+    },
+    "shunt_w_mm": {
+      "low": 0.9,
+      "high": 1.3
+    }
+  },
+  "prior_bounds": {
+    "arm_len_mm": {
+      "low": 18.309709,
+      "high": 21.235975
+    },
+    "series_w_mm": {
+      "low": 0.363509,
+      "high": 0.419836
+    },
+    "shunt_w_mm": {
+      "low": 0.94796,
+      "high": 1.063661
+    }
+  },
+  "prior_stats": {
+    "given": 90,
+    "excluded_leakage": 5,
+    "excluded_incomplete": 0,
+    "kept": 15
+  },
+  "guard_refusals": 0,
+  "guard_calls": 2,
+  "summary": {
+    "pairs": 1,
+    "target_cost": 0.0,
+    "wins_by_best_cost": 0,
+    "ties_by_best_cost": 1,
+    "losses_by_best_cost": 0,
+    "cold_wide": {
+      "reached_target": 1,
+      "best_cost_mean": 0.0,
+      "best_cost_median": 0.0,
+      "best_s11_mean": -15.8309,
+      "best_s11_median": -15.8309,
+      "seconds_mean": 292.35
+    },
+    "prior_bounded": {
+      "reached_target": 1,
+      "best_cost_mean": 0.0,
+      "best_cost_median": 0.0,
+      "best_s11_mean": -15.8309,
+      "best_s11_median": -15.8309,
+      "seconds_mean": 288.25
+    }
+  },
+  "pair_records": [
+    {
+      "pair": 1,
+      "cold_wide": {
+        "arm": "cold_wide",
+        "seed": 101,
+        "bounds": {
+          "arm_len_mm": {
+            "low": 18.0,
+            "high": 23.0
+          },
+          "series_w_mm": {
+            "low": 0.25,
+            "high": 0.45
+          },
+          "shunt_w_mm": {
+            "low": 0.9,
+            "high": 1.3
+          }
+        },
+        "seconds": 292.35,
+        "trials": 15,
+        "costs": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "best_cost": 0.0,
+        "best_s11_db": -15.8309,
+        "trials_to_target": 1,
+        "params_history": [
+          {
+            "arm_len_mm": 20.581993,
+            "series_w_mm": 0.364134,
+            "shunt_w_mm": 0.91139
+          },
+          {
+            "arm_len_mm": 18.857608,
+            "series_w_mm": 0.387055,
+            "shunt_w_mm": 1.233559
+          },
+          {
+            "arm_len_mm": 19.534831,
+            "series_w_mm": 0.428723,
+            "shunt_w_mm": 1.188618
+          },
+          {
+            "arm_len_mm": 18.949695,
+            "series_w_mm": 0.360846,
+            "shunt_w_mm": 1.040853
+          },
+          {
+            "arm_len_mm": 18.909462,
+            "series_w_mm": 0.40712,
+            "shunt_w_mm": 1.286193
+          },
+          {
+            "arm_len_mm": 19.161768,
+            "series_w_mm": 0.266712,
+            "shunt_w_mm": 1.141419
+          },
+          {
+            "arm_len_mm": 21.644964,
+            "series_w_mm": 0.305248,
+            "shunt_w_mm": 1.174123
+          },
+          {
+            "arm_len_mm": 20.589337,
+            "series_w_mm": 0.259697,
+            "shunt_w_mm": 0.955148
+          },
+          {
+            "arm_len_mm": 18.934837,
+            "series_w_mm": 0.448864,
+            "shunt_w_mm": 1.108266
+          },
+          {
+            "arm_len_mm": 20.893948,
+            "series_w_mm": 0.396964,
+            "shunt_w_mm": 1.116785
+          },
+          {
+            "arm_len_mm": 21.283667,
+            "series_w_mm": 0.410755,
+            "shunt_w_mm": 0.904555
+          },
+          {
+            "arm_len_mm": 20.792479,
+            "series_w_mm": 0.353294,
+            "shunt_w_mm": 0.992671
+          },
+          {
+            "arm_len_mm": 20.359813,
+            "series_w_mm": 0.373113,
+            "shunt_w_mm": 1.20166
+          },
+          {
+            "arm_len_mm": 19.473233,
+            "series_w_mm": 0.300382,
+            "shunt_w_mm": 0.93228
+          },
+          {
+            "arm_len_mm": 18.215251,
+            "series_w_mm": 0.356194,
+            "shunt_w_mm": 1.25503
+          }
+        ],
+        "best_params": {
+          "arm_len_mm": 20.581993,
+          "series_w_mm": 0.364134,
+          "shunt_w_mm": 0.91139
+        },
+        "run_id": "20261127_103941_4101641a",
+        "refusals": 0
+      },
+      "prior_bounded": {
+        "arm": "prior_bounded",
+        "seed": 101,
+        "bounds": {
+          "arm_len_mm": {
+            "low": 18.309709,
+            "high": 21.235975
+          },
+          "series_w_mm": {
+            "low": 0.363509,
+            "high": 0.419836
+          },
+          "shunt_w_mm": {
+            "low": 0.94796,
+            "high": 1.063661
+          }
+        },
+        "seconds": 288.25,
+        "trials": 15,
+        "costs": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "best_cost": 0.0,
+        "best_s11_db": -15.8309,
+        "trials_to_target": 1,
+        "params_history": [
+          {
+            "arm_len_mm": 19.820829,
+            "series_w_mm": 0.395653,
+            "shunt_w_mm": 0.951254
+          },
+          {
+            "arm_len_mm": 18.811627,
+            "series_w_mm": 0.402109,
+            "shunt_w_mm": 1.044443
+          },
+          {
+            "arm_len_mm": 19.207974,
+            "series_w_mm": 0.413844,
+            "shunt_w_mm": 1.031443
+          },
+          {
+            "arm_len_mm": 18.865521,
+            "series_w_mm": 0.394727,
+            "shunt_w_mm": 0.988702
+          },
+          {
+            "arm_len_mm": 18.841975,
+            "series_w_mm": 0.40776,
+            "shunt_w_mm": 1.059667
+          },
+          {
+            "arm_len_mm": 18.989638,
+            "series_w_mm": 0.368216,
+            "shunt_w_mm": 1.017791
+          },
+          {
+            "arm_len_mm": 20.442936,
+            "series_w_mm": 0.379069,
+            "shunt_w_mm": 1.027251
+          },
+          {
+            "arm_len_mm": 19.825127,
+            "series_w_mm": 0.36624,
+            "shunt_w_mm": 0.963912
+          },
+          {
+            "arm_len_mm": 18.856825,
+            "series_w_mm": 0.419516,
+            "shunt_w_mm": 1.008202
+          },
+          {
+            "arm_len_mm": 20.003401,
+            "series_w_mm": 0.404899,
+            "shunt_w_mm": 1.010666
+          },
+          {
+            "arm_len_mm": 20.231485,
+            "series_w_mm": 0.408783,
+            "shunt_w_mm": 0.949277
+          },
+          {
+            "arm_len_mm": 19.944016,
+            "series_w_mm": 0.3926,
+            "shunt_w_mm": 0.974765
+          },
+          {
+            "arm_len_mm": 19.690797,
+            "series_w_mm": 0.398182,
+            "shunt_w_mm": 1.035216
+          },
+          {
+            "arm_len_mm": 19.171924,
+            "series_w_mm": 0.377698,
+            "shunt_w_mm": 0.957297
+          },
+          {
+            "arm_len_mm": 18.435685,
+            "series_w_mm": 0.393417,
+            "shunt_w_mm": 1.050653
+          }
+        ],
+        "best_params": {
+          "arm_len_mm": 19.820829,
+          "series_w_mm": 0.395653,
+          "shunt_w_mm": 0.951254
+        },
+        "run_id": "20261127_104432_e57545c6",
+        "refusals": 0
+      },
+      "pair_seconds": 580.61
+    }
+  ]
+}
