@@ -25,7 +25,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 STATUS_OK = "ok"
 STATUS_EMPTY = "empty"  # a connector ran and reported nothing: not a success
@@ -147,6 +147,17 @@ CREATE TABLE IF NOT EXISTS asset_edges (
     PRIMARY KEY (src_id, dst_id, rel)
 );
 CREATE INDEX IF NOT EXISTS asset_edges_dst ON asset_edges (dst_id, rel);
+-- Copies of one text found across folders (see dedup.py), each behind the asset chosen to stand
+-- for them. Derived from the assets like the relations: rebuildable at any time. Only a copy
+-- has a row; the asset it stands behind has none.
+CREATE TABLE IF NOT EXISTS asset_duplicates (
+    asset_id TEXT PRIMARY KEY,
+    canonical_id TEXT NOT NULL,
+    similarity REAL NOT NULL,
+    method TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS asset_duplicates_canonical ON asset_duplicates (canonical_id);
 -- What was learned, held to the evidence for it. A note written by a model waits for a person;
 -- one written by a person at the command line stands as theirs. A note that a later finding or
 -- a person overturns is superseded, not deleted, and takes no part from then on. Whether the
@@ -543,9 +554,13 @@ class Store:
             # So are design notes: whether their evidence is still there is checked when they are read.
             for table in ("asset_vectors", "promotions"):
                 self.conn.execute(f"DELETE FROM {table} WHERE asset_id = ?", (asset_id,))
-            # Relations are derived from the assets, so they go with the asset, both ways.
+            # Relations are derived from the assets, so they go with the asset, both ways. So does
+            # what stood behind the asset or pointed to it: the copies are found again, not guessed.
             self.conn.execute(
                 "DELETE FROM asset_edges WHERE src_id = ? OR dst_id = ?", (asset_id, asset_id)
+            )
+            self.conn.execute(
+                "DELETE FROM asset_duplicates WHERE asset_id = ? OR canonical_id = ?", (asset_id, asset_id)
             )
         if deleted:
             self._vec_cache.clear()
@@ -747,6 +762,71 @@ class Store:
             "UNION SELECT dst_id FROM asset_edges)"
         ).fetchone()[0]
         return {"edges": sum(by_rel.values()), "by_rel": by_rel, "nodes": nodes}
+
+    # --------------------------------------------------------------- duplicates
+    def replace_duplicates(self, rows: Iterable[Sequence[Any]]) -> dict[str, int]:
+        """Write which assets are copies of which: ``(asset_id, canonical_id, similarity, method)``.
+
+        The whole mapping is replaced, in one transaction, because the clusters are found over
+        the whole library at once. Returns how many copies there are and in how many clusters.
+        """
+        self.conn.execute("DELETE FROM asset_duplicates")
+        marks = [(str(a), str(c), float(s), str(m), utcnow()) for a, c, s, m in rows]
+        for start in range(0, len(marks), 400):
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO asset_duplicates "
+                "(asset_id, canonical_id, similarity, method, updated_at) VALUES (?, ?, ?, ?, ?)",
+                marks[start : start + 400],
+            )
+        clusters = self.conn.execute("SELECT COUNT(DISTINCT canonical_id) FROM asset_duplicates").fetchone()[0]
+        return {"copies": len(marks), "clusters": int(clusters)}
+
+    def canonical_map(self, asset_ids: Sequence[str]) -> dict[str, str]:
+        """``{copy: the asset it stands behind}`` for those of these ids that are copies."""
+        found: dict[str, str] = {}
+        for chunk in _chunks(asset_ids):
+            marks = ",".join("?" * len(chunk))
+            found.update({row[0]: row[1] for row in self.conn.execute(
+                f"SELECT asset_id, canonical_id FROM asset_duplicates WHERE asset_id IN ({marks})", chunk
+            )})
+        return found
+
+    def duplicates_of(self, canonical_ids: Sequence[str]) -> dict[str, list[str]]:
+        """``{asset: the copies standing behind it}``; an asset without copies is left out."""
+        found: dict[str, list[str]] = {}
+        for chunk in _chunks(canonical_ids):
+            marks = ",".join("?" * len(chunk))
+            for canonical, copy in self.conn.execute(
+                f"SELECT canonical_id, asset_id FROM asset_duplicates WHERE canonical_id IN ({marks}) "
+                "ORDER BY canonical_id, asset_id", chunk
+            ):
+                found.setdefault(canonical, []).append(copy)
+        return found
+
+    def duplicate_rows(self, *, limit: int | None = None) -> list[sqlite3.Row]:
+        """Every copy with what it stands behind, how alike they are and how that was judged."""
+        sql = "SELECT asset_id, canonical_id, similarity, method, updated_at FROM asset_duplicates ORDER BY canonical_id, asset_id"
+        return self.conn.execute(sql + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
+
+    def duplicate_stats(self) -> dict[str, Any]:
+        """How many copies stand behind how many assets, by the way they were judged."""
+        return {
+            "copies": self.conn.execute("SELECT COUNT(*) FROM asset_duplicates").fetchone()[0],
+            "assets_with_copies": self.conn.execute(
+                "SELECT COUNT(DISTINCT canonical_id) FROM asset_duplicates"
+            ).fetchone()[0],
+            "by_method": {
+                row["method"]: row["n"] for row in self.conn.execute(
+                    "SELECT method, COUNT(*) AS n FROM asset_duplicates GROUP BY method ORDER BY n DESC, method"
+                )
+            },
+            "largest_clusters": [
+                {"canonical_id": row[0], "copies": row[1]} for row in self.conn.execute(
+                    "SELECT canonical_id, COUNT(*) AS n FROM asset_duplicates "
+                    "GROUP BY canonical_id ORDER BY n DESC, canonical_id LIMIT 5"
+                )
+            ],
+        }
 
     # ------------------------------------------------------------- design notes
     def add_note(
@@ -1038,6 +1118,7 @@ class Store:
             "assets": one("SELECT COUNT(*) FROM assets"),
             "assets_by_kind": by_kind,
             "edges": self.edge_stats(),
+            "duplicates": self.duplicate_stats(),
             "design_notes": notes_by_status,
         }
 

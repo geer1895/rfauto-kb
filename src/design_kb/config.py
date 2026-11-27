@@ -72,6 +72,10 @@ class IngestSettings:
     ansys_version: str = ""  # e.g. "2025.1"; the newest installed when empty
     ansys_timeout_s: int = 900
     ansys_copy_mb: int = 500  # a project with larger results is not copied for reading
+    # Reading PDFs: "default" (the built-in reader) or "docling" (the optional Docling backend,
+    # which needs the docling extra and a local folder of model artifacts; nothing is downloaded).
+    pdf_backend: str = "default"
+    docling_artifacts_dir: str = ""
 
 
 @dataclass
@@ -89,6 +93,9 @@ class ModelSettings:
     vision_model: str = ""
     vector_encoder: str = ""  # empty: the built-in word-hashing encoder
     reranker: str = ""  # empty: off; else folder holding a local ONNX cross-encoder
+    # Where vectors are looked up: empty (an approximate index when its extra is installed, else the
+    # exact in-memory scan), "flat" (always the exact scan), "usearch" or "sqlite-vec".
+    vector_index: str = ""
 
 
 @dataclass
@@ -100,6 +107,14 @@ class SearchSettings:
 
 
 @dataclass
+class DedupSettings:
+    """Near-duplicate records: which copies of one text are folded behind a canonical asset."""
+
+    similarity: float = 0.9  # fingerprint agreement from which two texts count as copies (0.5–1.0)
+    min_chars: int = 200  # a shorter text is not fingerprinted: too little to tell copies from kin
+
+
+@dataclass
 class LibraryConfig:
     home: Path
     roots: list[RootConfig] = field(default_factory=list)
@@ -107,6 +122,7 @@ class LibraryConfig:
     connectors_disabled: list[str] = field(default_factory=list)
     models: ModelSettings = field(default_factory=ModelSettings)
     search: SearchSettings = field(default_factory=SearchSettings)
+    dedup: DedupSettings = field(default_factory=DedupSettings)
 
     @property
     def path(self) -> Path:
@@ -132,6 +148,10 @@ class LibraryConfig:
                 config.search.query_expansion = bool(search_raw["query_expansion"])
             if "synonyms_file" in search_raw:
                 config.search.synonyms_file = str(search_raw["synonyms_file"])
+            dedup_raw = raw.get("dedup", {})
+            for key in DedupSettings.__dataclass_fields__:
+                if key in dedup_raw:
+                    setattr(config.dedup, key, dedup_raw[key])
         return config
 
     def save(self) -> None:
@@ -161,6 +181,10 @@ class LibraryConfig:
             lines += ["", "[search]", f"query_expansion = {'true' if self.search.query_expansion else 'false'}"]
             if self.search.synonyms_file:
                 lines.append(f"synonyms_file = {quote(self.search.synonyms_file)}")
+        dedup = asdict(self.dedup)
+        if dedup != asdict(DedupSettings()):
+            lines += ["", "[dedup]"]
+            lines += [f"{key} = {value}" for key, value in dedup.items()]
         for root in self.roots:
             lines += ["", "[[roots]]", f"name = {quote(root.name)}",
                       f"path = {quote(root.path)}", f"nda = {'true' if root.nda else 'false'}",

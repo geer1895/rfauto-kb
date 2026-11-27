@@ -51,6 +51,12 @@ ansys = ["pyaedt>=1.10,<2"]
 data = ["numpy>=1.26", "h5py>=3.10", "pyarrow>=15", "scipy>=1.11"]
 # Local ONNX sentence-embedding vectors (runs offline on a user-supplied model folder).
 vectors = ["onnxruntime>=1.18", "tokenizers>=0.19", "numpy>=1.26"]
+# Approximate vector lookup for large libraries: a disk-backed HNSW index (usearch) or the
+# vectors inside SQLite (sqlite-vec). Without the extra vectors are scanned exactly, in memory.
+ann = ["usearch>=2.16", "sqlite-vec>=0.1.6"]
+# Reading scientific PDFs with IBM Docling (reading order, borderless tables, formulas).
+# Needs a local folder of model artifacts: nothing is downloaded at run time.
+docling = ["docling>=2.14"]
 dev = [
   "pytest>=8",
   "pytest-cov>=5",
@@ -58,9 +64,9 @@ dev = [
   "mcp>=2.3,<3",
   "pytest-asyncio>=0.23",
   "reportlab>=4",
-  "design-kb[docs,ocr,data,vectors]",
+  "design-kb[docs,ocr,data,vectors,ann]",
 ]
-all = ["design-kb[docs,ocr,mcp,ansys,data,vectors]"]
+all = ["design-kb[docs,ocr,mcp,ansys,data,vectors,ann]"]
 
 [project.scripts]
 dkb = "design_kb.cli:main"

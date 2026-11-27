@@ -223,19 +223,20 @@ def test_a_library_from_schema_5_gets_the_relation_and_note_tables_and_keeps_its
     store = Store.open(path)
     ids = _three(store)
     store.commit()
-    # As schema 5 left it: no relations, no notes.
+    # As schema 5 left it: no relations, no notes, no copies.
     store.conn.executescript(
-        "DROP TABLE asset_edges; DROP TABLE design_note_evidence; DROP TABLE design_notes;"
+        "DROP TABLE asset_edges; DROP TABLE asset_duplicates; DROP TABLE design_note_evidence; DROP TABLE design_notes;"
         "PRAGMA user_version = 5;"
     )
     store.close()
 
     store = Store.open(path)
-    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 6
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 7
     tables = {row[0] for row in store.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    assert {"asset_edges", "design_notes", "design_note_evidence"} <= tables
+    assert {"asset_edges", "asset_duplicates", "design_notes", "design_note_evidence"} <= tables
     assert [row[0] for row in store.conn.execute("SELECT asset_id FROM assets ORDER BY rowid")] == ids
     assert store.edge_stats() == {"edges": 0, "by_rel": {}, "nodes": 0} and store.list_notes() == []
+    assert store.status()["duplicates"]["copies"] == 0
 
 
 def test_relations_are_written_read_and_forgotten_with_their_assets(tmp_path: Path) -> None:
@@ -315,4 +316,35 @@ def test_design_notes_stand_on_their_evidence_and_are_superseded_not_deleted(tmp
     theirs_now = store.get_note(theirs)  # it cited the same passage, and one that is still there
     assert theirs_now["evidence_missing"] == [section] and theirs_now["evidence"][0]["in_library"] is True
     assert store.status()["design_notes"]["approved"] == 2  # the notes themselves are not touched
+    store.close()
+
+
+def test_copies_stand_behind_one_asset_and_go_with_it(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "dkb.sqlite3")
+    assert SCHEMA_VERSION >= 7 and store.status()["duplicates"]["copies"] == 0
+    run, _template, section = _three(store)
+    copy_a, copy_b = store.replace_assets(
+        "f9", [AssetDraft(kind="section", title="copy A", locator="s1", text="the same passage"),
+               AssetDraft(kind="section", title="copy B", locator="s2", text="the same passage")],
+        content_sha256="h9", connector_id="c", connector_version="1")
+
+    # The whole mapping is replaced at once: what an earlier pass marked and this one did not is gone.
+    assert store.replace_duplicates([(copy_a, section, 1.0, "exact"), (copy_b, section, 0.96, "simhash")]) == {
+        "copies": 2, "clusters": 1}
+    assert store.canonical_map([copy_a, copy_b, run, "nope"]) == {copy_a: section, copy_b: section}
+    assert store.duplicates_of([section, run]) == {section: sorted([copy_a, copy_b])}
+    stats = store.status()["duplicates"]
+    assert stats["copies"] == 2 and stats["assets_with_copies"] == 1
+    assert stats["by_method"] == {"exact": 1, "simhash": 1} and stats["largest_clusters"] == [
+        {"canonical_id": section, "copies": 2}]
+    assert [(row["asset_id"], row["similarity"], row["method"]) for row in store.duplicate_rows()] == sorted(
+        [(copy_a, 1.0, "exact"), (copy_b, 0.96, "simhash")])
+
+    assert store.replace_duplicates([(copy_a, run, 1.0, "exact")]) == {"copies": 1, "clusters": 1}
+    assert store.canonical_map([copy_b]) == {} and store.duplicates_of([section]) == {}
+
+    # A copy that leaves takes its row; so does the asset a copy stood behind.
+    store.replace_duplicates([(copy_a, run, 1.0, "exact"), (copy_b, run, 1.0, "exact")])
+    store._delete_assets([copy_b, run])
+    assert store.duplicate_rows() == []  # copy_a pointed at run: found again by the next pass, not guessed
     store.close()
