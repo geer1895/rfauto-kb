@@ -322,6 +322,58 @@ def _with_outcome_metrics(store: Store, points: list[dict[str, Any]]) -> list[di
     return points
 
 
+def _drop_unrecorded_cost(store: Store, points: list[dict[str, Any]]) -> None:
+    """Take ``cost`` off a point whose run never recorded one.
+
+    The outcome pack gives a run without a recorded cost the cost 0, so that its points can still be
+    sorted. A front over ``cost`` must not be told that run was free: without the key the point is
+    left out with the reason, like any other missing metric.
+    """
+    wanted = [str(pt["asset_id"]) for pt in points if "cost" in pt and pt.get("asset_id")]
+    recorded: set[str] = set()
+    for start in range(0, len(wanted), 400):
+        chunk = wanted[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        for row in store.conn.execute(
+            f"SELECT asset_id, json_extract(fields_json, '$.cost') FROM assets WHERE asset_id IN ({marks})", chunk
+        ):
+            if _is_num(row[1]):
+                recorded.add(str(row[0]))
+    for pt in points:
+        if "cost" in pt and str(pt.get("asset_id")) not in recorded:
+            pt.pop("cost")
+
+
+def _gather_points(store: Store, template: str, *, real_only: bool, limit: int | None) -> tuple[list[dict[str, Any]], int]:
+    """Every recorded design point of a family, with what each one measured.
+
+    Two kinds of record hold design points, and both are read:
+
+    - a whole run (``design_run``) that recorded its parameters and an ``outcome`` with several
+      metrics — read through :func:`priors.outcome_points_pack`. Measured on a real library, this
+      is where nearly all the multi-metric points are;
+    - the candidates the cost prior is built from (``prior_pack``: trials and other records with a
+      recorded cost), each with its own metrics, for the families that record trials and no
+      whole-run outcome. A record already read as a whole run is not repeated.
+
+    The count returned is that of the stand-in channel candidates the real-solver filter left out.
+    """
+    from .priors import enrich_pack_metrics, outcome_points_pack
+    from .service import prior_pack
+
+    points = [dict(pt) for pt in outcome_points_pack(store, template, metric_key=None, allow_fake=not real_only).get("points") or []]
+    seen = {pt.get("asset_id") for pt in points}
+    pack = prior_pack(store, template, top_k=_UNCAPPED, allow_fake=not real_only)
+    for pt in _with_outcome_metrics(store, enrich_pack_metrics(store, pack).get("points") or []):
+        if pt.get("asset_id") not in seen:
+            points.append(dict(pt))
+            seen.add(pt.get("asset_id"))
+    points.sort(key=lambda pt: (float(pt.get("cost") or 0.0), str(pt.get("asset_id"))))
+    if limit:
+        points = points[: max(int(limit), 1)]
+    return points, int((pack.get("excluded") or {}).get("fake_channel") or 0)
+
+
 def compute_pareto_front(
     store: Store,
     template: str,
@@ -332,12 +384,12 @@ def compute_pareto_front(
 ) -> dict[str, Any]:
     """Pareto analysis over one template family's recorded points.
 
-    The points are gathered by the existing pack functions: ``prior_pack`` for
-    the family's candidates (real-solver filter, duplicate collapse, house
-    ranking) and ``enrich_pack_metrics`` to attach each point's recorded
-    ``metrics``. ``real_only`` keeps the stand-in (``fake``) channel out; set
-    it to False only to look at a pipeline. ``limit`` caps the analysis at the
-    first ``limit`` points in the pack's own ranking order.
+    The points are the family's whole runs that recorded parameters and an
+    outcome, plus the trials and other records the cost prior is built from,
+    each with the metrics its own record holds (see :func:`_gather_points`).
+    ``real_only`` keeps the stand-in (``fake``) channel out; set it to False
+    only to look at a pipeline. ``limit`` caps the analysis at the first
+    ``limit`` points, cheapest recorded cost first.
 
     Returns ``{"template", "objectives", "n_points", "n_excluded", "front",
     "ranks", "summary", "excluded", "derived", "derived_method", "notes"}``:
@@ -346,13 +398,10 @@ def compute_pareto_front(
     point compactly, ``summary`` carries the front's ranges and pairwise
     trade-offs (see :func:`pareto_front_summary`).
     """
-    from .priors import enrich_pack_metrics
-    from .service import prior_pack
-
     parsed = _parse_objectives(objectives)
-    top_k = max(int(limit), 1) if limit else _UNCAPPED
-    pack = prior_pack(store, template, top_k=top_k, allow_fake=not real_only)
-    points = _with_outcome_metrics(store, enrich_pack_metrics(store, pack).get("points") or [])
+    points, fake_excluded = _gather_points(store, template, real_only=real_only, limit=limit)
+    if "cost" in {name for name, _direction in parsed}:
+        _drop_unrecorded_cost(store, points)
 
     augmented = pareto_front(points, objectives)
     front = [pt for pt in augmented if pt.get("on_front")]
@@ -369,7 +418,6 @@ def compute_pareto_front(
         "within one objective; mixing metrics from different channels or objectives in one front "
         "is the caller's decision.",
     ]
-    fake_excluded = int((pack.get("excluded") or {}).get("fake_channel") or 0)
     if fake_excluded and real_only:
         notes.append(
             f"{fake_excluded} point(s) from the stand-in channel were left out by the real-solver "
@@ -387,7 +435,7 @@ def compute_pareto_front(
         "template": template,
         "objectives": [{"metric": name, "direction": direction} for name, direction in parsed],
         "n_points": len(augmented) - len(excluded),
-        "n_candidates": pack.get("n_candidates"),
+        "n_candidates": len(augmented),
         "n_excluded": len(excluded),
         "front": front,
         "ranks": [

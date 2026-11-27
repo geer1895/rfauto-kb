@@ -173,8 +173,12 @@ first; when it fails, the old note is left as it was.
 
 ### `dkb pareto TEMPLATE_FAMILY --objective "METRIC:min|max" -o ... [--allow-fake] [--limit N] [--json]`
 The Pareto front of a family's recorded points over at least two metrics
-(`cost` or any recorded metric name). Every point keeps its asset id; the
-result says it is derived. A description of what was tried, not a verdict.
+(`cost` or any recorded metric name). The points are the family's whole runs
+that recorded parameters and an outcome, plus its trials and other records
+with a recorded cost, each with the metrics its own record holds; a point
+missing one of the objectives is counted and left out, with the reason. Every
+point keeps its asset id; the result says it is derived. A description of
+what was tried, not a verdict.
 
 ### `dkb transfer-prior TEMPLATE_FAMILY --band LOW HIGH [--substrate NAME|"er=E,h=H"] [--trials FILE.json] [--top N] [--json]`
 For a band or substrate with no exact match: the nearest recorded tasks with
@@ -229,12 +233,15 @@ machine details and then checked; while the check still recognises anything,
 the pack is refused (exit 1) — `--force` writes it anyway and says so in the
 manifest.
 
-### `dkb export-dataset TEMPLATE_FAMILY --out DIR [--format jsonl|parquet] [--split-by run|study] [--allow-fake] [--fractions T V T] [--seed N]`
-Write a training set for a surrogate model: one row per recorded trial
+### `dkb export-dataset TEMPLATE_FAMILY --out DIR [--format jsonl|parquet] [--split-by run|study] [--points trials|runs|both] [--allow-fake] [--fractions T V T] [--seed N]`
+Write a training set for a surrogate model: one row per recorded design point
 (features are the parameters, labels the metrics), split by whole runs or
-studies so that no group lands in two splits. A `dataset_card.json` sits
-next to the data. Nothing is written while the privacy check still finds a
-user folder, an address or a secret in the rows.
+studies so that no group lands in two splits. `--points` says which records
+are read: `trials` (single evaluations, the default), `runs` (whole runs,
+which keep several metrics), or `both` — then each row says which it is under
+`point_kind`. A `dataset_card.json` sits next to the data. Nothing is written
+while the privacy check still finds a user folder, an address or a secret in
+the rows.
 
 ## Evaluation and demo
 

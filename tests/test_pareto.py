@@ -310,3 +310,56 @@ def test_a_run_that_keeps_its_metrics_under_outcome_is_a_point_too(tmp_path: Pat
     assert all(point["metrics"]["s11_db_max_in_band"] == point["objective_values"]["s11_db_max_in_band"]
                for point in found["front"])
     store.close()
+
+
+def test_whole_runs_supply_the_metrics_that_trials_never_recorded(tmp_path: Path) -> None:
+    """The shape a real library has: trials each record the one metric their run was driven by and a
+    cost; whole runs record several metrics under "outcome" and often no cost at all."""
+    from design_kb.pareto import compute_pareto_front
+
+    store = Store.open(tmp_path / "lib.sqlite3")
+    trials = [AssetDraft(
+        kind="eval_point", title=f"trial {i}", locator=f"trial_{i}", text=f"trial {i}",
+        fields={"template_family": "branchline_coupler", "run_id": "r_t", "channel": "openems", "fidelity_tier": "openems",
+                "cost": 1.0, "params": {"w_mm": float(i)}, "metrics": {"s11_db_max_in_band": -10.0 - i}},
+    ) for i in range(3)]
+    store.replace_assets("trials", trials, content_sha256="t", connector_id="c", connector_version="1")
+    runs = ((10, -20.0, -0.5, None), (11, -10.0, -0.2, None), (12, -18.0, -0.4, None), (13, -45.0, -0.1, 4.0),
+            (14, -40.0, -0.05, 1.0))
+    for index, (w, s11, s21, cost) in enumerate(runs):
+        store.replace_assets(
+            f"f{index}", [AssetDraft(
+                kind="design_run", title=f"run {index}", locator="run", text=f"run {index}",
+                fields={"run_id": f"r{index}", "template_family": "branchline_coupler", "fidelity_tier": "openems",
+                        "params": {"w_mm": float(w)},
+                        "outcome": {"s11_db_max_in_band": s11, "s21_db_mean_in_band": s21},
+                        **({"cost": cost} if cost is not None else {})},
+            )], content_sha256=f"h{index}", connector_id="c", connector_version="1")
+    store.replace_assets(
+        "fake", [AssetDraft(
+            kind="design_run", title="fake run", locator="run", text="fake run",
+            fields={"run_id": "r_fake", "template_family": "branchline_coupler", "fidelity_tier": "fake",
+                    "params": {"w_mm": 99.0}, "outcome": {"s11_db_max_in_band": -60.0, "s21_db_mean_in_band": -0.9}},
+        )], content_sha256="z", connector_id="c", connector_version="1")
+    store.commit()
+
+    s11 = {"metric": "s11_db_max_in_band", "direction": "min"}
+    s21 = {"metric": "s21_db_mean_in_band", "direction": "min"}
+    found = compute_pareto_front(store, "branchline_coupler", [s11, s21])
+    # The trials have no S21 and are left out with the reason; the runs carry both.
+    assert found["n_excluded"] == 3 and all("s21_db_mean_in_band" in item["reason"] for item in found["excluded"])
+    # Runs 11 and 12 are beaten on both metrics by run 10 (and by 13); the fake-channel run never gets in.
+    assert sorted(point["params"]["w_mm"] for point in found["front"]) == [10.0, 13.0]
+    assert found["n_candidates"] == 8  # three trials and five runs; the fake-channel run is not a candidate
+    assert all(point["asset_id"] in all_asset_ids(store) for point in found["front"])
+
+    # Over "cost": a run that recorded none is not told it was free. The two that did and the trials count.
+    over_cost = compute_pareto_front(store, "branchline_coupler", [{"metric": "cost", "direction": "min"}, s11])
+    assert over_cost["n_excluded"] == 3 and all(item["reason"].startswith("objective metric 'cost'") for item in over_cost["excluded"])
+    assert sorted((point["cost"], point["params"]["w_mm"]) for point in over_cost["front"]) == [(1.0, 14.0), (4.0, 13.0)]
+
+    # The stand-in channel, asked for: its run beats everything.
+    with_fake = compute_pareto_front(store, "branchline_coupler", [s11, s21], real_only=False)
+    assert [point["params"]["w_mm"] for point in with_fake["front"]] == [99.0]
+    assert any("fake" in note.lower() for note in with_fake["notes"])
+    store.close()

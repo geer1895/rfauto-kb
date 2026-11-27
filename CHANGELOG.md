@@ -95,13 +95,17 @@ behind a review queue.
   part.
 - **Trade-offs and transfer.** `dkb pareto` / `dkb_pareto_front`: the Pareto
   front of a family's recorded points over several metrics, every point with
-  its asset id. `dkb transfer-prior` / `dkb_transfer_prior`: the nearest
-  recorded tasks for a band or substrate with no exact match, ranking-
-  consistency weights, and a first-order wavelength scaling — labelled as
-  derived on every number, to be checked with a solver.
-- **Training sets.** `dkb export-dataset`: one row per trial, split by whole
-  runs or studies so no group lands in two splits, with a dataset card; the
-  privacy check can refuse the whole export.
+  its asset id. The points are the whole runs that recorded an outcome plus
+  the trials with a recorded cost: on a real library the trials each hold one
+  metric, and a front over two came out empty until the runs were read too.
+  `dkb transfer-prior` / `dkb_transfer_prior`: the nearest recorded tasks for
+  a band or substrate with no exact match, ranking-consistency weights, and a
+  first-order wavelength scaling — labelled as derived on every number, to be
+  checked with a solver.
+- **Training sets.** `dkb export-dataset`: one row per recorded design point,
+  split by whole runs or studies so no group lands in two splits, with a
+  dataset card; the privacy check can refuse the whole export. `--points`
+  reads trials (default), whole runs, or both.
 - **MCP 2.x.** Four read-only resource templates (`dkb://asset/{id}`,
   `dkb://template/{name}/summary`, `dkb://prior/{template}`,
   `dkb://rules/{topic}`), three workflow prompts (`rf-design-kickoff`,

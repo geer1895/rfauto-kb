@@ -186,6 +186,33 @@ def test_split_by_study_keeps_whole_studies_together(tmp_path: Path) -> None:
     store.close()
 
 
+def test_whole_runs_can_be_exported_too(tmp_path: Path) -> None:
+    """A family whose runs keep several metrics under "outcome" has more to train on than its trials."""
+    store = _seed_dataset_store(tmp_path)
+    runs = export_dataset(store, tmp_path / "ds_runs", template="wilkinson_power_divider", points="runs", seed=0)
+    assert runs["rows"] == 6  # the six real runs; the stand-in run stays out
+    assert runs["card"]["points"] == "runs" and "design_runs" in runs["card"]["derived_method"]
+    row = _read_jsonl(tmp_path / "ds_runs" / "train.jsonl")[0]
+    assert row["run_id"].startswith("run_") and row["s11_db_max_in_band"] < -12 and "point_kind" not in row
+    assert row["cost"] == pytest.approx(0.1 * int(row["run_id"][-1]))
+
+    both = export_dataset(store, tmp_path / "ds_both", template="wilkinson_power_divider", points="both", seed=0)
+    assert both["rows"] == 17 + 6 and both["card"]["points"] == "both"
+    every = [row for name in ("train", "val", "test") for row in _read_jsonl(tmp_path / "ds_both" / f"{name}.jsonl")]
+    assert {row["point_kind"] for row in every} == {"trial", "run"}
+    # A run and its own trials are one group: they never land in two splits.
+    seen: dict[str, str] = {}
+    for name in ("train", "val", "test"):
+        for group in {row["group"] for row in _read_jsonl(tmp_path / "ds_both" / f"{name}.jsonl")}:
+            assert group not in seen
+            seen[group] = name
+
+    with pytest.raises(ValueError, match="points must be one of"):
+        export_dataset(store, tmp_path / "ds_bad", template="wilkinson_power_divider", points="everything")
+    assert not (tmp_path / "ds_bad").exists()
+    store.close()
+
+
 def test_parquet_roundtrip(tmp_path: Path) -> None:
     pytest.importorskip("pyarrow")
     store = _seed_dataset_store(tmp_path)

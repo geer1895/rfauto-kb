@@ -1686,6 +1686,9 @@ def export_dataset(
         tuple[float, float, float] | None, typer.Option("--fractions", help="train val test, e.g. 0.7 0.15 0.15.")
     ] = (0.7, 0.15, 0.15),
     seed: Annotated[int, typer.Option("--seed", help="Makes the split the same every time.")] = 0,
+    points: Annotated[
+        str, typer.Option("--points", help="trials (single evaluations), runs (whole runs with several metrics), or both.")
+    ] = "trials",
 ) -> None:
     """Write a training set for a surrogate model: one row per evaluation, split by whole runs.
 
@@ -1700,7 +1703,7 @@ def export_dataset(
     session: Session = ctx.obj
     try:
         result = write_dataset(session.store(), Path(out), template=template, format=format, split_by=split_by,
-                               real_only=not allow_fake, fractions=fractions, seed=seed)
+                               real_only=not allow_fake, fractions=fractions, seed=seed, points=points)
     except DatasetRefused as exc:
         typer.secho(str(exc), err=True)
         raise typer.Exit(code=1) from exc

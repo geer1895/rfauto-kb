@@ -49,73 +49,93 @@ _STANDING_NOTES = (
 )
 _KEY_COLUMNS = ("group", "asset_id", "run_id", "study")
 
+# Where design points are recorded: (asset kind, the field holding what was measured, point_kind).
+# A trial records "metrics"; a whole run keeps what it measured under "outcome", and on a real
+# library that is where most multi-metric points are.
+_SOURCES = {
+    "trials": (("eval_point", "metrics", "trial"),),
+    "runs": (("design_run", "outcome", "run"),),
+    "both": (("eval_point", "metrics", "trial"), ("design_run", "outcome", "run")),
+}
+_DERIVED_METHODS = {
+    "trials": "dataset_export_from_recorded_eval_points_group_split_by_run_or_study",
+    "runs": "dataset_export_from_recorded_design_runs_group_split_by_run_or_study",
+    "both": "dataset_export_from_recorded_eval_points_and_design_runs_group_split_by_run_or_study",
+}
+
 
 def _gather_rows(
-    store: Store, template: str, *, real_only: bool, split_by: str
+    store: Store, template: str, *, real_only: bool, split_by: str, points: str = "trials"
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """One flat row per recorded ``eval_point`` of the family, plus counters."""
+    """One flat row per recorded design point of the family, plus counters."""
+    if points not in _SOURCES:
+        raise ValueError(f"points must be one of {tuple(_SOURCES)}, got {points!r}")
+    sources = _SOURCES[points]
     rows: list[dict[str, Any]] = []
     feature_names: list[str] = []
     label_names: list[str] = []
     excluded = {"fake_channel": 0, "incomplete": 0, "name_collision": 0}
     fallbacks = 0
-    for row in store.conn.execute(
-        "SELECT asset_id, fields_json FROM assets WHERE kind = 'eval_point' "
-        "AND json_extract(fields_json, '$.template_family') = ?",
-        (template,),
-    ).fetchall():
-        fields = json.loads(row["fields_json"] or "{}")
-        tier = str(fields.get("fidelity_tier") or fields.get("channel") or "")
-        if real_only and tier == "fake":
-            excluded["fake_channel"] += 1
-            continue
-        params = {
-            str(name): float(value)
-            for name, value in (fields.get("params") or {}).items()
-            if _is_num(value)
-        }
-        metrics = {
-            str(name): float(value)
-            for name, value in (fields.get("metrics") or {}).items()
-            if _is_num(value)
-        }
-        if not params or not metrics:
-            excluded["incomplete"] += 1
-            continue
-        run_id = fields.get("run_id")
-        study = fields.get("study")
-        group = run_id if split_by == "run" else study
-        if group is None:
-            group = study if split_by == "run" else run_id
-        if group is None:
-            group = f"asset:{row['asset_id']}"
-            fallbacks += 1
+    for kind, measured, point_kind in sources:
+        for row in store.conn.execute(
+            "SELECT asset_id, fields_json FROM assets WHERE kind = ? "
+            "AND json_extract(fields_json, '$.template_family') = ?",
+            (kind, template),
+        ).fetchall():
+            fields = json.loads(row["fields_json"] or "{}")
+            tier = str(fields.get("fidelity_tier") or fields.get("channel") or "")
+            if real_only and tier == "fake":
+                excluded["fake_channel"] += 1
+                continue
+            params = {
+                str(name): float(value)
+                for name, value in (fields.get("params") or {}).items()
+                if _is_num(value)
+            }
+            metrics = {
+                str(name): float(value)
+                for name, value in (fields.get(measured) or {}).items()
+                if _is_num(value)
+            }
+            if not params or not metrics:
+                excluded["incomplete"] += 1
+                continue
+            run_id = fields.get("run_id")
+            study = fields.get("study")
+            group = run_id if split_by == "run" else study
+            if group is None:
+                group = study if split_by == "run" else run_id
+            if group is None:
+                group = f"asset:{row['asset_id']}"
+                fallbacks += 1
 
-        entry: dict[str, Any] = {
-            "group": str(group),
-            "asset_id": row["asset_id"],
-            "run_id": run_id,
-            "study": study,
-        }
-        labels: dict[str, Any] = {
-            **metrics,
-            "cost": float(fields["cost"]) if _is_num(fields.get("cost")) else None,
-            "channel": fields.get("channel"),
-            "fidelity_tier": tier or None,
-        }
-        collision = (set(params) & set(labels)) | (set(params) & set(_KEY_COLUMNS))
-        if collision:
-            excluded["name_collision"] += 1
-            continue
-        for name in params:
-            if name not in feature_names:
-                feature_names.append(name)
-        for name in labels:
-            if name not in label_names:
-                label_names.append(name)
-        entry.update(params)
-        entry.update(labels)
-        rows.append(entry)
+            entry: dict[str, Any] = {
+                "group": str(group),
+                "asset_id": row["asset_id"],
+                "run_id": run_id,
+                "study": study,
+            }
+            if len(sources) > 1:
+                entry["point_kind"] = point_kind
+            labels: dict[str, Any] = {
+                **metrics,
+                "cost": float(fields["cost"]) if _is_num(fields.get("cost")) else None,
+                "channel": fields.get("channel"),
+                "fidelity_tier": tier or None,
+            }
+            collision = (set(params) & set(labels)) | (set(params) & set(_KEY_COLUMNS)) | (set(params) & set(entry))
+            if collision:
+                excluded["name_collision"] += 1
+                continue
+            for name in params:
+                if name not in feature_names:
+                    feature_names.append(name)
+            for name in labels:
+                if name not in label_names:
+                    label_names.append(name)
+            entry.update(params)
+            entry.update(labels)
+            rows.append(entry)
 
     units: dict[str, str] = {}
     for row in store.conn.execute(
@@ -135,6 +155,7 @@ def _gather_rows(
         "units": units,
         "excluded": excluded,
         "group_fallbacks": fallbacks,
+        "points": points,
     }
     return rows, meta
 
@@ -203,6 +224,8 @@ def _build_card(
         "split_by": split_by,
         "fractions": list(fractions),
         "seed": seed,
+        # Which records the rows come from: "trials", "runs" or "both".
+        "points": meta["points"],
         "filters": {
             "real_only": real_only,
             "stand_in_channel_excluded": real_only,
@@ -230,7 +253,7 @@ def _build_card(
         "source_asset_ids": sorted(row["asset_id"] for row in rows),
         "notes": list(_STANDING_NOTES),
         "derived": True,
-        "derived_method": "dataset_export_from_recorded_eval_points_group_split_by_run_or_study",
+        "derived_method": _DERIVED_METHODS[meta["points"]],
     }
 
 
@@ -257,16 +280,20 @@ def export_dataset(
     real_only: bool = True,
     fractions: tuple[float, float, float] = (0.7, 0.15, 0.15),
     seed: int = 0,
+    points: str = "trials",
 ) -> dict[str, Any]:
     """Write a leak-free surrogate-training dataset for one template family.
 
-    One row per recorded ``eval_point``: the parameters as features, the
-    metrics (plus cost, channel, fidelity tier) as labels, ``group`` holding
-    the run id or the study id per ``split_by``. Splits are whole groups;
-    determinism is per seed. ``format`` is ``jsonl`` (always available) or
-    ``parquet`` (needs the optional pyarrow dependency). The dataset is built
-    in a temporary sibling folder and renamed into place; an existing dataset
-    folder is never overwritten — the export refuses instead.
+    One row per recorded design point: the parameters as features, what was
+    measured (plus cost, channel, fidelity tier) as labels, ``group`` holding
+    the run id or the study id per ``split_by``. ``points`` says which records
+    are read: ``trials`` (``eval_point``, the default), ``runs`` (whole
+    ``design_run`` records, which keep several metrics under ``outcome``), or
+    ``both`` — then each row says which it is under ``point_kind``. Splits are
+    whole groups; determinism is per seed. ``format`` is ``jsonl`` (always
+    available) or ``parquet`` (needs the optional pyarrow dependency). The
+    dataset is built in a temporary sibling folder and renamed into place; an
+    existing dataset folder is never overwritten — the export refuses instead.
 
     Everything about to be written is scrubbed and then checked with
     :mod:`design_kb.security`; if the check still recognises anything, nothing
@@ -287,9 +314,9 @@ def export_dataset(
     if abs(sum(float(f) for f in fractions) - 1.0) > 1e-6:
         raise ValueError(f"fractions must sum to 1, got {fractions!r}")
 
-    rows, meta = _gather_rows(store, template, real_only=real_only, split_by=split_by)
+    rows, meta = _gather_rows(store, template, real_only=real_only, split_by=split_by, points=points)
     if not rows:
-        raise ValueError(f"no usable evaluation points recorded for template {template!r}")
+        raise ValueError(f"no usable evaluation points recorded for template {template!r} (points={points})")
     splits = _split_groups(rows, (float(fractions[0]), float(fractions[1]), float(fractions[2])), seed)
     card = _build_card(
         template=template, fmt=format, split_by=split_by, fractions=tuple(float(f) for f in fractions),
@@ -316,6 +343,7 @@ def export_dataset(
     try:
         columns = [
             "group", "asset_id", "run_id", "study",
+            *(["point_kind"] if meta["points"] == "both" else []),
             *meta["feature_names"], *meta["label_names"],
         ]
         ext = "jsonl" if format == "jsonl" else "parquet"
