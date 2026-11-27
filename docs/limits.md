@@ -26,6 +26,16 @@ them.
 - **Short texts win ties.** In a library that also holds many logs and
   documents, a generic technical query can be followed by short log
   fragments: bm25 favours short texts when coverage ties.
+- **Copies are folded by fingerprint.** After `dkb dedup mark`, assets of one
+  kind whose word fingerprints agree to the configured degree (0.9 by
+  default) fold behind one hit, even where a detail of the text differs; the
+  others are listed on the hit. Most of what the near pass finds on a real
+  library is boilerplate — catalog entries of solver output files.
+- **An approximate vector index is not the default.** Measured on 31,864
+  vectors of 1024 dimensions: the exact scan answers in about 3 ms; an HNSW
+  graph was 1.75 times faster and missed 6–9% of the top ten on real
+  questions. Nothing above 52,000 vectors has been measured, so `auto` keeps
+  the exact scan up to 200,000 and a named backend is a choice you make.
 
 ## Reading files
 
@@ -35,12 +45,20 @@ them.
   Low-confidence lines are kept and marked, not corrected.
 - **PDF table recognition is heuristic.** Tables without ruling lines are
   detected by alignment; unusual layouts can misassign columns.
+- **The Docling backend has not been run with the real package.** Its guard,
+  its reading order and its fallback to the default reader are tested against
+  a stand-in; a first run with Docling installed may meet a difference in
+  its API.
 - **Proprietary formats are not read without their vendor software.** An
   Ansys project is read (L2) only with AEDT installed, `ansys_read` on, and a
   licence available; a binary Altium document is registered with a note, not
   parsed.
 - **Old Office formats need LibreOffice** (`office_converter`); until it is
   found, those files wait at the catalog with the reason in `dkb coverage`.
+- **Layout coverage is top-level only.** From a GDSII file the drawn coverage
+  is computed for polygons placed in the top cell; a hierarchy that places
+  everything through references reports cells, layers and extent but no
+  coverage.
 
 ## Structure and semantics
 
@@ -60,3 +78,12 @@ them.
 - The `all` extra includes `ansys` (PyAEDT), which brings a larger dependency
   tree; on machines without Ansys it installs but is used only when
   `ansys_read` is switched on. The other extras install and work without it.
+- The `docling` extra brings a large machine-learning stack and is not part
+  of `all`.
+
+## The local page
+
+- **The charts were checked on synthetic data.** The S-parameter curves, the
+  Smith chart and the Pareto scatter were exercised in one browser against a
+  small made-up library; curve points come from the source files on disk, so
+  a library whose roots are not mounted shows notes instead of curves.
