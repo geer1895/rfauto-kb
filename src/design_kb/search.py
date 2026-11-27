@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +40,7 @@ _RANGE_OPS = ("ge", "le", "gt", "lt")
 _GRAPH_SEEDS = 8
 _GRAPH_WEIGHT = 0.3  # relative to the best hit's score
 _NOTE_PREFIX = "note:"
+_COPIES_SHOWN = 10  # how many copies of a hit are listed on it; ``copy_count`` says how many there are
 
 
 def parse_where(text: str) -> tuple[str, str, str]:
@@ -376,12 +378,16 @@ def related_hits(
     allowed = matching_asset_ids(store, SearchQuery(kinds=list(kinds or []), roots=list(roots or []))) or None
     known = {hit["asset_id"] for hit in hits}
     top = max((float(hit.get("score") or 0.0) for hit in hits), default=0.0)
+    reached = ppr_expand(store, seeds, top_k=_GRAPH_SEEDS * 3)
+    # A copy of a hit adds nothing to it: the walk leaves copies alone, and so does this list.
+    clusters = copy_clusters(store, [*known, *(item["id"] for item in reached)])
+    shown = {clusters.get(asset_id) for asset_id in known} - {None}
     out: list[dict[str, Any]] = []
-    for item in ppr_expand(store, seeds, top_k=_GRAPH_SEEDS * 3):
+    for item in reached:
         if len(out) >= limit:
             break
         node = item["id"]
-        if node in known:
+        if node in known or clusters.get(node) in shown:
             continue
         if node.startswith(_NOTE_PREFIX):
             if kinds:
@@ -406,6 +412,74 @@ def _dedupe_key(kind: str, text: str) -> tuple[str, str] | None:
     if len(norm) < 80:
         return None
     return (kind, norm[:300])
+
+
+def copy_clusters(store: Store, asset_ids: Sequence[str]) -> dict[str, str]:
+    """``{asset: the asset standing for its copies}`` for these ids: every marked copy, and the
+    asset standing for them when it is among the ids (it maps to itself), from what ``dkb dedup
+    mark`` recorded.
+
+    Empty until copies were marked: then only the head-of-a-long-passage fold above tells copies
+    apart, and it cannot where the copies differ in their first lines.
+    """
+    unique = list(dict.fromkeys(str(asset_id) for asset_id in asset_ids))
+    copies = store.canonical_map(unique) if unique else {}
+    return {**copies, **{standing: standing for standing in copies.values()}}
+
+
+def _fold_key(asset_id: str, texts_map: dict[str, tuple[str, str, str, str]], clusters: dict[str, str]
+              ) -> tuple[str, str] | None:
+    """What makes two candidates the same thing: the cluster the near-duplicate pass put them in,
+    else the head of a long passage. None when nothing says it is a copy of another candidate."""
+    standing = clusters.get(asset_id)
+    if standing:
+        return ("copy of", standing)
+    kind, _title, text, _rel = texts_map.get(asset_id, ("", "", "", ""))
+    return _dedupe_key(kind, text)
+
+
+def _mark_copies(store: Store, hits: list[dict[str, Any]], clusters: dict[str, str]) -> list[dict[str, Any]]:
+    """Say on each hit which other assets are copies of it: ``canonical_id``, the asset the near-duplicate
+    pass chose to stand for them, ``copies`` (ids, at most ten) and ``copy_count``. The hit itself stays
+    the copy that matched: it is what the query found, and the others say where else it is."""
+    for hit in hits:
+        standing = clusters.get(hit["asset_id"])
+        if not standing:
+            continue
+        cluster = set(store.duplicates_of([standing]).get(standing, ())) | {standing}
+        cluster.discard(hit["asset_id"])
+        hit["canonical_id"] = standing
+        hit["copies"] = sorted(cluster)[:_COPIES_SHOWN]
+        hit["copy_count"] = len(cluster)
+    return hits
+
+
+def fold_copies(store: Store, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fold hits that are copies of one another, keeping the best ranked of each and saying so on it."""
+    clusters = copy_clusters(store, [hit["asset_id"] for hit in hits])
+    if not clusters:
+        return hits
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for hit in hits:
+        standing = clusters.get(hit["asset_id"])
+        if standing is not None:
+            if standing in seen:
+                continue
+            seen.add(standing)
+        out.append(hit)
+    return _mark_copies(store, out, clusters)
+
+
+def _word_page(store: Store, query: SearchQuery, alias_text: str) -> tuple[list[dict[str, Any]], int]:
+    """A page of word hits with copies folded. More is ranked than asked for, so folding leaves the page full."""
+    need = max(query.limit + query.offset, 1)
+    wide = replace(query, limit=min(max(need * 3, 12), 500))
+    if alias_text:
+        hits, total = _word_search_with_aliases(store, wide, alias_text)
+    else:
+        hits, total = run_search(store, wide)
+    return fold_copies(store, hits)[query.offset : query.offset + query.limit], total
 
 
 def _short_path(rel_path: str) -> str:
@@ -446,12 +520,13 @@ def _dedupe_items(
     items: list[Any],
     get_id: Any,
     texts_map: dict[str, tuple[str, str, str, str]],
+    clusters: dict[str, str] | None = None,
 ) -> list[Any]:
     out: list[Any] = []
     seen: set[tuple[str, str]] = set()
+    clusters = clusters or {}
     for item in items:
-        kind, _title, text, _rel = texts_map.get(get_id(item), ("", "", "", ""))
-        key = _dedupe_key(kind, text)
+        key = _fold_key(get_id(item), texts_map, clusters)
         if key is not None:
             if key in seen:
                 continue
@@ -516,9 +591,7 @@ def hybrid_search(
 
     has_vectors = encoder is not None and store.vector_count(encoder.name) > 0
     if mode == "word" or (mode == "auto" and not has_vectors):
-        if not alias_text:
-            return run_search(store, query)
-        return _word_search_with_aliases(store, query, alias_text)
+        return _word_page(store, query, alias_text)
     if mode == "auto":
         effective = "hybrid"
     else:
@@ -540,14 +613,15 @@ def hybrid_search(
                 by_sim[aid] = max(by_sim.get(aid, -1e9), 0.88 * sim)
             raw_ranked = sorted(by_sim.items(), key=lambda item: -item[1])
         texts_map = _asset_texts(store, [aid for aid, _sim in raw_ranked])
-        ranked = _dedupe_items(raw_ranked, lambda item: item[0], texts_map)
+        clusters = copy_clusters(store, [aid for aid, _sim in raw_ranked])
+        ranked = _dedupe_items(raw_ranked, lambda item: item[0], texts_map, clusters)
         page = ranked[query.offset : query.offset + query.limit]
         hits: list[dict[str, Any]] = []
         for aid, sim in page:
             hit = _hit_from_asset(store, aid, query.text, score=sim, terms=0, similarity=sim, mode="vector")
             if hit is not None:
                 hits.append(hit)
-        return hits, len(ranked)
+        return _mark_copies(store, hits, clusters), len(ranked)
 
     # Hybrid: deduplicate cloned passages, combine word + vector (+ optional alias recall)
     # by coverage-squared RRF, then optionally rescore an adaptive candidate pool.
@@ -561,7 +635,7 @@ def hybrid_search(
         alias_hits, _ = run_search(store, replace(query, text=alias_text, limit=alias_pool, offset=0))
         alias_vec = vector_rank(store, encoder, alias_text, k=alias_pool, allowed_ids=allowed)
     if not vec_ranked and not alias_vec and reranker is None:
-        return word_hits[query.offset : query.offset + query.limit], word_total
+        return fold_copies(store, word_hits)[query.offset : query.offset + query.limit], word_total
 
     all_ids = (
         [hit["asset_id"] for hit in word_hits]
@@ -570,10 +644,12 @@ def hybrid_search(
         + [aid for aid, _sim in alias_vec]
     )
     texts_map = _asset_texts(store, all_ids)
-    wh_dedup = _dedupe_items(word_hits, lambda h: h["asset_id"], texts_map)
-    vec_dedup = _dedupe_items(vec_ranked, lambda item: item[0], texts_map)
-    awh_dedup = _dedupe_items(alias_hits, lambda h: h["asset_id"], texts_map)
-    avec_dedup = _dedupe_items(alias_vec, lambda item: item[0], texts_map)
+    # Copies marked by the near-duplicate pass fold into one candidate, whichever list they came from.
+    clusters = copy_clusters(store, all_ids)
+    wh_dedup = _dedupe_items(word_hits, lambda h: h["asset_id"], texts_map, clusters)
+    vec_dedup = _dedupe_items(vec_ranked, lambda item: item[0], texts_map, clusters)
+    awh_dedup = _dedupe_items(alias_hits, lambda h: h["asset_id"], texts_map, clusters)
+    avec_dedup = _dedupe_items(alias_vec, lambda item: item[0], texts_map, clusters)
 
     word_by_id = {hit["asset_id"]: hit for hit in wh_dedup}
     cov_by_id = {
@@ -599,7 +675,7 @@ def hybrid_search(
     for pos, (aid, _sim) in enumerate(avec_dedup):
         votes[aid] = votes.get(aid, 0.0) + 0.5 / (60 + pos + 1)
     fused_raw = sorted(votes.items(), key=lambda item: -item[1])
-    fused = _dedupe_items(fused_raw, lambda item: item[0], texts_map)
+    fused = _dedupe_items(fused_raw, lambda item: item[0], texts_map, clusters)
 
     final_order: list[tuple[str, float, float | None]]
     if reranker is not None and fused and query.offset < max(need, 16):
@@ -615,22 +691,24 @@ def hybrid_search(
         record_cap = 3 if not query.kinds else pool_rerank
         record_seen = 0
 
+        def kind_of(aid: str) -> str:
+            return texts_map.get(aid, ("", "", "", ""))[0]
+
         def _add_pool(aid: str, *, allow_overflow_record: bool = False) -> None:
             nonlocal record_seen
             if aid in seen_pool:
                 return
-            kind, _t, txt, _rel = texts_map.get(aid, ("", "", "", ""))
-            dk = _dedupe_key(kind, txt)
-            if dk is not None and dk in seen_pool:
+            key = _fold_key(aid, texts_map, clusters)
+            if key is not None and key in seen_pool:
                 return
-            if not allow_overflow_record and kind == "record" and record_seen >= record_cap:
+            if not allow_overflow_record and kind_of(aid) == "record" and record_seen >= record_cap:
                 if aid not in skipped_records:
                     skipped_records.append(aid)
                 return
             seen_pool.add(aid)
-            if dk is not None:
-                seen_pool.add(dk)
-            if kind == "record":
+            if key is not None:
+                seen_pool.add(key)
+            if kind_of(aid) == "record":
                 record_seen += 1
             rerank_ids.append(aid)
 
@@ -706,7 +784,7 @@ def hybrid_search(
                 if rr_val is not None:
                     item["rerank_score"] = round(rr_val, 4)
                 combined.append(item)
-    return combined, max(word_total, len(final_order))
+    return _mark_copies(store, combined, clusters), max(word_total, len(final_order))
 
 
 def rebuild_fts(store: Store) -> int:

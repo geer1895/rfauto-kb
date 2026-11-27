@@ -149,3 +149,56 @@ def test_reindex_rebuilds_search_from_assets(store) -> None:
     assert rebuild_fts(store) == store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
     _hits, total = run_search(store, SearchQuery(text="isolation"))
     assert total == 2
+
+
+def test_copies_marked_by_the_near_duplicate_pass_fold_behind_one_hit(tmp_path: Path) -> None:
+    """Three copies of one passage in three folders: a hit each until they are marked, one afterwards."""
+    from design_kb.contracts import AssetDraft, FileRecord
+    from design_kb.eval import evaluate
+    from design_kb.search import hybrid_search
+    from design_kb.service import summarize
+    from design_kb.store import Store
+
+    library = Store.open(tmp_path / "lib.sqlite3")
+    root = tmp_path / "lake"
+    library.upsert_root("lake", "lake", str(root), False, {})
+    passage = "The isolation resistor sits within 0.5 mm of the ports."
+    folders = ("docs", "docs_regen", "_snap")
+    copies = []
+    for index, folder in enumerate(folders):
+        source = root / folder / "guide.md"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(f"# guide\nrevision {index}\n", encoding="utf-8")
+        stat = source.stat()
+        record = FileRecord(path=source, rel_path=f"{folder}/guide.md", name="guide.md", ext="md", size=stat.st_size,
+                            mtime_ns=stat.st_mtime_ns, content_sha256=f"{index:064x}", root_id="lake", root_path=root)
+        copies.append(library.replace_assets(
+            library.upsert_file(record),
+            [AssetDraft(kind="section", title="isolation resistor", locator="s1", text=passage)],
+            content_sha256=f"{index:064x}", connector_id="test", connector_version="1")[0])
+    other = library.replace_assets(
+        "f_other", [AssetDraft(kind="section", title="divider", locator="s2",
+                               text="The isolation of the divider comes from the resistor.")],
+        content_sha256="o" * 64, connector_id="test", connector_version="1")[0]
+    library.commit()
+
+    hits, _total = hybrid_search(library, SearchQuery(text="isolation resistor", limit=5), mode="word")
+    assert {hit["asset_id"] for hit in hits} == {*copies, other} and not any("copies" in hit for hit in hits)
+
+    library.replace_duplicates([(copies[1], copies[0], 1.0, "exact"), (copies[2], copies[0], 1.0, "exact")])
+    library.commit()
+    hits, _total = hybrid_search(library, SearchQuery(text="isolation resistor", limit=5), mode="word")
+    assert len(hits) == 2  # one copy stands for the passage; the fold says where the others are
+    kept = next(hit for hit in hits if hit["asset_id"] in copies)
+    assert kept["canonical_id"] == copies[0] and kept["copy_count"] == 2
+    assert set(kept["copies"]) == set(copies) - {kept["asset_id"]}
+    assert {"copies", "copy_count"} <= set(summarize(kept))
+    page, _total = hybrid_search(library, SearchQuery(text="isolation", limit=1, offset=1), mode="word")
+    assert len(page) == 1  # a page stays full: the fold takes from a wider ranking, not from the page
+
+    # A copy lying in the expected file answers an evaluation case as well as the asset itself:
+    # the hit kept is never the one in that file, so only the copies behind it can answer.
+    elsewhere = next(folder for folder, asset_id in zip(folders, copies, strict=True) if asset_id != kept["asset_id"])
+    case = [{"number": 1, "query": "isolation resistor", "expect": {"file": f"{elsewhere}/guide.md"}}]
+    assert evaluate(library, case, k=5, mode="word")["recall_at_k"] == 1.0
+    library.close()

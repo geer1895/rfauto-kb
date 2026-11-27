@@ -64,6 +64,8 @@ def summarize(hit: dict[str, Any]) -> dict[str, Any]:
         **({"rerank_score": hit["rerank_score"]} if "rerank_score" in hit else {}),
         **({"retrieval_mode": hit["retrieval_mode"]} if "retrieval_mode" in hit else {}),
         **({"graph": hit["graph"]} if "graph" in hit else {}),  # how the relations led to it
+        # Other assets the near-duplicate pass found to be copies of this one, folded behind it.
+        **({"copies": hit["copies"], "copy_count": hit["copy_count"]} if "copy_count" in hit else {}),
         **({"evidence": hit["evidence"]} if hit["kind"] == "design_note" else {}),
         "files": files,
         "fields": fields,

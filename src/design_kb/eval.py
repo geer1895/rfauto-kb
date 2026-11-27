@@ -17,7 +17,9 @@ is given. A set earns its score only if it is hard: ``dkb demo`` writes, next
 to its sample files, a set with a document on the same subject in the same
 words, and cases that fail when that document ranks above the right one.
 
-What is scored is the word search as it is. Nothing here tunes it.
+What is scored is the word search as it is. Nothing here tunes it. One allowance is made for
+copies: when ``dkb dedup mark`` found that an asset is a copy of another, a hit on one answers
+a case whose expected file holds the other — the same text is the same information.
 """
 
 from __future__ import annotations
@@ -105,17 +107,36 @@ def _in_files(hit: dict[str, Any], part: Any) -> bool:
 
 
 def _matches(store: Store, hit: dict[str, Any], expect: dict[str, Any], texts: dict[str, str]) -> bool:
-    if "file" in expect and not _in_files(hit, expect["file"]):
+    if _one_matches(store, hit["asset_id"], hit["kind"], hit["locator"], hit.get("files") or [], expect, texts):
+        return True
+    # Copies the near-duplicate pass folded behind this hit are the same information: a copy that
+    # lies in the expected file answers the case as well.
+    standing = hit.get("canonical_id")
+    if not standing:
         return False
-    if "kind" in expect and hit["kind"] != expect["kind"]:
+    for member in [standing, *store.duplicates_of([standing]).get(standing, [])]:
+        if member == hit["asset_id"]:
+            continue
+        files = store.asset_files([member]).get(member, [])
+        row = store.conn.execute("SELECT kind, locator FROM assets WHERE asset_id = ?", (member,)).fetchone()
+        if row and _one_matches(store, member, row["kind"], row["locator"], files, expect, texts):
+            return True
+    return False
+
+
+def _one_matches(store: Store, asset_id: str, kind: str, locator: str, files: list[dict[str, Any]],
+                 expect: dict[str, Any], texts: dict[str, str]) -> bool:
+    if "file" in expect and not any(str(expect["file"]) in item["rel_path"] for item in files):
         return False
-    if "locator" in expect and hit["locator"] != str(expect["locator"]):
+    if "kind" in expect and kind != expect["kind"]:
+        return False
+    if "locator" in expect and locator != str(expect["locator"]):
         return False
     if "text" in expect:
-        if hit["asset_id"] not in texts:
-            row = store.conn.execute("SELECT text FROM assets WHERE asset_id = ?", (hit["asset_id"],)).fetchone()
-            texts[hit["asset_id"]] = row["text"] if row else ""
-        if str(expect["text"]) not in texts[hit["asset_id"]]:
+        if asset_id not in texts:
+            row = store.conn.execute("SELECT text FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()
+            texts[asset_id] = row["text"] if row else ""
+        if str(expect["text"]) not in texts[asset_id]:
             return False
     return True
 
