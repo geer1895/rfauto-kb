@@ -87,6 +87,10 @@ Export empirical PiBO/Optuna prior distributions (`optuna_search_space`,
 `pibo_priors`), cross-vintage box drift checks (`drift_guard`), farthest-point
 `diverse_seeds`, and `verify`-ready citations.
 
+### `dkb compare ASSET_ID... [--json]`
+Side-by-side comparison across 2 to 10 recorded runs or points, showing common vs
+varying parameters, recorded metrics, labeled empirical deltas, and citations.
+
 ### `dkb context QUERY [--budget CHARS] [--items N] [--allow-fake] [--json]`
 Gather the material for one question: the family's runs (three first, three
 more later), its best recorded points, then passages for whatever the

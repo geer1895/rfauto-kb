@@ -604,3 +604,10 @@ def export_prior_spec(
         metric_key=metric_key,
         exclude_target_le=exclude_target_le,
     )
+
+
+def compare_design_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
+    """Compare parameters, recorded metrics, and empirical trends across multiple assets."""
+    from .compare import compare_assets
+
+    return compare_assets(store, asset_ids)

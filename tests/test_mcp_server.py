@@ -18,7 +18,7 @@ pytest.importorskip("mcp")
 
 TOOLS = {
     "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
-    "dkb_prior_pack", "dkb_prior_spec", "dkb_context", "dkb_graph", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
+    "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_context", "dkb_graph", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
 }
 
 
@@ -205,6 +205,17 @@ async def test_prior_spec_tool_returns_pibo_priors_and_drift_guard(library: Path
     )
     assert res["derived"] is True and res["pibo_priors"]
     assert res["drift_guard"]["safe_to_tighten"] is False
+
+
+async def test_compare_tool_compares_runs(library: Path) -> None:
+    server = build_server(library)
+    hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 3})
+    ids = [h["asset_id"] for h in hits["hits"][:2]]
+    assert len(ids) == 2
+    res = await call(server, "dkb_compare", {"asset_ids": ids})
+    assert res["n_assets"] == 2 and len(res["items"]) == 2
+    ver = await call(server, "dkb_verify_citations", {"citations": res["citations"]})
+    assert ver["failed"] == 0
 
 
 def test_client_registration_snippet() -> None:

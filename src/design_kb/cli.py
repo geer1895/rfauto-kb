@@ -553,6 +553,24 @@ def prior_spec(
 
 
 @app.command()
+def compare(
+    ctx: typer.Context,
+    asset_ids: Annotated[list[str], typer.Argument(help="Two to ten asset_id values to compare.")],
+    json_output: Annotated[bool, typer.Option("--json", help="Print the comparison as JSON.")] = True,
+) -> None:
+    """Compare parameters, recorded metrics, and empirical trends across recorded assets."""
+    from .service import compare_design_assets
+
+    session: Session = ctx.obj
+    try:
+        rep = compare_design_assets(session.store(), asset_ids)
+    except ValueError as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    _emit(rep, json_output)
+
+
+@app.command()
 def context(
     ctx: typer.Context,
     query: Annotated[str, typer.Argument(help="A question in plain words, e.g. 'wilkinson @2.4GHz FR-4 hfss'.")],

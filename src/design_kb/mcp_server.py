@@ -31,6 +31,7 @@ INSTRUCTIONS = (
     "library holds, dkb_context to gather the runs, points and passages for one question in plain "
     "words, dkb_prior_pack for historical design points of one template family, "
     "dkb_prior_spec for PiBO/Optuna prior distributions with drift checks and diverse seeds, "
+    "dkb_compare for side-by-side comparison and empirical deltas across recorded runs or points, "
     "dkb_diagnose for troubleshooting rules, sensitivity rankings and bounded prior ranges, and "
     "dkb_verify_citations to check verbatim quotes and parameter provenance before citing them. "
     "Every result names the file it came from; quote that path when you cite it. The library "
@@ -59,6 +60,7 @@ def build_server(home: str | Path | None = None) -> Any:
     from .pipeline import Ingestor
     from .search import SearchQuery
     from .service import (
+        compare_design_assets,
         diagnose_design_issue,
         export_prior_spec,
         group_stats,
@@ -404,6 +406,20 @@ def build_server(home: str | Path | None = None) -> Any:
                 )
             except ValueError as exc:
                 return {"error": str(exc), "template_family": template_family}
+
+    @server.tool()
+    def dkb_compare(asset_ids: list[str]) -> dict[str, Any]:
+        """Compare 2 to 10 recorded runs, eval points, templates, or S-parameter assets side by side.
+
+        Separates shared parameters from varying parameters, compares recorded
+        metrics, computes labeled empirical deltas (``derived=True``), attaches
+        recorded sensitivity rankings when available, and returns ``citations``.
+        """
+        with _LOCK:
+            try:
+                return compare_design_assets(store, asset_ids)
+            except ValueError as exc:
+                return {"error": str(exc), "asset_ids": asset_ids}
 
     @server.resource("dkb://status")
     def status_resource() -> str:
