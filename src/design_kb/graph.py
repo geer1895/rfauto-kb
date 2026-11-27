@@ -1,0 +1,709 @@
+"""The engineering knowledge graph: deterministic relations between assets, and a
+Personalized PageRank walk over them.
+
+Every relation below is read out of what the assets themselves record — no model
+is called, no physics is computed. Edges connect an asset to a *hub* (a template,
+a rule, a document, a design run); assets that merely share an attribute are never
+linked to each other. Like the full-text index, the edge table is derived data:
+``build`` can make all of it again from the assets at any time.
+
+The relation vocabulary (also in :data:`RELATIONS`, the machine-readable copy):
+
+- ``uses_template``: a work asset (design_run, eval_point, design_point, s_param,
+  recipe, verified_design) -> the template whose ``template`` name is the same
+  asset's ``template_family``. Names are normalised (case, hyphen/underscore and
+  any other non-alphanumeric run collapsed away). If no template name matches
+  exactly, names where one normalised side is a prefix of the other (3+ chars)
+  match with weight 0.5 — the same fallback tier the diagnoser uses.
+- ``has_substrate``: design_run -> template assets whose ``substrate`` names the
+  run's recorded substrate (``fields.substrate``, else
+  ``fields.param_values_other.substrate``), excluding templates the run already
+  points at through ``uses_template``. A template states its substrate either as
+  a plain string or as an object with a ``name``; anything else cannot be matched
+  against a run's name honestly and is skipped.
+- ``triggered_rule``: design_run -> the rule assets named in its diagnosis:
+  ids listed in ``fields.diagnosis.rules_applied`` (a list, or a single id) and
+  the ``rule_id`` of each entry in ``fields.diagnosis.diagnoses``. Rules are
+  looked up by the exact ``id`` field of ``rule`` assets.
+- ``measured_by``: a run/point -> the ``s_param`` asset that is its curve.
+  Matched only on what the records carry: a curve naming a ``run_id`` belongs to
+  that design_run; a curve with the same ``folder``, ``point`` and ``file`` as a
+  design_point's ``curve.file`` is that point's curve; an eval_point gets its
+  curve only when the point itself names the curve file. A run's trials share the
+  run's curve only through the run — linking each trial to every curve of the run
+  would be the shared-attribute clique this graph avoids.
+- ``derived_from``: the reverse of membership, so the walk can leave a hub again:
+  eval_point -> design_run (``fields.run_id``); s_param -> the design_run it
+  names or the design_point whose folder/point/file it matches;
+  sensitivity_ranking -> design_run (``fields.source_run``, when it equals a
+  recorded ``run_id``).
+- ``governs_param``: sensitivity_ranking -> the template whose parameters it
+  ranks (``fields.template``, matched like ``uses_template``).
+- ``part_of``: section / table / figure -> the document asset of the same file,
+  taken from ``file_assets.parent_asset_id`` when that is a document, otherwise
+  from the file's ``document`` asset at locator ``root``.
+- ``supported_by``: ``note:<note_id>`` -> each evidence asset of a design note
+  that still takes part (status ``approved``, ``invalid_at`` NULL), for evidence
+  assets that are still in the library. A note cites asset *ids*: when an
+  evidence asset comes back from a re-scan with new content and therefore a new
+  id, the note is not silently re-linked — its evidence now shows as missing
+  until the note itself is revised.
+- ``supersedes`` is deliberately absent: no run, recipe or verified-design
+  record states that it replaces an earlier one, and ranking runs by cost would
+  be this library's own judgement, not a record.
+- ``near_duplicate_of`` is added by a later stage through the same
+  ``store.set_edges``. All edges are derived data: a full ``build`` clears the
+  whole table first, so a stage that adds relations of its own must run again
+  after every full rebuild. A partial build clears only the outgoing edges of
+  the ids it re-extracts, whatever their relation.
+
+Path notation used by :func:`ppr_expand` and :func:`neighbors`: ``rel`` means the
+edge was walked forward (from its ``src_id`` to its ``dst_id``), ``~rel`` means
+backward (from ``dst_id`` to ``src_id``).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections.abc import Sequence
+from typing import Any
+
+from .store import Store
+
+REL_USES_TEMPLATE = "uses_template"
+REL_HAS_SUBSTRATE = "has_substrate"
+REL_TRIGGERED_RULE = "triggered_rule"
+REL_MEASURED_BY = "measured_by"
+REL_DERIVED_FROM = "derived_from"
+REL_GOVERNS_PARAM = "governs_param"
+REL_PART_OF = "part_of"
+REL_SUPPORTED_BY = "supported_by"
+
+#: The vocabulary above: relation -> one-line description (meaning and direction).
+RELATIONS: dict[str, str] = {
+    REL_USES_TEMPLATE: "work asset -> template named by its template_family",
+    REL_HAS_SUBSTRATE: "design_run -> template naming the same substrate",
+    REL_TRIGGERED_RULE: "design_run -> rule named in its diagnosis",
+    REL_MEASURED_BY: "run/point -> the s_param asset that is its curve",
+    REL_DERIVED_FROM: "point/curve/ranking -> the run or point it belongs to",
+    REL_GOVERNS_PARAM: "sensitivity_ranking -> template whose parameters it ranks",
+    REL_PART_OF: "section/table/figure -> document asset of the same file",
+    REL_SUPPORTED_BY: "note -> each evidence asset of an active note",
+}
+
+_NOTE_PREFIX = "note:"
+_WEIGHT_EXACT = 1.0
+_WEIGHT_PREFIX = 0.5
+_RUN_KIND = "design_run"
+_POINT_KIND = "design_point"
+_CURVE_KIND = "s_param"
+_TRIAL_KIND = "eval_point"
+_RANKING_KIND = "sensitivity_ranking"
+# Kinds whose fields carry links, and the (narrow) fields each relation reads.
+# One multi-path json_extract per row: the whole record is parsed once, not once
+# per field, and the large bodies of a run asset are never pulled into Python.
+_KIND_QUERIES: dict[str, str] = {
+    _RUN_KIND: (
+        "SELECT asset_id, json_extract(fields_json, '$.template_family') AS fam, "
+        "json_extract(fields_json, '$.run_id') AS rid, "
+        "json_extract(fields_json, '$.substrate') AS sub, "
+        "json_extract(fields_json, '$.param_values_other.substrate') AS psub, "
+        "json_extract(fields_json, '$.diagnosis') AS diag "
+        "FROM assets WHERE kind = 'design_run'"
+    ),
+    _TRIAL_KIND: (
+        "SELECT asset_id, json_extract(fields_json, '$.template_family') AS fam, "
+        "json_extract(fields_json, '$.run_id') AS rid, "
+        "json_extract(fields_json, '$.source_file') AS sfile, "
+        "json_extract(fields_json, '$.curve.file') AS curve_file "
+        "FROM assets WHERE kind = 'eval_point'"
+    ),
+    _POINT_KIND: (
+        "SELECT asset_id, json_extract(fields_json, '$.template_family') AS fam, "
+        "json_extract(fields_json, '$.folder') AS folder, "
+        "json_extract(fields_json, '$.point') AS point, "
+        "json_extract(fields_json, '$.curve.file') AS curve_file "
+        "FROM assets WHERE kind = 'design_point'"
+    ),
+    _CURVE_KIND: (
+        "SELECT asset_id, json_extract(fields_json, '$.template_family') AS fam, "
+        "json_extract(fields_json, '$.run_id') AS rid, "
+        "json_extract(fields_json, '$.folder') AS folder, "
+        "json_extract(fields_json, '$.point') AS point, "
+        "json_extract(fields_json, '$.file') AS file "
+        "FROM assets WHERE kind = 's_param'"
+    ),
+    "recipe": (
+        "SELECT asset_id, json_extract(fields_json, '$.template_family') AS fam "
+        "FROM assets WHERE kind = 'recipe'"
+    ),
+    "verified_design": (
+        "SELECT asset_id, json_extract(fields_json, '$.template_family') AS fam "
+        "FROM assets WHERE kind = 'verified_design'"
+    ),
+    _RANKING_KIND: (
+        "SELECT asset_id, json_extract(fields_json, '$.template') AS tpl, "
+        "json_extract(fields_json, '$.source_run') AS srun "
+        "FROM assets WHERE kind = 'sensitivity_ranking'"
+    ),
+}
+# What the membership index needs: who a run_id belongs to, and which curve sits where.
+_RUN_INDEX_SQL = (
+    "SELECT asset_id, json_extract(fields_json, '$.run_id') AS rid FROM assets WHERE kind = 'design_run'"
+)
+_CURVE_INDEX_SQL = (
+    "SELECT asset_id, json_extract(fields_json, '$.run_id') AS rid, "
+    "json_extract(fields_json, '$.folder') AS folder, "
+    "json_extract(fields_json, '$.point') AS point, "
+    "json_extract(fields_json, '$.file') AS file FROM assets WHERE kind = 's_param'"
+)
+_POINT_INDEX_SQL = (
+    "SELECT asset_id, json_extract(fields_json, '$.folder') AS folder, "
+    "json_extract(fields_json, '$.point') AS point, "
+    "json_extract(fields_json, '$.curve.file') AS curve_file FROM assets WHERE kind = 'design_point'"
+)
+_STRUCTURE_SELECT = (
+    "SELECT a.asset_id AS aid, fa.parent_asset_id AS pid, fa.file_id AS fid "
+    "FROM assets a JOIN file_assets fa ON fa.asset_id = a.asset_id "
+    "WHERE a.kind IN ('section', 'table', 'figure')"
+)
+_NOTE_SELECT = (
+    "SELECT n.note_id AS nid, e.asset_id AS aid FROM design_notes n "
+    "JOIN design_note_evidence e ON e.note_id = n.note_id "
+    "WHERE n.status = 'approved' AND n.invalid_at IS NULL"
+)
+_CHUNK = 400
+
+
+def _norm_key(name: Any) -> str:
+    """Lowercase and strip everything that is not a letter or a digit."""
+    return re.sub(r"[^a-z0-9]+", "", str(name or "").lower())
+
+
+def _json(value: Any) -> Any:
+    """Parse the JSON text that json_extract hands back for an object field."""
+    if isinstance(value, str) and value[:1] in "{[":
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _chunk_list(ids: Sequence[str]) -> list[list[str]]:
+    return [list(ids[start : start + _CHUNK]) for start in range(0, len(ids), _CHUNK)]
+
+
+def _marks(chunk: Sequence[str]) -> str:
+    return ",".join("?" * len(chunk))
+
+
+# ------------------------------------------------------------------ hub lookups
+def _load_templates(conn: Any) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """(normalised template name -> asset ids, normalised substrate name -> asset ids),
+    both id-sorted so that several templates recording the same name stay deterministic."""
+    by_name: dict[str, list[str]] = {}
+    by_substrate: dict[str, list[str]] = {}
+    for asset_id, fields_json in conn.execute(
+        "SELECT asset_id, fields_json FROM assets WHERE kind = 'template'"
+    ):
+        try:
+            fields = json.loads(fields_json or "{}")
+        except ValueError:
+            continue
+        name = fields.get("template")
+        if not isinstance(name, str) or not name:
+            continue
+        by_name.setdefault(_norm_key(name), []).append(asset_id)
+        substrate = fields.get("substrate")
+        if isinstance(substrate, dict):
+            substrate = substrate.get("name")
+        if isinstance(substrate, str) and substrate:
+            by_substrate.setdefault(_norm_key(substrate), []).append(asset_id)
+    for index in (by_name, by_substrate):
+        for ids in index.values():
+            ids.sort()
+    return by_name, by_substrate
+
+
+def _load_rules(conn: Any) -> dict[str, list[str]]:
+    """Rule id -> the rule assets carrying it, id-sorted for determinism."""
+    out: dict[str, list[str]] = {}
+    for asset_id, fields_json in conn.execute("SELECT asset_id, fields_json FROM assets WHERE kind = 'rule'"):
+        try:
+            rule_id = json.loads(fields_json or "{}").get("id")
+        except ValueError:
+            continue
+        if isinstance(rule_id, str) and rule_id.strip():
+            out.setdefault(rule_id.strip(), []).append(asset_id)
+    for ids in out.values():
+        ids.sort()
+    return out
+
+
+def _load_documents(conn: Any) -> tuple[set[str], dict[str, str]]:
+    """Document asset ids, and each file's document asset at locator ``root``."""
+    doc_ids: set[str] = set()
+    by_file: dict[str, str] = {}
+    for row in conn.execute(
+        "SELECT fa.file_id AS fid, a.asset_id AS aid FROM assets a "
+        "JOIN file_assets fa ON fa.asset_id = a.asset_id "
+        "WHERE a.kind = 'document' AND a.locator = 'root' ORDER BY a.asset_id"
+    ):
+        doc_ids.add(row["aid"])
+        by_file.setdefault(row["fid"], row["aid"])
+    return doc_ids, by_file
+
+
+def _match_templates(by_name: dict[str, list[str]], family: Any) -> tuple[list[str], float]:
+    """(template asset ids, weight): exact normalised name first, else one prefix tier."""
+    key = _norm_key(family)
+    if not key:
+        return [], 0.0
+    exact = by_name.get(key)
+    if exact:
+        return list(exact), _WEIGHT_EXACT
+    prefix = sorted(name for name in by_name if len(name) >= 3 and (name.startswith(key) or key.startswith(name)))
+    return [asset_id for name in prefix for asset_id in by_name[name]], _WEIGHT_PREFIX
+
+
+def _named_rules(diagnosis: Any) -> list[tuple[str, str]]:
+    """(rule id, source method) that a run's diagnosis names; stable order, deduped."""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    block = _json(diagnosis)
+    if not isinstance(block, dict):
+        return out
+    applied = block.get("rules_applied")
+    if isinstance(applied, str) and applied.strip():
+        candidates = [applied.strip()]
+    elif isinstance(applied, list):
+        candidates = [str(item).strip() for item in applied if isinstance(item, str) and str(item).strip()]
+    else:
+        candidates = []
+    for rule_id in candidates:
+        if rule_id and rule_id not in seen:
+            seen.add(rule_id)
+            out.append((rule_id, "fields.diagnosis.rules_applied"))
+    for entry in block.get("diagnoses") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("rule_id"), str) and entry["rule_id"].strip():
+            rule_id = entry["rule_id"].strip()
+            if rule_id not in seen:
+                seen.add(rule_id)
+                out.append((rule_id, "fields.diagnosis.diagnoses[].rule_id"))
+    return out
+
+
+def _existing_assets(conn: Any, ids: set[str]) -> set[str]:
+    out: set[str] = set()
+    for chunk in _chunk_list(sorted(ids)):
+        out.update(row[0] for row in conn.execute(
+            f"SELECT asset_id FROM assets WHERE asset_id IN ({_marks(chunk)})", chunk))
+    return out
+
+
+# ------------------------------------------------------------------- extraction
+class _Extractor:
+    """Reads the assets once and assembles every edge the records state.
+
+    Three hub indexes — templates, rules, documents — and the membership index of
+    runs and curves are always read over the whole library, so a partial build can
+    still see who the re-extracted assets belong to. Only the *edge pass* is
+    narrowed to the requested ids.
+    """
+
+    def __init__(self, conn: Any) -> None:
+        self.conn = conn
+        self.templates_by_name, self.templates_by_substrate = _load_templates(conn)
+        self.rules = _load_rules(conn)
+        self.doc_ids, self.docs_by_file = _load_documents(conn)
+        self.edges: dict[tuple[str, str, str], tuple[float, str]] = {}
+        self.seen: set[str] = set()
+        self.runs_by_rid: dict[str, list[str]] = {}
+        self.curves_by_run: dict[str, list[tuple[str, str]]] = {}
+        self.curves_by_key: dict[tuple[str, str, str], list[str]] = {}
+        self.points_by_key: dict[tuple[str, str, str], list[str]] = {}
+
+    def add(self, src: str, dst: str, rel: str, weight: float, method: str) -> None:
+        if src and dst and src != dst:
+            self.edges.setdefault((src, dst, rel), (weight, method))
+            self.seen.add(src)
+
+    # -- membership index: read over the whole library, even for a partial build
+    def _index_runs_and_curves(self) -> None:
+        for asset_id, rid in self.conn.execute(_RUN_INDEX_SQL):
+            if isinstance(rid, str) and rid:
+                self.runs_by_rid.setdefault(rid, []).append(asset_id)
+        for asset_id, rid, folder, point, file in self.conn.execute(_CURVE_INDEX_SQL):
+            if isinstance(rid, str) and rid:
+                self.curves_by_run.setdefault(rid, []).append((asset_id, file))
+            key = (folder, point, file)
+            if all(isinstance(part, str) and part for part in key):
+                self.curves_by_key.setdefault(key, []).append(asset_id)
+        for asset_id, folder, point, curve_file in self.conn.execute(_POINT_INDEX_SQL):
+            key = (folder, point, curve_file)
+            if all(isinstance(part, str) and part for part in key):
+                self.points_by_key.setdefault(key, []).append(asset_id)
+        for index in (self.runs_by_rid, self.curves_by_key, self.points_by_key):
+            for entries in index.values():
+                entries.sort()
+        for entries in self.curves_by_run.values():
+            entries.sort()
+
+    # -- the edge pass, narrowed to ``chunks`` (None: every asset)
+    def _work_rows(self, chunks: list[list[str]] | None) -> list[tuple[str, list[Any]]]:
+        out: list[tuple[str, list[Any]]] = []
+        for kind, sql in _KIND_QUERIES.items():
+            if chunks is None:
+                rows = list(self.conn.execute(sql + " ORDER BY asset_id"))
+            else:
+                rows = []
+                for chunk in chunks:
+                    rows.extend(self.conn.execute(
+                        sql + f" AND asset_id IN ({_marks(chunk)}) ORDER BY asset_id", chunk))
+            if rows:
+                out.append((kind, rows))
+        return out
+
+    def collect(self, chunks: list[list[str]] | None, note_ids: list[str] | None) -> None:
+        """``chunks``: asset-id chunks to re-extract (None for all); ``note_ids``:
+        design notes to redo on top of the notes citing the chunks."""
+        self._index_runs_and_curves()
+        for kind, rows in self._work_rows(chunks):
+            for row in rows:
+                if kind != _RANKING_KIND:
+                    self._uses_template(row["asset_id"], row["fam"])
+                if kind == _RUN_KIND:
+                    self._run_edges(row)
+                elif kind == _TRIAL_KIND:
+                    self._trial_edges(row)
+                elif kind == _POINT_KIND:
+                    self._point_edges(row)
+                elif kind == _CURVE_KIND:
+                    self._curve_edges(row)
+                elif kind == _RANKING_KIND:
+                    self._ranking_edges(row)
+        self._collect_structures(chunks)
+        notes: set[str] = set(note_ids or [])
+        if chunks is not None:
+            notes.update(self._notes_citing([item for chunk in chunks for item in chunk]))
+        self._collect_notes(None if chunks is None and note_ids is None else sorted(notes))
+
+    def _uses_template(self, asset_id: str, family: Any) -> None:
+        template_ids, weight = _match_templates(self.templates_by_name, family)
+        for target in template_ids:
+            self.add(asset_id, target, REL_USES_TEMPLATE, weight, "fields.template_family")
+
+    def _run_edges(self, row: Any) -> None:
+        asset_id = row["asset_id"]
+        used = set(_match_templates(self.templates_by_name, row["fam"])[0])
+        substrate = row["sub"] if isinstance(row["sub"], str) and row["sub"] else row["psub"]
+        key = _norm_key(substrate) if isinstance(substrate, str) else ""
+        for target in self.templates_by_substrate.get(key, []) if key else ():
+            if target not in used:
+                self.add(asset_id, target, REL_HAS_SUBSTRATE, _WEIGHT_EXACT, "fields.substrate")
+        for rule_id, method in _named_rules(row["diag"]):
+            for target in self.rules.get(rule_id, []):
+                self.add(asset_id, target, REL_TRIGGERED_RULE, _WEIGHT_EXACT, method)
+        if isinstance(row["rid"], str) and row["rid"]:
+            for curve_id, _file in self.curves_by_run.get(row["rid"], []):
+                self.add(asset_id, curve_id, REL_MEASURED_BY, _WEIGHT_EXACT, "fields.run_id")
+
+    def _trial_edges(self, row: Any) -> None:
+        asset_id, rid = row["asset_id"], row["rid"]
+        if not isinstance(rid, str) or not rid:
+            return
+        for run_id in self.runs_by_rid.get(rid, []):
+            self.add(asset_id, run_id, REL_DERIVED_FROM, _WEIGHT_EXACT, "fields.run_id")
+        named = {part for part in (row["curve_file"], row["sfile"]) if isinstance(part, str) and part}
+        if named:
+            for curve_id, file in self.curves_by_run.get(rid, []):
+                if file in named:
+                    self.add(asset_id, curve_id, REL_MEASURED_BY, _WEIGHT_EXACT, "fields.curve.file/source_file")
+
+    def _point_edges(self, row: Any) -> None:
+        key = (row["folder"], row["point"], row["curve_file"])
+        if all(isinstance(part, str) and part for part in key):
+            for curve_id in self.curves_by_key.get(key, []):
+                self.add(row["asset_id"], curve_id, REL_MEASURED_BY, _WEIGHT_EXACT,
+                         "fields.folder+point+curve.file")
+
+    def _curve_edges(self, row: Any) -> None:
+        asset_id = row["asset_id"]
+        if isinstance(row["rid"], str) and row["rid"]:
+            for run_id in self.runs_by_rid.get(row["rid"], []):
+                self.add(asset_id, run_id, REL_DERIVED_FROM, _WEIGHT_EXACT, "fields.run_id")
+        key = (row["folder"], row["point"], row["file"])
+        if all(isinstance(part, str) and part for part in key):
+            for point_id in self.points_by_key.get(key, []):
+                self.add(asset_id, point_id, REL_DERIVED_FROM, _WEIGHT_EXACT, "fields.folder+point+file")
+
+    def _ranking_edges(self, row: Any) -> None:
+        asset_id = row["asset_id"]
+        template_ids, weight = _match_templates(self.templates_by_name, row["tpl"])
+        for target in template_ids:
+            self.add(asset_id, target, REL_GOVERNS_PARAM, weight, "fields.template")
+        if isinstance(row["srun"], str) and row["srun"].strip():
+            for run_id in self.runs_by_rid.get(row["srun"].strip(), []):
+                self.add(asset_id, run_id, REL_DERIVED_FROM, _WEIGHT_EXACT, "fields.source_run")
+
+    def _collect_structures(self, chunks: list[list[str]] | None) -> None:
+        if chunks is None:
+            rows = list(self.conn.execute(_STRUCTURE_SELECT))
+        else:
+            rows = []
+            for chunk in chunks:
+                rows.extend(self.conn.execute(
+                    _STRUCTURE_SELECT + f" AND a.asset_id IN ({_marks(chunk)}) ORDER BY a.asset_id", chunk))
+        for row in rows:
+            asset_id, parent, file_id = row["aid"], row["pid"], row["fid"]
+            target = parent if isinstance(parent, str) and parent in self.doc_ids else self.docs_by_file.get(file_id)
+            if isinstance(target, str) and target != asset_id:
+                method = "file_assets.parent_asset_id" if target == parent else "file_assets.document_of_file"
+                self.add(asset_id, target, REL_PART_OF, _WEIGHT_EXACT, method)
+
+    def _notes_citing(self, asset_ids: list[str]) -> set[str]:
+        """Active or not: every note that cites one of these assets gets rebuilt."""
+        citing: set[str] = set()
+        for chunk in _chunk_list(asset_ids):
+            citing.update(row[0] for row in self.conn.execute(
+                "SELECT DISTINCT note_id FROM design_note_evidence "
+                f"WHERE asset_id IN ({_marks(chunk)})", chunk))
+        return citing
+
+    def _collect_notes(self, note_ids: list[str] | None) -> None:
+        if note_ids is None:
+            rows = list(self.conn.execute(_NOTE_SELECT))
+        else:
+            rows = []
+            for chunk in _chunk_list(note_ids):
+                rows.extend(self.conn.execute(f"{_NOTE_SELECT} AND n.note_id IN ({_marks(chunk)})", chunk))
+        by_note: dict[str, list[str]] = {}
+        for row in rows:
+            by_note.setdefault(row["nid"], []).append(row["aid"])
+        present = _existing_assets(self.conn, {aid for aids in by_note.values() for aid in aids})
+        for note_id in sorted(by_note):
+            for asset_id in sorted(set(by_note[note_id]) & present):
+                self.add(f"{_NOTE_PREFIX}{note_id}", asset_id, REL_SUPPORTED_BY, _WEIGHT_EXACT,
+                         "design_note_evidence.asset_id")
+
+
+# ----------------------------------------------------------------------- build
+def build(store: Store, *, asset_ids: Sequence[str] | None = None) -> dict[str, Any]:
+    """Derive every relation from the assets and write them through ``store.set_edges``.
+
+    Without ``asset_ids``: a full build — the whole edge table is cleared first,
+    then made again. With ``asset_ids``: a partial build — the outgoing edges of
+    these ids are cleared (and the edges of design notes citing them, or naming a
+    ``note:`` id directly), then re-extracted; edges other assets point *at*
+    these ids stay, because they are derived from those other assets' records.
+    One transaction either way. Returns ``{"edges", "by_rel", "assets_seen",
+    "seconds", "partial"}``, where ``assets_seen`` counts the distinct sources
+    that produced at least one edge.
+    """
+    started = time.perf_counter()
+    conn = store.conn
+    requested = [str(a) for a in asset_ids] if asset_ids is not None else None
+    note_ids = sorted({a for a in (requested or []) if a.startswith(_NOTE_PREFIX)})
+    asset_ids = [a for a in (requested or []) if not a.startswith(_NOTE_PREFIX)]
+    partial = requested is not None
+    chunks = _chunk_list(sorted(set(asset_ids)))
+    joined = False
+    if conn.in_transaction:  # a caller's transaction is open: join it, do not commit for it
+        conn.execute("SAVEPOINT dkb_graph")
+        joined = True
+    try:
+        if partial:
+            store.clear_edges([*asset_ids, *note_ids])
+        else:
+            store.clear_edges([row[0] for row in conn.execute("SELECT DISTINCT src_id FROM asset_edges")])
+        extractor = _Extractor(conn)
+        extractor.collect(chunks if partial else None, note_ids if partial else None)
+        rows = [(src, dst, rel, weight, method)
+                for (src, dst, rel), (weight, method) in sorted(extractor.edges.items())]
+        written = store.set_edges(rows)
+        if joined:
+            conn.execute("RELEASE SAVEPOINT dkb_graph")
+        else:
+            conn.commit()
+    except BaseException:
+        if joined:
+            conn.execute("ROLLBACK TO SAVEPOINT dkb_graph")
+            conn.execute("RELEASE SAVEPOINT dkb_graph")
+        else:
+            conn.rollback()
+        raise
+    by_rel: dict[str, int] = {}
+    for _src, _dst, rel, _weight, _method in rows:
+        by_rel[rel] = by_rel.get(rel, 0) + 1
+    return {
+        "edges": written,
+        "by_rel": by_rel,
+        "assets_seen": len(extractor.seen),
+        "seconds": round(time.perf_counter() - started, 3),
+        "partial": partial,
+    }
+
+
+def index_assets(store: Store, asset_ids: Sequence[str]) -> dict[str, Any]:
+    """Rebuild the edges of one file's assets; what the pipeline calls after a re-scan."""
+    return build(store, asset_ids=asset_ids)
+
+
+# ------------------------------------------------------------------------- PPR
+def ppr_expand(
+    store: Store, seed_ids: Sequence[str], *, alpha: float = 0.5, steps: int = 10, top_k: int = 12,
+) -> list[dict[str, Any]]:
+    """Personalized PageRank over the edges, walked in both directions.
+
+    At each iteration a node hands ``alpha`` of its mass to its neighbours along
+    incident edges (either direction, in proportion to their weights); a larger
+    ``alpha`` therefore spreads farther. At most ``steps`` power iterations run,
+    stopping early once the scores settle. Seeds are excluded from the result;
+    the remaining ``top_k`` nodes are returned best first, ties broken by id,
+    each with its hop count and the shortest path from the seed set: ``rel`` for
+    a forward walk, ``~rel`` for a backward walk. Deterministic throughout.
+    """
+    seeds = sorted({str(seed) for seed in seed_ids if str(seed)})
+    if not seeds or steps < 0 or top_k <= 0:
+        return []
+    alpha = min(max(float(alpha), 0.0), 1.0)
+    out_adj: dict[str, list[tuple[str, str, float]]] = {}
+    in_adj: dict[str, list[tuple[str, str, float]]] = {}
+    for src, dst, rel, weight in store.conn.execute("SELECT src_id, dst_id, rel, weight FROM asset_edges"):
+        out_adj.setdefault(src, []).append((dst, rel, float(weight)))
+        in_adj.setdefault(dst, []).append((src, rel, float(weight)))
+    for adjacency in (out_adj, in_adj):
+        for entries in adjacency.values():
+            entries.sort()
+    seed_set = set(seeds)
+    share = 1.0 / len(seeds)
+    scores: dict[str, float] = {seed: share for seed in seeds}
+    for _ in range(steps):
+        nxt: dict[str, float] = {}
+        for node, mass in scores.items():
+            incident = out_adj.get(node, []) + in_adj.get(node, [])
+            total = sum(weight for _neighbor, _rel, weight in incident)
+            if total <= 0.0:  # nothing to walk: the mass stays where it is
+                nxt[node] = nxt.get(node, 0.0) + alpha * mass
+            else:
+                for neighbor, _rel, weight in incident:
+                    nxt[neighbor] = nxt.get(neighbor, 0.0) + alpha * mass * (weight / total)
+        for seed in seeds:  # the (1 - alpha) remainder always comes back to the seeds
+            nxt[seed] = nxt.get(seed, 0.0) + (1.0 - alpha) * share
+        delta = sum(abs(nxt.get(node, 0.0) - mass) for node, mass in scores.items())
+        delta += sum(abs(mass) for node, mass in nxt.items() if node not in scores)
+        scores = nxt
+        if delta < 1e-12:
+            break
+    # Breadth-first from the seed set: hop counts and one deterministic shortest
+    # path per node (first discovery wins; neighbours are visited in sorted order).
+    dist = {seed: 0 for seed in seeds}
+    parent: dict[str, tuple[str, str]] = {}
+    queue = list(seeds)
+    head = 0
+    while head < len(queue):
+        node = queue[head]
+        head += 1
+        forward = [(other, rel, False) for other, rel, _w in out_adj.get(node, [])]
+        backward = [(other, rel, True) for other, rel, _w in in_adj.get(node, [])]
+        for other, rel, back in sorted(forward + backward, key=lambda part: (part[0], part[1], part[2])):
+            if other not in dist:
+                dist[other] = dist[node] + 1
+                parent[other] = (node, f"~{rel}" if back else rel)
+                queue.append(other)
+    ranked = sorted(
+        ((node, mass) for node, mass in scores.items() if node not in seed_set and mass > 0.0),
+        key=lambda item: (-item[1], item[0]),
+    )
+    results: list[dict[str, Any]] = []
+    for node, mass in ranked[:top_k]:
+        path: list[dict[str, str]] = []
+        walker = node
+        while walker not in seed_set:
+            previous, notation = parent[walker]
+            path.append({"id": walker, "rel": notation})
+            walker = previous
+        path.reverse()
+        results.append({"id": node, "score": mass, "hops": dist[node], "path": path})
+    return results
+
+
+# ------------------------------------------------------------------- neighbours
+def neighbors(store: Store, seeds: Sequence[str], *, hops: int = 1, limit: int = 200) -> dict[str, Any]:
+    """The graph around ``seeds``: nodes with kind and title, the edges among
+    them, and any design notes in reach — what a CLI or MCP tool renders."""
+    empty: dict[str, Any] = {"nodes": [], "edges": [], "notes": []}
+    seed_set = sorted({str(seed) for seed in seeds if str(seed)})
+    if not seed_set or hops < 0 or limit <= 0:
+        return empty
+    why: dict[str, tuple[int, str]] = {seed: (0, "seed") for seed in seed_set}
+    found: dict[tuple[str, str, str], dict[str, Any]] = {}
+    frontier = seed_set
+    for depth in range(1, hops + 1):
+        if not frontier:
+            break
+        reached: list[str] = []
+        for row in [*store.edges_from(frontier), *store.edges_to(frontier)]:
+            src, dst, rel = row["src_id"], row["dst_id"], row["rel"]
+            found.setdefault((src, dst, rel), {
+                "src": src, "dst": dst, "rel": rel,
+                "weight": float(row["weight"]), "source_method": row["source_method"],
+            })
+            if dst not in why:
+                why[dst] = (depth, f"via {rel} from {src}")
+                reached.append(dst)
+            if src not in why:
+                why[src] = (depth, f"via ~{rel} from {dst}")
+                reached.append(src)
+        frontier = sorted(set(reached))
+    kind_title: dict[str, tuple[str, str]] = {}
+    asset_ids = [node for node in sorted(why) if not node.startswith(_NOTE_PREFIX)]
+    for chunk in _chunk_list(asset_ids):
+        for row in store.conn.execute(
+            f"SELECT asset_id, kind, title FROM assets WHERE asset_id IN ({_marks(chunk)})", chunk
+        ):
+            kind_title[row["asset_id"]] = (row["kind"], row["title"])
+    nodes: list[dict[str, Any]] = []
+    notes: list[dict[str, Any]] = []
+    for node in sorted(why, key=lambda item: (why[item][0], item)):
+        if len(nodes) >= limit:
+            break
+        depth, reached_via = why[node]
+        if node.startswith(_NOTE_PREFIX):
+            note = store.get_note(node[len(_NOTE_PREFIX):])
+            if note is not None:
+                notes.append(note)
+            nodes.append({"id": node, "kind": "design_note",
+                          "title": (note or {}).get("claim", ""), "hops": depth, "why": reached_via})
+        else:
+            kind, title = kind_title.get(node, ("unknown", ""))
+            nodes.append({"id": node, "kind": kind, "title": title, "hops": depth, "why": reached_via})
+    kept = {item["id"] for item in nodes}
+    edges = sorted(
+        (entry for key, entry in found.items() if key[0] in kept and key[1] in kept),
+        key=lambda entry: (entry["src"], entry["dst"], entry["rel"]),
+    )
+    return {"nodes": nodes, "edges": edges, "notes": notes}
+
+
+# ----------------------------------------------------------------------- stats
+def stats(store: Store) -> dict[str, Any]:
+    """``store.edge_stats()`` plus, per relation, how many distinct sources it
+    has, and how many assets of each kind no edge touches at all."""
+    base = store.edge_stats()
+    sources_by_rel = {
+        row["rel"]: row["n"] for row in store.conn.execute(
+            "SELECT rel, COUNT(DISTINCT src_id) AS n FROM asset_edges GROUP BY rel ORDER BY rel"
+        )
+    }
+    unlinked_by_kind = {
+        row["kind"]: row["n"] for row in store.conn.execute(
+            "SELECT a.kind AS kind, COUNT(*) AS n FROM assets a WHERE NOT EXISTS ("
+            "SELECT 1 FROM asset_edges e WHERE e.src_id = a.asset_id OR e.dst_id = a.asset_id) "
+            "GROUP BY a.kind ORDER BY n DESC, a.kind"
+        )
+    }
+    return {**base, "sources_by_rel": sources_by_rel, "unlinked_by_kind": unlinked_by_kind}
