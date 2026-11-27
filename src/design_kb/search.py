@@ -331,28 +331,49 @@ def _dedupe_key(kind: str, text: str) -> tuple[str, str] | None:
     return (kind, norm[:300])
 
 
-def _asset_texts(store: Store, asset_ids: list[str]) -> dict[str, tuple[str, str, str]]:
-    out: dict[str, tuple[str, str, str]] = {}
+def _short_path(rel_path: str) -> str:
+    norm = (rel_path or "").replace("\\", "/").strip("/")
+    if not norm:
+        return ""
+    return "/".join(norm.split("/")[-2:])
+
+
+def _rerank_passage(kind: str, title: str, text: str, rel_path: str) -> str:
+    body = embed_text(title, text)
+    short = _short_path(rel_path)
+    header = f"[{kind}] {short}".strip() if short else f"[{kind}]"
+    return f"{header} | {body}" if body else header
+
+
+def _asset_texts(store: Store, asset_ids: list[str]) -> dict[str, tuple[str, str, str, str]]:
+    out: dict[str, tuple[str, str, str, str]] = {}
     unique = list(dict.fromkeys(asset_ids))
     for start in range(0, len(unique), 400):
         chunk = unique[start : start + 400]
         marks = ",".join("?" * len(chunk))
         for row in store.conn.execute(
-            f"SELECT asset_id, kind, title, text FROM assets WHERE asset_id IN ({marks})", chunk
+            f"SELECT a.asset_id, a.kind, a.title, a.text, COALESCE(MIN(f.rel_path), '') AS rel_path "
+            f"FROM assets a "
+            f"LEFT JOIN file_assets fa ON fa.asset_id = a.asset_id "
+            f"LEFT JOIN files f ON f.file_id = fa.file_id "
+            f"WHERE a.asset_id IN ({marks}) GROUP BY a.asset_id",
+            chunk,
         ):
-            out[row["asset_id"]] = (row["kind"] or "", row["title"] or "", row["text"] or "")
+            out[row["asset_id"]] = (
+                row["kind"] or "", row["title"] or "", row["text"] or "", row["rel_path"] or ""
+            )
     return out
 
 
 def _dedupe_items(
     items: list[Any],
     get_id: Any,
-    texts_map: dict[str, tuple[str, str, str]],
+    texts_map: dict[str, tuple[str, str, str, str]],
 ) -> list[Any]:
     out: list[Any] = []
     seen: set[tuple[str, str]] = set()
     for item in items:
-        kind, _title, text = texts_map.get(get_id(item), ("", "", ""))
+        kind, _title, text, _rel = texts_map.get(get_id(item), ("", "", "", ""))
         key = _dedupe_key(kind, text)
         if key is not None:
             if key in seen:
@@ -513,17 +534,27 @@ def hybrid_search(
             w_take, v_take, aw_take, av_take = 8, 8, 4, 4
         rerank_ids: list[str] = []
         seen_pool: set[Any] = set()
+        skipped_records: list[str] = []
+        record_cap = 3 if not query.kinds else pool_rerank
+        record_seen = 0
 
-        def _add_pool(aid: str) -> None:
+        def _add_pool(aid: str, *, allow_overflow_record: bool = False) -> None:
+            nonlocal record_seen
             if aid in seen_pool:
                 return
-            kind, _t, txt = texts_map.get(aid, ("", "", ""))
+            kind, _t, txt, _rel = texts_map.get(aid, ("", "", "", ""))
             dk = _dedupe_key(kind, txt)
             if dk is not None and dk in seen_pool:
+                return
+            if not allow_overflow_record and kind == "record" and record_seen >= record_cap:
+                if aid not in skipped_records:
+                    skipped_records.append(aid)
                 return
             seen_pool.add(aid)
             if dk is not None:
                 seen_pool.add(dk)
+            if kind == "record":
+                record_seen += 1
             rerank_ids.append(aid)
 
         for hit in wh_dedup[:w_take]:
@@ -547,9 +578,13 @@ def hybrid_search(
             if len(rerank_ids) >= pool_rerank:
                 break
             _add_pool(aid)
+        for aid in skipped_records:
+            if len(rerank_ids) >= pool_rerank:
+                break
+            _add_pool(aid, allow_overflow_record=True)
 
         passages = [
-            embed_text(texts_map.get(aid, ("", "", ""))[1], texts_map.get(aid, ("", "", ""))[2])
+            _rerank_passage(*texts_map.get(aid, ("", "", "", "")))
             for aid in rerank_ids
         ]
         rr_scores = reranker.score(query.text, passages)
@@ -559,7 +594,9 @@ def hybrid_search(
             word_bonus = (0.15 * cov) if cov >= 0.99 else (0.05 * cov)
             alias_bonus = 0.08 * (alias_cov_by_id.get(aid, 0.0) ** 2)
             bonus = max(word_bonus, alias_bonus)
-            rescored.append((aid, 0.85 * float(rr) + bonus, float(rr)))
+            kind = texts_map.get(aid, ("", "", "", ""))[0]
+            record_penalty = 0.04 if (not query.kinds and kind == "record") else 0.0
+            rescored.append((aid, 0.85 * float(rr) + bonus - record_penalty, float(rr)))
         rescored.sort(key=lambda item: -item[1])
         reranked_ids = {aid for aid, _s, _r in rescored}
         final_order = list(rescored)

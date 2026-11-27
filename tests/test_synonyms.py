@@ -175,3 +175,52 @@ def test_custom_synonyms_file_and_cli_flags(tmp_path: Path) -> None:
     assert on_res.exit_code == 0
     hits = json.loads(on_res.stdout)["hits"]
     assert len(hits) == 1 and hits[0]["files"][0]["rel_path"] == "flange.md"
+
+
+def test_contextual_reranker_receives_kind_and_path_headers(tmp_path: Path) -> None:
+    class _FakeReranker:
+        name = "fake-reranker"
+
+        def __init__(self) -> None:
+            self.passages: list[str] = []
+
+        def score(self, query: str, passages: list[str]) -> list[float]:
+            self.passages = list(passages)
+            return [0.9 if "capability_cards/branchline.md" in p else 0.5 for p in passages]
+
+    store = _seed_store(tmp_path)
+    docs = tmp_path / "docs"
+    rel = "docs/capability_cards/branchline.md"
+    rec = FileRecord(
+        path=docs / "branchline.md",
+        rel_path=rel,
+        name="branchline.md",
+        ext="md",
+        size=40,
+        mtime_ns=1,
+        content_sha256="b" * 64,
+        root_id="docs",
+        root_path=docs,
+    )
+    fid = store.upsert_file(rec)
+    store.replace_assets(
+        fid,
+        [AssetDraft(kind="section", title="Nominal Params", locator="s3", text="arm_len_mm=20.5 series_w_mm=1.87")],
+        content_sha256="b" * 64,
+        connector_id="test",
+        connector_version="1",
+    )
+    store.commit()
+    enc = TokenHashingEncoder()
+    embed(store, enc, kinds=("section",))
+    rr = _FakeReranker()
+    hits, _ = hybrid_search(
+        store,
+        SearchQuery(text="nominal series arm width branchline", limit=5),
+        encoder=enc,
+        reranker=rr,
+        mode="hybrid",
+    )
+    assert any("[section] capability_cards/branchline.md |" in p for p in rr.passages)
+    assert hits[0]["files"][0]["rel_path"] == rel
+    store.close()
