@@ -13,19 +13,46 @@ A case is a question and what must come back for it to count as answered:
         not_file: handbook/couplers.md             # a passage that must not rank above it
 
 The case is answered when one of the first ``k`` hits matches every line that
-is given. A set earns its score only if it is hard: ``dkb demo`` writes, next
-to its sample files, a set with a document on the same subject in the same
-words, and cases that fail when that document ranks above the right one.
+is given. A case may also name further passages that would partly answer it,
+each with a grade from 1 to 3 (the required ``expect`` counts as grade 3):
 
-What is scored is the word search as it is. Nothing here tunes it. One allowance is made for
+    - query: "isolation resistor placement"
+      expect: {file: datasheets/WD-2242_datasheet.docx, text: "0.5 mm"}
+      relevant:
+        - {expect: {file: handbook/dividers.md, text: "within 0.5 mm"}, grade: 2}
+        - {expect: {file: handbook/dividers.md, text: "resistor"}, grade: 1}
+
+The grades feed nDCG@k and MAP. With one target — every case that lists no
+``relevant`` passages — nDCG@k is exactly ``1/log2(rank+1)`` and MAP is
+exactly MRR; nothing else is pretended. Two honest caveats: a case is only
+*passed* by its required ``expect`` (the grades never turn a miss into a
+hit), and each listed passage is treated as one relevant document, so
+entries that all match the same single hit depress MAP and nDCG below what
+the best ranking of that page could reach.
+
+Latency is the wall time of each search call, taken after one warm-up call
+with the first scored case's query, and reported as ``ms`` per case and
+``latency_ms_p50`` / ``latency_ms_p95`` over the scored cases.
+
+What is scored is the search as it is. Nothing here tunes it. One allowance is made for
 copies: when ``dkb dedup mark`` found that assets are copies of one another, a hit on one
 answers a case whose expected file holds another of them that carries the very same text. A
 near copy, whose text differs, answers only where the case pins the passage it asks for and
 the hit itself carries that passage.
+
+Two saved ``--json`` reports can be compared without a library at all:
+
+    dkb eval --diff baseline.json current.json
+
+This prints, per case, the rank before and after (``up`` / ``down`` / ``same``
+/ ``new`` / ``gone``) and the change of every summary metric, and exits 1 when
+recall@k went down.
 """
 
 from __future__ import annotations
 
+import math
+import time
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -34,6 +61,10 @@ import yaml
 
 from .search import SearchQuery, hybrid_search
 from .store import Store
+
+_SUMMARY_METRICS = (
+    "recall_at_k", "mrr", "ndcg_at_k", "map", "latency_ms_p50", "latency_ms_p95",
+)
 
 
 def load_cases(path: Path) -> list[dict[str, Any]]:
@@ -44,6 +75,15 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
     for number, item in enumerate(data, start=1):
         if not isinstance(item, dict) or not item.get("query") or not isinstance(item.get("expect"), dict):
             raise ValueError(f"case {number} needs a query and an expect block")
+        relevant = item.get("relevant") or []
+        if not isinstance(relevant, list):
+            raise ValueError(f"case {number}: relevant must be a list")
+        for entry in relevant:
+            if not isinstance(entry, dict) or not isinstance(entry.get("expect"), dict):
+                raise ValueError(f"case {number}: every relevant entry needs an expect block")
+            grade = entry.get("grade", 1)
+            if not isinstance(grade, int) or not 1 <= grade <= 3:
+                raise ValueError(f"case {number}: a relevant grade is an integer from 1 to 3, not {grade!r}")
         cases.append({**item, "number": number})
     return cases
 
@@ -59,16 +99,20 @@ def evaluate(
     expand: bool = True,
     extra_synonyms: tuple[tuple[str, ...], ...] = (),
 ) -> dict[str, Any]:
-    """Answer every case with word, vector, or hybrid search and see whether what was expected came back in the first k."""
+    """Answer every case with word, vector, or hybrid search and see whether what was expected came back in the first k.
+
+    Beside recall@k and MRR this reports nDCG@k and MAP over the grades of the
+    first k hits (the required ``expect`` is grade 3, the ``relevant`` entries
+    carry their own grade), and the wall time of each search call after one
+    warm-up call.
+    """
     texts: dict[str, str] = {}
-    results = []
-    for case in cases:
-        missing = [name for name in case.get("extras", []) if not _importable(name)]
-        if missing:
-            results.append({"number": case["number"], "query": case["query"], "status": "skipped",
-                            "reason": f"needs: {', '.join(missing)}"})
-            continue
-        hits, total = hybrid_search(
+    results: list[dict[str, Any]] = []
+    latencies: list[float] = []
+    warmed_up = False
+
+    def run(case: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+        return hybrid_search(
             store,
             SearchQuery(text=case["query"], limit=k),
             encoder=encoder,
@@ -77,16 +121,39 @@ def evaluate(
             expand=expand,
             extra_synonyms=extra_synonyms,
         )
+
+    for case in cases:
+        missing = [name for name in case.get("extras", []) if not _importable(name)]
+        if missing:
+            results.append({"number": case["number"], "query": case["query"], "status": "skipped",
+                            "reason": f"needs: {', '.join(missing)}"})
+            continue
+        if not warmed_up:
+            run(case)  # one untimed call so the first case pays no cold-start cost
+            warmed_up = True
+        started = time.perf_counter()
+        hits, total = run(case)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        latencies.append(elapsed_ms)
+        entries = _graded_entries(case)
+        page = hits[:k]
         rank = None
-        for position, hit in enumerate(hits, start=1):
+        cutoff = len(page)  # how much of the page still counts for the graded metrics
+        for position, hit in enumerate(page, start=1):
             if _matches(store, hit, case["expect"], texts):
                 rank = position
                 break
             if "not_file" in case["expect"] and _in_files(hit, case["expect"]["not_file"]):
-                break  # the look-alike came first: for this case as good as nothing
+                cutoff = position - 1  # the look-alike came first: it and the rest count as nothing
+                break
+        grades = _graded_page(store, page[:cutoff], entries, texts)
+        ndcg, ap = _ndcg_at_k(grades, entries, k), _average_precision(grades, len(entries), k)
         results.append({
             "number": case["number"], "query": case["query"], "status": "passed" if rank else "failed",
             "rank": rank, "total_hits": total,
+            "ndcg": round(ndcg, 4) if ndcg is not None else None,
+            "ap": round(ap, 4) if ap is not None else None,
+            "ms": round(elapsed_ms, 2),
             "top": [{"kind": hit["kind"], "title": hit["title"],
                      "file": hit["files"][0]["rel_path"] if hit.get("files") else None,
                      "via": hit.get("retrieval_mode")}
@@ -100,8 +167,145 @@ def evaluate(
         "reranker": getattr(reranker, "name", None),
         "recall_at_k": round(len(found) / len(scored), 4) if scored else None,
         "mrr": round(sum(1 / item["rank"] for item in found) / len(scored), 4) if scored else None,
+        "ndcg_at_k": _mean(item["ndcg"] for item in scored),
+        "map": _mean(item["ap"] for item in scored),
+        "latency_ms_p50": _round(_percentile(latencies, 0.50)),
+        "latency_ms_p95": _round(_percentile(latencies, 0.95)),
         "results": results,
     }
+
+
+def diff_reports(baseline: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """Compare two saved ``--json`` reports, per case and per summary metric.
+
+    A pure function over the two reports: no store, no library. Every case of
+    either report comes back with its rank before and after and a mark —
+    ``up`` when it is answered better now, ``down`` when worse, ``same`` when
+    unchanged, ``new`` when only the current report has it, ``gone`` when only
+    the baseline has it — and every summary metric both reports carry comes
+    back with its delta. ``recall_down`` says whether recall@k fell.
+    """
+    before = {item["number"]: item for item in baseline.get("results", []) if isinstance(item, dict)}
+    after = {item["number"]: item for item in current.get("results", []) if isinstance(item, dict)}
+    rows = []
+    counts = {"up": 0, "down": 0, "same": 0, "new": 0, "gone": 0}
+    for number in sorted(set(before) | set(after)):
+        was, now = before.get(number), after.get(number)
+        old_rank = was.get("rank") if was else None
+        new_rank = now.get("rank") if now else None
+        if was is None:
+            change = "new"
+        elif now is None:
+            change = "gone"
+        elif old_rank and new_rank:
+            change = "up" if new_rank < old_rank else "down" if new_rank > old_rank else "same"
+        elif new_rank and not old_rank:
+            change = "up"
+        elif old_rank and not new_rank:
+            change = "down"
+        else:
+            change = "same"
+        counts[change] += 1
+        rows.append({
+            "number": number,
+            "query": (now or was or {}).get("query", ""),
+            "rank_before": old_rank, "rank_after": new_rank,
+            "status_before": (was or {}).get("status"), "status_after": (now or {}).get("status"),
+            "change": change,
+        })
+    metrics = []
+    for name in _SUMMARY_METRICS:
+        if name not in baseline and name not in current:
+            continue
+        old_value, new_value = baseline.get(name), current.get(name)
+        delta = None
+        if isinstance(old_value, (int, float)) and isinstance(new_value, (int, float)):
+            delta = round(new_value - old_value, 4)
+        metrics.append({"metric": name, "before": old_value, "after": new_value, "delta": delta})
+    recall_before, recall_after = baseline.get("recall_at_k"), current.get("recall_at_k")
+    return {
+        "rows": rows, "metrics": metrics, "moved": counts,
+        "recall_before": recall_before, "recall_after": recall_after,
+        "recall_down": bool(
+            isinstance(recall_before, (int, float)) and isinstance(recall_after, (int, float))
+            and recall_after < recall_before
+        ),
+    }
+
+
+def _graded_entries(case: dict[str, Any]) -> list[tuple[dict[str, Any], int]]:
+    """The passages a case would accept, each with its grade: the ``expect`` at 3, the ``relevant`` at theirs."""
+    entries = [(case["expect"], 3)]
+    for entry in case.get("relevant") or []:
+        entries.append((entry["expect"], int(entry.get("grade", 1))))
+    return entries
+
+
+def _graded_page(store: Store, page: list[dict[str, Any]], entries: list[tuple[dict[str, Any], int]],
+                 texts: dict[str, str]) -> list[int]:
+    """The grade of every hit of the page, under the same matching rule the pass mark uses.
+
+    Each listed passage is one relevant document and is spent once: the first
+    hit that matches it takes its grade (a hit prefers its highest-grade
+    match), so a second hit on the same passage — a copy folded or not — adds
+    nothing. That keeps nDCG at ``1/log2(rank+1)`` and MAP at ``1/rank`` for
+    the one-target case however many copies the page holds.
+    """
+    grades: list[int] = []
+    remaining = list(range(len(entries)))
+    for hit in page:
+        best, taken = 0, None
+        for index in remaining:
+            expect, grade = entries[index]
+            if grade > best and _matches(store, hit, expect, texts):
+                best, taken = grade, index
+        if taken is not None:
+            remaining.remove(taken)
+        grades.append(best)
+    return grades
+
+
+def _ndcg_at_k(grades: list[int], entries: list[tuple[dict[str, Any], int]], k: int) -> float | None:
+    """nDCG@k with gain ``2**grade - 1``. One target only: exactly ``1/log2(rank+1)``."""
+    dcg = sum((2 ** grade - 1) / math.log2(position + 1) for position, grade in enumerate(grades, start=1))
+    ideal = sorted([grade for _expect, grade in entries], reverse=True)[:k]
+    idcg = sum((2 ** grade - 1) / math.log2(position + 1) for position, grade in enumerate(ideal, start=1))
+    return dcg / idcg if idcg > 0 else None
+
+
+def _average_precision(grades: list[int], n_relevant: int, k: int) -> float | None:
+    """AP@k over the graded page, binary at grade >= 1, over the ``n_relevant`` listed passages.
+
+    One relevant passage only: the average precision is 1/rank — the same
+    number the mean of those, MAP, shares with MRR.
+    """
+    if n_relevant <= 0:
+        return None
+    seen = 0
+    total = 0.0
+    for position, grade in enumerate(grades[:k], start=1):
+        if grade > 0:
+            seen += 1
+            total += seen / position
+    return total / n_relevant
+
+
+def _percentile(values: list[float], q: float) -> float | None:
+    """The nearest-rank percentile of the values."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = max(0, min(len(ordered) - 1, math.ceil(q * len(ordered)) - 1))
+    return ordered[index]
+
+
+def _round(value: float | None) -> float | None:
+    return round(value, 2) if value is not None else None
+
+
+def _mean(values: Any) -> float | None:
+    known = [value for value in values if value is not None]
+    return round(sum(known) / len(known), 4) if known else None
 
 
 def _in_files(hit: dict[str, Any], part: Any) -> bool:

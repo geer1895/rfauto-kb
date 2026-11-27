@@ -109,11 +109,37 @@ The case is answered when one of the first `k` hits (default 5) matches every
 writes, next to its sample files, a set whose look-alike case fails when the
 wrong document outranks the right one.
 
-`dkb eval --set eval.yaml --k 5 --min-recall 0.9` reports `recall@k` and MRR.
-Exit codes: 0 at or above the mark, 1 below it, 2 when the set file cannot be
-read or parsed. A case whose `extras` are missing is reported as `skipped`
-and never counted as passed; a set in which nothing could be scored reports
-that instead of a score.
+A case may also name further passages that would partly answer it, each with
+a grade from 1 to 3 (the required `expect` counts as grade 3):
+
+```yaml
+- query: isolation resistor placement
+  expect: {file: datasheets/divider_datasheet.html, text: "0.5 mm"}
+  relevant:
+    - {expect: {file: handbook/dividers.md, text: "within 0.5 mm"}, grade: 2}
+    - {expect: {file: handbook/dividers.md, text: "resistor"}, grade: 1}
+```
+
+The grades feed nDCG@k and MAP. They never turn a miss into a hit: a case is
+still only *passed* by its required `expect`. With one target — every case
+that lists no `relevant` passages — nDCG@k is exactly `1/log2(rank+1)` and
+MAP is exactly MRR, and each listed passage is treated as one relevant
+document, so entries that all match the same single hit depress the graded
+scores below what the best ranking of that page could reach. The latency of
+each search call is taken after one warm-up call and reported per case (`ms`)
+and as `latency_ms_p50` / `latency_ms_p95` over the scored cases.
+
+`dkb eval --set eval.yaml --k 5 --min-recall 0.9` reports `recall@k`, MRR,
+nDCG@k, MAP and the latency percentiles. Exit codes: 0 at or above the mark,
+1 below it, 2 when the set file cannot be read or parsed. A case whose
+`extras` are missing is reported as `skipped` and never counted as passed; a
+set in which nothing could be scored reports that instead of a score.
+
+Two runs over the same set are compared without a library at all:
+`dkb eval --diff baseline.json current.json` reads two saved `--json`
+reports, prints every case whose rank or pass state moved (`up` / `down` /
+`same` / `new` / `gone`) and the delta of every summary metric, and exits 1
+when recall@k went down.
 
 Beyond the demo's 20 cases, a 22-case set over PDF, EPUB, DOCX, DOC, PPTX,
 XLSX, SVG and pictures scored recall@5 1.00 and MRR 0.79 on a library that

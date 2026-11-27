@@ -939,7 +939,9 @@ def export(
 @app.command("eval")
 def eval_set(
     ctx: typer.Context,
-    set_file: Annotated[Path, typer.Option("--set", help="The evaluation set: a YAML list of cases.")],
+    set_file: Annotated[
+        Path | None, typer.Option("--set", help="The evaluation set: a YAML list of cases.")
+    ] = None,
     k: Annotated[int, typer.Option("--k", help="The expected hit must be among the first k.")] = 5,
     min_recall: Annotated[
         float, typer.Option("--min-recall", help="Exit with 1 when the share of answered cases is below this.")
@@ -957,17 +959,37 @@ def eval_set(
         bool | None,
         typer.Option("--expand/--no-expand", help="Use RF bilingual synonym query expansion (default: from config)."),
     ] = None,
+    tasks: Annotated[
+        Path | None,
+        typer.Option("--tasks", help="A design-assist task set (YAML): run the service tools and check their answers instead of scoring search."),
+    ] = None,
+    diff: Annotated[
+        tuple[Path, Path] | None,
+        typer.Option("--diff", help="Compare two saved --json reports, without touching a library: --diff BASELINE.json CURRENT.json."),
+    ] = None,
     json_output: JsonFlag = False,
 ) -> None:
-    """Score search against an evaluation set: is what was expected among the first k hits?
+    """Score search against an evaluation set, or run a design-assist task set.
 
-    A case is a query and what must come back for it (the file, the kind, a
-    locator, a passage). `dkb demo` writes a set next to its sample files.
+    --set FILE.yaml: a case is a query and what must come back for it (the
+    file, the kind, a locator, a passage). `dkb demo` writes a set next to its
+    sample files. --tasks FILE.yaml runs the service tools (find by spec,
+    diagnose, priors, compare) against their expectations. --diff A.json
+    B.json compares two saved --json reports with no library open.
     """
+    session: Session = ctx.obj
+    if diff is not None:
+        _eval_diff(*diff, as_json=json_output)
+        return
+    if tasks is not None:
+        _eval_tasks(session, tasks, encoder=encoder, rerank=rerank, expand=expand, json_output=json_output)
+        return
+    if set_file is None:
+        typer.secho("give --set FILE.yaml, --tasks FILE.yaml, or --diff BASE.json CURRENT.json", err=True)
+        raise typer.Exit(code=2)
     from .eval import evaluate, load_cases
     from .synonyms import load_library_synonyms
 
-    session: Session = ctx.obj
     try:
         cases = load_cases(set_file)
     except (OSError, ValueError) as exc:
@@ -1000,6 +1022,87 @@ def eval_set(
             typer.echo(f"           first back: {came}")
     _emit_score(scored, min_recall)
     if (scored["recall_at_k"] or 0) < min_recall:
+        raise typer.Exit(code=1)
+
+
+def _eval_diff(baseline_path: Path, current_path: Path, *, as_json: bool) -> None:
+    """Compare two saved reports. Pure reading: the library is never opened."""
+    from .eval import diff_reports
+
+    try:
+        baseline = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
+        current = json.loads(Path(current_path).read_text(encoding="utf-8"))
+        if not isinstance(baseline, dict) or not isinstance(current, dict):
+            raise ValueError("both files must hold a saved --json report (a JSON object)")
+        report = diff_reports(baseline, current)
+    except (OSError, ValueError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit({"baseline": str(baseline_path), "current": str(current_path), **report}, True)
+        return
+    typer.echo(f"{len(report['rows'])} case(s): "
+               f"{report['moved']['up']} up, {report['moved']['down']} down, {report['moved']['same']} same, "
+               f"{report['moved']['new']} new, {report['moved']['gone']} gone")
+    for row in report["rows"]:
+        if row["change"] == "same" and row["status_before"] == row["status_after"]:
+            continue  # an unchanged case says nothing in a diff
+        rank = "new" if row["change"] == "new" else "gone" if row["change"] == "gone" else (
+            f"{row['rank_before'] or '-'} -> {row['rank_after'] or '-'} ({row['change']})")
+        status = row["status_after"] or row["status_before"] or "?"
+        if row["status_before"] != row["status_after"]:
+            status = f"{row['status_before'] or '?'} -> {row['status_after'] or '?'}"
+        typer.echo(f"{row['number']:4d}  {rank:16s}  {status:17s}  {row['query']}")
+    for metric in report["metrics"]:
+        before, after, delta = metric["before"], metric["after"], metric["delta"]
+        mark = f"  ({delta:+g})" if delta is not None else ""
+        typer.echo(f"{metric['metric']:>15s}  {before} -> {after}{mark}")
+    if report["recall_down"]:
+        typer.secho(f"recall@k went down: {report['recall_before']} -> {report['recall_after']}", err=True)
+        raise typer.Exit(code=1)
+
+
+def _eval_tasks(
+    session: Session,
+    tasks_file: Path,
+    *,
+    encoder: str | None,
+    rerank: bool,
+    expand: bool | None,
+    json_output: bool,
+) -> None:
+    """Run a design-assist task set over the library and print one pass/fail line per task."""
+    from .eval_tasks import load_tasks, run_tasks
+    from .synonyms import load_library_synonyms
+
+    try:
+        tasks = load_tasks(tasks_file)
+    except (OSError, ValueError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        cfg = session.config()
+        enc = _configured_encoder(cfg, encoder)
+        rr = _configured_reranker(cfg, enabled=rerank)
+        use_expand = cfg.search.query_expansion if expand is None else expand
+        extra_synonyms = load_library_synonyms(cfg) if use_expand else ()
+        report = run_tasks(session.store(), tasks, encoder=enc, reranker=rr,
+                           expand=use_expand, extra_synonyms=extra_synonyms)
+    except (ValueError, RuntimeError, OSError) as exc:
+        typer.secho(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    if json_output:
+        _emit({"tasks_file": str(tasks_file), **report}, True)
+        return
+    for item in report["results"]:
+        typer.echo(f"{item['number']:3d}  {item['status']:6s}  {item['id']}  ({item['tool']})")
+        for check in item["checks_failed"]:
+            typer.echo(f"       - {check}")
+    verified = report["citations_verified"]
+    typer.echo(f"\ntasks {report['tasks']}  passed {report['passed']}  recall "
+               f"{report['recall'] if report['recall'] is not None else '-'}  "
+               f"citations verified {verified}/{report['citations_total']}")
+    if report["passed"] < report["tasks"]:
         raise typer.Exit(code=1)
 
 

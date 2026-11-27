@@ -1,0 +1,94 @@
+# Design-assist task set: the service tools an engineer calls, scored end to end.
+#
+# Run it with:  dkb eval --tasks examples/eval_design_tasks.yaml
+#
+# IMPORTANT: the library this example speaks of is MADE UP. It exists only
+# inside the test suite (tests/test_eval.py builds exactly this library from
+# synthetic fixtures), so the example runs as written without any real data.
+# To use it for real, copy the format and write tasks against your own
+# library — the same file works as a private task set.
+#
+# A task names a tool, the keyword ``inputs`` the service function takes, and
+# what a good ``expect`` answer must contain. Wherever the answer carries
+# citations, every one of them is verified against the library and all of
+# them must verify for the task to pass.
+tasks:
+  # Find a design by metric: a 2.3-2.5 GHz branchline that reaches S11 <= -15 dB.
+  - id: find-branchline-at-2g4
+    tool: find_designs_by_spec
+    inputs:
+      band_ghz: [2.3, 2.5]
+      s11_max_db: -15
+      template_family: branchline_coupler
+      fidelity: hfss
+    expect:
+      min_matches: 1
+      template_family: branchline_coupler
+      fields_present: [params.series_w_mm, params.shunt_w_mm]
+      numeric_bounds: {params.series_w_mm: [1.0, 3.0]}
+
+  # Diagnose a symptom: the answer must resolve the family and find a rule.
+  - id: diagnose-high-resonance
+    tool: diagnose_design_issue
+    inputs:
+      query: wilkinson resonant frequency too high
+    expect:
+      template_family: wilkinson_power_divider
+      notes_free_of: "no matching troubleshooting rules"
+
+  # A prior with enough recorded points: quartile bounds that contain at
+  # least one of the values that were actually built.
+  - id: prior-wilkinson-iqr
+    tool: prior_bounds
+    inputs:
+      template_family: wilkinson_power_divider
+      band_ghz: [2.3, 2.5]
+    expect:
+      min_matches: 4
+      bounds_method: iqr
+      fallback: false
+      bounds_contain:
+        points.params.arm_len_mm: recommended_bounds.arm_len_mm
+
+  # A prior from too few points: the quartile method is not usable, and the
+  # answer must say it fell back to the min-max span.
+  - id: prior-patch-too-few-points
+    tool: prior_bounds
+    inputs:
+      template_family: patch_antenna
+    expect:
+      bounds_method: minmax
+      fallback: false
+
+  # Export an optimizer-ready prior spec for the family with enough history.
+  - id: export-wilkinson-spec
+    tool: export_prior_spec
+    inputs:
+      template_family: wilkinson_power_divider
+      band_ghz: [2.3, 2.5]
+    expect:
+      fields_present: [pibo_priors.arm_len_mm.mu, optuna_search_space.arm_len_mm.low]
+      fallback: false
+
+  # Compare runs of one family: the runs are found by search, so the task
+  # need not pin hash asset ids (``asset_ids`` works too).
+  - id: compare-branchline-runs
+    tool: compare_design_assets
+    inputs:
+      asset_ids_from:
+        text: branchline coupler hfss
+        kinds: [design_run]
+        limit: 3
+    expect:
+      min_matches: 2
+      template_family: branchline_coupler
+      fields_present: [params.arm_len_mm]
+
+  # A prior for a family nothing was ever recorded about: the answer must
+  # carry its warning.
+  - id: prior-unknown-family-warns
+    tool: prior_bounds
+    inputs:
+      template_family: cpw_filter
+    expect:
+      fallback: true
