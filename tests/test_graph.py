@@ -10,6 +10,7 @@ import pytest
 
 from design_kb.contracts import AssetDraft
 from design_kb.graph import (
+    REL_APPLIES_TO_TEMPLATE,
     REL_DERIVED_FROM,
     REL_GOVERNS_PARAM,
     REL_HAS_SUBSTRATE,
@@ -472,4 +473,38 @@ def test_build_and_index_assets_timing_on_a_few_thousand_assets(tmp_path: Path) 
           f"in {partial_seconds:.4f}s")
     assert full_seconds < 10.0  # generous: the real gate is 30 s for 110,000 assets
     assert partial_seconds < 2.0  # generous: the real gate is 1 s for one run folder
+    store.close()
+
+
+def test_a_rule_is_joined_to_the_family_it_is_written_for(tmp_path: Path) -> None:
+    """Runs usually record only how many rules fired, not which: the rule's own scope joins it to the family."""
+    store = Store.open(tmp_path / "lib.sqlite3")
+    ids: dict[str, str] = {}
+    ids["tpl"], ids["tpl_patch"] = _put(store, "f_tpl", [
+        _asset("template", "template wilkinson", "wilkinson", {"template": "wilkinson"}),
+        _asset("template", "template patch", "patch", {"template": "patch"}),
+    ], sha="t")
+    ids["scoped"], ids["generic"], ids["named"] = _put(store, "f_rules", [
+        _asset("rule", "rule R001", "rules.R001", {"id": "R001", "applicable_models": ["wilkinson_power_divider"]}),
+        _asset("rule", "rule R002", "rules.R002", {"id": "R002", "applicable_models": ["all"]}),
+        _asset("rule", "rule R003", "rules.R003", {"id": "R003", "applicable_templates": "patch_antenna"}),
+    ], sha="r")
+    ids["run"] = _put(store, "f_run", [
+        _asset("design_run", "patch run", "run",
+               {"run_id": "p1", "template_family": "patch_antenna", "diagnosis": {"rules_applied": 2}}),
+    ], sha="run")[0]
+    store.commit()
+    build(store)
+    edges = _edge_set(store)
+    assert (ids["scoped"], ids["tpl"], REL_APPLIES_TO_TEMPLATE) in edges
+    assert (ids["named"], ids["tpl_patch"], REL_APPLIES_TO_TEMPLATE) in edges  # "patch_antenna" -> "patch"
+    assert not any(src == ids["scoped"] and dst == ids["tpl_patch"] for src, dst, _rel in edges)
+    assert any(src == ids["run"] and dst == ids["tpl_patch"] and rel == REL_USES_TEMPLATE
+               for src, dst, rel in edges)  # the run uses its template
+    assert not any(src == ids["generic"] for src, _dst, _rel in edges)  # "all" names nobody
+    assert not any(rel == REL_TRIGGERED_RULE for _src, _dst, rel in edges)  # a count names nobody either
+    # The walk gets from a rule to the runs of the family it is written for, through the template.
+    reached = ppr_expand(store, [ids["named"]], top_k=5)
+    assert ids["tpl_patch"] in {item["id"] for item in reached} and ids["run"] in {item["id"] for item in reached}
+    assert ids["run"] not in {item["id"] for item in ppr_expand(store, [ids["generic"]], top_k=5)}
     store.close()

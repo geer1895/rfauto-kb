@@ -52,7 +52,7 @@ def test_a_scan_derives_the_relations_of_what_it_wrote(tmp_path: Path, home: Pat
     assert report.ok > 0 and report.edges_written > 0
     run = _run_asset(store)
     kinds = dict(store.conn.execute(
-        "SELECT asset_id, kind FROM assets WHERE kind IN ('template', 'eval_point', 's_param')"))
+        "SELECT asset_id, kind FROM assets WHERE kind IN ('template', 'eval_point', 's_param', 'rule')"))
     assert any(dst in kinds and kinds[dst] == "template" for src, dst, _rel in _edges(store, REL_USES_TEMPLATE)
                if src == run["asset_id"])  # the run uses its template
     # Every trial of the run is derived from it: the walk can leave the run again.

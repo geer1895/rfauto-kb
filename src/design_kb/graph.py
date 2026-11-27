@@ -39,6 +39,11 @@ The relation vocabulary (also in :data:`RELATIONS`, the machine-readable copy):
   recorded ``run_id``).
 - ``governs_param``: sensitivity_ranking -> the template whose parameters it
   ranks (``fields.template``, matched like ``uses_template``).
+- ``applies_to_template``: rule -> the template family it is written for, named in
+  ``fields.applicable_models`` or ``fields.applicable_templates`` (matched like
+  ``uses_template``). A rule for "all" models names nobody and gets no edge. This is
+  what joins a rule to the runs of a family when no run's diagnosis names the rule,
+  which is the common case in a library whose runs record only a count of rules applied.
 - ``part_of``: section / table / figure -> the document asset of the same file,
   taken from ``file_assets.parent_asset_id`` when that is a document, otherwise
   from the file's ``document`` asset at locator ``root``.
@@ -78,6 +83,7 @@ REL_TRIGGERED_RULE = "triggered_rule"
 REL_MEASURED_BY = "measured_by"
 REL_DERIVED_FROM = "derived_from"
 REL_GOVERNS_PARAM = "governs_param"
+REL_APPLIES_TO_TEMPLATE = "applies_to_template"
 REL_PART_OF = "part_of"
 REL_SUPPORTED_BY = "supported_by"
 
@@ -89,6 +95,7 @@ RELATIONS: dict[str, str] = {
     REL_MEASURED_BY: "run/point -> the s_param asset that is its curve",
     REL_DERIVED_FROM: "point/curve/ranking -> the run or point it belongs to",
     REL_GOVERNS_PARAM: "sensitivity_ranking -> template whose parameters it ranks",
+    REL_APPLIES_TO_TEMPLATE: "rule -> template family it is written for",
     REL_PART_OF: "section/table/figure -> document asset of the same file",
     REL_SUPPORTED_BY: "note -> each evidence asset of an active note",
 }
@@ -101,6 +108,8 @@ _POINT_KIND = "design_point"
 _CURVE_KIND = "s_param"
 _TRIAL_KIND = "eval_point"
 _RANKING_KIND = "sensitivity_ranking"
+_RULE_KIND = "rule"
+_EVERY_TEMPLATE = ("all", "*", "any", "")  # what a rule for every model family says
 # Kinds whose fields carry links, and the (narrow) fields each relation reads.
 # One multi-path json_extract per row: the whole record is parsed once, not once
 # per field, and the large bodies of a run asset are never pulled into Python.
@@ -147,6 +156,11 @@ _KIND_QUERIES: dict[str, str] = {
         "SELECT asset_id, json_extract(fields_json, '$.template') AS tpl, "
         "json_extract(fields_json, '$.source_run') AS srun "
         "FROM assets WHERE kind = 'sensitivity_ranking'"
+    ),
+    _RULE_KIND: (
+        "SELECT asset_id, json_extract(fields_json, '$.applicable_models') AS models, "
+        "json_extract(fields_json, '$.applicable_templates') AS templates "
+        "FROM assets WHERE kind = 'rule'"
     ),
 }
 # What the membership index needs: who a run_id belongs to, and which curve sits where.
@@ -269,6 +283,18 @@ def _match_templates(by_name: dict[str, list[str]], family: Any) -> tuple[list[s
     return [asset_id for name in prefix for asset_id in by_name[name]], _WEIGHT_PREFIX
 
 
+def _names(value: Any) -> list[Any]:
+    """The names a rule is written for: a list as recorded, or a single name; anything else is nothing."""
+    if isinstance(value, str) and value[:1] in "[\"":
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, (str, int, float)) and str(item).strip()]
+    return [value] if isinstance(value, str) and value.strip() else []
+
+
 def _named_rules(diagnosis: Any) -> list[tuple[str, str]]:
     """(rule id, source method) that a run's diagnosis names; stable order, deduped."""
     out: list[tuple[str, str]] = []
@@ -373,7 +399,7 @@ class _Extractor:
         self._index_runs_and_curves()
         for kind, rows in self._work_rows(chunks):
             for row in rows:
-                if kind != _RANKING_KIND:
+                if kind not in (_RANKING_KIND, _RULE_KIND):
                     self._uses_template(row["asset_id"], row["fam"])
                 if kind == _RUN_KIND:
                     self._run_edges(row)
@@ -385,6 +411,8 @@ class _Extractor:
                     self._curve_edges(row)
                 elif kind == _RANKING_KIND:
                     self._ranking_edges(row)
+                elif kind == _RULE_KIND:
+                    self._rule_edges(row)
         self._collect_structures(chunks)
         notes: set[str] = set(note_ids or [])
         if chunks is not None:
@@ -448,6 +476,17 @@ class _Extractor:
         if isinstance(row["srun"], str) and row["srun"].strip():
             for run_id in self.runs_by_rid.get(row["srun"].strip(), []):
                 self.add(asset_id, run_id, REL_DERIVED_FROM, _WEIGHT_EXACT, "fields.source_run")
+
+    def _rule_edges(self, row: Any) -> None:
+        asset_id = row["asset_id"]
+        for column, method in (("models", "fields.applicable_models"), ("templates", "fields.applicable_templates")):
+            names = _names(row[column])
+            for name in names:
+                if str(name).strip().lower() in _EVERY_TEMPLATE:
+                    continue
+                targets, weight = _match_templates(self.templates_by_name, name)
+                for target in targets:
+                    self.add(asset_id, target, REL_APPLIES_TO_TEMPLATE, weight, method)
 
     def _collect_structures(self, chunks: list[list[str]] | None) -> None:
         if chunks is None:
