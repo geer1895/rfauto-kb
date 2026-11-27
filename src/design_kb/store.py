@@ -785,13 +785,23 @@ class Store:
         return {"edges": sum(by_rel.values()), "by_rel": by_rel, "nodes": nodes}
 
     # --------------------------------------------------------------- duplicates
-    def replace_duplicates(self, rows: Iterable[Sequence[Any]]) -> dict[str, int]:
+    def replace_duplicates(self, rows: Iterable[Sequence[Any]], *, only_kinds: Sequence[str] | None = None
+                           ) -> dict[str, int]:
         """Write which assets are copies of which: ``(asset_id, canonical_id, similarity, method)``.
 
-        The whole mapping is replaced, in one transaction, because the clusters are found over
-        the whole library at once. Returns how many copies there are and in how many clusters.
+        The mapping is replaced in one transaction, because the clusters are found over the whole
+        library at once. With ``only_kinds`` just the copies of those asset kinds are replaced and
+        the marks of other kinds stay (a pass limited to some kinds must not unmark the rest).
+        Returns how many copies there are and in how many clusters.
         """
-        self.conn.execute("DELETE FROM asset_duplicates")
+        if only_kinds:
+            marks_q = ",".join("?" * len(only_kinds))
+            self.conn.execute(
+                f"DELETE FROM asset_duplicates WHERE asset_id IN (SELECT asset_id FROM assets WHERE kind IN ({marks_q}))",
+                list(only_kinds),
+            )
+        else:
+            self.conn.execute("DELETE FROM asset_duplicates")
         marks = [(str(a), str(c), float(s), str(m), utcnow()) for a, c, s, m in rows]
         for start in range(0, len(marks), 400):
             self.conn.executemany(
@@ -799,8 +809,10 @@ class Store:
                 "(asset_id, canonical_id, similarity, method, updated_at) VALUES (?, ?, ?, ?, ?)",
                 marks[start : start + 400],
             )
+        # Counted from the table, not from what this call wrote: with ``only_kinds`` other kinds' marks remain.
+        copies = self.conn.execute("SELECT COUNT(*) FROM asset_duplicates").fetchone()[0]
         clusters = self.conn.execute("SELECT COUNT(DISTINCT canonical_id) FROM asset_duplicates").fetchone()[0]
-        return {"copies": len(marks), "clusters": int(clusters)}
+        return {"copies": int(copies), "clusters": int(clusters)}
 
     def canonical_map(self, asset_ids: Sequence[str]) -> dict[str, str]:
         """``{copy: the asset it stands behind}`` for those of these ids that are copies."""
