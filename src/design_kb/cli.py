@@ -36,6 +36,10 @@ app.add_typer(models_app, name="models")
 app.add_typer(graph_app, name="graph")
 app.add_typer(note_app, name="note")
 
+from .cli_dedup import app as dedup_app  # noqa: E402  (after the app exists: it is mounted on it)
+
+app.add_typer(dedup_app, name="dedup")
+
 JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
 
 
