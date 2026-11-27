@@ -287,3 +287,26 @@ def test_crowding_values_are_json_safe(tmp_path: Path) -> None:
     assert any(value is None for value in crowdings)  # the two boundary points
     assert all(value is None or math.isfinite(value) for value in crowdings)
     assert all(pt["on_front"] for pt in out)
+
+
+def test_a_run_that_keeps_its_metrics_under_outcome_is_a_point_too(tmp_path: Path) -> None:
+    """A trial records "metrics"; a whole run keeps what it measured under "outcome". Both count."""
+    from design_kb.pareto import compute_pareto_front
+
+    store = Store.open(tmp_path / "lib.sqlite3")
+    objectives = [{"metric": "cost", "direction": "min"}, {"metric": "s11_db_max_in_band", "direction": "min"}]
+    for index, (cost, s11) in enumerate(((0.0, -17.2), (7.11, -25.0), (3.0, -12.0))):
+        store.replace_assets(
+            f"f{index}", [AssetDraft(
+                kind="design_run", title=f"run {index}", locator="run", text=f"run {index}",
+                fields={"run_id": f"r{index}", "template_family": "wilkinson_power_divider", "fidelity_tier": "hfss",
+                        "cost": cost, "params": {"arm_len_mm": 18.0 + index}, "outcome": {"s11_db_max_in_band": s11}},
+            )], content_sha256=f"h{index}", connector_id="c", connector_version="1")
+    store.commit()
+    found = compute_pareto_front(store, "wilkinson_power_divider", objectives)
+    assert found["n_points"] == 3 and found["n_excluded"] == 0
+    # Lower cost and a lower S11 are both wanted: the third run is beaten on both, the other two trade off.
+    assert sorted(point["cost"] for point in found["front"]) == [0.0, 7.11]
+    assert all(point["metrics"]["s11_db_max_in_band"] == point["objective_values"]["s11_db_max_in_band"]
+               for point in found["front"])
+    store.close()

@@ -599,7 +599,8 @@ def suggest_scaled_bounds(
     f_target = _center_ghz(target_band_ghz)
     if f_target is None:
         raise ValueError("target_band_ghz must be a frequency or a [low, high] band in GHz")
-    pack = outcome_points_pack(store, template, allow_fake=not real_only)
+    # Any outcome will do: the scaling needs the parameters and the band, not one named metric.
+    pack = outcome_points_pack(store, template, metric_key=None, allow_fake=not real_only)
     sources = pack.get("points") or []
     if not sources:
         raise ValueError(f"no recorded design points for template {template!r}")

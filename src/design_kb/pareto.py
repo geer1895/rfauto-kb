@@ -23,6 +23,7 @@ objectives in one front is the caller's decision and the caller's risk.
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
@@ -52,14 +53,24 @@ def _parse_objectives(objectives: Any) -> list[tuple[str, str]]:
     return parsed
 
 
+# What a point keeps beside its metrics. An objective may name a recorded metric ("cost" is the
+# scalar a run was driven by) or a value inside ``metrics``.
+_RECORDED_SCALARS = ("cost",)
+
+
+def _metric_of(point: dict[str, Any], name: str) -> Any:
+    """A recorded value by objective name: inside the point's ``metrics``, or beside them."""
+    metrics = point.get("metrics")
+    if isinstance(metrics, dict) and name in metrics:
+        return metrics[name]
+    return point.get(name) if name in _RECORDED_SCALARS else None
+
+
 def _point_values(point: dict[str, Any], parsed: list[tuple[str, str]]) -> list[float] | None:
     """Objective values all turned to 'smaller is better'; None when any is unusable."""
-    metrics = point.get("metrics")
-    if not isinstance(metrics, dict):
-        return None
     out: list[float] = []
     for name, direction in parsed:
-        value = metrics.get(name)
+        value = _metric_of(point, name)
         if not _is_num(value):
             return None
         value = float(value)
@@ -68,9 +79,8 @@ def _point_values(point: dict[str, Any], parsed: list[tuple[str, str]]) -> list[
 
 
 def _first_bad_metric(point: dict[str, Any], parsed: list[tuple[str, str]]) -> str:
-    metrics = point.get("metrics") if isinstance(point.get("metrics"), dict) else {}
     for name, _direction in parsed:
-        if not _is_num(metrics.get(name)):
+        if not _is_num(_metric_of(point, name)):
             return name
     return parsed[0][0]
 
@@ -118,7 +128,7 @@ def pareto_front(points: list[dict[str, Any]], objectives: list[dict[str, Any]])
             reasons[i] = f"objective metric {name!r} is missing or not a finite recorded number"
         else:
             values[i] = vals
-            raws[i] = {name: float((pt.get("metrics") or {})[name]) for name, _d in parsed}
+            raws[i] = {name: float(_metric_of(pt, name)) for name, _d in parsed}
 
     idxs = sorted(values)
     n = len(idxs)
@@ -212,7 +222,7 @@ def pareto_front_summary(front: list[dict[str, Any]], objectives: list[dict[str,
         # Recorded values for the ranges; the min/max direction flip below is only used
         # to normalise the trade-off projections to smaller-is-better.
         f_rec = np.array([
-            [float((pt.get("metrics") or {})[name]) for name, _d in parsed]
+            [float(_metric_of(pt, name)) for name, _d in parsed]
             for pt in front
             if _point_values(pt, parsed) is not None
         ], dtype=float)
@@ -283,6 +293,35 @@ def pareto_front_summary(front: list[dict[str, Any]], objectives: list[dict[str,
     }
 
 
+def _with_outcome_metrics(store: Store, points: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give a point its run's recorded ``outcome`` metrics when it carries none of its own.
+
+    A trial records ``metrics``; a whole run keeps what it measured under ``outcome``.
+    Both are what the record says, and a run is read here the way ``priors.outcome_points_pack``
+    reads it, so a family whose runs have no trial records still has points to compare.
+    """
+    wanted = [pt["asset_id"] for pt in points if pt.get("asset_id") and not isinstance(pt.get("metrics"), dict)]
+    found: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(wanted), 400):
+        chunk = wanted[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        for row in store.conn.execute(
+            f"SELECT asset_id, json_extract(fields_json, '$.outcome') FROM assets WHERE asset_id IN ({marks})",
+            chunk,
+        ):
+            if row[1]:
+                try:
+                    outcome = json.loads(row[1])
+                except ValueError:
+                    continue
+                if isinstance(outcome, dict):
+                    found[row[0]] = outcome
+    for pt in points:
+        if not isinstance(pt.get("metrics"), dict) and pt.get("asset_id") in found:
+            pt["metrics"] = dict(found[pt["asset_id"]])
+    return points
+
+
 def compute_pareto_front(
     store: Store,
     template: str,
@@ -313,7 +352,7 @@ def compute_pareto_front(
     parsed = _parse_objectives(objectives)
     top_k = max(int(limit), 1) if limit else _UNCAPPED
     pack = prior_pack(store, template, top_k=top_k, allow_fake=not real_only)
-    points = enrich_pack_metrics(store, pack).get("points") or []
+    points = _with_outcome_metrics(store, enrich_pack_metrics(store, pack).get("points") or [])
 
     augmented = pareto_front(points, objectives)
     front = [pt for pt in augmented if pt.get("on_front")]

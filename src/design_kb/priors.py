@@ -56,11 +56,17 @@ def outcome_points_pack(
     store: Store,
     template_family: str,
     *,
-    metric_key: str = "s11_db_max_in_band",
+    metric_key: str | None = "s11_db_max_in_band",
     fidelity: str | None = None,
     allow_fake: bool = False,
 ) -> dict[str, Any]:
-    """Collect historical single-run ``design_run`` assets that record both ``params`` and ``outcome`` metrics."""
+    """Collect historical single-run ``design_run`` assets that record both ``params`` and ``outcome`` metrics.
+
+    ``metric_key`` names the outcome a point must record. ``None`` takes every run that
+    recorded an outcome at all, for callers that only need the parameters and the band
+    (runs record the same quantity under plain and band-suffixed names, such as
+    ``s11_db_max_in_band@2.3-2.5``); such a point's cost is the run's own, or 0 when it has none.
+    """
     points: list[dict[str, Any]] = []
     recorded_bounds: dict[str, dict[str, float]] = {}
     rows = store.conn.execute(
@@ -78,8 +84,8 @@ def outcome_points_pack(
         outcome = fields.get("outcome")
         if not isinstance(params, dict) or not isinstance(outcome, dict):
             continue
-        metric_val = outcome.get(metric_key)
-        if not _is_num(metric_val):
+        metric_val = outcome.get(metric_key) if metric_key else None
+        if metric_key and not _is_num(metric_val):
             continue
         bounds = fields.get("bounds")
         if isinstance(bounds, dict):
@@ -91,7 +97,8 @@ def outcome_points_pack(
                         {"low": min(cur["low"], lo), "high": max(cur["high"], hi)} if cur else {"low": lo, "high": hi}
                     )
         raw_cost = fields.get("cost")
-        cost_val = float(raw_cost) if _is_num(raw_cost) else float(metric_val)
+        cost_val = (float(raw_cost) if _is_num(raw_cost)
+                    else float(metric_val) if _is_num(metric_val) else 0.0)
         points.append({
             "asset_id": row["asset_id"],
             "run_id": fields.get("run_id"),
