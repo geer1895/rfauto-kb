@@ -142,6 +142,27 @@ Record your judgement that a design (or point) is good. A promoted design
 comes first in prior and context packs. This is recorded as yours; the
 library judges nothing itself.
 
+## Copies of one text
+
+A data lake holds many documents several times: mirrored folders, generated
+snapshots, regenerated documentation. `dkb dedup` finds which assets are
+copies of which and chooses one asset to stand for each group; nothing is
+deleted and no copy is called the true one. See
+[Architecture](architecture.md#copies).
+
+### `dkb dedup report [--similarity F] [--min-chars N] [--kind KIND]... [--limit N] [--json]`
+Find the copies and show the largest groups, with where each copy sits and
+why the one that stands for them was chosen. Reads only; never writes. Run it
+before `mark` to see what would be folded.
+
+### `dkb dedup mark [--similarity F] [--min-chars N] [--kind KIND]... [--json]`
+Write which asset stands for which, replacing the marks of the kinds covered.
+From then on search folds the copies behind one hit and lists the others on
+it, `dkb embed` gives a vector to the one asset that stands for them, and the
+`near_duplicate_of` relation says where else a text is. The thresholds come
+from `[dedup]` in `dkb.toml` unless given here. Run it again after a scan that
+brought new files. On a real library of 89,111 texts it took 29 s.
+
 ## Design notes
 
 A design note is what was learned about a design, with the evidence for it:
@@ -186,6 +207,11 @@ their distances, their ranking-consistency weights when the target's own
 trials are given, and a first-order scaling of the recorded lengths with the
 guided wavelength. A derived starting range, labelled as one on every
 number, to be checked with a solver.
+
+The permittivity of a named laminate comes from `[substrates]` in `dkb.toml`
+(see [Configuration](configuration.md)); the thickness from there or from the
+name itself (`ro4350b_h0.508`). A source whose substrate numbers nobody stated
+is left unscaled, and the result names which and why.
 
 ## The optional model layer
 
@@ -275,3 +301,21 @@ post-run hook after simulation workflows complete (for example:
 Start a read-only local web UI over HTTP (loopback by default, warns if bound
 to a non-loopback host) backed by hybrid search, `context_pack`, and full
 asset inspection.
+
+The page also has a 曲线 (Curves / Smith) tab and a 权衡 (Pareto) tab. The
+curves tab lists the library's `s_param` assets; ticking some and drawing
+shows every recorded parameter's magnitude in dB against frequency with a
+−10 dB guide and the recorded (or hand-typed) target band, beside the S11
+trajectory on a Smith chart. `GET /api/curve?id=ASSET_ID` backs it: points are
+read read-only from the located source file (Touchstone 1.x/2.0, CITIfile,
+MDIF, or the run-folder S-parameter CSV), down-sampled to at most 500 points
+per curve; a dB-only file says on the page why no Smith trajectory can be
+drawn, and a missing, archived or unreadable source is a note with empty
+series, never an error. The Pareto tab picks a template family and at least
+two objectives (`objective=m:min&objective=n:max`, `cost` allowed) and draws
+the non-dominated front with dominated points dimmed; clicking a point opens
+the asset as a search result would. `GET /api/pareto` returns what
+`dkb pareto` returns plus a `plot_points` list used for drawing;
+`GET /api/pareto-metrics?template=NAME` lists the metrics the family's points
+actually record. Nothing on the page is loaded from outside: no CDN, no web
+font.

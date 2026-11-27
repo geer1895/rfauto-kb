@@ -152,7 +152,14 @@ arriving in a temporary folder changes nothing.
 Until copies are marked, nothing else changes. Once they are, search
 folds them into one hit and lists the others on it, `dkb embed` gives a
 vector to the one asset that stands for them, and an evaluation case is
-answered by any copy of what it expects.
+answered by a copy only when its text is the very same.
+
+The copy that ranked best is the hit shown; the asset chosen to stand for
+the others is named on it as `canonical_id`. Measured on a real library
+(89,111 texts of 200 characters or more): 10,630 exact copies, 35,727 near
+ones in 7,536 groups, found in 29 s. Most of the near copies by count are
+boilerplate — catalog entries of solver output files, whose text is a fixed
+template — which is exactly what should not take places in a result.
 
 ## Design notes
 
@@ -171,15 +178,19 @@ ones that take part, scoped to a template family and a band.
 ```
 cli.py  mcp_server.py      the two front doors; both call service.py
 mcp_content.py             MCP resources, prompts and the tools' annotations and output schemas
+cli_dedup.py               the `dkb dedup` commands
 service.py  search.py      retrieval: ranking, stats, coverage, prior packs
 context.py                 context packs and what an asset states about itself
 graph.py                   the relations between assets and the PageRank walk over them
+dedup.py                   which assets are copies of which, and which stands for them
 memory.py                  design notes and their evidence
 pareto.py  transfer.py     trade-offs between recorded metrics; scaling to a new band or substrate
 dataset_export.py          leak-free training sets for surrogate models
 pipeline.py  registry.py   ingestion and connector routing
 connectors/                one module per file family (see docs/connectors.md)
+vectors.py  vector_index.py  encoders, embedding and the exact or approximate vector lookup
 models.py  review.py       the optional model layer (see docs/models.md)
+web.py                     the local loopback page and its JSON endpoints
 export.py  security.py     scrubbed exports; the machine-detail scanner
 guard.py                   the write guard (audit hook)
 benchmarks/                the warm-start benchmark (see docs/benchmarks.md)
