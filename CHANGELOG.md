@@ -203,7 +203,8 @@ behind a review queue.
   error keeps its message when a caller rewrites the exception's filename.
 - Archive member names are read as POSIX paths on every platform: a backslash
   is a separator, and a drive-qualified or `..`-escaping name is skipped. On
-  Linux, `a\..\..\back.txt` and `C:/abs.txt` used to become ordinary files.
+  Linux, a backslash-written parent traversal and a drive-qualified absolute
+  name used to become ordinary files.
 - A file that exists but cannot be read is recorded as `degraded` with the
   reason instead of failing the scan; a file that vanishes mid-scan is still
   a failure, as before.
