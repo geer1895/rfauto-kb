@@ -6,7 +6,7 @@ Python 3.11 or newer. design-kb is installed from a checkout; it is not
 published to PyPI, by project decision:
 
 ```bash
-git clone https://github.com/geer1895/design-kb.git
+git clone https://github.com/geer1895/rfauto-kb.git
 cd design-kb
 pip install -e "."                     # the core: typer and pyyaml, nothing else
 pip install -e ".[mcp]"                # + the MCP server

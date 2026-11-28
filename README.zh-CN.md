@@ -1,10 +1,14 @@
-# design-kb
+# rfauto-kb
 
 **本地优先、插件式的工程设计文件知识库。**
 指向你的设计、仿真、数据手册、书、网表、测量、CAD 和板图文件夹。它会登记
 每一个文件，在不需要厂商软件的前提下读懂能读的部分，并且回答问题时会给出
 回到原文件的出处。什么都不会发出去：库、检索索引和所有副产物都只存在你机
 器上的一个文件夹里。
+
+为与 rfauto 配合而做，也可以完全单独使用。
+
+原名 design-kb。仓库名是 rfauto-kb，Python 包名是 design-kb，命令是 dkb。
 
 [English](README.md) | 简体中文
 
@@ -330,7 +334,7 @@ design-kb **从代码检出安装**。它不发布到 PyPI，并且按项目决�
 你运行的代码就是仓库里的代码。
 
 ```bash
-git clone https://github.com/geer1895/design-kb.git
+git clone https://github.com/geer1895/rfauto-kb.git
 cd design-kb
 pip install -e "."                     # 核心：目录、全文、结构化检索
 pip install -e ".[mcp]"                # + MCP 服务器

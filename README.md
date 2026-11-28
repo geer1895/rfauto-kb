@@ -1,4 +1,4 @@
-# design-kb
+# rfauto-kb
 
 **A local-first, plugin-based knowledge base for engineering design files.**
 Point it at folders of designs, simulations, datasheets, books, netlists,
@@ -6,6 +6,11 @@ measurements, CAD and boards. It catalogs everything, reads what it can
 without vendor software, and answers questions with citations back to the
 original file. Nothing is sent anywhere: the library, the search index and
 every by-product live in one folder on your machine.
+
+Built to work next to rfauto — and usable entirely on its own.
+
+Formerly design-kb. The repository is rfauto-kb; the Python package is
+design-kb; the command is dkb.
 
 English | [简体中文](README.zh-CN.md)
 
@@ -386,7 +391,7 @@ project decision it never will be: what you run is exactly what the repository
 holds.
 
 ```bash
-git clone https://github.com/geer1895/design-kb.git
+git clone https://github.com/geer1895/rfauto-kb.git
 cd design-kb
 pip install -e "."                     # core: catalog, full text, structured search
 pip install -e ".[mcp]"                # + MCP server
