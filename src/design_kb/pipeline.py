@@ -680,7 +680,15 @@ class Ingestor:
                     if record.depth == 0:
                         report.would_process += 1
                     return
-                unchanged = existing["content_sha256"] == digest()
+                try:
+                    unchanged = existing["content_sha256"] == digest()
+                except PermissionError as exc:  # unreadable is degraded; a vanished file is a failure
+                    self._degrade(
+                        record, existing["file_id"], self.catalog.id,
+                        self._stamp(self.catalog, record.ext),
+                        f"cannot read: {exc}", report,
+                    )
+                    return
             if unchanged:
                 # A skipped archive takes its whole subtree with it, at any depth: vouch for
                 # every member. Unless one of them now has a newer connector, in which case
@@ -706,7 +714,18 @@ class Ingestor:
             report.would_process += 1
             return
 
-        rec = replace(record, content_sha256=digest() or "")
+        try:
+            content_hash = digest()
+        except PermissionError as exc:  # unreadable stays on record; a vanished file is a failure
+            rec = replace(record, content_sha256=f"unreadable:{rel}")
+            file_id = self.store.upsert_file(rec)
+            seen.add(file_id)
+            self._degrade(
+                rec, file_id, self.catalog.id, self._stamp(self.catalog, record.ext),
+                f"cannot read: {exc}", report,
+            )
+            return
+        rec = replace(record, content_sha256=content_hash or "")
         file_id = self.store.upsert_file(rec)
         seen.add(file_id)
         if too_large:

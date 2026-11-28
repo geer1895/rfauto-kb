@@ -32,7 +32,7 @@ class ZipExpander:
     """
 
     id = "zip"
-    version = "3"
+    version = "4"
     extensions = ("zip", "aedtz", "jar", "whl", "egg", "xpi", "vsix", "skprj")
 
     def expand(self, ctx: ExtractContext) -> Iterable[tuple[Path, str] | ArchiveMember]:
@@ -48,7 +48,20 @@ class ZipExpander:
                 if info.is_dir() or info.flag_bits & 0x1:  # directories, encrypted
                     continue
                 name = info.filename
-                if not name.strip("\\/"):  # a name that is nothing, or only separators
+                # Zip names are read as POSIX paths on every platform: a backslash is
+                # a separator here even though Linux would treat it as a filename
+                # character, and a drive letter is never a local folder (P-097).
+                normalized = name.replace("\\", "/")
+                if not normalized.strip("/"):  # a name that is nothing, or only separators
+                    continue
+                pure = PurePosixPath(normalized)
+                if pure.is_absolute() or ".." in pure.parts or (
+                    len(normalized) >= 2 and normalized[1] == ":"
+                ):
+                    ctx.logger.warning(
+                        "skipping member %r of %s: its path escapes the scratch folder",
+                        name, ctx.file.rel_path,
+                    )
                     continue
                 if count >= max_members or total + info.file_size > max_total:
                     ctx.logger.warning(
@@ -58,7 +71,6 @@ class ZipExpander:
                     break
                 count += 1
                 total += info.file_size
-                pure = PurePosixPath(name.replace("\\", "/"))
                 wanted = (
                     pure.suffix.lstrip(".").lower() in interesting
                     or pure.name.lower() in triggers
@@ -70,10 +82,10 @@ class ZipExpander:
                         digest = _hash_member(
                             archive, info, info.file_size, max_hashed - hashed + info.file_size
                         )
-                    yield ArchiveMember(name, info.file_size, digest)
+                    yield ArchiveMember(normalized, info.file_size, digest)
                     continue
                 try:
-                    target = (base / name).resolve()
+                    target = (base / normalized).resolve()
                     if target == base or base not in target.parents:
                         raise ValueError("its path escapes the scratch folder")
                     if target.exists():
@@ -88,7 +100,7 @@ class ZipExpander:
                         "skipping member %r of %s: %s", name, ctx.file.rel_path, exc
                     )
                     continue
-                yield target, name
+                yield target, normalized
 
 
 def _hash_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, claimed: int, budget: int) -> str:

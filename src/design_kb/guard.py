@@ -17,20 +17,37 @@ from an accident.
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 from typing import Any
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _WRITE_MODES = frozenset("wax+")
-# Events whose first argument is the thing being changed.
-_PATH_EVENTS = (
-    "os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.chown", "os.utime",
-    "os.truncate", "shutil.rmtree", "shutil.unpack_archive", "tempfile.mkstemp",
-)
+# Events naming the thing being changed: (path argument, dir_fd argument).
+# POSIX os functions take a dir_fd, and shutil.rmtree walks with one: the path
+# is then relative to that descriptor, not to the working directory, so it must
+# be resolved against the descriptor before it is matched (P-097).
+_PATH_EVENTS = {
+    "os.remove": ((0, 1),),
+    "os.rmdir": ((0, 1),),
+    "os.mkdir": ((0, 2),),
+    "os.chmod": ((0, 2),),
+    "os.chown": ((0, 3),),
+    "os.utime": ((0, 3),),
+    "os.truncate": ((0, None),),
+    "shutil.rmtree": ((0, 1),),
+    "shutil.unpack_archive": ((0, None), (1, None)),
+    "tempfile.mkstemp": ((0, None),),
+}
 # Events that name a destination in a later argument.
-_DEST_EVENTS = {"os.rename": (0, 1), "os.link": (0, 1), "shutil.move": (0, 1),
-                "shutil.copyfile": (0, 1), "shutil.copytree": (0, 1)}
+_DEST_EVENTS = {
+    "os.rename": ((0, 2), (1, 3)),
+    "os.link": ((0, 2), (1, 3)),
+    "shutil.move": ((0, None), (1, None)),
+    "shutil.copyfile": ((0, None), (1, None)),
+    "shutil.copytree": ((0, None), (1, None)),
+}
 _SYMLINK_EVENT = "os.symlink"  # (target, link, dir_fd): the link is what gets created
 
 
@@ -56,9 +73,13 @@ class WriteGuard:
     def _refuse(self, what: str, path: Any) -> None:
         target = path if isinstance(path, str) else repr(path)
         self.blocked.append(f"{what} {target}")
+        # errno-style arguments keep the message readable even where a caller
+        # (shutil.rmtree on Linux) overwrites ``filename`` before re-raising.
         raise PermissionError(
+            errno.EPERM,
             f"write guard: refusing {what} on {target}: it is inside a folder that is "
-            "only being read"
+            "only being read",
+            target,
         )
 
     def _hook(self, event: str, args: tuple) -> None:
@@ -71,15 +92,47 @@ class WriteGuard:
             if writing and self.protects(path):
                 self._refuse("write open", path)
         elif event in _PATH_EVENTS:
-            if self.protects(args[0]):
-                self._refuse(event, args[0])
+            for index, fd_index in _PATH_EVENTS[event]:
+                target = _resolve_fd(_arg(args, index), _arg(args, fd_index))
+                if self.protects(target):
+                    self._refuse(event, target)
         elif event in _DEST_EVENTS:
-            for index in _DEST_EVENTS[event]:
-                if self.protects(args[index]):
-                    self._refuse(event, args[index])
+            for index, fd_index in _DEST_EVENTS[event]:
+                target = _resolve_fd(_arg(args, index), _arg(args, fd_index))
+                if self.protects(target):
+                    self._refuse(event, target)
         elif event == _SYMLINK_EVENT:
-            if self.protects(args[1]):
-                self._refuse(event, args[1])
+            target = _resolve_fd(_arg(args, 1), _arg(args, 2))
+            if self.protects(target):
+                self._refuse(event, target)
+
+
+def _arg(args: tuple, index: int | None) -> Any:
+    if index is None or index >= len(args):
+        return None
+    return args[index]
+
+
+def _resolve_fd(path: Any, dir_fd: Any) -> Any:
+    """Resolve a path that POSIX names relative to a directory descriptor."""
+    if dir_fd is None or not isinstance(path, (str, bytes)):
+        return path
+    name = os.fsdecode(path)
+    if os.path.isabs(name):
+        return name
+    try:
+        fd = int(dir_fd)
+    except (TypeError, ValueError):
+        return path
+    for link in (f"/proc/self/fd/{fd}", f"/dev/fd/{fd}"):
+        try:
+            base = os.readlink(link)
+        except OSError:
+            continue
+        if base.endswith(" (deleted)"):
+            base = base[: -len(" (deleted)")]
+        return os.path.join(base, name)
+    return path  # no descriptor filesystem here: the relative name is all we have
 
 
 def _norm(path: Any) -> str | None:

@@ -27,6 +27,7 @@ The table below is generated from the registry by
 script disagree.
 
 <!-- BEGIN GENERATED CONNECTOR TABLE (docs/connector_table.py) -->
+
 | id | reads | optional libraries | settings it follows | trigger file | best level | what it reports |
 |---|---|---|---|---|---|---|
 | `rfauto_run` | *(by trigger)* | -- | -- | `meta.json` | L1 | a tuning-run folder (its meta.json is the trigger) as a design run with its points and curves |
@@ -62,6 +63,7 @@ script disagree.
 | `structured` | .yaml, .yml, .json, .toml | -- | -- | -- | L1 | YAML, JSON and TOML files as records |
 | `zip` | .zip, .aedtz, .jar, .whl, .egg, .xpi, .vsix, .skprj | -- | -- | -- | L1 | ZIP-family archives: one entry each, members written to scratch and processed by their own connectors |
 | `catalog` | *(anything; fallback)* | -- | -- | -- | L0 | anything no connector claimed: one catalog entry (name, folder, type, size, hash, neighbours) so the file stays findable |
+
 <!-- END GENERATED CONNECTOR TABLE -->
 
 ## Triggers: folders owned by one file

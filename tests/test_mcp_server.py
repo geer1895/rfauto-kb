@@ -245,8 +245,8 @@ async def test_graph_tool_leads_from_an_asset_along_the_relations(library: Path)
 
 async def test_trade_off_and_transfer_tools_say_that_they_are_derived(library: Path) -> None:
     server = build_server(library)
-    hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 1})
-    run = hits["hits"][0]
+    hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 3})
+    run = next(h for h in hits["hits"] if h["fields"].get("fidelity_tier") != "fake")
     family, metric = run["fields"]["template_family"], sorted(run["fields"]["outcome"])[0]
 
     front = await call(server, "dkb_pareto_front", {

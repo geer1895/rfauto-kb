@@ -103,6 +103,44 @@ dkb --home dkb-demo-library serve --port 8765    # http://localhost:8765
   page with RF charts (curves, Smith chart, Pareto), and an MCP server with 18
   tools for IDEs and agents.
 
+## Why a knowledge base, not a longer prompt
+
+The premise of this project is narrow: a local model is not short of words, it
+is short of the right *examples*. In our own trials, a model given the
+library's retrieved, cited passages produced better design answers than the
+same model prompted directly or handed a bundle of documents — and with the
+same context budget it ranged wider, because the budget went to the passages
+that mattered instead of to whatever happened to fit.
+
+Three mechanisms do the work:
+
+- **Retrieval narrows the context to evidence.** The model sees the passages
+  that answer the question, each with its file, locator and asset id, instead
+  of a long prompt plus a folder it cannot read.
+- **Duplicates stop crowding the window.** Copies of one text fold to a single
+  place, so several mirrors of the same handbook do not eat the context.
+- **The library carries design memory, not just text.** Priors, recorded
+  bounds, diagnostic rules and a Pareto front give the model numbers that were
+  actually built and measured, with provenance, instead of plausible-sounding
+  values.
+
+What the repository measures automatically is **retrieval**, not prose
+quality. On a private 165,000-asset library of real engineering files:
+
+| Measure | Result |
+|---|---|
+| recall@5, 32 questions over real files | **0.9688** (31/32) |
+| MRR / nDCG@5 on the same set | **0.8198** / **0.8571** |
+| recall@5 / MRR, 22-question sample set | **1.0000** / **0.8788** |
+| duplicated assets folded behind one hit | 43,318 in 9,602 clusters |
+| design-task set, citation verification | **100%** (synthetic library) |
+
+A controlled model-against-model A/B — the same local model answering from a
+raw prompt, from a bundle of documents, and from this library — is not part of
+the automated suite yet; it needs a fixed local endpoint. The figures above
+measure the part this project owns: whether the right evidence is in front of
+the model, with a source it can be held to.
+
 ## If you are new to RAG
 
 RAG ("retrieval-augmented generation") is a simple idea: before a model

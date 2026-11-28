@@ -194,6 +194,20 @@ behind a review queue.
   in Office files went unreported; the OCR pixel budget did not apply to
   pictures given by path; `.aedtz` projects were unpacked with `extractall`.
 
+### Fixed
+
+- The write guard resolved names relative to the working directory, so on
+  Linux a `shutil.rmtree` walking with a directory descriptor could delete
+  files inside a read-only root before the guard stopped the top-level call.
+  Relative names are now resolved against the descriptor, and the guard's
+  error keeps its message when a caller rewrites the exception's filename.
+- Archive member names are read as POSIX paths on every platform: a backslash
+  is a separator, and a drive-qualified or `..`-escaping name is skipped. On
+  Linux, `a\..\..\back.txt` and `C:/abs.txt` used to become ordinary files.
+- A file that exists but cannot be read is recorded as `degraded` with the
+  reason instead of failing the scan; a file that vanishes mid-scan is still
+  a failure, as before.
+
 ### Changed
 
 - With a reranker the final order gives partial word coverage and alias hits

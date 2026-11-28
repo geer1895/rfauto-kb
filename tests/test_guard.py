@@ -100,3 +100,24 @@ def test_scan_with_the_guard_copies_nothing_into_the_source(tmp_path: Path) -> N
     assert store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0] > 10
     assert not (data / "lib").exists() and not (data / ".dkb").exists()
     assert not list(data.rglob("*.sqlite3*")) and not list(data.rglob("*.tmp"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="dir_fd is POSIX-only")
+def test_a_relative_name_behind_a_directory_descriptor_is_still_protected(tmp_path: Path) -> None:
+    """shutil.rmtree walks with a dir_fd; the names it passes are then relative.
+
+    Without resolving the descriptor, a guard would miss them and the walk would
+    delete files it promised to protect (P-097).
+    """
+    source = _fresh(tmp_path, "src_fd")
+    live = guard.install([str(source)], [])
+    fd = os.open(source, os.O_RDONLY)
+    try:
+        with pytest.raises(PermissionError, match="write guard"):
+            os.rmdir("sub", dir_fd=fd)
+        with pytest.raises(PermissionError, match="write guard"):
+            os.unlink("keep.txt", dir_fd=fd)
+    finally:
+        os.close(fd)
+    assert live.protects(str(source / "sub"))
+    assert (source / "keep.txt").is_file() and (source / "sub/inner.txt").is_file()
