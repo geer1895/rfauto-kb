@@ -23,14 +23,19 @@ def setup_logging(home: Path, level: str = "INFO", *, quiet: bool = False) -> lo
         stream.setFormatter(formatter)
         logger.addHandler(stream)
     log_dir = Path(home) / "logs"
-    try:
-        log_dir.mkdir(parents=True, exist_ok=True)
-        file_handler = RotatingFileHandler(
-            log_dir / "dkb.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8"
-        )
-        file_handler.setFormatter(formatter)
-        logger.addHandler(file_handler)
-    except OSError:
-        pass  # a read-only library location still works, just without a log file
+    # Only a library that already exists gets a log file: an informational
+    # command run against the yet-uncreated default home must not leave a
+    # logs/ folder behind (the demo promises to own exactly its two folders).
+    if log_dir.parent.is_dir():
+        try:
+            log_dir.mkdir(exist_ok=True)
+            file_handler = RotatingFileHandler(
+                log_dir / "dkb.log", maxBytes=5_000_000, backupCount=3,
+                encoding="utf-8", delay=True,
+            )
+            file_handler.setFormatter(formatter)
+            logger.addHandler(file_handler)
+        except OSError:
+            pass  # a read-only library location still works, just without a log file
     logger.propagate = False
     return logger

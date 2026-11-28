@@ -36,6 +36,13 @@ def test_doctor_reports_a_working_sqlite(tmp_path: Path) -> None:
     assert {plugin["id"] for plugin in report["connectors"]} >= {"text", "zip", "catalog"}
 
 
+def test_informational_commands_leave_a_missing_library_missing(tmp_path: Path) -> None:
+    home = tmp_path / "not-yet"
+    report = _json(run(home, "doctor"))
+    assert report["fts5"] is True
+    assert not home.exists()  # no library folder, no logs/ beside a default home
+
+
 def test_full_workflow(tmp_path: Path, data: Path) -> None:
     home = tmp_path / "lib"
     build_tree(data)
