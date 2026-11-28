@@ -34,61 +34,203 @@ _HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>design-kb · Local Library</title>
 <style>
-  :root { --bg: #0f1419; --card: #182028; --ink: #e8eef4; --muted: #93a1b0; --accent: #38bdf8; --ok: #22c55e; --bad: #ef4444; --line: #27323f; }
+  /* Two complete themes driven by tokens: 墨 (dark, the default) and 纸 (paper light).
+     Everything — page, cards, forms, charts, the dialog — reads these variables, so
+     the switch is one attribute on <html> and a repaint of the charts. */
+  :root {
+    color-scheme: dark;
+    --bg: #0c1117; --bg-glow: #152334;
+    --card: #141c26; --card-2: #1a2432; --field: #101823;
+    --ink: #e6edf5; --muted: #8fa0b3; --faint: #64788d;
+    --accent: #38bdf8; --accent-hi: #62c8fb; --accent-ink: #06202e;
+    --accent-soft: rgba(56, 189, 248, 0.13);
+    --ok: #34d399; --ok-soft: rgba(52, 211, 153, 0.13);
+    --bad: #f87171; --bad-soft: rgba(248, 113, 113, 0.13);
+    --line: #24334a; --line-soft: #1b2637;
+    --chart-bg: #0a0f15; --chart-grid: #233145; --chart-grid-soft: #17263a;
+    --chart-ink: #8fa0b3; --chart-smith: #3d4d63;
+    --chart-band: #38bdf8; --chart-warn: #f87171;
+    --chart-front: #38bdf8; --chart-dim: #7f92a6; --chart-dot-stroke: #0a0f15;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 18px rgba(0, 0, 0, 0.25);
+    --shadow-big: 0 12px 44px rgba(0, 0, 0, 0.5);
+  }
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg: #f4f1e9; --bg-glow: #fdfcf8;
+    --card: #ffffff; --card-2: #f0ede3; --field: #fbfaf5;
+    --ink: #202b3a; --muted: #63717f; --faint: #98a4b3;
+    --accent: #0868a8; --accent-hi: #2b8ed0; --accent-ink: #ffffff;
+    --accent-soft: rgba(8, 104, 168, 0.10);
+    --ok: #0e7c47; --ok-soft: rgba(14, 124, 71, 0.10);
+    --bad: #c0392b; --bad-soft: rgba(192, 57, 43, 0.10);
+    --line: #ded9cb; --line-soft: #e9e5da;
+    --chart-bg: #ffffff; --chart-grid: #e3dfd3; --chart-grid-soft: #edeadd;
+    --chart-ink: #63717f; --chart-smith: #b3ac9c;
+    --chart-band: #0868a8; --chart-warn: #c0392b;
+    --chart-front: #0868a8; --chart-dim: #9aa5b5; --chart-dot-stroke: #ffffff;
+    --shadow: 0 1px 2px rgba(32, 43, 58, 0.05), 0 5px 16px rgba(32, 43, 58, 0.07);
+    --shadow-big: 0 14px 48px rgba(32, 43, 58, 0.18);
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.5; }
-  header { padding: 14px 24px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
-  header h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
-  .pill { font-size: 12px; color: var(--muted); background: var(--card); border: 1px solid var(--line); padding: 4px 10px; border-radius: 999px; }
-  main { max-width: 1120px; margin: 18px auto; padding: 0 20px 48px; }
-  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
-  .tab { background: var(--card); color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; cursor: pointer; font-size: 13px; font-weight: 600; }
-  .tab.active { background: var(--accent); color: #081018; border-color: var(--accent); }
+  body {
+    margin: 0; line-height: 1.55;
+    font-family: "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--ink);
+    background-color: var(--bg);
+    background-image: radial-gradient(1100px 640px at 82% -160px, var(--bg-glow), transparent);
+    background-attachment: fixed;
+    transition: background-color 0.25s ease, color 0.25s ease;
+  }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 8px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--faint); }
+  ::-webkit-scrollbar-track { background: transparent; }
+  header {
+    position: sticky; top: 0; z-index: 20;
+    padding: 12px 26px;
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--bg);
+    background: color-mix(in srgb, var(--bg) 78%, transparent);
+    backdrop-filter: blur(10px);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .logo { width: 22px; height: 22px; color: var(--accent); flex: none; }
+  header h1 { margin: 0; font-size: 17px; letter-spacing: 0.4px; display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .head-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .pill {
+    font-size: 12px; color: var(--muted); background: var(--card);
+    border: 1px solid var(--line-soft); padding: 4px 12px; border-radius: 999px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60vw;
+  }
+  .theme-sw { display: inline-flex; gap: 2px; background: var(--card-2); border: 1px solid var(--line-soft); border-radius: 999px; padding: 3px; }
+  .sw-btn {
+    background: transparent; color: var(--muted); border: none; cursor: pointer;
+    padding: 4px 14px; border-radius: 999px; font-size: 12px; font-weight: 600; letter-spacing: 1px;
+  }
+  .sw-btn:hover { color: var(--ink); }
+  .sw-btn.active { background: var(--accent); color: var(--accent-ink); }
+  main { max-width: 1140px; margin: 20px auto; padding: 0 22px 56px; }
+  .tabs {
+    display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 18px;
+    background: var(--card-2); border: 1px solid var(--line-soft);
+    border-radius: 12px; padding: 5px;
+  }
+  .tab {
+    background: transparent; color: var(--muted); border: none; border-radius: 9px;
+    padding: 8px 15px; cursor: pointer; font-size: 13px; font-weight: 600;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .tab:hover { color: var(--ink); background: var(--accent-soft); }
+  .tab.active { background: var(--accent); color: var(--accent-ink); box-shadow: var(--shadow); }
   .pane { display: none; }
-  .pane.active { display: block; }
+  .pane.active { display: block; animation: rise 0.18s ease; }
+  @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-  .chip { background: var(--card); color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
-  .chip.active, .chip:hover { color: var(--accent); border-color: var(--accent); }
-  input, select, textarea, button { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 8px 11px; font-size: 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+  .chip {
+    background: var(--card); color: var(--muted); border: 1px solid var(--line-soft);
+    border-radius: 999px; padding: 4px 12px; font-size: 12px; cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+  }
+  .chip:hover { color: var(--accent); border-color: var(--accent); }
+  .chip.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+  input, select, textarea, button {
+    font-family: inherit; font-size: 14px; border-radius: 8px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+  }
+  input, select, textarea {
+    background: var(--field); color: var(--ink); border: 1px solid var(--line);
+    padding: 8px 12px;
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+  }
   input#q, input#dq { flex: 1 1 300px; }
-  textarea { width: 100%; min-height: 130px; font-family: monospace; font-size: 12px; }
-  button { background: var(--accent); color: #081018; font-weight: 600; border: none; cursor: pointer; }
-  button.sec { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
-  .meta { color: var(--muted); font-size: 13px; margin: 10px 0 12px; }
-  .hit { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 13px 16px; margin-bottom: 10px; cursor: pointer; }
-  .hit:hover { border-color: var(--accent); }
+  textarea { width: 100%; min-height: 130px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  button {
+    background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+    color: var(--accent-ink); font-weight: 600; border: none; cursor: pointer;
+    padding: 8px 16px; box-shadow: var(--shadow);
+  }
+  button:hover { filter: brightness(1.07); }
+  button:active { transform: translateY(1px); box-shadow: none; }
+  button.sec { background: var(--card); color: var(--ink); border: 1px solid var(--line); box-shadow: none; }
+  button.sec:hover { border-color: var(--accent); color: var(--accent); filter: none; }
+  .meta { color: var(--muted); font-size: 13px; margin: 12px 0; }
+  .hit {
+    background: var(--card); border: 1px solid var(--line-soft); border-radius: 12px;
+    padding: 14px 17px; margin-bottom: 10px; cursor: pointer; box-shadow: var(--shadow);
+    transition: border-color 0.15s ease, transform 0.15s ease, background 0.25s ease;
+  }
+  .hit:hover { border-color: var(--accent); transform: translateY(-1px); }
   .hit-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; justify-content: space-between; }
-  .kind { font-size: 11px; text-transform: uppercase; color: var(--accent); border: 1px solid var(--accent); padding: 1px 6px; border-radius: 4px; }
-  .badge-ok { font-size: 11px; color: var(--ok); border: 1px solid var(--ok); padding: 1px 6px; border-radius: 4px; }
-  .badge-bad { font-size: 11px; color: var(--bad); border: 1px solid var(--bad); padding: 1px 6px; border-radius: 4px; }
-  .title { font-weight: 600; margin-left: 6px; }
-  .scores { font-size: 12px; color: var(--muted); font-family: monospace; }
-  .src { font-size: 12px; color: var(--muted); margin-top: 4px; word-break: break-all; }
-  .snip { margin-top: 8px; font-size: 13px; color: #cfd8e3; white-space: pre-wrap; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 12px; }
-  .box-card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
-  .box-card h4 { margin: 0 0 6px; font-size: 13px; color: var(--accent); }
+  .kind {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px;
+    color: var(--accent); background: var(--accent-soft);
+    padding: 2px 8px; border-radius: 5px;
+  }
+  .badge-ok { font-size: 11px; color: var(--ok); background: var(--ok-soft); padding: 2px 8px; border-radius: 5px; font-weight: 700; }
+  .badge-bad { font-size: 11px; color: var(--bad); background: var(--bad-soft); padding: 2px 8px; border-radius: 5px; font-weight: 700; }
+  .title { font-weight: 600; margin-left: 7px; }
+  .scores { font-size: 12px; color: var(--faint); font-family: ui-monospace, Consolas, monospace; }
+  .src { font-size: 12px; color: var(--muted); margin-top: 5px; word-break: break-all; }
+  .snip {
+    margin-top: 9px; font-size: 13px; color: var(--ink); white-space: pre-wrap;
+    border-left: 3px solid var(--line); padding-left: 10px; opacity: 0.92;
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .box-card { background: var(--card); border: 1px solid var(--line-soft); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow); }
+  .box-card h4 { margin: 0 0 8px; font-size: 13px; color: var(--accent); }
   table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
-  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; }
-  dialog { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; max-width: 860px; width: 92%; max-height: 85vh; padding: 20px; }
-  dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
-  pre { background: #0b0f14; border: 1px solid var(--line); border-radius: 6px; padding: 12px; overflow: auto; max-height: 36vh; font-size: 12px; white-space: pre-wrap; }
-  .chart-card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
-  .chart-card h4 { margin: 0 0 8px; font-size: 13px; color: var(--accent); }
-  .charts { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
-  .charts svg { background: #0b0f14; border: 1px solid var(--line); border-radius: 6px; }
-  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 4px; font-size: 12px; }
-  .legend span { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
-  .legend i { width: 14px; height: 3px; display: inline-block; border-radius: 2px; }
+  th { text-transform: uppercase; font-size: 11px; letter-spacing: 0.5px; color: var(--faint); border-bottom: 2px solid var(--line); }
+  th, td { padding: 7px 10px; text-align: left; }
+  td { border-bottom: 1px solid var(--line-soft); }
+  tbody tr:hover td, tr:hover td { background: var(--accent-soft); }
+  code { background: var(--card-2); border-radius: 4px; padding: 1px 6px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  dialog {
+    background: var(--card); color: var(--ink); border: 1px solid var(--line);
+    border-radius: 14px; max-width: 880px; width: 92%; max-height: 85vh; padding: 22px;
+    box-shadow: var(--shadow-big);
+  }
+  dialog::backdrop { background: rgba(4, 8, 14, 0.66); backdrop-filter: blur(2px); }
+  [data-theme="light"] dialog::backdrop { background: rgba(32, 43, 58, 0.35); }
+  pre {
+    background: var(--chart-bg); color: var(--ink); border: 1px solid var(--line-soft);
+    border-radius: 8px; padding: 13px; overflow: auto; max-height: 36vh; font-size: 12px;
+    white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace;
+  }
+  .chart-card { background: var(--card); border: 1px solid var(--line-soft); border-radius: 12px; padding: 16px; margin-bottom: 14px; box-shadow: var(--shadow); }
+  .chart-card h4 { margin: 0 0 10px; font-size: 13px; color: var(--accent); }
+  .charts { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+  .charts svg { background: var(--chart-bg); border: 1px solid var(--line-soft); border-radius: 10px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0 4px; font-size: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); max-width: 100%; }
+  .legend i { width: 14px; height: 3px; display: inline-block; border-radius: 2px; flex: none; }
 </style>
+<script>
+// Remembered theme goes on <html> before the first paint so there is no flash.
+try { document.documentElement.dataset.theme = localStorage.getItem("dkb-theme") || "dark"; } catch (e) {}
+</script>
 </head>
 <body>
 <header>
-  <h1>design-kb <span class="pill" id="stats">loading...</span></h1>
-  <div class="pill" id="models"></div>
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M2 15c2.5 0 2.5-7 5-7s2.5 7 5 7 2.5-7 5-7 2.5 7 5 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+    <h1>design-kb <span class="pill" id="stats">loading...</span></h1>
+  </div>
+  <div class="head-right">
+    <div class="pill" id="models"></div>
+    <div class="theme-sw" role="group" aria-label="界面风格">
+      <button class="sw-btn" type="button" data-set-theme="dark" title="墨 · 深色（默认）">墨</button>
+      <button class="sw-btn" type="button" data-set-theme="light" title="纸 · 浅色">纸</button>
+    </div>
+  </div>
 </header>
 <main>
   <div class="tabs">
@@ -233,6 +375,47 @@ function esc(v) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 let lastCitations = [];
+// ---- theme switch (墨 dark / 纸 light), remembered across visits
+const DARK_PALETTE = ['#38bdf8', '#f472b6', '#a3e635', '#fbbf24', '#c084fc', '#34d399', '#fb7185', '#60a5fa'];
+const LIGHT_PALETTE = ['#0868a8', '#c22677', '#5c8a10', '#b45309', '#6d28d9', '#047857', '#be123c', '#1d4ed8'];
+function currentTheme() { return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'; }
+function cssVar(name, fallback) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+}
+function chartColors() {
+  const light = currentTheme() === 'light';
+  return {
+    bg: cssVar('--chart-bg', '#0a0f15'),
+    grid: cssVar('--chart-grid', '#233145'),
+    gridSoft: cssVar('--chart-grid-soft', '#17263a'),
+    ink: cssVar('--chart-ink', '#8fa0b3'),
+    smith: cssVar('--chart-smith', '#3d4d63'),
+    band: cssVar('--chart-band', '#38bdf8'),
+    warn: cssVar('--chart-warn', '#f87171'),
+    front: cssVar('--chart-front', '#38bdf8'),
+    dim: cssVar('--chart-dim', '#7f92a6'),
+    dotStroke: cssVar('--chart-dot-stroke', '#0a0f15'),
+    palette: light ? LIGHT_PALETTE : DARK_PALETTE,
+  };
+}
+let lastCurvesData = null;   // redrawn on theme switch
+let lastParetoData = null;
+function redrawChartsForTheme() {
+  if (lastCurvesData) drawCurveCharts(lastCurvesData.curves, lastCurvesData.band, lastCurvesData.notes);
+  if (lastParetoData) drawPareto(lastParetoData.d, lastParetoData.pts);
+}
+function applyThemeButtons() {
+  document.querySelectorAll('.sw-btn').forEach(b => b.classList.toggle('active', b.dataset.setTheme === currentTheme()));
+}
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  applyThemeButtons();
+  try { localStorage.setItem('dkb-theme', t); } catch (e) {}
+  redrawChartsForTheme();
+}
+document.querySelectorAll('.sw-btn').forEach(b => b.onclick = () => setTheme(b.dataset.setTheme));
+applyThemeButtons();
 function switchTab(name) {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
@@ -481,7 +664,6 @@ $('btnDoCmp').onclick = doCompareSelected;
 
 // ---------------------------------------------------------------- charts (inline SVG)
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const PALETTE = ['#38bdf8', '#f472b6', '#a3e635', '#fbbf24', '#c084fc', '#34d399', '#fb7185', '#60a5fa'];
 const SMITH_DASHES = ['', '5 4', '2 4', '9 4 2 4'];
 function svgEl(tag, attrs) {
   const el = document.createElementNS(SVG_NS, tag);
@@ -489,7 +671,7 @@ function svgEl(tag, attrs) {
   return el;
 }
 function svgText(parent, x, y, s, attrs) {
-  const t = svgEl('text', Object.assign({x, y, fill: '#93a1b0', 'font-size': '11'}, attrs || {}));
+  const t = svgEl('text', Object.assign({x, y, fill: chartColors().ink, 'font-size': '11'}, attrs || {}));
   t.textContent = s;
   parent.appendChild(t);
   return t;
@@ -570,39 +752,50 @@ async function doCurves() {
     const bands = curves.map(c => (Array.isArray(c.band_ghz) && c.band_ghz.length === 2) ? c.band_ghz : null).filter(Boolean);
     if (bands.length && bands.every(b => b[0] === bands[0][0] && b[1] === bands[0][1])) band = bands[0];
   }
+  lastCurvesData = {curves, band, notes};
+  drawCurveCharts(curves, band, notes);
+  $('cMeta').textContent = `绘制 ${curves.length} 条曲线` +
+    (band ? `，目标频带 ${band[0]}–${band[1]} GHz` : '') +
+    (notes.length ? '；说明见图下' : '');
+}
+
+function drawCurveCharts(curves, band, notes) {
+  const body = $('cBody');
+  body.innerHTML = '';
   const wrap = document.createElement('div');
   wrap.className = 'chart-card';
   wrap.innerHTML = `<h4>S 参数 · dB 幅频曲线${band ? ' · 目标频带 ' + esc(band[0]) + '–' + esc(band[1]) + ' GHz' : ''}</h4>`;
   const charts = document.createElement('div');
   charts.className = 'charts';
   drawMagChart(charts, curves, band);
-  drawSmithChart(charts, curves, notes);
+  const smithNotes = [];  // re-collected every draw so a theme switch does not duplicate them
+  drawSmithChart(charts, curves, smithNotes);
   wrap.appendChild(charts);
+  const palette = chartColors().palette;
   const legend = document.createElement('div');
   legend.className = 'legend';
   curves.forEach((c, i) => {
     const item = document.createElement('span');
     const swatch = document.createElement('i');
-    swatch.style.background = PALETTE[i % PALETTE.length];
+    swatch.style.background = palette[i % palette.length];
     item.appendChild(swatch);
     item.appendChild(document.createTextNode((c.title || c.asset_id) + (c.format ? ' (' + c.format + ')' : '')));
     legend.appendChild(item);
   });
   wrap.appendChild(legend);
-  if (notes.length) {
+  const allNotes = notes.concat(smithNotes);
+  if (allNotes.length) {
     const noteBox = document.createElement('div');
     noteBox.className = 'snip';
-    noteBox.textContent = notes.join('\\n');
+    noteBox.textContent = allNotes.join('\\n');
     wrap.appendChild(noteBox);
   }
   body.appendChild(wrap);
-  $('cMeta').textContent = `绘制 ${curves.length} 条曲线` +
-    (band ? `，目标频带 ${band[0]}–${band[1]} GHz` : '') +
-    (notes.length ? '；说明见图下' : '');
 }
 
 function drawMagChart(container, curves, band) {
   const W = 640, H = 380, L = 52, R = 16, T = 14, B = 34;
+  const cc = chartColors();
   let fMin = Infinity, fMax = -Infinity, dMin = Infinity, dMax = -Infinity;
   for (const c of curves) {
     for (const series of Object.values(c.db || {})) {
@@ -626,35 +819,35 @@ function drawMagChart(container, curves, band) {
   const sy = (v) => T + (yHi - v) / ((yHi - yLo) || 1) * (H - T - B);
   for (const t of niceTicks(yLo, yHi, 8)) {
     if (t < yLo || t > yHi) continue;
-    svg.appendChild(svgEl('line', {x1: L, y1: sy(t), x2: W - R, y2: sy(t), stroke: '#27323f', 'stroke-width': '1'}));
+    svg.appendChild(svgEl('line', {x1: L, y1: sy(t), x2: W - R, y2: sy(t), stroke: cc.grid, 'stroke-width': '1'}));
     svgText(svg, L - 6, sy(t) + 4, t.toFixed(0), {'text-anchor': 'end'});
   }
   for (const t of niceTicks(fMin, fMax, 6)) {
-    svg.appendChild(svgEl('line', {x1: sx(t), y1: T, x2: sx(t), y2: H - B, stroke: '#27323f', 'stroke-width': '1'}));
+    svg.appendChild(svgEl('line', {x1: sx(t), y1: T, x2: sx(t), y2: H - B, stroke: cc.grid, 'stroke-width': '1'}));
     svgText(svg, sx(t), H - B + 16, (+t.toFixed(3)).toString(), {'text-anchor': 'middle'});
   }
   if (band && band[1] > fMin && band[0] < fMax) {
     const x0 = sx(Math.max(band[0], fMin)), x1 = sx(Math.min(band[1], fMax));
     svg.appendChild(svgEl('rect', {x: x0, y: T, width: Math.max(x1 - x0, 1), height: H - T - B,
-      fill: '#38bdf8', opacity: '0.08'}));
+      fill: cc.band, opacity: '0.09'}));
     for (const bx of [band[0], band[1]]) {
       if (bx >= fMin && bx <= fMax) {
-        svg.appendChild(svgEl('line', {x1: sx(bx), y1: T, x2: sx(bx), y2: H - B, stroke: '#38bdf8',
+        svg.appendChild(svgEl('line', {x1: sx(bx), y1: T, x2: sx(bx), y2: H - B, stroke: cc.band,
           'stroke-width': '1', 'stroke-dasharray': '4 4'}));
       }
     }
-    svgText(svg, (x0 + x1) / 2, T + 12, band[0] + '–' + band[1] + ' GHz', {'text-anchor': 'middle', fill: '#38bdf8'});
+    svgText(svg, (x0 + x1) / 2, T + 12, band[0] + '–' + band[1] + ' GHz', {'text-anchor': 'middle', fill: cc.band});
   }
   if (yLo <= -10 && yHi >= -10) {
-    svg.appendChild(svgEl('line', {x1: L, y1: sy(-10), x2: W - R, y2: sy(-10), stroke: '#ef4444',
+    svg.appendChild(svgEl('line', {x1: L, y1: sy(-10), x2: W - R, y2: sy(-10), stroke: cc.warn,
       'stroke-width': '1', 'stroke-dasharray': '6 3', opacity: '0.8'}));
-    svgText(svg, W - R - 4, sy(-10) - 4, '-10 dB', {'text-anchor': 'end', fill: '#ef4444'});
+    svgText(svg, W - R - 4, sy(-10) - 4, '-10 dB', {'text-anchor': 'end', fill: cc.warn});
   }
-  svg.appendChild(svgEl('rect', {x: L, y: T, width: W - L - R, height: H - T - B, fill: 'none', stroke: '#27323f'}));
+  svg.appendChild(svgEl('rect', {x: L, y: T, width: W - L - R, height: H - T - B, fill: 'none', stroke: cc.grid}));
   svgText(svg, (L + W - R) / 2, H - 4, '频率 (GHz)', {'text-anchor': 'middle'});
   svgText(svg, 14, (T + H - B) / 2, 'dB', {'text-anchor': 'middle'});
   curves.forEach((c, ci) => {
-    const color = PALETTE[ci % PALETTE.length];
+    const color = cc.palette[ci % cc.palette.length];
     let pi = 0;
     const gx = (f) => sx(f / 1e9);  // the axis is GHz, the response carries Hz
     for (const [name, series] of Object.entries(c.db || {})) {
@@ -673,6 +866,7 @@ function smithGamma(re, im) {
 
 function drawSmithChart(container, curves, notes) {
   const S = 380, C = S / 2, R = S / 2 - 24;
+  const cc = chartColors();
   const svg = svgEl('svg', {width: S, height: S, viewBox: `0 0 ${S} ${S}`, role: 'img'});
   const sx = (re) => C + re * R;
   const sy = (im) => C - im * R;
@@ -687,16 +881,16 @@ function drawSmithChart(container, curves, notes) {
     const d = pts.map((p, i) => (i ? 'L' : 'M') + sx(p[0]).toFixed(2) + ' ' + sy(p[1]).toFixed(2)).join('');
     svg.appendChild(svgEl('path', {d, fill: 'none', stroke: color, 'stroke-width': '0.7'}));
   };
-  svg.appendChild(svgEl('circle', {cx: C, cy: C, r: R, fill: 'none', stroke: '#3b4859', 'stroke-width': '1.2'}));
-  svg.appendChild(svgEl('line', {x1: C - R, y1: C, x2: C + R, y2: C, stroke: '#27323f', 'stroke-width': '0.8'}));
-  for (const r of [0.2, 0.5, 1, 2, 5]) clipArc(r / (1 + r), 0, 1 / (1 + r), '#1e2a38');
-  for (const x of [0.2, 0.5, 1, 2, 5]) for (const sign of [1, -1]) clipArc(1, sign / x, 1 / x, '#1e2a38');
+  svg.appendChild(svgEl('circle', {cx: C, cy: C, r: R, fill: 'none', stroke: cc.smith, 'stroke-width': '1.2'}));
+  svg.appendChild(svgEl('line', {x1: C - R, y1: C, x2: C + R, y2: C, stroke: cc.grid, 'stroke-width': '0.8'}));
+  for (const r of [0.2, 0.5, 1, 2, 5]) clipArc(r / (1 + r), 0, 1 / (1 + r), cc.gridSoft);
+  for (const x of [0.2, 0.5, 1, 2, 5]) for (const sign of [1, -1]) clipArc(1, sign / x, 1 / x, cc.gridSoft);
   svgText(svg, C, S - 6, '史密斯圆图 · S11（归一化阻抗，向源 50 Ω 视角）', {'text-anchor': 'middle', 'font-size': '11'});
   const drawn = [];
   curves.forEach((c, ci) => {
     const s11 = c.s11;
     if (!Array.isArray(s11) || !s11.length) return;
-    const color = PALETTE[ci % PALETTE.length];
+    const color = cc.palette[ci % cc.palette.length];
     const xs = [], ys = [];
     for (const pair of s11) {
       const g = smithGamma(pair[0], pair[1]);
@@ -771,11 +965,13 @@ async function doPareto() {
   const onFront = pts.filter(pt => pt.on_front).length;
   $('paMeta').textContent = `模板 ${d.template} · 参与分析 ${d.n_points} 点 · 前沿 ${onFront} 点 · 排除 ${d.n_excluded} 点` +
     ((d.notes || []).length ? ' · ' + d.notes.join(' | ') : '');
+  lastParetoData = {d, pts};
   drawPareto(d, pts);
 }
 
 function drawPareto(d, pts) {
   const objX = d.objectives[0], objY = d.objectives[1];
+  const cc = chartColors();
   const body = $('paBody');
   body.innerHTML = '';
   if (!pts.length) {
@@ -800,14 +996,14 @@ function drawPareto(d, pts) {
   const sx = (v) => L + (v - domX[0]) / (domX[1] - domX[0]) * (W - L - R);
   const sy = (v) => T + (domY[1] - v) / (domY[1] - domY[0]) * (H - T - B);
   for (const t of niceTicks(domY[0], domY[1], 7)) {
-    svg.appendChild(svgEl('line', {x1: L, y1: sy(t), x2: W - R, y2: sy(t), stroke: '#27323f'}));
+    svg.appendChild(svgEl('line', {x1: L, y1: sy(t), x2: W - R, y2: sy(t), stroke: cc.grid}));
     svgText(svg, L - 8, sy(t) + 4, (+t.toPrecision(6)).toString(), {'text-anchor': 'end'});
   }
   for (const t of niceTicks(domX[0], domX[1], 7)) {
-    svg.appendChild(svgEl('line', {x1: sx(t), y1: T, x2: sx(t), y2: H - B, stroke: '#27323f'}));
+    svg.appendChild(svgEl('line', {x1: sx(t), y1: T, x2: sx(t), y2: H - B, stroke: cc.grid}));
     svgText(svg, sx(t), H - B + 16, (+t.toPrecision(6)).toString(), {'text-anchor': 'middle'});
   }
-  svg.appendChild(svgEl('rect', {x: L, y: T, width: W - L - R, height: H - T - B, fill: 'none', stroke: '#27323f'}));
+  svg.appendChild(svgEl('rect', {x: L, y: T, width: W - L - R, height: H - T - B, fill: 'none', stroke: cc.grid}));
   svgText(svg, (L + W - R) / 2, H - 4, `${objX.metric}（${objX.direction === 'min' ? 'min，越小越好' : 'max，越大越好'}）`, {'text-anchor': 'middle'});
   const yMid = (T + H - B) / 2;
   svgText(svg, 14, yMid, `${objY.metric}（${objY.direction === 'min' ? 'min，越小越好' : 'max，越大越好'}）`,
@@ -818,8 +1014,8 @@ function drawPareto(d, pts) {
       (pt.cost !== null && pt.cost !== undefined ? `\ncost: ${pt.cost}` : '');
     const dot = svgEl('circle', {
       cx: sx(pt.x).toFixed(2), cy: sy(pt.y).toFixed(2), r: pt.on_front ? 6 : 4.5,
-      fill: pt.on_front ? '#38bdf8' : '#93a1b0', opacity: pt.on_front ? '0.95' : '0.38',
-      stroke: pt.on_front ? '#0b0f14' : 'none', 'stroke-width': '1',
+      fill: pt.on_front ? cc.front : cc.dim, opacity: pt.on_front ? '0.95' : '0.38',
+      stroke: pt.on_front ? cc.dotStroke : 'none', 'stroke-width': '1',
     });
     dot.appendChild(title);
     dot.style.cursor = 'pointer';
@@ -830,10 +1026,10 @@ function drawPareto(d, pts) {
   const legend = document.createElement('div');
   legend.className = 'legend';
   const front = document.createElement('span');
-  const swF = document.createElement('i'); swF.style.background = '#38bdf8'; swF.style.height = '9px'; swF.style.width = '9px'; swF.style.borderRadius = '50%';
+  const swF = document.createElement('i'); swF.style.background = cc.front; swF.style.height = '9px'; swF.style.width = '9px'; swF.style.borderRadius = '50%';
   front.appendChild(swF); front.appendChild(document.createTextNode('前沿点（点击打开资产，可在引文核验中核对出处）'));
   const dim = document.createElement('span');
-  const swD = document.createElement('i'); swD.style.background = '#93a1b0'; swD.style.height = '7px'; swD.style.width = '7px'; swD.style.borderRadius = '50%'; swD.style.opacity = '0.4';
+  const swD = document.createElement('i'); swD.style.background = cc.dim; swD.style.height = '7px'; swD.style.width = '7px'; swD.style.borderRadius = '50%'; swD.style.opacity = '0.4';
   dim.appendChild(swD); dim.appendChild(document.createTextNode('被支配的点'));
   legend.appendChild(front); legend.appendChild(dim);
   wrap.appendChild(legend);

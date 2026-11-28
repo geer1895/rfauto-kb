@@ -81,7 +81,9 @@ never touched. The full walk-through is in [docs/quickstart.md](docs/quickstart.
   (−10 dB bandwidth, reciprocity, the largest singular value).
 - **A local page with RF charts.** `dkb serve` draws S-parameter curves with
   the target band, an S11 Smith chart and a Pareto front as inline SVG — no
-  CDN, no web font, loopback only.
+  CDN, no web font, loopback only. Two complete themes (ink dark, paper
+  light) with a switch in the header that redraws the charts and is
+  remembered.
 - **MCP server.** The same library over stdio for IDEs and agents, or over
   HTTP (loopback by default) for a web front end: tools with annotations and
   output schemas, read-only resources, and the prompts for the workflows that

@@ -14,6 +14,10 @@ behind a review queue.
 
 ### Added
 
+- **Web UI themes.** `dkb serve` comes in two complete styles — 墨 (ink dark,
+  the default) and 纸 (paper light) — switched in the header and remembered
+  across visits. Charts take their colours from the theme and are redrawn
+  live on a switch. Still inline SVG, no external resources.
 - **Core library.** SQLite store (schema 5), ingestion pipeline, connector
   registry (built-ins plus third-party packages through the
   `design_kb.connectors` entry-point group), and the `dkb` command line.

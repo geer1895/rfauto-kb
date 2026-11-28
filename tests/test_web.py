@@ -354,6 +354,9 @@ def test_curve_smith_and_pareto_views(tmp_path: Path, home: Path, data: Path) ->
                       "S参数曲线 (Curves / Smith)", "权衡 (Pareto)", "引文核验"):
             assert label in html
         assert 'id="pane-curves"' in html and 'id="pane-pareto"' in html
+        # two complete themes (墨 dark default, 纸 light) with a remembered switch
+        assert 'data-theme="light"' in html and "dkb-theme" in html
+        assert html.count("data-set-theme") == 2
         assert not re.search(r"(src|href)\s*=\s*[\"']?\s*(https?:)?//", html)
         assert "<link" not in html and "@import" not in html and "url(" not in html
         assert not re.search(r"<script[^>]+src", html)

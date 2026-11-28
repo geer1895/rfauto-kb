@@ -321,6 +321,10 @@ Start a read-only local web UI over HTTP (loopback by default, warns if bound
 to a non-loopback host) backed by hybrid search, `context_pack`, and full
 asset inspection.
 
+The page comes in two complete themes — 墨 (ink dark, the default) and 纸
+(paper light) — switched in the header and remembered across visits; charts
+take their colours from the theme and are redrawn live on a switch.
+
 The page also has a 曲线 (Curves / Smith) tab and a 权衡 (Pareto) tab. The
 curves tab lists the library's `s_param` assets; ticking some and drawing
 shows every recorded parameter's magnitude in dB against frequency with a
