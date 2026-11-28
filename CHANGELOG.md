@@ -4,7 +4,7 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
-## 0.1.0 - 2026-11-26
+## 0.1.0 - 2026-11-28
 
 First public release. A local-first, plugin-based knowledge base for
 engineering design files: read-only indexing into a SQLite library,

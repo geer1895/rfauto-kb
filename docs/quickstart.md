@@ -30,8 +30,8 @@ $ dkb doctor
   "library": "<your library folder>",
   "config_exists": false,
   "connectors": [
-    {"id": "rfauto_run", "version": "2", "extensions": []},
-    ...30 more, ending with the catalog fallback (31 in all)...
+    {"id": "rfauto_run", "version": "3", "extensions": []},
+    ...32 more, ending with the catalog fallback (33 in all)...
   ]
 }
 ```
@@ -93,7 +93,7 @@ $ dkb --home dkb-demo-library search "isolation resistor"
 ```
 
 ```text
-9 hit(s); showing 9
+13 hit(s); showing 13
 
 1. [section] A Short Handbook of Power Dividers > The isolation resistor  (L3, deterministic, 2/2 words)
    demo:handbook/dividers.md  s2  id=d5a783f0f69b176f15aa0b1e
@@ -106,7 +106,7 @@ $ dkb --home dkb-demo-library search "isolation resistor"
 3. [document] review_notes  (L1, deterministic, 2/2 words)
    demo:datasheets/review_notes.txt  root  id=657b6b50fc88f7be1c2f84d4
    …requency was 2.42 GHz and the input return loss -19 dB. The isolation resistor was moved 0.3 mm closer to the ports on the second prototype.
-   … (6 more hits, from the board's R1 component down to the datasheet's table)
+   … (10 more hits, from the board's R1 component down to the datasheet's table)
 ```
 
 Each hit names the root and file it came from, its locator inside the file,
