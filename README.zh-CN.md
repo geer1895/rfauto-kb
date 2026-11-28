@@ -97,15 +97,7 @@ design-kb 做第 1–4 步，再加一个给第 5 步用的引文核验器。它
 
 ## 工作原理
 
-```mermaid
-flowchart LR
-  A["你的文件夹<br/>（只读）"] -->|扫描、续跑、写保护| B["连接器<br/>33 种内置格式"]
-  B --> C["资产 + FTS5 + 向量<br/>一个 SQLite 库"]
-  C --> D["检索<br/>词 + 向量 + 重排<br/>副本折叠"]
-  C --> E["工具<br/>先验 · 诊断 · 找设计<br/>帕累托 · 核验 · 图谱"]
-  D --> F["命令行 · 网页 · MCP"]
-  E --> F
-```
+![design-kb 的工作原理](docs/images/architecture.png)
 
 ### 五级理解
 
@@ -227,6 +219,60 @@ dkb mcp --transport http --port 8765      # streamable HTTP，默认只绑回环
 18 个工具覆盖检索、上下文包、先验、诊断、按指标找设计、对比、帕累托、统计、
 覆盖率、图谱、笔记和引文核验。每个工具都有输出 schema；协议和客户端片段在
 [`docs/mcp.md`](docs/mcp.md)。
+
+## 在 Codex、Claude Code、Cursor、Gemini CLI 里使用
+
+任何支持 MCP 的 harness 都能挂上 design-kb：代理可以搜索你的文件、打开命中、
+取用记录下来的先验与诊断，并让自己的引文被逐字核对。装好服务器可选组、建一次
+库，然后把 harness 指向 `dkb --home <library> mcp`。
+
+**Codex CLI** —— 注册一次，或写进 `~/.codex/config.toml`：
+
+```bash
+codex mcp add design-kb -- dkb --home /path/to/library mcp
+```
+
+```toml
+[mcp_servers.design-kb]
+command = "dkb"
+args = ["--home", "/path/to/library", "mcp"]
+startup_timeout_sec = 20
+tool_timeout_sec = 120
+```
+
+**Claude Code** —— `claude mcp add --transport stdio design-kb -- dkb --home /path/to/library mcp`，
+或在项目里提交 `.mcp.json`，`mcpServers` 下同样写 `command`/`args`。**Cursor**
+读 `.cursor/mcp.json`（同样的 JSON 结构）；**Gemini CLI** 用
+`gemini mcp add design-kb dkb -- --home /path/to/library mcp`，或在它的
+`settings.json` 里写 `mcpServers`。
+
+然后给代理一套规则，让它引用而不是编造。把下面这段放进 `AGENTS.md`（Codex）、
+`CLAUDE.md`（Claude Code）或编辑器的规则文件：
+
+```markdown
+## 设计知识库
+- 回答零件、设计或历史问题之前，先用 `design-kb` MCP 服务器。
+- 用 `dkb_search` 检索、用 `dkb_get` 打开命中；逐字引用并带上 asset id。
+- 绝不编造数值或引文；库里没有就明说。
+- 定稿之前调用 `dkb_verify_citations`，失败的引文必须改正或删掉。
+```
+
+好用的提示词（完整的按 harness 步骤和排错见 [`docs/agents.md`](docs/agents.md)）：
+
+> 用 design-kb 搜索 "isolation resistor placement 0.5 mm"，用 dkb_get 打开最
+> 好的三条命中，用两句话回答，并逐字引用支撑句和它的 asset id；然后用
+> dkb_verify_citations 核验这些引文。
+
+> 我的 2.4 GHz Wilkinson 功分器 S11 谐振略偏高。用 template
+> wilkinson_power_divider 调用 dkb_diagnose，列出每条规则和它记录的提示与
+> 引文，并在回答前核验引文。
+
+> 找出 2.3–2.5 GHz、S11 ≤ −15 dB 的记录设计（dkb_find_design），给出前三条
+> 的参数与证据等级，用 dkb_compare 对比，再从 dkb_prior_pack 取记录范围——
+> 派生的东西要标出来。
+
+文字由代理写；每个数字和引文都必须来自一次工具调用，出答案之前先过
+`dkb_verify_citations` 这道门。
 
 ## 隐私与安全
 

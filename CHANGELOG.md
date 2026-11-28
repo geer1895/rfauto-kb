@@ -24,7 +24,10 @@ behind a review queue.
   is a card with what to try instead.
 - **Documentation.** A bilingual, illustrated README (`README.md` and
   `README.zh-CN.md`) with the background, a tour of the UI, the architecture,
-  the format list and an honest status section.
+  the format list and an honest status section. The architecture is a rendered
+  image, so it shows in viewers that do not run Mermaid. `docs/agents.md`
+  covers attaching the server to Codex CLI, Claude Code, Cursor and Gemini CLI,
+  the rules to give an agent, working prompts and troubleshooting.
 - **Core library.** SQLite store (schema 5), ingestion pipeline, connector
   registry (built-ins plus third-party packages through the
   `design_kb.connectors` entry-point group), and the `dkb` command line.

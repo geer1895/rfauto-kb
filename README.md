@@ -125,15 +125,7 @@ generate prose itself: that is the job of the model you plug into it over MCP.
 
 ## How it works
 
-```mermaid
-flowchart LR
-  A["Your folders<br/>(read-only)"] -->|scan, resume, write-guard| B["Connectors<br/>33 built-in formats"]
-  B --> C["Assets + FTS5 + vectors<br/>one SQLite library"]
-  C --> D["Search<br/>word + vector + rerank<br/>copies folded"]
-  C --> E["Tools<br/>prior · diagnose · find<br/>pareto · verify · graph"]
-  D --> F["CLI · Web UI · MCP"]
-  E --> F
-```
+![How design-kb works](docs/images/architecture.png)
 
 ### The five levels
 
@@ -272,6 +264,62 @@ dkb mcp --transport http --port 8765      # streamable HTTP, loopback only
 comparison, Pareto, stats, coverage, graph walking, notes and citation
 verification. Every tool has an output schema; the protocol and client snippets
 are in [`docs/mcp.md`](docs/mcp.md).
+
+## Using it from Codex, Claude Code, Cursor or Gemini CLI
+
+Any harness that speaks MCP can attach design-kb; the agent then searches your
+files, opens the hits, pulls recorded priors and diagnostics, and has its quotes
+checked. Install the server extra, build a library once, and point the harness at
+`dkb --home <library> mcp`.
+
+**Codex CLI** — register once, or write `~/.codex/config.toml`:
+
+```bash
+codex mcp add design-kb -- dkb --home /path/to/library mcp
+```
+
+```toml
+[mcp_servers.design-kb]
+command = "dkb"
+args = ["--home", "/path/to/library", "mcp"]
+startup_timeout_sec = 20
+tool_timeout_sec = 120
+```
+
+**Claude Code** — `claude mcp add --transport stdio design-kb -- dkb --home /path/to/library mcp`,
+or commit a project `.mcp.json` with the same `command`/`args` under
+`mcpServers`. **Cursor** reads `.cursor/mcp.json` with the same JSON shape;
+**Gemini CLI** takes `gemini mcp add design-kb dkb -- --home /path/to/library mcp`
+or an `mcpServers` block in its `settings.json`.
+
+Then give the agent the rules so it cites instead of improvising. Paste this in
+`AGENTS.md` (Codex), `CLAUDE.md` (Claude Code) or the editor's rules file:
+
+```markdown
+## Design knowledge base
+- Use the `design-kb` MCP server before answering about parts, designs or history.
+- Search with `dkb_search`, open hits with `dkb_get`; quote verbatim with the asset id.
+- Never invent a value or a citation; say when the library has nothing.
+- Before finalising, call `dkb_verify_citations` and fix any failed quote.
+```
+
+Prompts that work well (the full set, per-harness steps and troubleshooting are
+in [`docs/agents.md`](docs/agents.md)):
+
+> Use design-kb. Search "isolation resistor placement 0.5 mm", open the three best
+> hits with dkb_get, and answer in two sentences quoting the supporting sentence
+> with its asset id. Then verify the quotes with dkb_verify_citations.
+
+> My 2.4 GHz Wilkinson divider has S11 resonance slightly high. Call dkb_diagnose
+> with template wilkinson_power_divider, list every rule with its recorded hint
+> and citation, and verify the citations before answering.
+
+> Find recorded designs for 2.3–2.5 GHz with S11 ≤ −15 dB (dkb_find_design), show
+> the top three with parameters and fidelity tier, compare them with dkb_compare,
+> and give the recorded bounds from dkb_prior_pack — label anything derived.
+
+The agent writes the prose; every number and quote must come back from a tool
+call, and `dkb_verify_citations` is the gate before an answer goes out.
 
 ## Privacy and safety
 

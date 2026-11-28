@@ -5,6 +5,10 @@ tools are thin — each opens the library and calls the same function the
 command line calls, and hands back JSON. Names are prefixed `dkb_` so that
 next to a design tool's other tools these stay tellable apart.
 
+Harness-by-harness setup (Codex CLI, Claude Code, Cursor, Gemini CLI), the
+rules to give an agent, worked prompts and troubleshooting are in
+[the agent guide](agents.md).
+
 ## Starting it
 
 ```bash
