@@ -326,16 +326,20 @@ tool_timeout_sec = 120
 
 ## 安装
 
+design-kb **从代码检出安装**。它不发布到 PyPI，并且按项目决定以后也不会：
+你运行的代码就是仓库里的代码。
+
 ```bash
-pip install design-kb                  # 核心：目录、全文、结构化检索
-pip install "design-kb[mcp]"           # + MCP 服务器
-pip install "design-kb[docs,ocr]"      # + PDF/Office/HTML/EPUB 与文字识别
-pip install "design-kb[all]"           # 所有能干净装上的
+git clone https://github.com/geer1895/design-kb.git
+cd design-kb
+pip install -e "."                     # 核心：目录、全文、结构化检索
+pip install -e ".[mcp]"                # + MCP 服务器
+pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与文字识别
+pip install -e ".[all]"                # 所有能干净装上的
 ```
 
 Python 3.11+。每个可选组都离线可用。0.1.0 的依赖树审计过：没有 GPL 或 LGPL
 包（细节见 [`docs/contributing.md`](docs/contributing.md#dependencies-and-licences)）。
-从代码检出安装：`pip install -e ".[docs,ocr,mcp]"`。
 
 ### 建自己的库
 

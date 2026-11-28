@@ -381,17 +381,22 @@ call, and `dkb_verify_citations` is the gate before an answer goes out.
 
 ## Install
 
+design-kb is installed **from a checkout**. It is not published to PyPI, and by
+project decision it never will be: what you run is exactly what the repository
+holds.
+
 ```bash
-pip install design-kb                  # core: catalog, full text, structured search
-pip install "design-kb[mcp]"           # + MCP server
-pip install "design-kb[docs,ocr]"      # + PDF/Office/HTML/EPUB and text recognition
-pip install "design-kb[all]"           # everything that installs cleanly
+git clone https://github.com/geer1895/design-kb.git
+cd design-kb
+pip install -e "."                     # core: catalog, full text, structured search
+pip install -e ".[mcp]"                # + MCP server
+pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and text recognition
+pip install -e ".[all]"                # everything that installs cleanly
 ```
 
 Python 3.11+. Every extra works offline. The dependency trees were audited for
 0.1.0: no GPL or LGPL package (details in
 [`docs/contributing.md`](docs/contributing.md#dependencies-and-licences)).
-From a checkout: `pip install -e ".[docs,ocr,mcp]"`.
 
 ### Your own library
 

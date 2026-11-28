@@ -2,21 +2,23 @@
 
 ## Install
 
-Python 3.11 or newer. From PyPI:
+Python 3.11 or newer. design-kb is installed from a checkout; it is not
+published to PyPI, by project decision:
 
 ```bash
-pip install design-kb                  # the core: typer and pyyaml, nothing else
-pip install "design-kb[mcp]"           # + the MCP server
-pip install "design-kb[docs]"          # + PDF, Word, PowerPoint, Excel, HTML, EPUB, pictures
-pip install "design-kb[docs,ocr,mcp]"  # + text recognition for scans and images
-pip install "design-kb[all]"           # everything that installs cleanly
+git clone https://github.com/geer1895/design-kb.git
+cd design-kb
+pip install -e "."                     # the core: typer and pyyaml, nothing else
+pip install -e ".[mcp]"                # + the MCP server
+pip install -e ".[docs]"               # + PDF, Word, PowerPoint, Excel, HTML, EPUB, pictures
+pip install -e ".[docs,ocr,mcp]"       # + text recognition for scans and images
+pip install -e ".[all]"                # everything that installs cleanly
 ```
 
 The extras are described on
 [Connectors](connectors.md) and
 [The optional model layer](models.md). All of them work offline; nothing
-downloads a model at run time. From a checkout instead:
-`pip install -e ".[docs,ocr,mcp]"`.
+downloads a model at run time.
 
 Check the installation:
 
