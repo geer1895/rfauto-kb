@@ -392,7 +392,7 @@ holds.
 
 ```bash
 git clone https://github.com/geer1895/rfauto-kb.git
-cd design-kb
+cd rfauto-kb
 pip install -e "."                     # core: catalog, full text, structured search
 pip install -e ".[mcp]"                # + MCP server
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and text recognition

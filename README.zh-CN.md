@@ -335,7 +335,7 @@ design-kb **从代码检出安装**。它不发布到 PyPI，并且按项目决�
 
 ```bash
 git clone https://github.com/geer1895/rfauto-kb.git
-cd design-kb
+cd rfauto-kb
 pip install -e "."                     # 核心：目录、全文、结构化检索
 pip install -e ".[mcp]"                # + MCP 服务器
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与文字识别

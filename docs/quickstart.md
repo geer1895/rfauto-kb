@@ -7,7 +7,7 @@ published to PyPI, by project decision:
 
 ```bash
 git clone https://github.com/geer1895/rfauto-kb.git
-cd design-kb
+cd rfauto-kb
 pip install -e "."                     # the core: typer and pyyaml, nothing else
 pip install -e ".[mcp]"                # + the MCP server
 pip install -e ".[docs]"               # + PDF, Word, PowerPoint, Excel, HTML, EPUB, pictures
