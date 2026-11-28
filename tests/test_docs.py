@@ -44,9 +44,11 @@ def test_release_documents_have_no_machine_details() -> None:
     from design_kb.security import scan
 
     files = [path for path in
-             [REPO / "README.md", REPO / "CHANGELOG.md", *sorted(DOCS.glob("*.md"))]
+             [REPO / "README.md", REPO / "README.zh-CN.md", REPO / "CHANGELOG.md",
+              *sorted(DOCS.glob("*.md"))]
              if path.is_file()]
     assert (REPO / "README.md").is_file()
+    assert (REPO / "README.zh-CN.md").is_file()
     for path in files:
         findings = scan(path.read_text(encoding="utf-8"))
         assert not findings, f"{path.name} carries machine details: {findings[:5]}"

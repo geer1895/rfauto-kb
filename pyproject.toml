@@ -82,7 +82,7 @@ dkb = "design_kb.cli:main"
 packages = ["src/design_kb"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "docs", "benchmarks", "README.md", "CHANGELOG.md", "LICENSE"]
+include = ["src", "tests", "docs", "benchmarks", "README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

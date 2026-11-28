@@ -210,6 +210,49 @@ _HTML = """<!doctype html>
   .legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0 4px; font-size: 12px; }
   .legend span { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); max-width: 100%; }
   .legend i { width: 14px; height: 3px; display: inline-block; border-radius: 2px; flex: none; }
+  /* A short "what is this" card at the top of every pane: newcomers meet each
+     concept with one sentence, and can open the longer explanation. */
+  .concept {
+    display: flex; gap: 12px; align-items: flex-start;
+    background: var(--accent-soft); border: 1px solid transparent;
+    border-left: 3px solid var(--accent); border-radius: 10px;
+    padding: 11px 15px; margin-bottom: 14px; font-size: 13px;
+  }
+  .concept .c-icon {
+    flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%;
+    background: var(--accent); color: var(--accent-ink);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 700; font-style: normal;
+  }
+  .concept-body { min-width: 0; }
+  .concept-body b { color: var(--ink); }
+  .concept-body .c-more { color: var(--muted); margin-top: 4px; }
+  .concept summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 4px; width: fit-content; }
+  .concept summary:hover { color: var(--accent); }
+  .concept details[open] summary { margin-bottom: 4px; }
+  .concept dl { margin: 6px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 3px 10px; font-size: 12px; }
+  .concept dt { color: var(--accent); font-weight: 600; }
+  .concept dd { margin: 0; color: var(--muted); }
+  .score-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 14px; font-size: 12px; color: var(--faint); }
+  .score-key span { cursor: help; border-bottom: 1px dotted var(--line); }
+  .empty {
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    padding: 44px 20px; color: var(--muted); text-align: center;
+    border: 1px dashed var(--line); border-radius: 12px; background: var(--card);
+  }
+  .empty svg { width: 34px; height: 34px; color: var(--faint); }
+  .empty p { margin: 0; font-size: 13px; max-width: 520px; }
+  .term-btn {
+    background: transparent; color: var(--muted); border: 1px solid var(--line-soft);
+    border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 600; box-shadow: none;
+  }
+  .term-btn:hover { color: var(--accent); border-color: var(--accent); filter: none; }
+  #gloss { max-width: 760px; }
+  #gloss dl { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; font-size: 13px; }
+  #gloss dt { color: var(--accent); font-weight: 600; white-space: nowrap; }
+  #gloss dd { margin: 0; color: var(--muted); }
+  #gloss h4 { margin: 18px 0 8px; font-size: 13px; color: var(--ink); }
+  #gloss h4:first-of-type { margin-top: 0; }
 </style>
 <script>
 // Remembered theme goes on <html> before the first paint so there is no flash.
@@ -226,6 +269,7 @@ try { document.documentElement.dataset.theme = localStorage.getItem("dkb-theme")
   </div>
   <div class="head-right">
     <div class="pill" id="models"></div>
+    <button class="term-btn" type="button" onclick="document.getElementById('gloss').showModal()">术语表</button>
     <div class="theme-sw" role="group" aria-label="界面风格">
       <button class="sw-btn" type="button" data-set-theme="dark" title="墨 · 深色（默认）">墨</button>
       <button class="sw-btn" type="button" data-set-theme="light" title="纸 · 浅色">纸</button>
@@ -244,6 +288,22 @@ try { document.documentElement.dataset.theme = localStorage.getItem("dkb-theme")
   </div>
 
   <section class="pane active" id="pane-search">
+    <div class="concept">
+      <i class="c-icon">i</i>
+      <div class="concept-body">
+        <b>检索：</b>用自然语言问工程问题，拿回库里的“资产”——文件被读懂后切出的可检索片段，每条都写着它来自哪个文件、哪一段。
+        <details>
+          <summary>这些分数和词是什么意思？</summary>
+          <dl>
+            <dt>资产 (asset)</dt><dd>一个文件被读懂后切出的单元：一段正文、一张表、一条设计运行、一条规则。检索和核验都以资产为单位。</dd>
+            <dt>覆盖率 cov</dt><dd>你的问题里有多少个词出现在这条资产里。100% 表示每个词都命中；缺词也不会一无所获，只是排得更低。</dd>
+            <dt>相似度 sim</dt><dd>向量检索给出的语义相似度（意译、跨语言也能召回），不是关键词命中。</dd>
+            <dt>重排分 rr</dt><dd>重排器通读候选后的相关性打分，排序最终主要看它。</dd>
+            <dt>hybrid</dt><dd>词检索与向量检索各出一份候选，再融合、重排；副本只占一个位置，其余副本列在该条命中上。</dd>
+          </dl>
+        </details>
+      </div>
+    </div>
     <div class="bar">
       <input id="q" placeholder="输入工程问题、参数或报错（支持中英文跨语言检索）..." autofocus>
       <select id="mode">
@@ -267,10 +327,32 @@ try { document.documentElement.dataset.theme = localStorage.getItem("dkb-theme")
       <span class="chip" data-kind="section">section</span>
     </div>
     <div class="meta" id="meta">输入关键词回车开始检索，或点击上方快捷筛选标签。</div>
+    <div class="score-key">
+      <span title="问题里的词被这条资产命中的比例">cov 词覆盖</span>
+      <span title="向量检索的语义相似度">sim 语义相似</span>
+      <span title="重排器的相关性打分">rr 重排分</span>
+      <span title="词检索与向量检索融合">hybrid 混合检索</span>
+      <span title="点击任意命中查看原文、字段与出处">点击命中可打开资产</span>
+    </div>
     <div id="results"></div>
   </section>
 
   <section class="pane" id="pane-prior">
+    <div class="concept">
+      <i class="c-icon">i</i>
+      <div class="concept-body">
+        <b>先验范围：</b>从同一模板族的历史记录里，估计这次设计“值得在什么范围内找参数”。它只整理已记录的值，不是本库算出的设计答案。
+        <details>
+          <summary>模板族、IQR、allow_fake 是什么？</summary>
+          <dl>
+            <dt>模板族 (template_family)</dt><dd>同一类电路/器件的设计，例如所有 wilkinson_power_divider 运行归为一族；先验只在一族之内统计。</dd>
+            <dt>IQR 分位数界定</dt><dd>只取中间 50% 的记录再留余量，抗离群值；minmax 是取极小极大，容易被一次异常记录撑大。</dd>
+            <dt>allow_fake</dt><dd>是否把“替身通道”的运行（不接真实求解器的快速试跑）也当证据。默认关，因为它们不代表真实仿真结果。</dd>
+            <dt>派生 (derived)</dt><dd>这个范围是从记录推算出来的视图，页面上会标出来；原始记录永远可追溯到具体运行。</dd>
+          </dl>
+        </details>
+      </div>
+    </div>
     <div class="bar">
       <select id="pTpl"><option value="">选择模板 (template_family)...</option></select>
       <input id="pF0" placeholder="中心频率 f0 GHz (可选)" style="width:170px">
@@ -287,6 +369,20 @@ try { document.documentElement.dataset.theme = localStorage.getItem("dkb-theme")
   </section>
 
   <section class="pane" id="pane-diagnose">
+    <div class="concept">
+      <i class="c-icon">i</i>
+      <div class="concept-body">
+        <b>调参诊断：</b>描述现象（例如“S11 谐振偏高”），把库里记录的诊断规则、参数敏感度和先验范围串成一份带出处的建议。
+        <details>
+          <summary>规则、敏感度、引文是什么？</summary>
+          <dl>
+            <dt>规则 (rule)</dt><dd>知识库里一条固定写法的经验，如“检查馈电位置是否过短”；本库只转述它，不自己下判断。</dd>
+            <dt>敏感度排序</dt><dd>历史记录里哪个参数对指标影响最大（derived 视图），用来决定先调谁。</dd>
+            <dt>引文</dt><dd>每条建议都附一段必须在原文里逐字存在的引文；可一键跳到“引文核验”核对。</dd>
+          </dl>
+        </details>
+      </div>
+    </div>
     <div class="bar">
       <input id="dq" placeholder="描述现象或需求，例如: 2.4GHz 功分器 S11 谐振偏高...">
       <input id="dTpl" placeholder="template (可选)" style="width:160px">
@@ -298,6 +394,20 @@ try { document.documentElement.dataset.theme = localStorage.getItem("dkb-theme")
   </section>
 
   <section class="pane" id="pane-verify">
+    <div class="concept">
+      <i class="c-icon">i</i>
+      <div class="concept-body">
+        <b>引文核验：</b>给一段“某条资产说过某句话”，逐字回原文核对。核验通过才说明这句话确实有出处，适合检查模型回答或笔记里的引用。
+        <details>
+          <summary>怎么用？</summary>
+          <dl>
+            <dt>单条</dt><dd>填资产 id 和引文片段，先校验一条。</dd>
+            <dt>批量</dt><dd>粘贴引用列表 JSON（每条带 claim / asset_id / quote），一次核验全部。</dd>
+            <dt>结果</dt><dd>VERIFIED 表示引文逐字出现在该资产原文里；FAILED 给出原因（找不到资产、文字对不上）。</dd>
+          </dl>
+        </details>
+      </div>
+    </div>
     <div class="bar">
       <input id="vId" placeholder="单个快速校验: asset_id" style="width:220px">
       <input id="vQuote" placeholder="原文 quote 片段" style="flex:1 1 240px">
@@ -310,6 +420,20 @@ try { document.documentElement.dataset.theme = localStorage.getItem("dkb-theme")
   </section>
 
   <section class="pane" id="pane-find">
+    <div class="concept">
+      <i class="c-icon">i</i>
+      <div class="concept-body">
+        <b>按指标找设计：</b>反过来查——“我要 2.3–2.5 GHz、S11 低于 −15 dB”，库里做过的哪些真实设计满足？勾选两条以上还能横向对比。
+        <details>
+          <summary>看哪些字段？</summary>
+          <dl>
+            <dt>fidelity_tier</dt><dd>这条设计的证据等级：hfss / openems 是真实求解器，fake 是替身通道。等级不同不能直接相提并论。</dd>
+            <dt>margin</dt><dd>指标准则的余量（例如 S11 比门槛好多少 dB），越大越稳。</dd>
+            <dt>对比</dt><dd>列出参数差异与“参数→指标”的经验趋势（pearson r 或斜率），都是从记录派生的，不是仿真结论。</dd>
+          </dl>
+        </details>
+      </div>
+    </div>
     <div class="bar">
       <input id="fBand" placeholder="频带 LOW,HIGH GHz (如 2.3,2.5)" style="width:185px">
       <input id="fS11" placeholder="S11上限 dB (如 -15)" style="width:145px">
@@ -324,6 +448,21 @@ try { document.documentElement.dataset.theme = localStorage.getItem("dkb-theme")
   </section>
 
   <section class="pane" id="pane-curves">
+    <div class="concept">
+      <i class="c-icon">i</i>
+      <div class="concept-body">
+        <b>S 参数曲线：</b>把库里记录下来的 S 参数文件画成幅频曲线和史密斯圆图，用来直接看“这条设计到底长什么样”。
+        <details>
+          <summary>这些图怎么看？</summary>
+          <dl>
+            <dt>S 参数文件</dt><dd>Touchstone（.s2p/.s3p…）、CITIfile、MDIF 或运行目录里的 sparams.csv，扫描时就地只读解析。</dd>
+            <dt>dB 幅频曲线</dt><dd>每个端口的反射/传输幅度；红色虚线是 −10 dB 参考，蓝色带是你（或记录里）给的目标频带。</dd>
+            <dt>史密斯圆图</dt><dd>把复反射系数画在阻抗圆图上；只有 dB 幅度、没有相位的文件画不出来，页面会写明原因。</dd>
+            <dt>虚线样式</dt><dd>同一条文件里的不同 S 参数用不同虚线区分，颜色区分文件。</dd>
+          </dl>
+        </details>
+      </div>
+    </div>
     <div class="bar">
       <button id="btnCurveList" class="sec">列出曲线资产</button>
       <input id="cBandLow" placeholder="频带下限 GHz (可选)" style="width:160px">
@@ -336,6 +475,21 @@ try { document.documentElement.dataset.theme = localStorage.getItem("dkb-theme")
   </section>
 
   <section class="pane" id="pane-pareto">
+    <div class="concept">
+      <i class="c-icon">i</i>
+      <div class="concept-body">
+        <b>权衡 (Pareto)：</b>在“两个指标都好”的前提下，看看历史记录里哪些设计已经无法再改进——这些点连起来就是前沿，其余的都被某个点全面超过。
+        <details>
+          <summary>怎么读这张图？</summary>
+          <dl>
+            <dt>前沿点</dt><dd>没有任何已记录点能在不牺牲另一个指标的情况下超过它；亮色大点。</dd>
+            <dt>被支配点</dt><dd>存在另一个记录点两项都不差、至少一项更好；暗色小点，通常可以忽略。</dd>
+            <dt>目标方向</dt><dd>每个指标选 min（越小越好，如插损、cost）或 max（越大越好，如隔离）。</dd>
+            <dt>点击</dt><dd>点开某个点看完整资产与参数；图只画记录里真实存在、两项都有数值的点。</dd>
+          </dl>
+        </details>
+      </div>
+    </div>
     <div class="bar">
       <select id="paTpl"><option value="">选择模板 (template_family)...</option></select>
       <span class="pill">目标 1</span>
@@ -364,6 +518,35 @@ try { document.documentElement.dataset.theme = localStorage.getItem("dkb-theme")
   <h4>Fields</h4>
   <pre id="dlgFields"></pre>
 </dialog>
+<dialog id="gloss">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+    <strong>术语表 · Glossary</strong>
+    <button class="sec" onclick="document.getElementById('gloss').close()">关闭</button>
+  </div>
+  <h4>库与读取</h4>
+  <dl>
+    <dt>资产 (asset)</dt><dd>文件被读懂后切出的可检索单元：正文段落、表格、图、一次设计运行、一条规则。检索、核验、导出都以它为单位。</dd>
+    <dt>根 (root)</dt><dd>你登记给库扫描的文件夹。扫描只读，进程在扫描期间被禁止写入这些目录。</dd>
+    <dt>理解层级 L0–L4</dt><dd>L0 只登记文件名；L1 格式解析；L2 调厂商工具在副本上读；L3 文档结构（标题/表/图+页码）；L4 人工核准的模型输出。</dd>
+    <dt>降级 / 空</dt><dd>读不动的文件记“降级”并写明原因，不中断扫描；“空”表示连接器打开后没有任何可索引内容。</dd>
+    <dt>派生 (derived)</dt><dd>由记录推算出的视图（计数、极值、区间、趋势），页面上会标注；原始记录始终可追溯。</dd>
+  </dl>
+  <h4>设计记录</h4>
+  <dl>
+    <dt>模板族</dt><dd>同一类设计（如所有 wilkinson_power_divider 运行）；先验、权衡、找设计都在一族内统计。</dd>
+    <dt>设计运行 / 评估点</dt><dd>一次完整求解记录；一次运行里的单个试验点。</dd>
+    <dt>证据等级 (fidelity_tier)</dt><dd>hfss/openems 等为真实求解器；fake 为替身通道。等级不同，结论不可直接混用。</dd>
+    <dt>先验范围</dt><dd>从历史记录估计的推荐搜索范围，不是设计答案，也不产生物理数。</dd>
+  </dl>
+  <h4>检索与核对</h4>
+  <dl>
+    <dt>覆盖率 cov</dt><dd>问题里的词被命中多少。缺词只影响排序，不会让结果为空。</dd>
+    <dt>向量相似度 sim</dt><dd>语义层面的接近程度，能召回意译与跨语言表达。</dd>
+    <dt>重排分 rr</dt><dd>重排器对“这条是否真回答问题”的打分，最终排序主要依据它。</dd>
+    <dt>副本折叠</dt><dd>同一份文字在库里有多份时只占一个命中位，其余副本列在该条上；不删除任何东西。</dd>
+    <dt>引文核验</dt><dd>把一段引用逐字回原文核对；通过才说明该资产确实这么写过。</dd>
+  </dl>
+</dialog>
 <script>
 const $ = (id) => document.getElementById(id);
 // Asset text comes from files in the user's folders and is treated as untrusted:
@@ -373,6 +556,27 @@ function esc(v) {
   return String(v === null || v === undefined ? '' : v)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function emptyState(box, text) {
+  box.innerHTML = '';
+  const el = document.createElement('div');
+  el.className = 'empty';
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', 'M4 5h16v11H9l-5 4z');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.5');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.appendChild(path);
+  const p = document.createElement('p');
+  p.textContent = text;
+  el.appendChild(svg);
+  el.appendChild(p);
+  box.appendChild(el);
 }
 let lastCitations = [];
 // ---- theme switch (墨 dark / 纸 light), remembered across visits
@@ -482,6 +686,10 @@ async function doSearch() {
   $('meta').textContent = `命中 ${(d.total||0).toLocaleString()} 条，显示 ${(d.hits||[]).length} 条（${ms} ms）`;
   const box = $('results');
   box.innerHTML = '';
+  if (!(d.hits || []).length) {
+    emptyState(box, '没有命中。换一个说法试试，或去掉 kind / root 筛选；新文件夹要先登记为根并扫描一次。');
+    return;
+  }
   for (const h of (d.hits || [])) {
     const el = document.createElement('div');
     el.className = 'hit';
@@ -637,6 +845,9 @@ async function doFind() {
   if (d.error) { $('fMeta').textContent = '错误: ' + d.error; return; }
   $('fMeta').textContent = `扫描 ${d.scanned} 条，共命中 ${d.total_matches} 条（显示 ${d.hits.length} 条）`;
   const box = $('fBody'); box.innerHTML = '';
+  if (!(d.hits || []).length) {
+    emptyState(box, '没有满足这些指标的设计。放宽频带或指标门槛，或先确认库里已有这个模板族的真实运行。');
+  }
   $('btnDoCmp').style.display = d.hits.length >= 2 ? 'inline-block' : 'none';
   for (const h of (d.hits || [])) {
     const el = document.createElement('div'); el.className = 'hit';
@@ -663,7 +874,6 @@ $('btnFind').onclick = doFind;
 $('btnDoCmp').onclick = doCompareSelected;
 
 // ---------------------------------------------------------------- charts (inline SVG)
-const SVG_NS = 'http://www.w3.org/2000/svg';
 const SMITH_DASHES = ['', '5 4', '2 4', '9 4 2 4'];
 function svgEl(tag, attrs) {
   const el = document.createElementNS(SVG_NS, tag);

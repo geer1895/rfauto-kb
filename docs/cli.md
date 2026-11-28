@@ -323,7 +323,11 @@ asset inspection.
 
 The page comes in two complete themes — 墨 (ink dark, the default) and 纸
 (paper light) — switched in the header and remembered across visits; charts
-take their colours from the theme and are redrawn live on a switch.
+take their colours from the theme and are redrawn live on a switch. Every tab
+opens with a one-sentence introduction and a collapsible explanation of its
+terms, the header carries a glossary of the concepts a newcomer meets (asset,
+root, L0–L4, derived, fidelity tier, coverage, copy folding, citation check),
+and an empty result is a card that says what to try instead.
 
 The page also has a 曲线 (Curves / Smith) tab and a 权衡 (Pareto) tab. The
 curves tab lists the library's `s_param` assets; ticking some and drawing

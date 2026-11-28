@@ -18,6 +18,13 @@ behind a review queue.
   the default) and 纸 (paper light) — switched in the header and remembered
   across visits. Charts take their colours from the theme and are redrawn
   live on a switch. Still inline SVG, no external resources.
+- **Explanations in the web UI.** Every tab starts with a one-sentence
+  introduction and a collapsible explanation of its terms; the header has a
+  glossary; hits carry a key for their score abbreviations; an empty result
+  is a card with what to try instead.
+- **Documentation.** A bilingual, illustrated README (`README.md` and
+  `README.zh-CN.md`) with the background, a tour of the UI, the architecture,
+  the format list and an honest status section.
 - **Core library.** SQLite store (schema 5), ingestion pipeline, connector
   registry (built-ins plus third-party packages through the
   `design_kb.connectors` entry-point group), and the `dkb` command line.

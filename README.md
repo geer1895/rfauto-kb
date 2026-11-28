@@ -1,140 +1,350 @@
 # design-kb
 
-A local-first, plugin-based knowledge base for engineering design files.
+**A local-first, plugin-based knowledge base for engineering design files.**
 Point it at folders of designs, simulations, datasheets, books, netlists,
 measurements, CAD and boards. It catalogs everything, reads what it can
 without vendor software, and answers questions with citations back to the
 original file. Nothing is sent anywhere: the library, the search index and
 every by-product live in one folder on your machine.
 
-**What it is not:** it does not compute physics and does not produce design
-numbers of its own. It organises and retrieves what is already recorded in
-your files, and it reports a tool's conclusion as that tool's conclusion. A
-value that was derived along the way (a count, an extremum) is labelled as
-derived. When a model is configured, its output goes through a review queue
-and nothing it said is searchable until a person approves it.
+English | [简体中文](README.zh-CN.md)
+
+---
+
+## Why this exists
+
+> During the development of [rfauto](https://github.com/geer1895/rfauto), I
+> noticed one thing: for local models, design ability is slightly behind the
+> strongest open models — and the way to close that gap is to give them clear
+> *examples*. In some tests and designs I found that a local model given an
+> explicit, worked case improves noticeably. That started the question: how can
+> the knowledge already on my machine be put to work, to make a local model
+> better at design?
+>
+> RF engineering happens to lack open-source RAG knowledge bases, so I offer
+> this as a starting point (抛砖引玉). I hope it helps people who want to
+> organise their own material, or who design with local models where online
+> models are not allowed. It works well together with rfauto — and it also
+> works entirely on its own.
+
+## What it is — and what it is not
+
+**It is** an indexing and retrieval layer over files you already have: it
+scans them read-only, cuts them into searchable *assets* (a passage, a table, a
+figure, one design run, one rule), and serves those assets through a CLI, a
+local web page and an MCP server. Every answer says which file and which place
+inside it the text came from.
+
+**It is not** a physics engine or an autorouter. It does not produce design
+numbers of its own. It organises and retrieves what is already recorded, and it
+reports a tool's conclusion *as that tool's conclusion*. A value derived along
+the way (a count, an extremum, a range) is labelled as derived.
+
+## See it in two commands
+
+```bash
+pip install "design-kb[docs,ocr]"
+dkb demo
+```
+
+`dkb demo` writes 20 synthetic sample files, indexes them into a library of
+their own, and scores a retrieval test against the result — about four seconds
+on a laptop. Your own library is never touched.
+
+```text
+wrote 20 sample files into dkb-demo
+library: dkb-demo-library
+scan: 19 seen, 19 read, 0 empty, 0 unreadable, 0 failed, in 1.44 s
+  1  passed  rank 1  isolation resistor placement
+  ...
+ 20  passed  rank 1  load_s2p function
+
+recall@5 1.00 (20 of 20 scored, 0 skipped)  mrr 1.00  passed (mark 0.9)
+```
+
+Then ask it something:
+
+```bash
+dkb --home dkb-demo-library search "isolation resistor"
+dkb --home dkb-demo-library context "WD-2242 divider @2.4GHz"
+dkb --home dkb-demo-library serve --port 8765    # http://localhost:8765
+```
+
+![Search, ink theme](docs/images/ui-search-dark.png)
+
+## What you get
+
+- **Five levels of understanding per file.** Cataloged (L0) → parsed (L1) →
+  read by a vendor tool on a copy (L2) → document structure with page
+  references (L3) → approved model output with evidence (L4).
+- **Search without models.** Full text over English, numbers and Chinese,
+  ranked first by how many of the query's words a passage holds, so a missing
+  word never blanks the answer; every hit reports its coverage. Structured
+  filters on any JSON field of an asset.
+- **Optional local vectors and reranking.** A local ONNX encoder and
+  cross-encoder reranker (`bge-m3-int8` and `bge-reranker-v2-m3-int8` in our
+  tests) plug into the same search; word and vector candidates are fused and
+  reranked. Everything runs offline on the CPU.
+- **Copies of one text fold together.** A data lake holds many documents
+  several times. A near-duplicate pass finds which assets are copies, picks one
+  to stand for them, and search folds the rest behind one hit. Nothing is
+  deleted.
+- **Design memory.** Prior packs (where a family's parameters have actually
+  worked), context packs, diagnostics chained from recorded rules, "find
+  designs by spec", a Pareto front of recorded points, first-order transfer to
+  another band or substrate, and leak-free dataset exports.
+- **Evidence-checked notes.** What you learn goes in with verbatim quotes that
+  are checked first; a model's note waits for a person; a note a later finding
+  overturns is superseded, never deleted.
+- **Read-only sources.** A scan opens the source tree only for reading; while
+  it runs, the process is made unable to write into the roots. Interrupting and
+  re-running a scan is safe; one broken file never stops it.
+- **Three front ends, one library.** `dkb` on the command line, a local web
+  page with RF charts (curves, Smith chart, Pareto), and an MCP server with 18
+  tools for IDEs and agents.
+
+## If you are new to RAG
+
+RAG ("retrieval-augmented generation") is a simple idea: before a model
+answers, give it the most relevant passages from *your* documents, so the
+answer is grounded in your material instead of the model's memory. To do that,
+the documents must first be indexed:
+
+1. **Scan** — walk the folders, record every file, never modify it.
+2. **Read** — connectors turn each format into text and fields (a PDF into
+   pages and headings, an S-parameter file into ports and curves).
+3. **Assets** — the text is cut into searchable units with a pointer back to
+   the file and line/page.
+4. **Retrieve** — a question is matched by words (exact, robust, offline) and
+   optionally by vectors (semantic, cross-language), then reranked.
+5. **Answer with citations** — anything returned can be traced, and quotes can
+   be verified verbatim.
+
+design-kb does steps 1–4, plus a citation checker for step 5. It does not
+generate prose itself: that is the job of the model you plug into it over MCP.
+
+## How it works
+
+```mermaid
+flowchart LR
+  A["Your folders<br/>(read-only)"] -->|scan, resume, write-guard| B["Connectors<br/>33 built-in formats"]
+  B --> C["Assets + FTS5 + vectors<br/>one SQLite library"]
+  C --> D["Search<br/>word + vector + rerank<br/>copies folded"]
+  C --> E["Tools<br/>prior · diagnose · find<br/>pareto · verify · graph"]
+  D --> F["CLI · Web UI · MCP"]
+  E --> F
+```
+
+### The five levels
+
+| Level | Meaning | Example |
+|---|---|---|
+| L0 | catalog only | a `.vtu` mesh: name, size, hash |
+| L1 | parsed by a connector | a Touchstone file into ports, points, S-parameters |
+| L2 | a vendor tool on a copy | an Ansys project read through PyAEDT |
+| L3 | document structure | headings, tables, figures with page references |
+| L4 | approved model output | a caption or extract a person reviewed |
+
+Files whose format has no connector are still cataloged (L0) and stay
+searchable by name and path; `dkb coverage` shows what was understood and what
+is still only cataloged.
+
+### Formats read out of the box
+
+33 connectors, all optional-extras aware — a connector whose extra is not
+installed steps aside and the file falls back to a catalog entry.
+
+| Family | Formats |
+|---|---|
+| Documents | PDF (pages, headings, tables, figures; scanned pages through OCR), Word, PowerPoint, Excel, legacy Office via LibreOffice, HTML, EPUB, plain text, Markdown |
+| RF & EDA | Touchstone 1.x/2.0, CITIfile, MDIF, SPICE netlists, Verilog/SystemVerilog/VHDL, constraint sidecars, KiCad and Eagle boards, Gerber, Excellon, IPC-D-356, ODB++, GDSII (OASIS with `gdstk`) |
+| Data | CSV/TSV tables, NPY/NPZ, HDF5, MAT, Parquet, arrays with derived summaries |
+| CAD & images | DXF, STEP, STL, SVG, bitmap pictures, Ansys projects (PyAEDT on a copy) |
+| Structure | ZIP archives expanded member by member; a folder holding a trigger file claimed whole by one connector |
+
+The table is generated from the registry:
+[`docs/connectors.md`](docs/connectors.md). Writing your own connector is a
+single file with an `extract` method — see
+[`docs/writing-a-connector.md`](docs/writing-a-connector.md).
+
+### Ranking, honestly
+
+Word search ranks by how many query terms a passage holds, then bm25; each hit
+says its coverage, and `--min-coverage 1` requires every word. With vectors
+configured, candidates from both sides are fused, copies fold to one hit, and a
+reranker rescales the shortlist. The thresholds are documented in
+[`docs/search.md`](docs/search.md), including where the method is weak.
+
+Measured on a private 165,000-asset library (the numbers are aggregates, no
+content): a 32-question set over real files scored recall@5 0.9688 and MRR
+0.8198 with the full stack; a 22-question set over synthetic documents scored
+1.0000 and 0.8788. `dkb eval` reproduces such numbers, reports nDCG@k, MAP and
+latency percentiles, and `dkb eval --diff` compares two saved reports.
+
+### Copies, and what folding changes
+
+On that library, 43,318 assets were found to be copies of another (9,602
+clusters) — mirrored folders and regenerated documentation. After
+`dkb dedup mark`, search treats each cluster as one candidate, lists the other
+copies on the hit, and embedding skips them by default. Without folding, three
+of the 32 evaluation questions were lost to duplicate passages filling the top
+of the page.
+
+### The optional model layer
+
+Nothing downloads a model at run time and nothing calls out unless you
+configure it. Two places accept local models: a sentence-embedding/reranking
+pair for search (ONNX folders you place on disk), and an OpenAI-compatible
+endpoint for captions, field extraction and notes. Model output goes through a
+review queue; extracted fields survive only when their quotes are found
+verbatim in the source.
+
+## Tour of the web page
+
+`dkb serve` is a single read-only page over HTTP, bound to loopback by default.
+It has two complete themes, 墨 (ink) and 纸 (paper), switched in the header and
+remembered; the charts are redrawn live on a switch. Every tab starts with a
+one-sentence introduction and a collapsible explanation of its terms, and the
+header carries a glossary.
+
+| Light theme | Curves and Smith chart |
+|---|---|
+| ![Search, paper theme](docs/images/ui-search-light.png) | ![S-parameters](docs/images/ui-curves-dark.png) |
+
+**Curves.** Pick S-parameter assets from the library and draw every recorded
+parameter in dB against frequency, with the target band and a −10 dB guide,
+beside the S11 trajectory on a Smith chart. Files with magnitude only say why
+the Smith chart is empty.
+
+**Pareto.** Choose a template family and two or three objectives; recorded
+points on the front are bright, dominated points are dimmed, and clicking a
+point opens the asset behind it.
+
+![Pareto front](docs/images/ui-pareto-dark.png)
+
+**Prior pack.** For a family, the recommended search box from the points that
+were actually recorded — IQR by default, min–max as an option — with the
+individual recorded points listed under it.
+
+![Prior pack](docs/images/ui-prior-dark.png)
+
+**Diagnose.** Describe a symptom; recorded rules, parameter sensitivity and the
+prior range are chained into a suggestion sheet, with citations you can verify
+in one click.
+
+![Diagnose](docs/images/ui-diagnose-dark.png)
+
+**Glossary.** Every term a newcomer meets — asset, root, L0–L4, derived,
+fidelity tier, coverage, copy folding, citation check — defined in one dialog.
+
+![Glossary](docs/images/ui-glossary-dark.png)
+
+## Using it next to rfauto
+
+[rfauto](https://github.com/geer1895/rfauto) is a separate, independently
+developed tuning tool. design-kb ships three connectors that read what rfauto
+writes — run folders, its structured knowledge files and evaluation points — so
+one library can hold a project's tuning history next to its datasheets and
+measurements. The two projects are independent: design-kb neither imports
+rfauto nor bundles it, and every rfauto-related feature is off until such
+folders are added as roots.
+
+What that enables, once a runs folder is registered:
+
+```bash
+dkb prior wilkinson_power_divider --f0 2.4      # where it has actually worked
+dkb diagnose "S11 谐振频率偏高" --template wilkinson_power_divider
+dkb find-design --band 2.3 2.5 --s11-max -15
+dkb pareto wilkinson_power_divider --objective il_db:min --objective s11_db:min
+```
+
+A worked example and the format contract are in [`docs/rfauto.md`](docs/rfauto.md).
+The warm-start benchmark protocol lives in [`docs/benchmarks.md`](docs/benchmarks.md).
+
+## Serving it to an agent (MCP)
+
+```bash
+dkb mcp                                   # stdio, for an IDE or agent
+dkb mcp --transport http --port 8765      # streamable HTTP, loopback only
+```
+
+18 tools cover search, context packs, priors, diagnosis, spec finding,
+comparison, Pareto, stats, coverage, graph walking, notes and citation
+verification. Every tool has an output schema; the protocol and client snippets
+are in [`docs/mcp.md`](docs/mcp.md).
+
+## Privacy and safety
+
+- Sources are opened read-only; during a scan an audit hook makes this process
+  unable to write into them.
+- The library is one SQLite database plus its index, under a folder you choose
+  (`~/.design-kb` by default, `--home` or `DKB_HOME` to move it).
+- No telemetry, no uploads, no model downloads at run time.
+- Exports are scrubbed of machine details and refused while the check still
+  recognises anything; a root marked NDA never leaves.
+- The web page and the HTTP transport bind to the loopback address and refuse external
+  resources: no CDN, no web font, no remote image.
 
 ## Install
 
 ```bash
-pip install design-kb                 # core: catalog, full text, structured search
-pip install "design-kb[mcp]"          # + serve the library over MCP
-pip install "design-kb[docs,ocr,mcp]" # + PDF/Office/HTML, text recognition, MCP
-pip install "design-kb[all]"          # everything that installs cleanly (see docs/limits.md)
+pip install design-kb                  # core: catalog, full text, structured search
+pip install "design-kb[mcp]"           # + MCP server
+pip install "design-kb[docs,ocr]"      # + PDF/Office/HTML/EPUB and text recognition
+pip install "design-kb[all]"           # everything that installs cleanly
 ```
 
-Every extra works offline, and nothing downloads a model at run time. The
-dependency trees were audited for 0.1.0: no package is GPL or LGPL; a few carry
-another permissive licence (details in
-[docs/contributing.md](docs/contributing.md#dependencies-and-licences)). The
-`ansys` extra additionally needs an Ansys Electronics Desktop installation and
-its licence.
+Python 3.11+. Every extra works offline. The dependency trees were audited for
+0.1.0: no GPL or LGPL package (details in
+[`docs/contributing.md`](docs/contributing.md#dependencies-and-licences)).
+From a checkout: `pip install -e ".[docs,ocr,mcp]"`.
 
-## Quick start
+### Your own library
 
 ```bash
-pip install "design-kb[docs,ocr]"
-dkb demo                                             # sample files + a library of their own + a scored retrieval test
-dkb --home dkb-demo-library search "isolation resistor"
-dkb --home dkb-demo-library context "WD-2242 divider @2.4GHz"
-rm -r dkb-demo dkb-demo-library                      # the demo owns exactly these two folders
+dkb init
+dkb root add papers <folder>          # only ever read
+dkb scan
+dkb status
+dkb search "input return loss" --kind table
+dkb serve
 ```
 
-`dkb demo` writes a small, deliberately mixed set of *synthetic* files into a
-new folder, indexes them into a library of its own, and scores a retrieval
-evaluation set against it. Cases that need a missing extra are reported as
-skipped, never as passed. Your own library (`~/.design-kb`, or `$DKB_HOME`) is
-never touched. The full walk-through is in [docs/quickstart.md](docs/quickstart.md).
+## Repository layout
 
-## Highlights
+```
+src/design_kb/        the package (store, pipeline, search, service, web, mcp, connectors/)
+tests/                618 tests, no network
+docs/                 architecture, CLI, configuration, connectors, search, MCP, limits, ...
+benchmarks/           warm-start protocol and recorded results
+examples/             sample configs, hooks, task sets
+```
 
-- **Five levels of understanding.** Every file is cataloged (L0); formats
-  with a connector are parsed (L1); vendor tools can read projects on a copy
-  (L2); documents come apart into headings, tables and figures with page
-  references (L3); approved model output sits at L4 with its evidence
-  attached.
-- **Search without models.** Full text (English, numbers, Chinese) and
-  structured field filters work offline. Ranking is by how many of the
-  query's words a passage holds, so a missing word never blanks the answer;
-  each hit says its coverage.
-- **Context packs.** One command gathers, for a question in plain words, the
-  runs of the family it names, the best points recorded, and the passages
-  that speak to the rest — each with its origin, within a character budget.
-- **Relations between assets.** Read out of the records by fixed rules: a
-  run uses a template and fired on rules, a trial belongs to a run, a passage
-  is part of its document. Search can follow them from its best hits, and each
-  result says how it was reached.
-- **Design notes held to their evidence.** What was learned goes in with
-  verbatim quotes that are checked first; a model's note waits for a person;
-  a note a later finding overturns is superseded, never deleted.
-- **Trade-offs, transfer, training sets.** The Pareto front of a family's
-  recorded points, a first-order scaling to a band or substrate with no exact
-  match (labelled as derived on every number), and leak-free dataset exports —
-  each saying that it describes what was recorded, not what is true.
-- **Copies of one text.** A data lake holds many documents several times.
-  `dkb dedup` finds which assets are copies of which, picks one to stand for
-  them by where it sits, and from then on search folds the copies behind one
-  hit, lists the others on it, and embedding skips them. Nothing is deleted.
-- **RF and EDA formats.** Netlists, S-parameter files (Touchstone 1.x and 2.0,
-  CITIfile, MDIF), layout (GDSII without any extra, OASIS with one), boards,
-  CAD, tables and arrays, with derived quality fields where the data allows
-  (−10 dB bandwidth, reciprocity, the largest singular value).
-- **A local page with RF charts.** `dkb serve` draws S-parameter curves with
-  the target band, an S11 Smith chart and a Pareto front as inline SVG — no
-  CDN, no web font, loopback only. Two complete themes (ink dark, paper
-  light) with a switch in the header that redraws the charts and is
-  remembered.
-- **MCP server.** The same library over stdio for IDEs and agents, or over
-  HTTP (loopback by default) for a web front end: tools with annotations and
-  output schemas, read-only resources, and the prompts for the workflows that
-  recur in RF work.
-- **Read-only sources.** A scan opens the source tree only for reading, and
-  the process is made unable to write into it while it runs. Interrupting and
-  re-running a scan is safe; one broken file never stops it.
-- **Exports you can hand to someone.** Selected assets are scrubbed of
-  machine details and checked; while the check still recognises anything, the
-  pack is refused. A root marked NDA never leaves.
+## Status, limits, roadmap
 
-## Documentation
+0.1.0, beta. The storage, ingestion, search, MCP and export cores are covered by
+tests; format connectors keep being added. Known gaps are written down honestly
+in [`docs/limits.md`](docs/limits.md): approximate vector indexes do not beat
+the exact scan at our sizes, Docling is wired but not yet run here, some formats
+have only synthetic samples, and the model layer has not been tested against a
+real external LLM endpoint on this machine.
 
-| | |
-|---|---|
-| [Quickstart](docs/quickstart.md) | install, first library, first questions |
-| [Architecture](docs/architecture.md) | the library folder, the scan guarantees, the levels |
-| [Configuration](docs/configuration.md) | every setting in `dkb.toml` |
-| [CLI reference](docs/cli.md) | every command and option |
-| [Connectors](docs/connectors.md) | what is read, and how far |
-| [Writing a connector](docs/writing-a-connector.md) | the contract, a runnable example, versioning |
-| [Search and retrieval](docs/search.md) | ranking, coverage, filters, evaluation sets |
-| [MCP integration](docs/mcp.md) | stdio and HTTP, the tool list, client snippets |
-| [The optional model layer](docs/models.md) | vectors, model endpoints, the review queue |
-| [Privacy and security](docs/privacy.md) | what is read, what is written, what never leaves |
-| [Using it next to rfauto](docs/rfauto.md) | runs, priors, warm-start benchmarks |
-| [Benchmarks](docs/benchmarks.md) | the warm-start protocol and recorded results |
-| [Limits and known gaps](docs/limits.md) | what the search cannot do yet, honestly |
-| [Troubleshooting](docs/troubleshooting.md) | common failures and what they mean |
-| [Contributing](docs/contributing.md) | development setup, tests, licence |
+Roadmap (roughly in order): a design-task evaluation set over a real library,
+latency measurements on a quiet machine, structural retrieval for small tables,
+and a CST connector when a machine with CST is available.
 
-## Relationship to rfauto
+## Contributing
 
-[rfauto](https://github.com/geer1895/rfauto) is a separate, independently
-developed tuning tool. design-kb ships connectors that read the folders and knowledge
-files rfauto writes, so one library can hold a project's tuning history next
-to its datasheets and measurements; details and a worked example are in
-[docs/rfauto.md](docs/rfauto.md). The two projects are independent:
-design-kb neither imports rfauto nor bundles it, and every rfauto-related
-feature is off until such folders are added as roots.
-
-## Status
-
-0.1.0, beta: the storage, ingestion, search, MCP and export cores are in
-place and covered by tests; format connectors keep being added. See
-[CHANGELOG.md](CHANGELOG.md) and [docs/limits.md](docs/limits.md) before
-relying on it.
+Development setup, tests and the licence policy are in
+[`docs/contributing.md`](docs/contributing.md). Connectors are the easiest way
+in: one file, one `extract` method, one test.
 
 ## License
 
-Apache-2.0 (see [LICENSE](LICENSE)). Dependencies must carry a permissive
-licence, and no GPL or LGPL package is accepted; what the 0.1.0 audit found is
-summarised in
-[docs/contributing.md](docs/contributing.md#dependencies-and-licences).
+Apache-2.0 — see [LICENSE](LICENSE). Dependencies must carry a permissive
+licence; no GPL or LGPL package is accepted. The 0.1.0 audit is summarised in
+[`docs/contributing.md`](docs/contributing.md#dependencies-and-licences).
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
