@@ -125,7 +125,15 @@ generate prose itself: that is the job of the model you plug into it over MCP.
 
 ## How it works
 
-![How design-kb works](docs/images/architecture.png)
+```mermaid
+flowchart LR
+  A["Your folders<br/>(read-only)"] -->|scan, resume, write-guard| B["Connectors<br/>33 built-in formats"]
+  B --> C["Assets + FTS5 + vectors<br/>one SQLite library"]
+  C --> D["Search<br/>word + vector + rerank<br/>copies folded"]
+  C --> E["Tools<br/>prior · diagnose · find<br/>pareto · verify · graph"]
+  D --> F["CLI · Web UI · MCP"]
+  E --> F
+```
 
 ### The five levels
 
