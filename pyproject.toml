@@ -93,9 +93,6 @@ Changelog = "https://github.com/geer1895/rfauto-kb/blob/main/CHANGELOG.md"
 [tool.hatch.build.targets.wheel]
 packages = ["src/design_kb"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"src/design_kb/web_static" = "design_kb/web_static"
-
 [tool.hatch.build.targets.sdist]
 include = [
   "src",
