@@ -52,6 +52,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -112,8 +113,8 @@ def _missing_extra(backend: str) -> ImportError:
     package = _BACKEND_MODULES[backend]
     return ImportError(
         f'vector_index = "{backend}" needs the optional package "{package}", which is not '
-        f'installed. Install it with "pip install design-kb[ann]" (or "pip install {package}"); '
-        "nothing is ever downloaded or installed at run time."
+        f'installed. Install it from the source checkout with \'pip install -e ".[ann]"\' '
+        f'(or "pip install {package}"); nothing is ever downloaded or installed at run time.'
     )
 
 
@@ -160,11 +161,10 @@ def ids_xor(asset_ids: Sequence[str]) -> str:
 def store_gate(store: Store, encoder_name: str) -> tuple[int, int, int, int]:
     """Aggregates over one encoder's rows: ``(count, total vector byte length,
     dim min, dim max)``. Reads no blobs - ``LENGTH`` comes from the record
-    headers - but does scan the encoder's entries, so it belongs to open and
-    rebuild paths, not the per-query path (see :func:`cached_backend`)."""
+    headers - and joins ``assets`` to match :func:`store_stamp`."""
     row = store.conn.execute(
-        "SELECT COUNT(*), COALESCE(SUM(LENGTH(vector)), 0), COALESCE(MIN(dim), 0), COALESCE(MAX(dim), 0) "
-        "FROM asset_vectors WHERE encoder = ?",
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(v.vector)), 0), COALESCE(MIN(v.dim), 0), COALESCE(MAX(v.dim), 0) "
+        "FROM asset_vectors v JOIN assets a ON a.asset_id = v.asset_id WHERE v.encoder = ?",
         (encoder_name,),
     ).fetchone()
     return int(row[0]), int(row[1]), int(row[2]), int(row[3])
@@ -240,6 +240,27 @@ def _vector_bytes(row: Any) -> bytes:
     if hasattr(row, "dtype"):
         return row.astype("<f4", copy=False).tobytes()
     return array("f", row).tobytes()
+
+
+def _check_nonzero_finite(row: Any) -> None:
+    """Reject zero-norm or non-finite vectors so L2-to-cosine distances stay valid."""
+    if hasattr(row, "dtype"):
+        import numpy as np
+
+        arr = np.asarray(row, dtype=np.float32)
+        if not bool(np.all(np.isfinite(arr))):
+            raise ValueError("cannot index non-finite vector in sqlite-vec")
+        if float(arr @ arr) <= 0.0:
+            raise ValueError("cannot index zero-norm vector in sqlite-vec")
+        return
+    norm_sq = 0.0
+    for val in row:
+        fv = float(val)
+        if not math.isfinite(fv):
+            raise ValueError("cannot index non-finite vector in sqlite-vec")
+        norm_sq += fv * fv
+    if norm_sq <= 0.0:
+        raise ValueError("cannot index zero-norm vector in sqlite-vec")
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -537,7 +558,7 @@ class USearchHnswBackend:
         except (TypeError, ValueError, IndexError):
             return False
         stamp = sidecar.get("stamp") or {}
-        if not stamp or int(stamp.get("count") or -1) != len(keys):
+        if not stamp or int(stamp["count"] if "count" in stamp and stamp["count"] is not None else -1) != len(keys):
             return False
         try:
             index = self._new_index()
@@ -563,28 +584,30 @@ class USearchHnswBackend:
         self.rebuild(ids, vectors)
 
     def rebuild(self, ids: Sequence[str], vectors: Sequence[Any]) -> None:
+        # Build the new graph outside the lock so concurrent readers aren't stalled.
+        index = self._new_index()
+        ids = list(ids)
+        n = len(ids)
+        if n:
+            matrix = self._as_matrix(vectors, n)
+            for start in range(0, n, _REBUILD_CHUNK):
+                end = min(start + _REBUILD_CHUNK, n)
+                keys = range(start, end)
+                index.add(keys, matrix[start:end], threads=_HNSW_BUILD_THREADS)
+        store = self._store_ref()
+        # A rebuild that read the store stamps from the store itself, so the
+        # sidecar describes exactly the table this index was built from.
+        stamp = (
+            store_stamp(store, self.encoder_name)
+            if store is not None
+            else _stamp_from_ids(ids, self.dim, None, self.encoder_name)
+        )
         with self._lock:
-            index = self._new_index()
-            ids = list(ids)
-            n = len(ids)
-            if n:
-                matrix = self._as_matrix(vectors, n)
-                for start in range(0, n, _REBUILD_CHUNK):
-                    end = min(start + _REBUILD_CHUNK, n)
-                    keys = range(start, end)
-                    index.add(keys, matrix[start:end], threads=_HNSW_BUILD_THREADS)
             self._index = index
             self._keys = dict(enumerate(ids))
             self._key_of = {asset_id: key for key, asset_id in self._keys.items()}
             self._next_key = n
-            store = self._store_ref()
-            # A rebuild that read the store stamps from the store itself, so the
-            # sidecar describes exactly the table this index was built from.
-            self.stamp = (
-                store_stamp(store, self.encoder_name)
-                if store is not None
-                else _stamp_from_ids(ids, self.dim, None, self.encoder_name)
-            )
+            self.stamp = stamp
             self._dirty = n > 0
             self._save_index()
             self._persist_sidecar()
@@ -826,7 +849,8 @@ class SqliteVecBackend:
             with self._lock:
                 self._create_tables()
                 count = int(self._conn.execute("SELECT COUNT(*) FROM vec_ids").fetchone()[0])
-                if count != int(stamp.get("count") or -1):
+                expected_count = int(stamp["count"] if "count" in stamp and stamp["count"] is not None else -1)
+                if count != expected_count:
                     return False
                 # Touching the vec0 table reads the file: a corrupt one raises here.
                 self._conn.execute("SELECT 1 FROM vec_items LIMIT 1").fetchall()
@@ -845,57 +869,59 @@ class SqliteVecBackend:
         self.rebuild(ids, vectors)
 
     def rebuild(self, ids: Sequence[str], vectors: Sequence[Any]) -> None:
+        ids = list(ids)
+        rows = [(ordinal + 1, asset_id) for ordinal, asset_id in enumerate(ids)]
+        encoded: list[tuple[int, bytes]] = []
+        for (rowid, _asset_id), vec in zip(rows, vectors, strict=True):
+            _check_nonzero_finite(vec)
+            encoded.append((rowid, _vector_bytes(vec)))
+        store = self._store_ref()
+        stamp = (
+            store_stamp(store, self.encoder_name)
+            if store is not None
+            else _stamp_from_ids(ids, self.dim, None, self.encoder_name)
+        )
         with self._lock:
-            ids = list(ids)
-            rows = [(ordinal + 1, asset_id) for ordinal, asset_id in enumerate(ids)]
             self._conn.execute("DELETE FROM vec_ids")
             self._conn.execute("DELETE FROM vec_items")
             self._conn.executemany(
                 "INSERT INTO vec_ids (rowid, asset_id) VALUES (?, ?)", rows
             )
             self._conn.executemany(
-                "INSERT INTO vec_items (rowid, embedding) VALUES (?, ?)",
-                (
-                    (rowid, _vector_bytes(vec))
-                    for (rowid, _asset_id), vec in zip(rows, vectors, strict=True)
-                ),
+                "INSERT INTO vec_items (rowid, embedding) VALUES (?, ?)", encoded
             )
             self._conn.commit()
-            store = self._store_ref()
-            # A rebuild that read the store stamps from the store itself, so the
-            # sidecar describes exactly the table this index was built from.
-            self.stamp = (
-                store_stamp(store, self.encoder_name)
-                if store is not None
-                else _stamp_from_ids(ids, self.dim, None, self.encoder_name)
-            )
+            self.stamp = stamp
             self._persist_sidecar()
 
     def query(self, vector: Sequence[float], k: int, allowed_ids: set[str] | None = None) -> list[tuple[str, float]]:
         if self._conn is None:
             return []
+        blob = _vector_bytes(vector)
         with self._lock:
             rows = self._conn.execute(
-                "SELECT rowid, distance FROM vec_items WHERE embedding MATCH ? AND k = ?",
-                (_vector_bytes(vector), int(k)),
+                "WITH matches AS ("
+                "  SELECT rowid, distance FROM vec_items WHERE embedding MATCH ? AND k = ?"
+                ") "
+                "SELECT i.asset_id, m.distance FROM matches m JOIN vec_ids i ON i.rowid = m.rowid "
+                "ORDER BY m.distance",
+                (blob, int(k)),
             ).fetchall()
-            out: list[tuple[str, float]] = []
-            for rowid, distance in rows:
-                hit = self._conn.execute(
-                    "SELECT asset_id FROM vec_ids WHERE rowid = ?", (int(rowid),)
-                ).fetchone()
-                if hit is None:
-                    continue
-                if allowed_ids is not None and hit[0] not in allowed_ids:
-                    continue
-                # Unit vectors on both sides: L2 distance d means cosine 1 - d^2 / 2.
-                out.append((hit[0], 1.0 - float(distance) * float(distance) / 2.0))
+        out: list[tuple[str, float]] = []
+        for asset_id, distance in rows:
+            if allowed_ids is not None and asset_id not in allowed_ids:
+                continue
+            # Unit vectors on both sides: L2 distance d means cosine 1 - d^2 / 2.
+            out.append((asset_id, 1.0 - float(distance) * float(distance) / 2.0))
         return out
 
     def upsert(self, ids: Sequence[str], vectors: Sequence[Any]) -> None:
+        prepared: list[tuple[str, bytes]] = []
+        for asset_id, vec in zip(ids, vectors, strict=True):
+            _check_nonzero_finite(vec)
+            prepared.append((asset_id, _vector_bytes(vec)))
         with self._lock:
-            for asset_id, vec in zip(ids, vectors, strict=True):
-                blob = _vector_bytes(vec)
+            for asset_id, blob in prepared:
                 hit = self._conn.execute(
                     "SELECT rowid FROM vec_ids WHERE asset_id = ?", (asset_id,)
                 ).fetchone()

@@ -76,6 +76,11 @@ class IngestSettings:
     # which needs the docling extra and a local folder of model artifacts; nothing is downloaded).
     pdf_backend: str = "default"
     docling_artifacts_dir: str = ""
+    # On-demand single-file AEDT reads via `dkb read` / `dkb_read_file` (excluded from connector stamp).
+    # Requires `ansys_read = true` as well unless overridden one-shot with `--allow-aedt` / `allow_aedt`.
+    ansys_agent_read: bool = False
+    # Optional rfauto-contract physics audit during S-parameter ingestion (defaults off).
+    contract_check: bool = False
 
 
 @dataclass
@@ -118,6 +123,42 @@ class DedupSettings:
     min_chars: int = 200
 
 
+def _coerce_bool(key: str, value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"config option {key!r} must be a boolean, got {type(value).__name__}")
+
+
+def _coerce_int(key: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"config option {key!r} must be an integer, got {type(value).__name__}")
+    return value
+
+
+def _coerce_float(key: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"config option {key!r} must be a number, got {type(value).__name__}")
+    return float(value)
+
+
+def _coerce_ingest_value(key: str, current: Any, value: Any) -> Any:
+    if isinstance(current, bool):
+        return _coerce_bool(f"ingest.{key}", value)
+    if isinstance(current, int):
+        return _coerce_int(f"ingest.{key}", value)
+    if isinstance(current, float):
+        return _coerce_float(f"ingest.{key}", value)
+    if isinstance(current, str):
+        if not isinstance(value, str):
+            raise ValueError(f"config option 'ingest.{key}' must be a string, got {type(value).__name__}")
+        return value
+    if isinstance(current, list):
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise ValueError(f"config option 'ingest.{key}' must be a list of strings")
+        return list(value)
+    return value
+
+
 @dataclass
 class LibraryConfig:
     home: Path
@@ -145,23 +186,35 @@ class LibraryConfig:
             ingest = raw.get("ingest", {})
             for key in IngestSettings.__dataclass_fields__:
                 if key in ingest:
-                    setattr(config.ingest, key, ingest[key])
-            config.connectors_disabled = list(raw.get("connectors", {}).get("disabled", []))
+                    current = getattr(config.ingest, key)
+                    setattr(config.ingest, key, _coerce_ingest_value(key, current, ingest[key]))
+            config.connectors_disabled = [str(x) for x in raw.get("connectors", {}).get("disabled", [])]
             for key in ModelSettings.__dataclass_fields__:
                 if key in raw.get("models", {}):
                     setattr(config.models, key, str(raw["models"][key]))
             search_raw = raw.get("search", {})
             if "query_expansion" in search_raw:
-                config.search.query_expansion = bool(search_raw["query_expansion"])
+                config.search.query_expansion = _coerce_bool(
+                    "search.query_expansion", search_raw["query_expansion"]
+                )
             if "synonyms_file" in search_raw:
                 config.search.synonyms_file = str(search_raw["synonyms_file"])
             dedup_raw = raw.get("dedup", {})
             for key in DedupSettings.__dataclass_fields__:
                 if key in dedup_raw:
-                    setattr(config.dedup, key, dedup_raw[key])
+                    current = getattr(config.dedup, key)
+                    if isinstance(current, int) and not isinstance(current, bool):
+                        setattr(config.dedup, key, _coerce_int(f"dedup.{key}", dedup_raw[key]))
+                    else:
+                        setattr(config.dedup, key, _coerce_float(f"dedup.{key}", dedup_raw[key]))
             for name, entry in raw.get("substrates", {}).items():
-                numbers = {key: float(entry[key]) for key in ("er", "h_mm")
-                           if isinstance(entry, dict) and isinstance(entry.get(key), (int, float))}
+                numbers = {
+                    key: float(entry[key])
+                    for key in ("er", "h_mm")
+                    if isinstance(entry, dict)
+                    and isinstance(entry.get(key), (int, float))
+                    and not isinstance(entry.get(key), bool)
+                }
                 if numbers:
                     config.substrates[str(name)] = numbers
         return config
@@ -204,7 +257,13 @@ class LibraryConfig:
             lines += ["", "[[roots]]", f"name = {quote(root.name)}",
                       f"path = {quote(root.path)}", f"nda = {'true' if root.nda else 'false'}",
                       f"exclude = [{', '.join(quote(p) for p in root.exclude)}]"]
-        self.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        payload = "\n".join(lines) + "\n"
+        tmp = self.home / f".{CONFIG_NAME}.{os.getpid()}.tmp"
+        with tmp.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self.path)
 
     def root(self, name: str) -> RootConfig | None:
         for candidate in self.roots:

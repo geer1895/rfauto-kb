@@ -475,7 +475,7 @@ def test_the_table_limits_are_ingest_settings_and_changing_one_reads_the_tables_
     assert first.ok == 1
     recorded = file_row(store, "demo", "curves.csv")
     assert recorded["connector_id"] == "table"
-    assert recorded["connector_version"] == f"1|table_max_mb={defaults.table_max_mb},table_max_rows={defaults.table_max_rows}"
+    assert recorded["connector_version"] == f"{tables.TableConnector.version}|table_max_mb={defaults.table_max_mb},table_max_rows={defaults.table_max_rows}"
     fields = json.loads(store.conn.execute("SELECT fields_json FROM assets WHERE kind = 'table'").fetchone()[0])
     assert fields["n_rows"] == 40 and "truncated" not in fields
     store.close()
@@ -483,7 +483,7 @@ def test_the_table_limits_are_ingest_settings_and_changing_one_reads_the_tables_
     store, ingestor = make_ingestor(home, settings=IngestSettings(table_max_rows=10))
     second = ingestor.scan(root)
     assert (second.ok, second.skipped) == (1, 0)  # read again because the setting changed
-    assert file_row(store, "demo", "curves.csv")["connector_version"] == f"1|table_max_mb={defaults.table_max_mb},table_max_rows=10"
+    assert file_row(store, "demo", "curves.csv")["connector_version"] == f"{tables.TableConnector.version}|table_max_mb={defaults.table_max_mb},table_max_rows=10"
     fields = json.loads(store.conn.execute("SELECT fields_json FROM assets WHERE kind = 'table'").fetchone()[0])
     assert fields["n_rows"] == 10 and "only the first 10 rows" in fields["truncated"]
 

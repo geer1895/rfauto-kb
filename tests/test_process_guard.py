@@ -105,3 +105,52 @@ def test_a_folder_inside_can_be_excepted(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.split() == ["wrote", "refused"]
     assert (protected / "cache" / "hit.bin").is_file() and not (protected / "elsewhere.bin").exists()
+
+
+def test_guarded_command_preserves_existing_pythonpath(tmp_path: Path, monkeypatch) -> None:
+    existing = os.pathsep.join([str(tmp_path / "mod1"), str(tmp_path / "mod2")])
+    monkeypatch.setenv("PYTHONPATH", existing)
+    _cmd, extra = guarded_command(["python", "-c", "pass"], [str(tmp_path)])
+    parts = extra["PYTHONPATH"].split(os.pathsep)
+    assert parts[0].endswith("process_guard")
+    assert str(tmp_path / "mod1") in parts and str(tmp_path / "mod2") in parts
+
+
+def test_child_guard_raises_eperm_and_blocks_symlinks(tmp_path: Path) -> None:
+    import errno
+
+    protected = tmp_path / "protected_eperm"
+    protected.mkdir()
+    (protected / "keep.txt").write_text("keep", encoding="utf-8")
+    alias = tmp_path / "alias_eperm"
+    has_symlink = True
+    try:
+        os.symlink(protected, alias, target_is_directory=True)
+    except OSError:
+        has_symlink = False
+
+    code = (
+        "import errno, sys\n"
+        "target, has_link = sys.argv[1], sys.argv[2] == '1'\n"
+        "out = []\n"
+        "try:\n"
+        "    open(target + '/new.txt', 'w')\n"
+        "except PermissionError as exc:\n"
+        "    out.append(f'errno={exc.errno == errno.EPERM}')\n"
+        "if has_link:\n"
+        "    try:\n"
+        "        open(sys.argv[3] + '/via_link.txt', 'w')\n"
+        "    except PermissionError as exc:\n"
+        "        out.append(f'symlink={exc.errno == errno.EPERM}')\n"
+        "print(' '.join(out))\n"
+    )
+    command, extra = guarded_command(
+        [sys.executable, "-c", code, str(protected), "1" if has_symlink else "0", str(alias)],
+        [str(protected)],
+    )
+    proc = subprocess.run(command, env={**os.environ, **extra}, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "errno=True" in proc.stdout
+    if has_symlink:
+        assert "symlink=True" in proc.stdout
+    assert errno.EPERM > 0

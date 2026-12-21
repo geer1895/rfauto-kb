@@ -203,20 +203,20 @@ def test_newer_connector_reextracts_its_files_including_inside_unchanged_archive
     store.close()
 
     class NewTextConnector(TextConnector):
-        version = "3"
+        version = "4"
 
     reopened = Store.open(home / "dkb.sqlite3")
     registry = build_registry((NewTextConnector(), ZipExpander(), TableConnector(), CatalogConnector()))
     report = Ingestor(reopened, registry, home).scan(_root(data, exclude=["skipme.*"]))
 
-    # Redone: three top-level text files, the JSON record (whose connector has moved
-    # to a newer version), the outer archive, the bundled readme, the nested archive
-    # and the text file inside it.
-    assert (report.ok, report.empty, report.degraded, report.skipped) == (8, 1, 0, 4)
+    # Redone: three top-level text files, the JSON record, the outer archive, the bundled
+    # readme, the nested archive, the text file inside it, and the CSV table (also triggered
+    # by the archive re-expansion).
+    assert (report.ok, report.empty, report.degraded, report.skipped) == (9, 1, 0, 3)
     assert report.seen == TOP_LEVEL + MEMBERS and report.missing == 0
-    assert file_row(reopened, "demo", FOLDER + "notes.txt")["connector_version"] == "3"
-    assert file_row(reopened, "demo", FOLDER + "bundle.zip#readme.md")["connector_version"] == "3"
-    assert file_row(reopened, "demo", FOLDER + "bundle.zip#inner.zip#deep.txt")["connector_version"] == "3"
+    assert file_row(reopened, "demo", FOLDER + "notes.txt")["connector_version"] == "4"
+    assert file_row(reopened, "demo", FOLDER + "bundle.zip#readme.md")["connector_version"] == "4"
+    assert file_row(reopened, "demo", FOLDER + "bundle.zip#inner.zip#deep.txt")["connector_version"] == "4"
     assert file_row(reopened, "demo", FOLDER + "mesh.vtu")["connector_version"] == "1"
     assert reopened.conn.execute(
         "SELECT COUNT(*) FROM files WHERE status NOT IN ('ok', 'empty', 'degraded')"
@@ -399,13 +399,13 @@ def test_a_library_installed_later_has_unchanged_files_read_again(
     # Without the library the files are read, and what there was to read them with is recorded with them.
     first = _scan(home, make(), root)
     assert (first.ok, first.empty, first.degraded) == (11, 1, 1)  # as with the built-in registry
-    assert _row(home, FOLDER + "notes.txt")["connector_version"] == "2+|ocr=True"
+    assert _row(home, FOLDER + "notes.txt")["connector_version"] == "3+|ocr=True"
 
     installed.add("some_optional_library")
     second = _scan(home, make(), root)
     # The four text files again, and the archive once more for the text file inside it. Nothing else.
     assert (second.ok, second.empty, second.skipped) == (7, 1, 5)
-    assert _row(home, FOLDER + "notes.txt")["connector_version"] == "2+some_optional_library|ocr=True"
+    assert _row(home, FOLDER + "notes.txt")["connector_version"] == "3+some_optional_library|ocr=True"
 
     # Nothing has changed since: everything is left alone.
     third = _scan(home, make(), root)
@@ -414,7 +414,7 @@ def test_a_library_installed_later_has_unchanged_files_read_again(
     # A setting the connector reads was changed: its files are read once more.
     fourth = _scan(home, make(), root, IngestSettings(ocr=False))
     assert (fourth.ok, fourth.empty, fourth.skipped) == (7, 1, 5)
-    assert _row(home, FOLDER + "notes.txt")["connector_version"] == "2+some_optional_library|ocr=False"
+    assert _row(home, FOLDER + "notes.txt")["connector_version"] == "3+some_optional_library|ocr=False"
 
 
 def test_a_file_that_waited_at_the_catalog_is_read_once_its_library_is_installed(
@@ -462,14 +462,14 @@ def test_the_stamp_follows_a_program_named_in_the_settings(tmp_path: Path) -> No
 
     legacy = LegacyOfficeConnector()
     for settings, expected in (
-        (IngestSettings(), "1|office_converter="),
-        (IngestSettings(office_converter="/opt/office/soffice"), "1|office_converter=/opt/office/soffice"),
+        (IngestSettings(), "2+docx.openpyxl.pptx|office_converter="),
+        (IngestSettings(office_converter="/opt/office/soffice"), "2+docx.openpyxl.pptx|office_converter=/opt/office/soffice"),
     ):
         # Naming the program has the old Office formats read again, whichever way they went before.
         store, ingestor = make_ingestor(tmp_path / "lib", build_registry((legacy, CatalogConnector())), settings)
         store.close()
         assert ingestor._stamp(legacy, "doc") == expected
-        assert ingestor._stamp(ingestor.catalog, "doc") == "1"  # the catalog reads nothing through it
+        assert ingestor._stamp(ingestor.catalog, "doc") == "1+docx.openpyxl.pptx"
 
 
 def test_root_anchored_exclusions_and_directory_pruning(
@@ -579,7 +579,7 @@ def test_a_member_is_stale_only_when_the_connector_that_read_it_changed(tmp_path
     # Two connectors list csv: the one for S-parameter curve folders and the plain table reader.
     # The member went to the second. What is recorded for it is that connector's stamp.
     member = file_row(store, "demo", FOLDER + "bundle.zip#sub/data.csv")
-    assert member["connector_id"] == "table" and member["connector_version"].startswith("1|table_max_mb=")
+    assert member["connector_id"] == "table" and member["connector_version"].startswith("2|table_max_mb=")
     store.close()
 
     # Nothing changed: the archive is not expanded again for it.

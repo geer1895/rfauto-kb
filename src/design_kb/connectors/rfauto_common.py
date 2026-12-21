@@ -46,6 +46,10 @@ _ENGINES = (
     "fake", "openems", "hfss", "ads", "comsol", "elmer", "ngspice", "xyce", "meep", "palace",
     "qucsatorrf", "ngsolve", "fdtdx", "mmt", "kicad", "vna", "icepak", "q3d", "aeds",
 )
+_ENGINE_PATTERNS = tuple(
+    (engine, re.compile(rf"(?<![a-z0-9]){re.escape(engine)}(?![a-z0-9])"))
+    for engine in _ENGINES
+)
 
 
 def redact(value: Any) -> Any:
@@ -91,7 +95,7 @@ def fidelity_tier(adapter: str | None) -> str:
     both the stand-in and a real engine appear, or ``unknown``.
     """
     text = (adapter or "").lower()
-    engines = {engine for engine in _ENGINES if engine in text}
+    engines = {engine for engine, pattern in _ENGINE_PATTERNS if pattern.search(text)}
     if not engines:
         return "unknown"
     real = engines - {"fake"}

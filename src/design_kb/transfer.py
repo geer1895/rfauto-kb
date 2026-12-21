@@ -22,14 +22,14 @@ guided wavelength scales the same way:
 - lengths along the direction of propagation: resonant arm lengths, coupling
   section lengths, transformer section lengths (they are fractions of
   ``lambda_g`` by construction);
-- trace widths **through the impedance constraint**: the width of a line is
-  chosen so the line hits a target impedance, and that impedance depends on
-  the width-to-height ratio and on ``eps_eff``; when the band and the
-  substrate move, the width that keeps the impedance moves in the same
-  first-order direction as a wavelength scaling.
 
-What does not scale:
+What does not scale by ``lambda_g``:
 
+- trace widths and gaps (``w_mm``, ``width``, ``series_w``, ``shunt_w``,
+  ``gap``): a line width is set by the characteristic impedance constraint,
+  not by ``lambda_g``. On the same substrate and thickness, changing frequency
+  leaves the width unchanged to first order; across substrates or thicknesses,
+  it must be computed by an impedance synthesizer or full-wave solver;
 - substrate thickness ``h``: it is a chosen laminate property, not a fraction
   of a wavelength; changing the band does not ask ``h`` to change, and scaling
   it would silently change ``eps_eff`` and every impedance on the board;
@@ -50,7 +50,6 @@ every return says so.
 
 from __future__ import annotations
 
-import bisect
 import json
 import math
 import re
@@ -62,7 +61,15 @@ from .priors import _is_num, outcome_points_pack
 from .store import Store
 
 _H_IN_NAME = re.compile(r"_h(\d+(?:\.\d+)?)$")
-_THICK_LIKE = re.compile(r"h_mm|thick|substrate|sub_", re.IGNORECASE)
+_THICK_LIKE = re.compile(r"(?:^|_)h_mm$|thick|substrate|sub_", re.IGNORECASE)
+_WIDTH_OR_GAP_LIKE = re.compile(
+    r"(?:^|_)(?:w|width|series_w|shunt_w|gap|slot_w|feed_w|trace_w)(?:_|$)",
+    re.IGNORECASE,
+)
+_ELEC_LEN_LIKE = re.compile(
+    r"(?:len|length|^l_|_l_|_l$|stub_l|radius|pitch|spacing)",
+    re.IGNORECASE,
+)
 _MAX_SOURCE_POINTS = 200
 _SCALING_METHOD = "first_order_guided_wavelength_scaling"
 _SOLVER_WARNING = (
@@ -257,6 +264,9 @@ def _resolve_substrate(
     for family in sorted(set(families)):
         entry = tmap.get(family)
         if entry and (entry.get("er") is not None or entry.get("h_mm") is not None):
+            tpl_sub = entry.get("name")
+            if tpl_sub and want and want not in substrate_key(tpl_sub) and substrate_key(tpl_sub) not in want:
+                continue
             # fills in what is still unknown: a number the user attested stands
             if entry.get("er") is not None and not info["er_known"]:
                 info["er"], info["er_known"] = float(entry["er"]), True
@@ -483,11 +493,8 @@ def compute_rgpe_weights(
       names, the predicted value is the mean of the ``k`` nearest source
       points (``k = min(3, source size)``) in that shared space, each dimension
       normalised by the combined range of recorded values;
-    - when nothing is shared, it falls back to the source's value
-      distribution: each target trial is placed at its percentile among the
-      source's recorded values (a value equal to a source value counts as not
-      better). This can only measure distribution agreement, not the direction
-      of the landscape, and the result says so.
+    - when nothing is shared, the source is excluded with a reason instead of
+      peeking at the target's recorded values.
 
     The loss of a source is the fraction of target-trial pairs whose order the
     source gets wrong — a Kendall-tau-style pairwise ranking loss in ``[0, 1]``
@@ -560,9 +567,9 @@ def compute_rgpe_weights(
     loss_definition = (
         "fraction of target-trial pairs ordered differently by the source's prediction than by "
         "their recorded values (Kendall-tau style, ties count half); the prediction is the mean "
-        "of the source's k nearest recorded points in the shared numeric parameter space, or the "
-        "source's value distribution (percentile placement) when no parameter is shared; smaller "
-        "recorded values are assumed better"
+        "of the source's k nearest recorded points in the shared numeric parameter space; sources "
+        "sharing no numeric parameters with target trials are excluded; smaller recorded values "
+        "are assumed better"
     )
     out["loss_definition"] = loss_definition
 
@@ -595,9 +602,11 @@ def compute_rgpe_weights(
                 "reason": f"{len(points) - len(kept)} of {len(points)} point(s) do not record {key!r}; "
                           "the rest were used",
             })
+        predicted, how = _predict_from_source(target_params, kept)
+        if predicted is None:
+            out["excluded_sources"].append({"source": skey, "reason": how})
+            continue
         out["source_sizes"][skey] = len(kept)
-
-        predicted, how = _predict_from_source(target_params, target_values, kept, key)
         out["source_predictions"][skey] = {"how": how, "values": [round(v, 6) for v in predicted]}
         losses = pairwise_loss(target_values, predicted)
         usable.append((skey, losses))
@@ -621,15 +630,13 @@ def compute_rgpe_weights(
 
 def _predict_from_source(
     target_params: list[dict[str, float]],
-    target_values: list[float],
     kept_points: list[tuple[dict[str, Any], dict[str, Any], float]],
-    key: str,
-) -> tuple[list[float], str]:
+) -> tuple[list[float] | None, str]:
     """Predict a value for each target trial from one source's recorded points.
 
-    Nearest-neighbour mean in the shared numeric parameter space when the two
-    share parameter names; the source's value distribution (percentile
-    placement, equal counting as not better) otherwise.
+    Uses nearest-neighbour mean in the shared numeric parameter space. Never
+    inspects target outcomes; returns ``(None, reason)`` when no numeric
+    parameters are shared.
     """
     common: set[str] | None = None
     for params in target_params:
@@ -638,30 +645,27 @@ def _predict_from_source(
     for pt, _rec, _value in kept_points:
         keys = {k for k, v in (pt.get("params") or {}).items() if _is_num(v)}
         common = (common & keys) if common is not None else keys
-    if common:
-        names = sorted(common)
-        coords_t = [[params[n] for n in names] for params in target_params]
-        coords_s = [[float(pt["params"][n]) for n in names] for pt, _r, _v in kept_points]
-        spans = []
-        for j in range(len(names)):
-            col = [row[j] for row in coords_t] + [row[j] for row in coords_s]
-            spans.append(max(max(col) - min(col), 1e-9))
-        norm_t = [[row[j] / spans[j] for j in range(len(names))] for row in coords_t]
-        norm_s = [[row[j] / spans[j] for j in range(len(names))] for row in coords_s]
-        k = min(3, len(norm_s))
-        predicted = []
-        for row in norm_t:
-            dists = sorted(
-                range(len(norm_s)),
-                key=lambda idx: math.sqrt(sum((row[j] - norm_s[idx][j]) ** 2 for j in range(len(names)))),
-            )
-            near = dists[:k]
-            predicted.append(sum(kept_points[idx][2] for idx in near) / k)
-        return predicted, f"mean of the {k} nearest recorded point(s) in the shared parameters {names}"
-
-    ordered = sorted(value for _pt, _rec, value in kept_points)
-    predicted = [bisect.bisect_right(ordered, v) / len(ordered) for v in target_values]
-    return predicted, "percentile among the source's recorded values (no shared parameters)"
+    if not common:
+        return None, "no shared numeric parameters with target trials (excluded to avoid target leakage)"
+    names = sorted(common)
+    coords_t = [[params[n] for n in names] for params in target_params]
+    coords_s = [[float(pt["params"][n]) for n in names] for pt, _r, _v in kept_points]
+    spans = []
+    for j in range(len(names)):
+        col = [row[j] for row in coords_t] + [row[j] for row in coords_s]
+        spans.append(max(max(col) - min(col), 1e-9))
+    norm_t = [[row[j] / spans[j] for j in range(len(names))] for row in coords_t]
+    norm_s = [[row[j] / spans[j] for j in range(len(names))] for row in coords_s]
+    k = min(3, len(norm_s))
+    predicted = []
+    for row in norm_t:
+        dists = sorted(
+            range(len(norm_s)),
+            key=lambda idx: math.sqrt(sum((row[j] - norm_s[idx][j]) ** 2 for j in range(len(names)))),
+        )
+        near = dists[:k]
+        predicted.append(sum(kept_points[idx][2] for idx in near) / k)
+    return predicted, f"mean of the {k} nearest recorded point(s) in the shared parameters {names}"
 
 
 def _task_points(task: dict[str, Any]) -> list[dict[str, Any]]:
@@ -802,17 +806,62 @@ def suggest_scaled_bounds(
             return (f_src * math.sqrt(info["er"])) / (f_target * math.sqrt(target_sub["er"]))
         return f_src / f_target
 
+    param_roles: dict[str, str] = {}
+    for pt in sources:
+        roles = pt.get("param_roles")
+        if isinstance(roles, dict):
+            for k, r in roles.items():
+                if isinstance(r, str) and r.strip():
+                    param_roles.setdefault(str(k), r.strip().lower())
+
+    def _is_electrical_length(param_name: str) -> bool:
+        role = param_roles.get(param_name)
+        if role == "electrical_length":
+            return True
+        if role in ("width", "gap", "thickness", "lumped"):
+            return False
+        if _THICK_LIKE.search(param_name) or _WIDTH_OR_GAP_LIKE.search(param_name):
+            return False
+        return param_name.endswith("_mm") and bool(_ELEC_LEN_LIKE.search(param_name))
+
     for name in sorted(names):
-        if not name.endswith("_mm"):
+        if _THICK_LIKE.search(name) or param_roles.get(name) == "thickness":
+            unscaled_params[name] = (
+                "thickness-like name: substrate and metal thickness are chosen, not scaled with "
+                "the guided wavelength (see the module docstring)"
+            )
+            continue
+        if _WIDTH_OR_GAP_LIKE.search(name) or param_roles.get(name) in ("width", "gap"):
+            if substrate_change:
+                unscaled_params[name] = (
+                    "width/gap parameter across substrate or thickness change: requires impedance "
+                    "synthesizer or full-wave solver, never scaled by 1/f"
+                )
+            else:
+                unscaled_params[name] = (
+                    "width/gap parameter: unchanged_first_order when shifting frequency on the same "
+                    "substrate (governed by characteristic impedance, not lambda_g ~ 1/f)"
+                )
+            scaled_params[name] = {
+                "kind": "width_or_gap_mm",
+                "n_sources": 0,
+                "scaled": False,
+                "scaling_policy": "requires_impedance_synthesis" if substrate_change else "unchanged_first_order",
+                "reason": unscaled_params[name],
+                "suggested_range": None,
+            }
+            continue
+        if not name.endswith("_mm") and param_roles.get(name) != "electrical_length":
             unscaled_params[name] = (
                 "not a recorded length in mm: only names ending '_mm' are treated as lengths, "
                 "and wavelength scaling does not apply to other recorded quantities"
             )
             continue
-        if _THICK_LIKE.search(name):
+        if not _is_electrical_length(name):
             unscaled_params[name] = (
-                "thickness-like name: substrate and metal thickness are chosen, not scaled with "
-                "the guided wavelength (see the module docstring)"
+                "ambiguous physical role: only electrical-length parameters "
+                "(role='electrical_length' or names matching len/length/l_/stub_l/radius/pitch/spacing) "
+                "are scaled by lambda_g ~ 1/(f * sqrt(eps_eff))"
             )
             continue
         raw_vals: list[float] = []
@@ -893,8 +942,9 @@ def suggest_scaled_bounds(
                                      "target has on record (template asset, the [substrates] table, "
                                      "or given directly); for microstrip eps_eff is lower than er and "
                                      "depends on line width, so the factor is approximate",
-            "length_rule": "a parameter scales when its recorded name ends with '_mm' and is not "
-                           "thickness-like ('h_mm', 'thick', 'substrate', 'sub_')",
+            "length_rule": "a parameter scales only when its physical role is 'electrical_length' "
+                           "(or name ends '_mm' and matches len/length/l_/stub_l/radius/pitch/spacing, "
+                           "excluding thickness/width/gap parameters)",
             "units": "frequencies in GHz, lengths in mm as recorded",
         },
         "warnings": warnings,

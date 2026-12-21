@@ -19,6 +19,7 @@ So a wrong answer costs a glance, never a search result.
 from __future__ import annotations
 
 import hashlib
+import math
 from pathlib import Path
 from typing import Any
 
@@ -69,8 +70,17 @@ def request_caption(store: Store, provider: Provider, asset_id: str) -> dict[str
     caption = " ".join(str(answer.get("caption") or "").split())
     lines = [" ".join(str(line).split()) for line in (answer.get("text") or [])][:50]
     confidence = answer.get("confidence")
+    if (
+        isinstance(confidence, (int, float))
+        and not isinstance(confidence, bool)
+        and math.isfinite(float(confidence))
+        and 0.0 <= float(confidence) <= 1.0
+    ):
+        valid_confidence: float | None = float(confidence)
+    else:
+        valid_confidence = None
     content = {"caption": caption, "text": [line for line in lines if line],
-               "confidence": float(confidence) if isinstance(confidence, (int, float)) else None}
+               "confidence": valid_confidence}
     evidence = {**_evidence(prompt), "image": image.name, "checked_by": "nothing checks a caption: a person does"}
     return store.get_review(store.add_review(
         "caption", asset_id, provider.described, content, evidence, status="pending" if caption else "rejected",
@@ -107,11 +117,14 @@ def request_extraction(store: Store, provider: Provider, asset_id: str,
         value, quote = (item.get("value"), item.get("evidence")) if isinstance(item, dict) else (item, None)
         if value is None:
             rejected[str(name)] = {"reason": "the document does not say (the model gave no value)"}
-        elif _found(quote, flat):
-            kept[str(name)] = {"value": value, "evidence": " ".join(str(quote).split())}
-        else:
+        elif not _found(quote, flat):
             rejected[str(name)] = {"value": value, "evidence": quote,
                                    "reason": "the quote that was to support it is not in the document"}
+        elif not _value_in_evidence(value, quote):
+            rejected[str(name)] = {"value": value, "evidence": quote,
+                                   "reason": "the extracted value does not appear in the supporting quote"}
+        else:
+            kept[str(name)] = {"value": value, "evidence": " ".join(str(quote).split())}
     evidence = {**_evidence(prompt), "asked": list(questions), "rejected": rejected,
                 "checked_by": "each supporting quote looked up in the document text"}
     return store.get_review(store.add_review(
@@ -129,10 +142,19 @@ def approve(store: Store, review_id: str) -> str | None:
     if asset is None:
         store.set_review_status(review_id, "rejected", "the asset it was about is gone")
         return None
-    file_id = store.conn.execute(
+    files = asset.get("files") or []
+    if not files:
+        store.set_review_status(review_id, "rejected", "the asset has no linked source file")
+        return None
+    root_id = _root_id(store, asset)
+    file_row = store.conn.execute(
         "SELECT file_id FROM files WHERE root_id = ? AND rel_path = ?",
-        (_root_id(store, asset), asset["files"][0]["rel_path"]),
-    ).fetchone()[0]
+        (root_id, files[0]["rel_path"]),
+    ).fetchone()
+    if file_row is None:
+        store.set_review_status(review_id, "rejected", "the source file record is gone")
+        return None
+    file_id = file_row[0]
     content = review["content"]
     if review["kind"] == "caption":
         draft = AssetDraft(
@@ -188,6 +210,17 @@ def _found(quote: Any, document: str) -> bool:
     """Whether a quote is in the document, ignoring whitespace, case and the quotes and stops around it."""
     flattened = " ".join(str(quote or "").split()).casefold().strip("\"'“”‘’.,;: ")
     return bool(flattened) and flattened in document
+
+
+def _value_in_evidence(value: Any, quote: Any) -> bool:
+    """Ensure a scalar extracted value actually appears in its supporting quote."""
+    if isinstance(value, (bool, dict, list)):
+        return True
+    ev_flat = " ".join(str(quote or "").split()).casefold()
+    val_flat = " ".join(str(value).split()).casefold().strip("\"'“”‘’.,;: ")
+    if not val_flat:
+        return False
+    return val_flat in ev_flat
 
 
 def _evidence(prompt: str) -> dict[str, Any]:

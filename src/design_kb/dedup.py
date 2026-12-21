@@ -82,9 +82,8 @@ choice; a better-placed copy arriving later does, deterministically, on the
 next run.
 
 Every copy's stored ``similarity`` is its share of words with its cluster's
-anchor, not with the canonical — for a copy that joined through another
-member it can lie below the threshold; ``method`` is ``exact`` when the
-copy's normalised text is identical to its cluster anchor's, ``near``
+canonical asset (recomputed after canonical election); ``method`` is ``exact``
+when the copy's normalised text is identical to the canonical asset's, ``near``
 otherwise.
 """
 
@@ -197,10 +196,10 @@ _CLASS_NAMES = {CLASS_ESTABLISHED: "established", CLASS_ORDINARY: "ordinary", CL
 # Chosen on evidence from a real lake, not convention (module docstring has the
 # numbers): these path component shapes marked a copy over the text it copies
 # dozens to thousands of times, and the text it copied never or almost never.
-_TEMPORARY_CONTAINS = ("snap", "docs_site", "delta", "rerun", "repro", "backup", "cache", "copy")
+_TEMPORARY_CONTAINS = ("snap", "docs_site", "docs_regen", "rerun", "repro", "backup", "cache", "copy")
 _TEMPORARY_PREFIX = ("_", "tmp", "temp")
 _TEMPORARY_SUFFIX = ("_logs", ".log", ".bak", "_bak")
-_TEMPORARY_EXACT = frozenset(("logs", "docs", "doc", "documents", "documentation"))
+_TEMPORARY_EXACT = frozenset(("logs",))
 _SHALLOW_COMPONENTS = 2
 
 
@@ -354,6 +353,38 @@ class DedupReport:
         return sum(cluster.copies for cluster in self.clusters)
 
 
+def _densify_minima(minima: Sequence[int]) -> tuple[int, ...]:
+    """Optimal densification for One-Permutation Hashing (empty slots borrow deterministically).
+
+    Leaves all-empty signatures untouched so empty texts produce no candidate buckets.
+    """
+    n = len(minima)
+    if not any(v != _NO_HASH for v in minima):
+        return tuple(minima)
+    out = list(minima)
+    for slot in range(n):
+        if out[slot] != _NO_HASH:
+            continue
+        # Deterministic probe sequence derived from slot index.
+        attempt = 0
+        while True:
+            digest = hashlib.blake2b(f"{slot}:{attempt}".encode("ascii"), digest_size=4).digest()
+            donor = int.from_bytes(digest, "little") % n
+            if minima[donor] != _NO_HASH:
+                out[slot] = minima[donor]
+                break
+            attempt += 1
+            if attempt > n * 4:
+                # Guaranteed fallback scan
+                for offset in range(1, n):
+                    cand = (slot + offset) % n
+                    if minima[cand] != _NO_HASH:
+                        out[slot] = minima[cand]
+                        break
+                break
+    return tuple(out)
+
+
 def find_duplicates(
     store: Store,
     *,
@@ -408,7 +439,8 @@ def find_duplicates(
     clusters = _cluster(records, agree, progress)
     long_clusters = len(clusters)
     clusters.extend(_short_exact(store, short, kind_list))
-    _elect(store, clusters)
+    desc_by_id = {asset_id: (key, words) for asset_id, _kind, key, words, _least in records}
+    _elect(store, clusters, desc_by_id)
     return DedupReport(
         similarity=agree,
         min_chars=short,
@@ -502,7 +534,7 @@ def _cluster(
         anchors = _band_index()
         joined = _band_index()  # every unit, asked only where no anchor shares enough words
         for position, unit in enumerate(same_kind):
-            least = minima[unit]
+            least = _densify_minima(minima[unit])
             anchor = _admit(anchors.query(least), same_kind, sketches, unit, agree, None)
             if anchor < 0:
                 # No anchor shares enough words. A text that already joined a cluster may: versions
@@ -542,11 +574,16 @@ def _cluster(
     return clusters
 
 
-def _elect(store: Store, clusters: list[DuplicateCluster]) -> None:
+def _elect(
+    store: Store,
+    clusters: list[DuplicateCluster],
+    desc_by_id: dict[str, tuple[str, tuple[int, ...]]] | None = None,
+) -> None:
     """Choose the asset that stands for each cluster, by where its file sits.
 
-    Only members of clusters need paths; a library of distinct texts is never
-    read for paths at all.
+    After choosing ``canonical_id``, each member's ``method`` and ``similarity``
+    are recomputed directly against the canonical asset so no stale anchor score
+    or false ``1.0 exact`` label survives election.
     """
     member_ids = [m["asset_id"] for cluster in clusters for m in cluster.members]
     files: dict[str, list[dict]] = {}
@@ -566,16 +603,28 @@ def _elect(store: Store, clusters: list[DuplicateCluster]) -> None:
             if best_key[2]
             else "no file record"
         )
+        canon_desc = desc_by_id.get(cluster.canonical_id) if desc_by_id else None
         for key, member in keyed:
             member["root"] = key[3]
             member["rel_path"] = key[2]
             member["location_class"] = key[0]
             if member is best:
                 member["canonical"] = True
+                member["similarity"] = 1.0
+                member["method"] = "exact"
                 member["reason"] = cluster.canonical_reason
             else:
                 member["canonical"] = False
                 member["reason"] = _decided_by(best_key, key)
+                if canon_desc is not None and desc_by_id is not None:
+                    mem_desc = desc_by_id.get(member["asset_id"])
+                    if mem_desc is not None:
+                        if mem_desc[0] == canon_desc[0]:
+                            member["method"] = "exact"
+                            member["similarity"] = 1.0
+                        else:
+                            member["method"] = "near"
+                            member["similarity"] = round(shared_words(mem_desc[1], canon_desc[1]), 6)
 
 
 def mark_duplicates(store: Store, report: DedupReport) -> dict[str, int]:

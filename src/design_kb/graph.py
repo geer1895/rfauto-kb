@@ -72,6 +72,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -89,6 +90,8 @@ REL_APPLIES_TO_TEMPLATE = "applies_to_template"
 REL_PART_OF = "part_of"
 REL_SUPPORTED_BY = "supported_by"
 REL_NEAR_DUPLICATE = "near_duplicate_of"
+REL_VALIDATED_BY = "validated_by"
+REL_REFUTED_BY = "refuted_by"
 
 #: The vocabulary above: relation -> one-line description (meaning and direction).
 RELATIONS: dict[str, str] = {
@@ -102,6 +105,8 @@ RELATIONS: dict[str, str] = {
     REL_PART_OF: "section/table/figure -> document asset of the same file",
     REL_SUPPORTED_BY: "note -> each evidence asset of an active note",
     REL_NEAR_DUPLICATE: "copy <-> the asset that stands for it (dedup.py)",
+    REL_VALIDATED_BY: "claim/prior/note -> validation receipt confirming it",
+    REL_REFUTED_BY: "claim/prior/note -> validation receipt refuting it",
 }
 
 _NOTE_PREFIX = "note:"
@@ -283,6 +288,8 @@ def _match_templates(by_name: dict[str, list[str]], family: Any) -> tuple[list[s
     exact = by_name.get(key)
     if exact:
         return list(exact), _WEIGHT_EXACT
+    if len(key) < 3:
+        return [], 0.0
     prefix = sorted(name for name in by_name if len(name) >= 3 and (name.startswith(key) or key.startswith(name)))
     return [asset_id for name in prefix for asset_id in by_name[name]], _WEIGHT_PREFIX
 
@@ -516,6 +523,105 @@ class _Extractor:
                 f"WHERE asset_id IN ({_marks(chunk)})", chunk))
         return citing
 
+    def _hub_incoming_sources(self, hub_ids: list[str]) -> set[str]:
+        """Find existing assets that should point AT newly added/updated hub assets."""
+        if not hub_ids:
+            return set()
+        hub_kinds: dict[str, list[str]] = {"template": [], "rule": [], "design_run": [], "document": []}
+        for chunk in _chunk_list(hub_ids):
+            for row in self.conn.execute(
+                f"SELECT asset_id, kind FROM assets WHERE asset_id IN ({_marks(chunk)})", chunk
+            ):
+                if row["kind"] in hub_kinds:
+                    hub_kinds[row["kind"]].append(row["asset_id"])
+        sources: set[str] = set()
+        if hub_kinds["template"]:
+            tpl_names: set[str] = set()
+            tpl_subs: set[str] = set()
+            for chunk in _chunk_list(hub_kinds["template"]):
+                for row in self.conn.execute(
+                    f"SELECT fields_json FROM assets WHERE asset_id IN ({_marks(chunk)})", chunk
+                ):
+                    fields = _json(row[0]) or {}
+                    if isinstance(fields.get("template"), str):
+                        tpl_names.add(_norm_key(fields["template"]))
+                    sub = fields.get("substrate")
+                    if isinstance(sub, dict):
+                        sub = sub.get("name")
+                    if isinstance(sub, str):
+                        tpl_subs.add(_norm_key(sub))
+            tpl_names.discard("")
+            tpl_subs.discard("")
+            if tpl_names or tpl_subs:
+                for kind in (_RUN_KIND, _TRIAL_KIND, _POINT_KIND, _CURVE_KIND, "recipe", "verified_design"):
+                    for row in self.conn.execute(_KIND_QUERIES[kind]):
+                        fam_key = _norm_key(row["fam"])
+                        if fam_key and any(
+                            fam_key == n or (len(fam_key) >= 3 and len(n) >= 3 and (fam_key.startswith(n) or n.startswith(fam_key)))
+                            for n in tpl_names
+                        ):
+                            sources.add(row["asset_id"])
+                        elif kind == _RUN_KIND and tpl_subs:
+                            sub = row["sub"] if isinstance(row["sub"], str) and row["sub"] else row["psub"]
+                            if _norm_key(sub) in tpl_subs:
+                                sources.add(row["asset_id"])
+                for row in self.conn.execute(_KIND_QUERIES[_RANKING_KIND]):
+                    t_key = _norm_key(row["tpl"])
+                    if t_key and any(
+                        t_key == n or (len(t_key) >= 3 and len(n) >= 3 and (t_key.startswith(n) or n.startswith(t_key)))
+                        for n in tpl_names
+                    ):
+                        sources.add(row["asset_id"])
+                for row in self.conn.execute(_KIND_QUERIES[_RULE_KIND]):
+                    for col in ("models", "templates"):
+                        for name in _names(row[col]):
+                            n_key = _norm_key(name)
+                            if n_key and any(
+                                n_key == n or (len(n_key) >= 3 and len(n) >= 3 and (n_key.startswith(n) or n.startswith(n_key)))
+                                for n in tpl_names
+                            ):
+                                sources.add(row["asset_id"])
+        if hub_kinds["rule"]:
+            rule_ids: set[str] = set()
+            for chunk in _chunk_list(hub_kinds["rule"]):
+                for row in self.conn.execute(
+                    f"SELECT json_extract(fields_json, '$.id') FROM assets WHERE asset_id IN ({_marks(chunk)})", chunk
+                ):
+                    if isinstance(row[0], str) and row[0].strip():
+                        rule_ids.add(row[0].strip())
+            if rule_ids:
+                for row in self.conn.execute(_KIND_QUERIES[_RUN_KIND]):
+                    if any(rid in rule_ids for rid, _m in _named_rules(row["diag"])):
+                        sources.add(row["asset_id"])
+        if hub_kinds["design_run"]:
+            rids: set[str] = set()
+            for chunk in _chunk_list(hub_kinds["design_run"]):
+                for row in self.conn.execute(
+                    f"SELECT json_extract(fields_json, '$.run_id') FROM assets WHERE asset_id IN ({_marks(chunk)})", chunk
+                ):
+                    if isinstance(row[0], str) and row[0].strip():
+                        rids.add(row[0].strip())
+            if rids:
+                for kind in (_TRIAL_KIND, _CURVE_KIND):
+                    for row in self.conn.execute(_KIND_QUERIES[kind]):
+                        if isinstance(row["rid"], str) and row["rid"] in rids:
+                            sources.add(row["asset_id"])
+                for row in self.conn.execute(_KIND_QUERIES[_RANKING_KIND]):
+                    if isinstance(row["srun"], str) and row["srun"].strip() in rids:
+                        sources.add(row["asset_id"])
+        if hub_kinds["document"]:
+            file_ids: set[str] = set()
+            doc_set = set(hub_kinds["document"])
+            for chunk in _chunk_list(hub_kinds["document"]):
+                for row in self.conn.execute(
+                    f"SELECT file_id FROM file_assets WHERE asset_id IN ({_marks(chunk)})", chunk
+                ):
+                    file_ids.add(row[0])
+            for row in self.conn.execute(_STRUCTURE_SELECT):
+                if row["fid"] in file_ids or row["pid"] in doc_set:
+                    sources.add(row["aid"])
+        return sources
+
     def _collect_notes(self, note_ids: list[str] | None) -> None:
         if note_ids is None:
             rows = list(self.conn.execute(_NOTE_SELECT))
@@ -552,18 +658,24 @@ def build(store: Store, *, asset_ids: Sequence[str] | None = None) -> dict[str, 
     note_ids = sorted({a for a in (requested or []) if a.startswith(_NOTE_PREFIX)})
     asset_ids = [a for a in (requested or []) if not a.startswith(_NOTE_PREFIX)]
     partial = requested is not None
-    chunks = _chunk_list(sorted(set(asset_ids)))
     joined = False
     if conn.in_transaction:  # a caller's transaction is open: join it, do not commit for it
         conn.execute("SAVEPOINT dkb_graph")
         joined = True
     try:
+        extractor = _Extractor(conn)
         if partial:
-            store.clear_edges([*asset_ids, *note_ids])
+            extra_sources = extractor._hub_incoming_sources(asset_ids) - set(asset_ids)
+            citing_notes = extractor._notes_citing(asset_ids)
+            clear_ids = [*asset_ids, *note_ids, *(f"{_NOTE_PREFIX}{nid}" for nid in citing_notes)]
+            store.clear_edges(clear_ids)
+            expanded_ids = sorted(set(asset_ids) | extra_sources)
+            expanded_chunks = _chunk_list(expanded_ids)
+            all_note_ids = sorted({*note_ids, *citing_notes})
+            extractor.collect(expanded_chunks, all_note_ids)
         else:
             store.clear_edges([row[0] for row in conn.execute("SELECT DISTINCT src_id FROM asset_edges")])
-        extractor = _Extractor(conn)
-        extractor.collect(chunks if partial else None, note_ids if partial else None)
+            extractor.collect(None, None)
         rows = [(src, dst, rel, weight, method)
                 for (src, dst, rel), (weight, method) in sorted(extractor.edges.items())]
         written = store.set_edges(rows)
@@ -633,6 +745,7 @@ _Adjacency = dict[str, list[tuple[str, str, float]]]
 # Reading every relation once costs a few hundred milliseconds on a real library; a walk from a
 # handful of seeds then costs little, and a server answers many walks in a row.
 _ADJACENCY: WeakKeyDictionary = WeakKeyDictionary()
+_ADJACENCY_LOCK = threading.RLock()
 
 
 def _adjacency(store: Store, skip: frozenset[str]) -> tuple[_Adjacency, _Adjacency]:
@@ -644,9 +757,10 @@ def _adjacency(store: Store, skip: frozenset[str]) -> tuple[_Adjacency, _Adjacen
     """
     conn = store.conn
     generation = (store.edge_generation, conn.execute("PRAGMA data_version").fetchone()[0], skip)
-    kept = _ADJACENCY.get(store)
-    if kept is not None and kept[0] == generation:
-        return kept[1], kept[2]
+    with _ADJACENCY_LOCK:
+        kept = _ADJACENCY.get(store)
+        if kept is not None and kept[0] == generation:
+            return kept[1], kept[2]
     out_adj: _Adjacency = {}
     in_adj: _Adjacency = {}
     for src, dst, rel, weight in conn.execute("SELECT src_id, dst_id, rel, weight FROM asset_edges"):
@@ -657,7 +771,8 @@ def _adjacency(store: Store, skip: frozenset[str]) -> tuple[_Adjacency, _Adjacen
     for adjacency in (out_adj, in_adj):
         for entries in adjacency.values():
             entries.sort()
-    _ADJACENCY[store] = (generation, out_adj, in_adj)
+    with _ADJACENCY_LOCK:
+        _ADJACENCY[store] = (generation, out_adj, in_adj)
     return out_adj, in_adj
 
 
@@ -669,6 +784,7 @@ def ppr_expand(
     steps: int = 10,
     top_k: int = 12,
     skip: Sequence[str] = (REL_NEAR_DUPLICATE,),
+    max_neighbors: int = 256,
 ) -> list[dict[str, Any]]:
     """Personalized PageRank over the edges, walked in both directions.
 
@@ -681,6 +797,7 @@ def ppr_expand(
     a forward walk, ``~rel`` for a backward walk. Deterministic throughout.
     Relations named in ``skip`` are not walked; by default that is
     ``near_duplicate_of``, which only says where else a text is.
+    ``max_neighbors`` caps per-node fan-out to guard against super-hub blowup.
     """
     seeds = sorted({str(seed) for seed in seed_ids if str(seed)})
     if not seeds or steps < 0 or top_k <= 0:
@@ -689,11 +806,20 @@ def ppr_expand(
     out_adj, in_adj = _adjacency(store, frozenset(skip))
     seed_set = set(seeds)
     share = 1.0 / len(seeds)
+    cap = max(int(max_neighbors), 1)
+
+    def _incident(node: str) -> list[tuple[str, str, float]]:
+        inc = out_adj.get(node, []) + in_adj.get(node, [])
+        if len(inc) > cap:
+            inc.sort(key=lambda item: (-item[2], item[0], item[1]))
+            inc = inc[:cap]
+        return inc
+
     scores: dict[str, float] = {seed: share for seed in seeds}
     for _ in range(steps):
         nxt: dict[str, float] = {}
         for node, mass in scores.items():
-            incident = out_adj.get(node, []) + in_adj.get(node, [])
+            incident = _incident(node)
             total = sum(weight for _neighbor, _rel, weight in incident)
             if total <= 0.0:  # nothing to walk: the mass stays where it is
                 nxt[node] = nxt.get(node, 0.0) + alpha * mass
@@ -716,9 +842,13 @@ def ppr_expand(
     while head < len(queue):
         node = queue[head]
         head += 1
-        forward = [(other, rel, False) for other, rel, _w in out_adj.get(node, [])]
-        backward = [(other, rel, True) for other, rel, _w in in_adj.get(node, [])]
-        for other, rel, back in sorted(forward + backward, key=lambda part: (part[0], part[1], part[2])):
+        forward = [(other, rel, False, w) for other, rel, w in out_adj.get(node, [])]
+        backward = [(other, rel, True, w) for other, rel, w in in_adj.get(node, [])]
+        edges_here = forward + backward
+        if len(edges_here) > cap:
+            edges_here.sort(key=lambda part: (-part[3], part[0], part[1], part[2]))
+            edges_here = edges_here[:cap]
+        for other, rel, back, _w in sorted(edges_here, key=lambda part: (part[0], part[1], part[2])):
             if other not in dist:
                 dist[other] = dist[node] + 1
                 parent[other] = (node, f"~{rel}" if back else rel)

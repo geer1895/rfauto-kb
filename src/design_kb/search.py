@@ -110,32 +110,53 @@ class SearchQuery:
 
 
 def _field_condition(key: str, op: str, value: str) -> tuple[str, list[Any]]:
-    """SQL for one condition on a JSON field of ``assets`` (alias ``a``)."""
+    """SQL for one condition on a JSON field of ``assets`` (alias ``a``).
+
+    All JSON paths are bound via ``?`` parameters so keys can never inject SQL.
+    """
     path = _json_path(key)
-    expr = f"json_extract(a.fields_json, '{path}')"
+    expr = "json_extract(a.fields_json, ?)"
+    jtype = "json_type(a.fields_json, ?)"
     numeric = _NUMBER.match(value)
     if op == "eq":
-        if value.lower() in ("true", "false"):
-            flag = int(value.lower() == "true")
-            return f"(CAST({expr} AS INTEGER) = ?)", [flag]
+        low = value.lower()
+        if low in ("true", "false"):
+            bool_type = "true" if low == "true" else "false"
+            int_val = 1 if low == "true" else 0
+            return f"({jtype} = ? OR ({jtype} = 'integer' AND {expr} = ?))", [path, bool_type, path, path, int_val]
         if numeric:
-            return f"({expr} = ? OR CAST({expr} AS REAL) = ?)", [value, float(value)]
-        return f"({expr} = ?)", [value]
+            return (
+                f"({jtype} IN ('integer','real') AND CAST({expr} AS REAL) = ?) OR ({jtype} = 'text' AND {expr} = ?)",
+                [path, path, float(value), path, path, value],
+            )
+        return f"({expr} = ?)", [path, value]
     if op == "ne":
-        return f"({expr} IS NULL OR {expr} != ?)", [value]
+        low = value.lower()
+        if low in ("true", "false"):
+            bool_type = "true" if low == "true" else "false"
+            int_val = 1 if low == "true" else 0
+            return (
+                f"({jtype} IS NULL OR ({jtype} != ? AND NOT ({jtype} = 'integer' AND {expr} = ?)))",
+                [path, path, bool_type, path, path, int_val],
+            )
+        if numeric:
+            return (
+                f"({expr} IS NULL OR {jtype} NOT IN ('integer','real') OR CAST({expr} AS REAL) != ?)",
+                [path, path, path, float(value)],
+            )
+        return f"({expr} IS NULL OR {expr} != ?)", [path, path, value]
     if op in _RANGE_OPS:
         sql_op = {"ge": ">=", "le": "<=", "gt": ">", "lt": "<"}[op]
         return (
-            f"(CAST({expr} AS REAL) {sql_op} ? "
-            f"AND json_type(a.fields_json, '{path}') IN ('integer','real'))",
-            [float(value)],
+            f"(CAST({expr} AS REAL) {sql_op} ? AND {jtype} IN ('integer','real'))",
+            [path, float(value), path],
         )
     if op == "contains":
         pattern = f"%{value}%"
         return (
-            f"({expr} LIKE ? OR EXISTS (SELECT 1 FROM json_each(a.fields_json, '{path}') "
+            f"({expr} LIKE ? OR EXISTS (SELECT 1 FROM json_each(a.fields_json, ?) "
             "WHERE json_each.value LIKE ?))",
-            [pattern, pattern],
+            [path, pattern, path, pattern],
         )
     raise ValueError(f"unknown operator {op!r}")
 
@@ -245,6 +266,15 @@ def run_search(store: Store, query: SearchQuery) -> tuple[list[dict[str, Any]], 
     return hits, int(total)
 
 
+def _safe_json_load(value: Any) -> Any:
+    if isinstance(value, str) and value[:1] in "[{":
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
 def run_stats(store: Store, query: SearchQuery, by: str) -> list[dict[str, Any]]:
     """Count the assets a query matches, grouped by the value of one field.
 
@@ -259,8 +289,7 @@ def run_stats(store: Store, query: SearchQuery, by: str) -> list[dict[str, Any]]
         (*sql.terms, _json_path(by), *sql.params),
     ).fetchall()
     return [
-        {"value": (json.loads(row["value"]) if isinstance(row["value"], str) and row["value"][:1] in "[{" else row["value"]),
-         "count": int(row["n"])}
+        {"value": _safe_json_load(row["value"]), "count": int(row["n"])}
         for row in rows
     ]
 
@@ -379,7 +408,7 @@ def related_hits(
     seeds = [hit["asset_id"] for hit in hits[:_GRAPH_SEEDS] if not hit["asset_id"].startswith(_NOTE_PREFIX)]
     if not seeds or limit <= 0:
         return []
-    allowed = matching_asset_ids(store, SearchQuery(kinds=list(kinds or []), roots=list(roots or []))) or None
+    allowed = matching_asset_ids(store, SearchQuery(kinds=list(kinds or []), roots=list(roots or [])))
     known = {hit["asset_id"] for hit in hits}
     top = max((float(hit.get("score") or 0.0) for hit in hits), default=0.0)
     reached = ppr_expand(store, seeds, top_k=_GRAPH_SEEDS * 3)
@@ -589,6 +618,11 @@ def hybrid_search(
     if mode not in ("auto", "word", "vector", "hybrid"):
         raise ValueError(f"unknown search mode {mode!r}; expected auto, word, vector, or hybrid")
     if not query.text or query.min_coverage > 0:
+        if query.min_coverage > 0 and query.text:
+            need = max(query.limit + query.offset, 1)
+            wide = replace(query, limit=min(max(need * 3, 12), 500), offset=0)
+            hits, total = run_search(store, wide)
+            return fold_copies(store, hits)[query.offset : query.offset + query.limit], total
         return run_search(store, query)
     expansion = expand_terms(query.text, extra_groups=extra_synonyms) if expand else None
     alias_text = " ".join(expansion.added_terms) if expansion and expansion.added_terms else ""
@@ -782,7 +816,8 @@ def hybrid_search(
             chunk = list(reranked)[start : start + 400]
             marks = ",".join("?" * len(chunk))
             for row in store.conn.execute(
-                f"SELECT asset_id, json_extract(fields_json, '$.fidelity_tier') AS tier FROM assets "
+                f"SELECT asset_id, COALESCE(json_extract(fields_json, '$.fidelity_tier'), "
+                f"json_extract(fields_json, '$.channel')) AS tier FROM assets "
                 f"WHERE asset_id IN ({marks})",
                 chunk,
             ):
@@ -794,22 +829,28 @@ def hybrid_search(
             alias_bonus = 0.08 * (alias_cov_by_id.get(aid, 0.0) ** 2) * confidence
             bonus = max(word_bonus, alias_bonus)
             kind = texts_map.get(aid, ("", "", "", ""))[0]
-            # A dump record and a stand-in-channel run are weak evidence of what was
+            # A dump record and a stand-in-channel run or trial are weak evidence of what was
             # actually designed: every other consumer of the library treats them as
             # second-class (the prior pack leaves stand-in points out, the spec
             # finder skips them), so the ranking does not hand them a page place
             # over a passage that answers the question.
             weak_penalty = 0.04 if (not query.kinds and (kind == "record" or (
-                kind == "design_run" and tiers.get(aid) == "fake"))) else 0.0
+                kind in ("design_run", "eval_point") and tiers.get(aid) == "fake"))) else 0.0
             rescored.append((aid, 0.85 * float(rr) + bonus - weak_penalty, float(rr)))
         rescored.sort(key=lambda item: -item[1])
         reranked_ids = {aid for aid, _s, _r in rescored}
         final_order = list(rescored)
-        tail_scale = min((s for _a, s, _r in rescored), default=0.0) * 0.5
+        min_rescored = min((s for _a, s, _r in rescored), default=0.0)
         base_rrf = fused[0][1] if fused else 1.0
         for aid, rrf_score in fused:
             if aid not in reranked_ids:
-                final_order.append((aid, tail_scale * (rrf_score / base_rrf if base_rrf else 0.0), None))
+                ratio = rrf_score / base_rrf if base_rrf else 0.0
+                if min_rescored > 0.0:
+                    tail_s = (min_rescored * 0.5) * ratio
+                else:
+                    # Keep un-reranked tail strictly below every penalized reranked hit and monotonic in RRF.
+                    tail_s = (min_rescored - 1e-3) - (1.0 - ratio) * 0.1
+                final_order.append((aid, tail_s, None))
     else:
         final_order = [(aid, rrf_score, None) for aid, rrf_score in fused]
 

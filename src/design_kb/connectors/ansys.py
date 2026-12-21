@@ -1,37 +1,69 @@
-"""Ansys Electronics Desktop projects: registered by default, read through AEDT when asked.
+"""Ansys Electronics Desktop projects: static L1 text parsing, optional L2 PyAEDT read.
 
-An ``.aedt`` file is a binary project. Nothing in it can be read without Ansys
-Electronics Desktop, so by default a project is registered, and that is all.
+Modern ``.aedt`` project files are structured ASCII/UTF-8 text delimited by
+``$begin '...'`` / ``$end '...'`` blocks. Without any AEDT license or runtime,
+:func:`parse_aedt_static` extracts Level 1 structure: project name, design list
+and solver types (HFSS, Maxwell, Q3D, Circuit, Icepak, TwinBuilder), design and
+project variables with their raw expressions, material names, ports/boundaries,
+and analysis setups/sweeps.
 
-When ``ansys_read`` is on in the ingest settings and PyAEDT is installed, the
-project is read properly, on a copy: the copy is made in the library's scratch
-folder (with its results folder when there is one), AEDT is started without a
-window on that copy, every design reports what it states, and AEDT is closed.
-The source file is only ever opened for reading.
-
-Starting AEDT is slow, so the reading runs in a process of its own
-(``design_kb.ansys_probe``) under a time limit. When the limit passes, that
-process is stopped and the project is recorded as not read, with the reason.
+Binary (older OLE/compound) or unreadable projects fall back cleanly to a
+catalog record. When ``ansys_read`` is enabled in ingest settings and PyAEDT is
+installed, the project is read through AEDT on a scratch copy in an isolated
+subprocess (``design_kb.ansys_probe``) for Level 2 tool metadata.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from importlib import import_module
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, Level
+from ..textutil import text_hash
 from .catalog import catalog_draft, catalog_fields
 
 MAX_ARCHIVE_MEMBERS = 2000
 MAX_MEMBER_MB = 1024
+STATIC_MAX_MB = 32
+STATIC_MAX_ITEMS = 2000
+
+_DESIGN_TYPES = {
+    "HFSSModel": "HFSS",
+    "HFSS3DLayoutDesign": "HFSS 3D Layout",
+    "Maxwell3DModel": "Maxwell 3D",
+    "Maxwell2DModel": "Maxwell 2D",
+    "Q3DModel": "Q3D Extractor",
+    "2DExtractorDesign": "2D Extractor",
+    "CircuitDesign": "Circuit",
+    "NexximCircuit": "Circuit",
+    "IcepakModel": "Icepak",
+    "TwinBuilder": "TwinBuilder",
+    "SimplorerCircuit": "TwinBuilder",
+    "RMxprtSolution": "RMxprt",
+    "MechanicalDesign": "Mechanical",
+}
+
+_BEGIN_RE = re.compile(r"^\s*\$begin\s+'([^']+)'\s*$")
+_END_RE = re.compile(r"^\s*\$end\s+'([^']+)'\s*$")
+_NAME_RE = re.compile(r"^\s*Name\s*=\s*'([^']*)'\s*$")
+_SOLUTION_TYPE_RE = re.compile(r"^\s*(?:SolutionType|DesignType)\s*=\s*'([^']*)'\s*$")
+_BOUND_TYPE_RE = re.compile(r"^\s*BoundType\s*=\s*'([^']*)'\s*$")
+_VAR_PROP_RE = re.compile(
+    r"VariableProp\s*\(\s*'([^']+)'\s*,\s*'[^']*'\s*,\s*'[^']*'\s*,\s*'([^']*)'"
+)
+_VAR_SIMPLE_RE = re.compile(r"^\s*([A-Za-z_$][\w$]*)\s*=\s*'([^']*)'\s*$")
+_VERSION_RE = re.compile(r"^\s*(?:FileVersion|ProductVersion|Version)\s*=\s*'([^']*)'\s*$")
+_PORT_WORDS = ("port", "terminal", "excitation", "waveport", "lumpedport", "floquet")
 
 
 def library():
@@ -44,16 +76,294 @@ def library():
             return None
 
 
-def run_probe(project_copy, out_json, *, version: str, timeout_s: int, cwd) -> dict[str, Any]:
-    """Read the copy in a process of its own. Raises ``TimeoutError`` when AEDT takes too long.
+def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dict[str, Any] | None:
+    """Stream-parse ``$begin '...'`` / ``$end '...'`` blocks from an ``.aedt`` text."""
+    stack: list[str] = []
+    saw_project = False
+    project_name = ""
+    aedt_version = ""
+    project_vars: dict[str, str] = {}
+    materials: list[str] = []
+    materials_seen: set[str] = set()
+    designs: list[dict[str, Any]] = []
 
-    The process runs in ``cwd``, the scratch folder: AEDT drops a ``batch.log``
-    (with the machine's name and the user's on it) into whatever folder it was
-    started from, and that must not be the user's own working folder.
+    current_design: dict[str, Any] | None = None
+    design_depth = -1
+    current_bound: dict[str, str] | None = None
+    bound_depth = -1
+    current_setup: str | None = None
+    setup_depth = -1
+    current_sweeps_depth = -1
+    in_materials_depth = -1
+    in_proj_vars_depth = -1
+    in_design_vars_depth = -1
+    in_boundaries_depth = -1
+    in_setups_depth = -1
+
+    def _finish_bound() -> None:
+        nonlocal current_bound
+        if current_bound is None or current_design is None:
+            current_bound = None
+            return
+        bname = current_bound.get("name", "")
+        btype = current_bound.get("type", "").lower().replace(" ", "")
+        if bname:
+            is_port = any(tok in btype for tok in _PORT_WORDS)
+            target = current_design["excitations"] if is_port else current_design["boundaries"]
+            if bname not in target and len(target) < STATIC_MAX_ITEMS:
+                target.append(bname)
+        current_bound = None
+
+    for raw in lines:
+        line = raw.rstrip("\r\n")
+        begin_m = _BEGIN_RE.match(line)
+        if begin_m:
+            block = begin_m.group(1)
+            stack.append(block)
+            depth = len(stack)
+            if block == "AnsoftProject":
+                saw_project = True
+            elif block == "Materials" and in_materials_depth < 0:
+                in_materials_depth = depth
+            elif in_materials_depth > 0 and depth == in_materials_depth + 1:
+                if block not in materials_seen and len(materials) < STATIC_MAX_ITEMS:
+                    materials_seen.add(block)
+                    materials.append(block)
+            elif block in ("Properties", "ProjectVariableData") and current_design is None:
+                in_proj_vars_depth = depth
+            elif block in _DESIGN_TYPES and current_design is None:
+                current_design = {
+                    "name": "",
+                    "type": _DESIGN_TYPES[block],
+                    "solution_type": "",
+                    "variables": {},
+                    "excitations": [],
+                    "boundaries": [],
+                    "setups": {},
+                }
+                design_depth = depth
+            elif current_design is not None:
+                if block in ("Properties", "VariableOrders") and in_design_vars_depth < 0:
+                    in_design_vars_depth = depth
+                elif block in ("Boundaries", "Excitations") and in_boundaries_depth < 0:
+                    in_boundaries_depth = depth
+                elif in_boundaries_depth > 0 and depth == in_boundaries_depth + 1:
+                    current_bound = {"name": block, "type": ""}
+                    bound_depth = depth
+                elif block in ("AnalysisSetups", "SolveSetups", "SimulationSetups") and in_setups_depth < 0:
+                    in_setups_depth = depth
+                elif in_setups_depth > 0 and depth == in_setups_depth + 1:
+                    current_setup = block
+                    setup_depth = depth
+                    current_design["setups"].setdefault(block, [])
+                elif (
+                    current_setup is not None
+                    and block == "Sweeps"
+                    and current_sweeps_depth < 0
+                    and depth > setup_depth
+                ):
+                    current_sweeps_depth = depth
+                elif (
+                    current_setup is not None
+                    and current_sweeps_depth > 0
+                    and depth == current_sweeps_depth + 1
+                ):
+                    sweeps = current_design["setups"].setdefault(current_setup, [])
+                    if block not in sweeps and len(sweeps) < STATIC_MAX_ITEMS:
+                        sweeps.append(block)
+            continue
+
+        end_m = _END_RE.match(line)
+        if end_m:
+            depth = len(stack)
+            if depth == bound_depth:
+                _finish_bound()
+                bound_depth = -1
+            if depth == current_sweeps_depth:
+                current_sweeps_depth = -1
+            if depth == setup_depth:
+                current_setup = None
+                setup_depth = -1
+            if depth == in_setups_depth:
+                in_setups_depth = -1
+            if depth == in_boundaries_depth:
+                in_boundaries_depth = -1
+            if depth == in_design_vars_depth:
+                in_design_vars_depth = -1
+            if depth == in_proj_vars_depth:
+                in_proj_vars_depth = -1
+            if depth == in_materials_depth:
+                in_materials_depth = -1
+            if depth == design_depth and current_design is not None:
+                if not current_design["name"]:
+                    current_design["name"] = f"{current_design['type']}_{len(designs) + 1}"
+                if not current_design["solution_type"]:
+                    current_design.pop("solution_type", None)
+                designs.append(current_design)
+                current_design = None
+                design_depth = -1
+            if stack:
+                stack.pop()
+            continue
+
+        if not saw_project:
+            continue
+
+        # VariableProp(...) can appear anywhere inside project or design Properties
+        vp = _VAR_PROP_RE.search(line)
+        if vp:
+            vname, vexpr = vp.group(1), vp.group(2)[:200]
+            if current_design is not None:
+                if len(current_design["variables"]) < STATIC_MAX_ITEMS:
+                    current_design["variables"][vname] = vexpr
+            else:
+                if len(project_vars) < STATIC_MAX_ITEMS:
+                    project_vars[vname] = vexpr
+            continue
+
+        if current_bound is not None:
+            bt = _BOUND_TYPE_RE.match(line)
+            if bt:
+                current_bound["type"] = bt.group(1)
+            nm = _NAME_RE.match(line)
+            if nm:
+                current_bound["name"] = nm.group(1)
+            continue
+
+        if current_design is not None:
+            nm = _NAME_RE.match(line)
+            if nm and len(stack) == design_depth and not current_design["name"]:
+                current_design["name"] = nm.group(1)
+                continue
+            st = _SOLUTION_TYPE_RE.match(line)
+            if st and not current_design["solution_type"]:
+                current_design["solution_type"] = st.group(1)
+                continue
+            if in_design_vars_depth > 0 and len(stack) == in_design_vars_depth:
+                vs = _VAR_SIMPLE_RE.match(line)
+                if vs and vs.group(1) not in ("Name", "ID") and len(current_design["variables"]) < STATIC_MAX_ITEMS:
+                    current_design["variables"][vs.group(1)] = vs.group(2)[:200]
+            continue
+
+        # Project-level metadata
+        if not project_name and len(stack) == 1:
+            nm = _NAME_RE.match(line)
+            if nm:
+                project_name = nm.group(1)
+                continue
+        if not aedt_version:
+            vm = _VERSION_RE.match(line)
+            if vm:
+                aedt_version = vm.group(1)
+                continue
+        if in_proj_vars_depth > 0 and len(stack) == in_proj_vars_depth:
+            vs = _VAR_SIMPLE_RE.match(line)
+            if vs and vs.group(1).startswith("$") and len(project_vars) < STATIC_MAX_ITEMS:
+                project_vars[vs.group(1)] = vs.group(2)[:200]
+
+    if not saw_project:
+        return None
+    return {
+        "project": project_name or fallback_project,
+        "aedt_version": aedt_version,
+        "project_variables": project_vars,
+        "materials": materials,
+        "designs": designs,
+    }
+
+
+def parse_aedt_static(path: Path, *, max_mb: int = STATIC_MAX_MB) -> dict[str, Any] | None:
+    """Zero-license static L1 parser for ``.aedt`` and ``.aedtz`` files.
+
+    Returns a structured dict with project name, version, designs, variables,
+    materials, excitations/ports, boundaries, and setups/sweeps; or ``None`` if
+    the file is binary, exceeds the size limit, or has no ``AnsoftProject`` block.
     """
-    command = [sys.executable, "-m", "design_kb.ansys_probe", str(project_copy), "--out", str(out_json),
-               "--version", version]
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(cwd))
+    path = Path(path)
+    ext = path.suffix.lower().lstrip(".")
+    limit = max(1, int(max_mb)) << 20
+    try:
+        if ext == "aedtz":
+            with zipfile.ZipFile(path) as box:
+                members = [info for info in box.infolist() if not info.is_dir()]
+                if len(members) > MAX_ARCHIVE_MEMBERS:
+                    return None
+                aedt_members = [
+                    m for m in members if m.filename.lower().endswith(".aedt")
+                ]
+                if not aedt_members:
+                    return None
+                info = sorted(aedt_members, key=lambda m: m.filename)[0]
+                if not _safe_zip_name(info.filename):
+                    return None
+                with box.open(info) as stream:
+                    raw = stream.read(limit + 1)
+                if len(raw) > limit or b"\x00" in raw[:8192]:
+                    return None
+                text = raw.decode("utf-8", errors="replace")
+                return _parse_aedt_text(text.splitlines(), fallback_project=Path(info.filename).stem)
+
+        if path.stat().st_size > limit:
+            # Stream only up to limit bytes and stop cleanly
+            with open(path, "rb") as handle:
+                head = handle.read(8192)
+                if b"\x00" in head or b"AnsoftProject" not in head:
+                    return None
+                handle.seek(0)
+                read = 0
+
+                def _bounded_lines() -> Iterator[str]:
+                    nonlocal read
+                    for raw_line in handle:
+                        read += len(raw_line)
+                        if read > limit:
+                            break
+                        yield raw_line.decode("utf-8", errors="replace")
+
+                return _parse_aedt_text(_bounded_lines(), fallback_project=path.stem)
+
+        with open(path, "rb") as handle:
+            head = handle.read(8192)
+            if b"\x00" in head:
+                return None
+            handle.seek(0)
+            lines = (raw_line.decode("utf-8", errors="replace") for raw_line in handle)
+            return _parse_aedt_text(lines, fallback_project=path.stem)
+    except (OSError, zipfile.BadZipFile, RuntimeError, EOFError, ValueError):
+        return None
+
+
+def _safe_zip_name(name: str) -> bool:
+    normalized = name.replace("\\", "/")
+    pure = PurePosixPath(normalized)
+    return bool(
+        normalized.strip("/")
+        and not pure.is_absolute()
+        and ".." not in pure.parts
+        and not (len(normalized) >= 2 and normalized[1] == ":")
+    )
+
+
+def run_probe(project_copy, out_json, *, version: str, timeout_s: int, cwd) -> dict[str, Any]:
+    """Read the copy in a process of its own. Raises ``TimeoutError`` when AEDT takes too long."""
+    command = [
+        sys.executable,
+        "-m",
+        "design_kb.ansys_probe",
+        str(project_copy),
+        "--out",
+        str(out_json),
+        "--version",
+        version,
+    ]
+    kwargs: dict[str, Any] = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "cwd": str(cwd),
+    }
+    if os.name != "nt":
+        kwargs["start_new_session"] = True
+    process = subprocess.Popen(command, **kwargs)
     try:
         process.wait(timeout=timeout_s)
     except subprocess.TimeoutExpired:
@@ -70,55 +380,69 @@ def _stop(process: subprocess.Popen) -> None:
     if os.name == "nt":
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
     else:
-        process.kill()
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            process.kill()
 
 
 class AnsysConnector:
     id = "ansys"
-    version = "2"
+    version = "3"
     extensions = ("aedt", "aedtz")
     optional = ("pyaedt", "ansys.aedt.core")  # the ansys extra
     settings = ("ansys_read", "ansys_version")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file
-        reason = None
-        if not ctx.settings.get("ansys_read"):
-            reason = "read through AEDT only when ansys_read is on in the ingest settings"
-        elif library() is None:
-            reason = "PyAEDT is not installed (pip install design-kb[ansys])"
-        if reason:
-            draft = catalog_draft(rec)
-            draft.fields["note"] = reason
-            yield draft
+        use_aedt = bool(ctx.settings.get("ansys_read"))
+        if use_aedt and library() is not None:
+            limit = int(ctx.settings.get("ansys_copy_mb", 500)) << 20
+            try:
+                copied, why_not = _copy(rec, ctx.work_dir, limit)
+            except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+                copied, why_not = (
+                    None,
+                    f"could not be copied for reading: {type(exc).__name__}: {str(exc)[:160]}",
+                )
+            if copied is None:
+                draft = catalog_draft(rec)
+                draft.fields["note"] = why_not
+                yield draft
+                return
+            result_path = ctx.work_dir / "ansys_probe.json"
+            try:
+                result = run_probe(
+                    copied,
+                    result_path,
+                    version=str(ctx.settings.get("ansys_version") or ""),
+                    timeout_s=int(ctx.settings.get("ansys_timeout_s", 900)),
+                    cwd=ctx.work_dir,
+                )
+            except TimeoutError as exc:
+                result = {"project": copied.stem, "error": f"timeout: {exc}"}
+            except (OSError, RuntimeError) as exc:
+                result = {"project": copied.stem, "error": f"{type(exc).__name__}: {exc}"}
+            yield from _drafts(ctx, result, copied.name)
             return
 
-        limit = int(ctx.settings.get("ansys_copy_mb", 500)) << 20
-        try:
-            copied, why_not = _copy(rec, ctx.work_dir, limit)
-        except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
-            copied, why_not = None, f"could not be copied for reading: {type(exc).__name__}: {str(exc)[:160]}"
-        if copied is None:
-            draft = catalog_draft(rec)
-            draft.fields["note"] = why_not
-            yield draft
+        # Zero-license static L1 parse attempt before falling back to catalog entry
+        parsed = parse_aedt_static(rec.path, max_mb=int(ctx.settings.get("ansys_static_max_mb", STATIC_MAX_MB)))
+        if parsed is not None:
+            yield from _static_drafts(ctx, parsed)
             return
-        result_path = ctx.work_dir / "ansys_probe.json"
-        try:
-            result = run_probe(copied, result_path, version=str(ctx.settings.get("ansys_version") or ""),
-                               timeout_s=int(ctx.settings.get("ansys_timeout_s", 900)), cwd=ctx.work_dir)
-        except TimeoutError as exc:
-            result = {"project": copied.stem, "error": f"timeout: {exc}"}
-        except (OSError, RuntimeError) as exc:
-            result = {"project": copied.stem, "error": f"{type(exc).__name__}: {exc}"}
-        yield from _drafts(ctx, result, copied.name)
+
+        if not use_aedt:
+            reason = "read through AEDT only when ansys_read is on in the ingest settings"
+        else:
+            reason = 'PyAEDT is not installed (pip install -e ".[ansys]")'
+        draft = catalog_draft(rec)
+        draft.fields["note"] = reason
+        yield draft
 
 
 def _copy(rec, work, limit: int) -> tuple[Any, str | None]:
-    """A copy of the project in the scratch folder, with its results folder when it is small enough.
-
-    Returns ``(path, None)``, or ``(None, reason)`` when the copy was not made.
-    """
+    """A copy of the project in the scratch folder, with its results folder when it is small enough."""
     source = rec.path
     if rec.ext == "aedtz":
         with zipfile.ZipFile(source) as box:
@@ -126,6 +450,8 @@ def _copy(rec, work, limit: int) -> tuple[Any, str | None]:
             if len(members) > MAX_ARCHIVE_MEMBERS or any(m.file_size > MAX_MEMBER_MB << 20 for m in members):
                 return None, "the archive is too large to unpack for reading: registered, not parsed"
             for info in members:
+                if not _safe_zip_name(info.filename):
+                    return None, "the archive holds a path outside itself: registered, not parsed"
                 target = (work / info.filename).resolve()
                 if work.resolve() not in target.parents:
                     return None, "the archive holds a path outside itself: registered, not parsed"
@@ -133,14 +459,15 @@ def _copy(rec, work, limit: int) -> tuple[Any, str | None]:
             unpacked.mkdir(parents=True, exist_ok=True)
             for info in members:
                 if not _unpack_member(box, info, unpacked / info.filename):
-                    continue  # a member that is not what the archive says it is: skipped
+                    continue
         found = sorted(unpacked.rglob("*.aedt"))
         if not found:
             return None, "the archive holds no .aedt project: registered, not parsed"
         return found[0], None
     results = source.with_name(source.stem + ".aedtresults")
-    size = source.stat().st_size + (sum(p.stat().st_size for p in results.rglob("*") if p.is_file())
-                                    if results.is_dir() else 0)
+    size = source.stat().st_size + (
+        sum(p.stat().st_size for p in results.rglob("*") if p.is_file()) if results.is_dir() else 0
+    )
     if size > limit:
         return None, f"the project with its results is larger than {limit >> 20} MB: registered, not parsed"
     work.mkdir(parents=True, exist_ok=True)
@@ -152,12 +479,7 @@ def _copy(rec, work, limit: int) -> tuple[Any, str | None]:
 
 
 def _unpack_member(box: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path) -> bool:
-    """Unpack one member inside the scratch folder, believing its size only so far.
-
-    A stream that runs past the size the archive claims gets the partial file
-    removed and ``False`` said, so a small ``.aedtz`` cannot unpack into
-    gigabytes of scratch. Returns True when the member was copied whole.
-    """
+    """Unpack one member inside the scratch folder, believing its size only so far."""
     written = 0
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -171,11 +493,93 @@ def _unpack_member(box: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path) ->
                 if written > info.file_size:
                     break
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError):
-        written = info.file_size + 1  # an unreadable member is not one to trust either
+        written = info.file_size + 1
     if written > info.file_size:
         target.unlink(missing_ok=True)
         return False
     return True
+
+
+def _static_drafts(ctx: ExtractContext, parsed: dict[str, Any]) -> Iterable[AssetDraft]:
+    """Emit Level 1 (PARSED) drafts from the static zero-license `.aedt` text parser."""
+    rec = ctx.file
+    base = catalog_fields(rec)
+    designs = parsed.get("designs") or []
+    materials = parsed.get("materials") or []
+    proj_vars = parsed.get("project_variables") or {}
+    root_text = " ".join(
+        [
+            rec.name,
+            str(parsed.get("project", "")),
+            *(d["name"] for d in designs),
+            *(d["type"] for d in designs),
+            *materials,
+            *(f"{k} = {v}" for k, v in proj_vars.items()),
+        ]
+    )
+    yield AssetDraft(
+        kind="em_project",
+        title=f"{rec.name} ({parsed.get('project', '')})",
+        locator="root",
+        text=root_text,
+        fields={
+            **base,
+            "project": parsed.get("project"),
+            "aedt_version": parsed.get("aedt_version") or None,
+            "n_designs": len(designs),
+            "materials": materials,
+            "project_variables": proj_vars,
+            "read_from": "static text parse (no AEDT runtime)",
+            "note": "parsed statically without AEDT; enable ansys_read with PyAEDT for L2 geometry/results",
+        },
+        tags=["em_project", "aedt", "static"],
+        level=Level.PARSED,
+        method="deterministic",
+        evidence={"text_sha256": text_hash(root_text), "parser": "aedt_static"},
+    )
+    seen: dict[str, int] = {}
+    for design in designs:
+        raw_name = str(design["name"])
+        seen[raw_name] = seen.get(raw_name, 0) + 1
+        locator = f"design:{raw_name}" if seen[raw_name] == 1 else f"design:{raw_name}#{seen[raw_name]}"
+        variables = design.get("variables") or {}
+        excitations = design.get("excitations") or []
+        boundaries = design.get("boundaries") or []
+        setups = design.get("setups") or {}
+        text = " ".join(
+            [
+                raw_name,
+                str(design.get("type", "")),
+                str(design.get("solution_type", "")),
+                *(f"{k} = {v}" for k, v in variables.items()),
+                *excitations,
+                *boundaries,
+                *(f"{s}: {', '.join(sw)}" for s, sw in setups.items()),
+                *materials,
+            ]
+        )
+        yield AssetDraft(
+            kind="design",
+            title=f"{rec.name} > {raw_name}",
+            locator=locator,
+            text=text,
+            fields={
+                **base,
+                "design": raw_name,
+                "type": design.get("type"),
+                **({"solution_type": design["solution_type"]} if design.get("solution_type") else {}),
+                "variables": variables,
+                "excitations": excitations,
+                "boundaries": boundaries,
+                "setups": setups,
+                "materials": materials,
+            },
+            tags=["design", "aedt", "static"],
+            level=Level.PARSED,
+            method="deterministic",
+            evidence={"text_sha256": text_hash(text), "parser": "aedt_static"},
+            parent="root",
+        )
 
 
 def _drafts(ctx: ExtractContext, result: dict[str, Any], copied_name: str) -> Iterable[AssetDraft]:
@@ -189,30 +593,57 @@ def _drafts(ctx: ExtractContext, result: dict[str, Any], copied_name: str) -> It
     designs = result.get("designs") or []
     unread = {design["name"]: design["unread"] for design in designs if design.get("unread")}
     yield AssetDraft(
-        kind="em_project", title=f"{rec.name} ({result.get('project', '')})", locator="root",
+        kind="em_project",
+        title=f"{rec.name} ({result.get('project', '')})",
+        locator="root",
         text=" ".join([rec.name, str(result.get("project", "")), *(design["name"] for design in designs)]),
-        fields={**base, "project": result.get("project"), "aedt_version": result.get("aedt_version"),
-                "n_designs": len(designs), "read_from": "a copy, through AEDT", "unread": unread},
-        tags=["em_project", "aedt"], level=Level.TOOL, method="tool",
+        fields={
+            **base,
+            "project": result.get("project"),
+            "aedt_version": result.get("aedt_version"),
+            "n_designs": len(designs),
+            "read_from": "a copy, through AEDT",
+            "unread": unread,
+        },
+        tags=["em_project", "aedt"],
+        level=Level.TOOL,
+        method="tool",
         evidence={"tool": "AEDT " + str(result.get("aedt_version", "")), "copied_as": copied_name},
     )
     for design in designs:
         objects = design.get("objects") or {}
         fields = {key: value for key, value in design.items() if key not in ("objects", "unread")}
-        fields.update({**base, "design": design["name"], "materials": sorted(set(objects.values())),
-                       "n_objects": len(objects)})
+        fields.update({
+            **base,
+            "design": design["name"],
+            "materials": sorted(set(objects.values())),
+            "n_objects": len(objects),
+        })
         variables = design.get("variables") or {}
         setups = design.get("setups") or {}
         yield AssetDraft(
-            kind="design", title=f"{rec.name} > {design['name']}", locator=f"design:{design['name']}",
-            text=" ".join([
-                design["name"], str(design.get("type", "")), str(design.get("solution_type", "")),
-                *(f"{name} = {value}" for name, value in variables.items()),
-                *(design.get("excitations") or []), *(design.get("boundaries") or []),
-                *(f"{setup}: {', '.join(sweeps)}" for setup, sweeps in setups.items()),
-                *(f"{name}: {material}" for name, material in objects.items()),
-            ]),
-            fields=fields, tags=["design", "aedt"], level=Level.TOOL, method="tool",
-            evidence={"tool": "AEDT " + str(result.get("aedt_version", "")), "unread": design.get("unread") or []},
+            kind="design",
+            title=f"{rec.name} > {design['name']}",
+            locator=f"design:{design['name']}",
+            text=" ".join(
+                [
+                    design["name"],
+                    str(design.get("type", "")),
+                    str(design.get("solution_type", "")),
+                    *(f"{name} = {value}" for name, value in variables.items()),
+                    *(design.get("excitations") or []),
+                    *(design.get("boundaries") or []),
+                    *(f"{setup}: {', '.join(sweeps)}" for setup, sweeps in setups.items()),
+                    *(f"{name}: {material}" for name, material in objects.items()),
+                ]
+            ),
+            fields=fields,
+            tags=["design", "aedt"],
+            level=Level.TOOL,
+            method="tool",
+            evidence={
+                "tool": "AEDT " + str(result.get("aedt_version", "")),
+                "unread": design.get("unread") or [],
+            },
             parent="root",
         )

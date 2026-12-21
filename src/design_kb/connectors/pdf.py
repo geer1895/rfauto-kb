@@ -37,6 +37,7 @@ import io
 import math
 import re
 import statistics
+import threading
 import time
 from collections import Counter
 from collections.abc import Iterable
@@ -286,7 +287,7 @@ def heading_levels(pages: list[Page], body: float) -> dict[int, int]:
 
 class PdfConnector:
     id = "pdf"
-    version = "4"
+    version = "5"
     extensions = ("pdf",)
     # pypdfium2, pdfplumber and pypdf are the docs extra; rapidocr is the ocr extra; docling is
     # the optional backend. The pipeline appends the ones it finds to the version it records.
@@ -301,7 +302,7 @@ class PdfConnector:
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         pdfium = library("pypdfium2")
         if pdfium is None:
-            raise RuntimeError("the pdf engine is not installed (pip install design-kb[docs])")
+            raise RuntimeError('the pdf engine is not installed (pip install -e ".[docs]")')
         if str(ctx.settings.get("pdf_backend", "default")).strip().lower() == "docling":
             reasons = _docling_blockers(ctx)
             if reasons:
@@ -321,47 +322,56 @@ def _read_default(pdfium, ctx: ExtractContext, docling_note: str | None = None) 
         count = len(pdf)
     except Exception as exc:
         raise ValueError(f"PDF could not be opened: {type(exc).__name__}: {str(exc)[:160]}") from exc
-    budget = float(ctx.settings.get("doc_budget_s", 300))
-    deadline = time.monotonic() + budget
-    ocr_left = int(ctx.settings.get("ocr_max_pages", 200)) if ctx.settings.get("ocr", True) else 0
-    recognize = ocr.available() if ocr_left else False
+    try:
+        budget = float(ctx.settings.get("doc_budget_s", 300))
+        deadline = time.monotonic() + budget
+        ocr_left = int(ctx.settings.get("ocr_max_pages", 200)) if ctx.settings.get("ocr", True) else 0
+        recognize = ocr.available() if ocr_left else False
 
-    pages: list[Page] = []
-    stopped = False
-    for index in range(count):
-        if time.monotonic() > deadline:
-            stopped = True  # a page count from the document is a claim, not a promise
-            break
-        number = index + 1
-        try:
-            handle = pdf[index]
-            page = Page(number, float(handle.get_width()), float(handle.get_height()))
-            page.lines = read_lines(handle.get_textpage(), number)
-            if sum(len(line.text) for line in page.lines) < MIN_TEXT_CHARS:
-                page.lines = []
-                page.method = "none"
-                if recognize and ocr_left > 0 and time.monotonic() < deadline + budget:
-                    ocr_left -= 1
-                    page.method = _read_picture(handle, page, ctx) or "none"
-            for obj in handle.get_objects(filter=(IMAGE_OBJECT,), max_depth=3):
-                left, bottom, right, top = obj.get_bounds()
-                if right - left >= MIN_FIGURE_PT and top - bottom >= MIN_FIGURE_PT:
-                    width, height = obj.get_px_size()
-                    page.pictures.append(Picture((left, bottom, right, top), (int(width), int(height)), obj))
-        except Exception as exc:
-            page = Page(number, 595.0, 842.0, error=f"{type(exc).__name__}: {clip(str(exc), 160)}")
-        pages.append(page)
+        pages: list[Page] = []
+        stopped = False
+        for index in range(count):
+            if time.monotonic() > deadline:
+                stopped = True  # a page count from the document is a claim, not a promise
+                break
+            number = index + 1
+            try:
+                handle = pdf[index]
+                page = Page(number, float(handle.get_width()), float(handle.get_height()))
+                page.lines = read_lines(handle.get_textpage(), number)
+                if sum(len(line.text) for line in page.lines) < MIN_TEXT_CHARS:
+                    page.lines = []
+                    page.method = "none"
+                    if recognize and ocr_left > 0 and time.monotonic() < deadline:
+                        ocr_left -= 1
+                        page.method = _read_picture(handle, page, ctx) or "none"
+                for obj in handle.get_objects(filter=(IMAGE_OBJECT,), max_depth=3):
+                    left, bottom, right, top = obj.get_bounds()
+                    if right - left >= MIN_FIGURE_PT and top - bottom >= MIN_FIGURE_PT:
+                        width, height = obj.get_px_size()
+                        page.pictures.append(Picture((left, bottom, right, top), (int(width), int(height)), obj))
+            except Exception as exc:
+                page = Page(number, 595.0, 842.0, error=f"{type(exc).__name__}: {clip(str(exc), 160)}")
+            pages.append(page)
 
-    builder = DocumentBuilder(rec, fmt="pdf")
-    if stopped:
-        builder.note(f"reading stopped at page {len(pages) + 1} of {count}: the time budget ran out")
-    unread = sum(1 for page in pages if page.method == "none")
-    running = mark_running_heads(pages)
-    levels = heading_levels(pages, body_size(pages))
-    _sections(builder, pages, levels)
-    tables, figures, saved, ruled = _rich(ctx, builder, pages, rec.path, time.monotonic() < deadline)
+        builder = DocumentBuilder(rec, fmt="pdf")
+        if stopped:
+            builder.note(f"reading stopped at page {len(pages) + 1} of {count}: the time budget ran out")
+        unread = sum(1 for page in pages if page.method == "none")
+        running = mark_running_heads(pages)
+        levels = heading_levels(pages, body_size(pages))
+        _sections(builder, pages, levels)
+        time_left = time.monotonic() < deadline
+        tables, figures, saved, ruled = _rich(ctx, builder, pages, rec.path, time_left)
 
-    info = _metadata(pdf, rec.path)
+        info = _metadata(pdf, rec.path)
+    finally:
+        close = getattr(pdf, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
     info.update({
         "n_pages": count,
         "pages_with_text": sum(1 for page in pages if page.method == "deterministic"),
@@ -383,13 +393,22 @@ def _read_default(pdfium, ctx: ExtractContext, docling_note: str | None = None) 
     if info["pages_failed"]:
         builder.note(f"{len(info['pages_failed'])} page(s) could not be read")
     if not ruled:
-        builder.note("tables were not looked for: no time budget was left for it")
+        if not time_left:
+            builder.note("tables were not looked for: no time budget was left for it")
+        else:
+            builder.note("tables were not looked for: pdfplumber is not installed")
     builder.info = info
     read = [page for page in pages if page.lines]
+    if any(page.method == "deterministic" for page in read):
+        doc_method = "deterministic"
+    elif read:
+        doc_method = "ocr"
+    else:
+        doc_method = "none"
     yield from builder.drafts(
         ctx,
         level=Level.DOCUMENT if read else Level.PARSED,
-        method="deterministic" if any(page.method == "deterministic" for page in read) else "ocr",
+        method=doc_method,
         tags=["scanned" if any(page.method == "ocr" for page in read) else "text"],
     )
 
@@ -644,8 +663,39 @@ def _docling_blockers(ctx: ExtractContext) -> list[str]:
     elif not Path(where).is_dir():
         reasons.append("the folder of model artifacts named by docling_artifacts_dir does not exist")
     if _docling_modules() is None:
-        reasons.append("the docling package is not installed (pip install design-kb[docling])")
+        reasons.append('the docling package is not installed (pip install -e ".[docling]")')
     return reasons
+
+
+_DOCLING_CACHE: dict[tuple[str, bool, float], Any] = {}
+_DOCLING_LOCK = threading.Lock()
+
+
+def _get_docling_converter(converter_mod, options_mod, base_mod, artifacts_dir: str,
+                           do_ocr: bool, timeout_s: float):
+    """Build or reuse a cached Docling DocumentConverter for the given settings."""
+    key = (artifacts_dir, do_ocr, timeout_s)
+    with _DOCLING_LOCK:
+        cached = _DOCLING_CACHE.get(key)
+        if cached is not None:
+            return cached
+        options = options_mod.PdfPipelineOptions()
+        options.artifacts_path = Path(artifacts_dir)
+        options.enable_remote_services = False
+        options.allow_external_assets = False
+        options.generate_page_images = False
+        options.generate_picture_images = False
+        options.do_ocr = do_ocr
+        if hasattr(options, "document_timeout"):
+            options.document_timeout = timeout_s
+        structure = getattr(options, "table_structure_options", None)
+        if structure is not None and hasattr(options_mod, "TableFormerMode"):
+            structure.mode = options_mod.TableFormerMode.ACCURATE
+        converter = converter_mod.DocumentConverter(format_options={
+            base_mod.InputFormat.PDF: converter_mod.PdfFormatOption(pipeline_options=options),
+        })
+        _DOCLING_CACHE[key] = converter
+        return converter
 
 
 def _read_docling(ctx: ExtractContext, pdfium) -> Iterable[AssetDraft]:
@@ -675,23 +725,10 @@ def _docling_document(ctx: ExtractContext) -> tuple[DocumentBuilder, dict[str, A
     """Run the Docling pipeline and assemble its reading order into document parts."""
     converter_mod, options_mod, base_mod = _docling_modules()
     assert converter_mod and options_mod and base_mod  # the guard checked this before calling
-    options = options_mod.PdfPipelineOptions()
-    options.artifacts_path = Path(str(ctx.settings.get("docling_artifacts_dir", "")).strip())
-    # Every way the pipeline could reach out is off: the models come from the artifacts folder
-    # or not at all.
-    options.enable_remote_services = False
-    options.allow_external_assets = False
-    options.generate_page_images = False
-    options.generate_picture_images = False
-    options.do_ocr = bool(ctx.settings.get("ocr", True))
-    if hasattr(options, "document_timeout"):
-        options.document_timeout = float(ctx.settings.get("doc_budget_s", 300))
-    structure = getattr(options, "table_structure_options", None)
-    if structure is not None and hasattr(options_mod, "TableFormerMode"):
-        structure.mode = options_mod.TableFormerMode.ACCURATE
-    converter = converter_mod.DocumentConverter(format_options={
-        base_mod.InputFormat.PDF: converter_mod.PdfFormatOption(pipeline_options=options),
-    })
+    artifacts_dir = str(ctx.settings.get("docling_artifacts_dir", "")).strip()
+    do_ocr = bool(ctx.settings.get("ocr", True))
+    timeout_s = float(ctx.settings.get("doc_budget_s", 300))
+    converter = _get_docling_converter(converter_mod, options_mod, base_mod, artifacts_dir, do_ocr, timeout_s)
     result = converter.convert(str(ctx.file.path))
     status = getattr(result, "status", "")
     if getattr(base_mod, "ConversionStatus", None) is not None and status == base_mod.ConversionStatus.FAILURE:
@@ -745,7 +782,9 @@ def _docling_parts(builder: DocumentBuilder, info: dict[str, Any], doc: Any) -> 
     order = 0
     caption = None
     pages = getattr(doc, "pages", {}) or {}
-    for item in doc.iterate_items():
+    for entry in doc.iterate_items():
+        # Docling 2.x yields (item, level) tuples; accept bare items too.
+        item = entry[0] if isinstance(entry, tuple) else entry
         order += 1
         label = str(getattr(item, "label", "") or "").rsplit(".", 1)[-1]
         page = _docling_page(item)

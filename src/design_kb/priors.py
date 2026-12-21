@@ -97,8 +97,7 @@ def outcome_points_pack(
                         {"low": min(cur["low"], lo), "high": max(cur["high"], hi)} if cur else {"low": lo, "high": hi}
                     )
         raw_cost = fields.get("cost")
-        cost_val = (float(raw_cost) if _is_num(raw_cost)
-                    else float(metric_val) if _is_num(metric_val) else 0.0)
+        cost_val = float(raw_cost) if _is_num(raw_cost) else None
         points.append({
             "asset_id": row["asset_id"],
             "run_id": fields.get("run_id"),
@@ -110,12 +109,30 @@ def outcome_points_pack(
             "params": {str(k): v for k, v in params.items()},
             "metrics": {str(k): v for k, v in outcome.items()},
         })
-    points.sort(key=lambda pt: (float(pt["cost"]), str(pt["asset_id"])))
+    points.sort(key=lambda pt: (
+        0 if _is_num(pt["cost"]) else 1,
+        float(pt["cost"]) if _is_num(pt["cost"]) else (
+            float(pt["metrics"][metric_key])
+            if (metric_key and _is_num(pt["metrics"].get(metric_key)))
+            else math.inf
+        ),
+        str(pt["asset_id"]),
+    ))
     return {
         "template_family": template_family,
         "recorded_bounds": recorded_bounds,
         "points": points,
     }
+
+
+def _metric_value_for_leakage(metrics: dict[str, Any], metric_key: str) -> float | None:
+    """Return exact metric value, or the minimum matching band-suffixed ``metric_key@*`` value."""
+    direct = metrics.get(metric_key)
+    if _is_num(direct):
+        return float(direct)
+    prefix = f"{metric_key}@"
+    suffixed = [float(v) for k, v in metrics.items() if str(k).startswith(prefix) and _is_num(v)]
+    return min(suffixed) if suffixed else None
 
 
 def derive_prior_bounds(
@@ -150,11 +167,17 @@ def derive_prior_bounds(
     base_bounds: dict[str, tuple[float, float]] = {}
     if cold_bounds:
         for k, (lo, hi) in cold_bounds.items():
-            base_bounds[k] = (float(lo), float(hi))
+            flo, fhi = float(lo), float(hi)
+            if flo > fhi:
+                flo, fhi = fhi, flo
+            base_bounds[k] = (flo, fhi)
     for k, span in recorded.items():
         if isinstance(span, dict) and _is_num(span.get("low")) and _is_num(span.get("high")):
             if k not in base_bounds:
-                base_bounds[k] = (float(span["low"]), float(span["high"]))
+                flo, fhi = float(span["low"]), float(span["high"])
+                if flo > fhi:
+                    flo, fhi = fhi, flo
+                base_bounds[k] = (flo, fhi)
 
     target_params = list(param_names) if param_names else list(base_bounds.keys())
     if not target_params:
@@ -173,8 +196,8 @@ def derive_prior_bounds(
     for pt in pack.get("points") or []:
         stats["given"] += 1
         metrics = pt.get("metrics") or {}
-        metric_val = metrics.get(metric_key)
-        if exclude_target_le is not None and _is_num(metric_val) and float(metric_val) <= float(exclude_target_le):
+        metric_val = _metric_value_for_leakage(metrics, metric_key)
+        if exclude_target_le is not None and metric_val is not None and metric_val <= float(exclude_target_le):
             stats["excluded_leakage"] += 1
             continue
         params = pt.get("params") or {}
@@ -182,7 +205,7 @@ def derive_prior_bounds(
             stats["excluded_incomplete"] += 1
             continue
         cost_val = float(pt["cost"]) if _is_num(pt.get("cost")) else float("inf")
-        sort_metric = float(metric_val) if _is_num(metric_val) else cost_val
+        sort_metric = metric_val if metric_val is not None else cost_val
         candidates.append({"point": pt, "cost": cost_val, "metric": sort_metric})
 
     candidates.sort(key=lambda item: (item["cost"], item["metric"], str(item["point"].get("asset_id") or "")))
@@ -206,6 +229,7 @@ def derive_prior_bounds(
 
     use_iqr = method == "iqr" and len(chosen) >= 4
     effective_method = "iqr" if use_iqr else "minmax"
+    fallback_params: list[str] = []
     for name in target_params:
         vals = sorted(float(item["point"]["params"][name]) for item in chosen)
         vmin, vmax = vals[0], vals[-1]
@@ -216,6 +240,8 @@ def derive_prior_bounds(
             clip_lo, clip_hi = base_bounds[name]
         else:
             clip_lo, clip_hi = -float("inf"), float("inf")
+        if clip_lo > clip_hi:
+            clip_lo, clip_hi = clip_hi, clip_lo
         full_span = vmax - vmin
         box_w = (clip_hi - clip_lo) if math.isfinite(clip_hi - clip_lo) else max(full_span, 1.0)
         if use_iqr:
@@ -227,6 +253,15 @@ def derive_prior_bounds(
             pad = float(margin_ratio) * max(full_span, 0.05 * box_w)
         lo = max(clip_lo, core_lo - pad)
         hi = min(clip_hi, core_hi + pad)
+        if lo > hi:
+            if name in base_bounds:
+                lo, hi = base_bounds[name]
+                fallback_params.append(name)
+            elif math.isfinite(clip_lo) and math.isfinite(clip_hi):
+                lo, hi = clip_lo, clip_hi
+                fallback_params.append(name)
+            else:
+                lo = hi = 0.5 * (core_lo + core_hi)
         derived[name] = {"low": round(lo, 6), "high": round(hi, 6)}
 
     sources = sorted({
@@ -244,11 +279,14 @@ def derive_prior_bounds(
         }
         for pt in (item["point"] for item in chosen[:20])
     ]
-    return {
+    result: dict[str, Any] = {
         "method": effective_method,
         "bounds": derived,
-        "fallback": False,
+        "fallback": bool(fallback_params),
         "stats": stats,
         "sources": sources[:20],
         "provenance": provenance,
     }
+    if fallback_params:
+        result["fallback_params"] = fallback_params
+    return result

@@ -1407,10 +1407,6 @@ def _curve_payload(store: Store, config: LibraryConfig, asset_id: str) -> tuple[
         usable = True
         for name in names:
             pair = curve["s"][name][index]
-            if data_format == "DB":
-                value = pair[0]
-                row[name] = float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
-                continue
             try:
                 re_part, im_part = float(pair[0]), float(pair[1])
             except (TypeError, ValueError):
@@ -1440,10 +1436,8 @@ def _curve_payload(store: Store, config: LibraryConfig, asset_id: str) -> tuple[
         notes.append(f"{skipped} point(s) were skipped: a non-finite frequency or pair")
     if any(triple[1][name] is None for triple in points for name in names):
         notes.append("a magnitude recorded as exactly 0 has no finite dB: it is drawn as null, not a clamped number")
-    has_phase = data_format in ("RI", "MA")
-    if data_format == "DB":
-        notes.append("the file records magnitudes in dB without phase, so S11 cannot be drawn on a Smith chart")
-    elif not any(triple[2] is not None for triple in points):
+    has_phase = data_format in ("RI", "MA", "DB")
+    if not any(triple[2] is not None for triple in points):
         notes.append("no S11 pair is recorded in this file, so there is nothing to draw on a Smith chart")
     out.update({
         "format": data_format,

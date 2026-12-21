@@ -23,6 +23,7 @@ objectives in one front is the caller's decision and the caller's risk.
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
 from typing import Any
@@ -89,6 +90,66 @@ def _point_label(point: dict[str, Any], index: int) -> str:
     return str(point.get("asset_id") or point.get("run_id") or f"point#{index}")
 
 
+def _ranks_2d(f_mat: Any) -> list[int]:
+    """Exact O(N log N) non-dominated sorting for two objectives (both minimized).
+
+    Groups identical (x, y) vectors so duplicates always share the same rank.
+    """
+    n = f_mat.shape[0]
+    order = sorted(range(n), key=lambda i: (float(f_mat[i, 0]), float(f_mat[i, 1])))
+    ranks = [0] * n
+    front_min_y: list[float] = []
+    pos = 0
+    while pos < n:
+        x = float(f_mat[order[pos], 0])
+        y = float(f_mat[order[pos], 1])
+        end = pos + 1
+        while end < n and float(f_mat[order[end], 0]) == x and float(f_mat[order[end], 1]) == y:
+            end += 1
+        # front_min_y is non-decreasing; first rank whose best y is strictly > y cannot dominate (x, y).
+        r = bisect.bisect_right(front_min_y, y)
+        if r == len(front_min_y):
+            front_min_y.append(y)
+        else:
+            front_min_y[r] = y
+        for k in range(pos, end):
+            ranks[order[k]] = r
+        pos = end
+    return ranks
+
+
+def _ranks_nd(f_mat: Any, np: Any) -> Any:
+    """Chunked non-dominated sorting for >=3 objectives without (N, N, M) OOM broadcast."""
+    n, m = f_mat.shape
+    ranks = np.full(n, -1, dtype=int)
+    block = max(16, min(256, int(250_000 // max(m, 1))))
+    active = np.arange(n)
+    rank_no = 0
+    while active.size:
+        cnt = active.size
+        dominated = np.zeros(cnt, dtype=bool)
+        act_mat = f_mat[active]
+        for i_start in range(0, cnt, block):
+            i_end = min(i_start + block, cnt)
+            sub_i = act_mat[i_start:i_end]
+            dom_chunk = np.zeros(i_end - i_start, dtype=bool)
+            for j_start in range(0, cnt, block):
+                j_end = min(j_start + block, cnt)
+                sub_j = act_mat[j_start:j_end]
+                # sub_j dominates sub_i iff all <= and any <
+                le = (sub_j[:, None, :] <= sub_i[None, :, :]).all(axis=2)
+                lt = (sub_j[:, None, :] < sub_i[None, :, :]).any(axis=2)
+                dom_chunk |= (le & lt).any(axis=0)
+                if dom_chunk.all():
+                    break
+            dominated[i_start:i_end] = dom_chunk
+        front_mask = ~dominated
+        ranks[active[front_mask]] = rank_no
+        active = active[dominated]
+        rank_no += 1
+    return ranks
+
+
 def pareto_front(points: list[dict[str, Any]], objectives: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rank every input point by non-dominated sorting with crowding distance.
 
@@ -107,7 +168,7 @@ def pareto_front(points: list[dict[str, Any]], objectives: list[dict[str, Any]])
       non-finite; the point takes no part in the analysis.
 
     Output is ordered by rank, then by descending crowding (boundary points
-    last within a rank); excluded points come after everything, input order.
+    first within a rank); excluded points come after everything, input order.
     Pure function: the input is not mutated. Fewer points than objectives,
     duplicate points, and any number of objectives are all handled; duplicates
     share their rank (identical vectors do not dominate each other).
@@ -137,16 +198,10 @@ def pareto_front(points: list[dict[str, Any]], objectives: list[dict[str, Any]])
     extreme_of: dict[int, list[str]] = {}
     if n:
         f_mat = np.array([values[i] for i in idxs], dtype=float)
-        dominated_by = (f_mat[:, None, :] <= f_mat[None, :, :]).all(axis=2) & (
-            f_mat[:, None, :] < f_mat[None, :, :]
-        ).any(axis=2)
-        active = np.arange(n)
-        rank_no = 0
-        while active.size:
-            front_mask = ~dominated_by[np.ix_(active, active)].any(axis=0)
-            ranks[active[front_mask]] = rank_no
-            active = active[~front_mask]
-            rank_no += 1
+        if f_mat.shape[1] == 2:
+            ranks = np.asarray(_ranks_2d(f_mat), dtype=int)
+        else:
+            ranks = _ranks_nd(f_mat, np)
         for r in range(int(ranks.max()) + 1):
             members = np.flatnonzero(ranks == r)
             if members.size <= 2:
@@ -172,7 +227,7 @@ def pareto_front(points: list[dict[str, Any]], objectives: list[dict[str, Any]])
 
     def sort_key(row: int) -> tuple[int, int, float]:
         finite = math.isfinite(crowd[row])
-        return (int(ranks[row]), 0 if finite else 1, -crowd[row] if finite else 0.0)
+        return (int(ranks[row]), 1 if finite else 0, -crowd[row] if finite else 0.0)
 
     out: list[dict[str, Any]] = []
     for row in sorted(range(n), key=sort_key):
@@ -249,10 +304,9 @@ def pareto_front_summary(front: list[dict[str, Any]], objectives: list[dict[str,
                 entry["bend"] = "not_enough_points"
                 tradeoffs.append(entry)
                 continue
-            flip_a = -1.0 if parsed[a][1] == "max" else 1.0
-            flip_b = -1.0 if parsed[b][1] == "max" else 1.0
-            u = np.array([flip_a * vals[a] for _label, vals in rows], dtype=float)
-            w = np.array([flip_b * vals[b] for _label, vals in rows], dtype=float)
+            # vals from _point_values() are already normalized to smaller-is-better.
+            u = np.array([vals[a] for _label, vals in rows], dtype=float)
+            w = np.array([vals[b] for _label, vals in rows], dtype=float)
             uspan, wspan = float(u.max() - u.min()), float(w.max() - w.min())
             extremes = {
                 name_a: rows[int(np.argmin(u))][0],
@@ -344,7 +398,14 @@ def _drop_unrecorded_cost(store: Store, points: list[dict[str, Any]]) -> None:
             pt.pop("cost")
 
 
-def _gather_points(store: Store, template: str, *, real_only: bool, limit: int | None) -> tuple[list[dict[str, Any]], int]:
+def _gather_points(
+    store: Store,
+    template: str,
+    *,
+    real_only: bool,
+    limit: int | None,
+    require_cost: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
     """Every recorded design point of a family, with what each one measured.
 
     Two kinds of record hold design points, and both are read:
@@ -368,8 +429,16 @@ def _gather_points(store: Store, template: str, *, real_only: bool, limit: int |
         if pt.get("asset_id") not in seen:
             points.append(dict(pt))
             seen.add(pt.get("asset_id"))
-    points.sort(key=lambda pt: (float(pt.get("cost") or 0.0), str(pt.get("asset_id"))))
+    if require_cost:
+        _drop_unrecorded_cost(store, points)
+    points.sort(key=lambda pt: (
+        0 if _is_num(pt.get("cost")) else 1,
+        float(pt["cost"]) if _is_num(pt.get("cost")) else math.inf,
+        str(pt.get("asset_id")),
+    ))
     if limit:
+        if require_cost:
+            points = [pt for pt in points if _is_num(pt.get("cost"))]
         points = points[: max(int(limit), 1)]
     return points, int((pack.get("excluded") or {}).get("fake_channel") or 0)
 
@@ -399,9 +468,8 @@ def compute_pareto_front(
     trade-offs (see :func:`pareto_front_summary`).
     """
     parsed = _parse_objectives(objectives)
-    points, fake_excluded = _gather_points(store, template, real_only=real_only, limit=limit)
-    if "cost" in {name for name, _direction in parsed}:
-        _drop_unrecorded_cost(store, points)
+    want_cost = "cost" in {name for name, _direction in parsed}
+    points, fake_excluded = _gather_points(store, template, real_only=real_only, limit=limit, require_cost=want_cost)
 
     augmented = pareto_front(points, objectives)
     front = [pt for pt in augmented if pt.get("on_front")]

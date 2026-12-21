@@ -31,7 +31,7 @@ _MAX_BYTES = 2 << 20  # parsing YAML in pure Python costs about a second per meg
 
 class RfautoKnowledgeConnector:
     id = "rfauto_knowledge"
-    version = "2"
+    version = "3"
     extensions = ("yaml", "yml", "json")
 
     def accepts(self, path: Path) -> bool:
@@ -64,36 +64,23 @@ class RfautoKnowledgeConnector:
 
 
 # ----------------------------------------------------------------------- shapes
-_LAST: dict[str, Any] = {"key": None, "result": (None, None)}
-
-
 def _load(path: Path) -> tuple[Any, str | None]:
-    """Parse a small YAML or JSON file, remembering the last one.
-
-    The pipeline asks ``accepts`` and then ``extract`` about the same file, and
-    parsing is by far the most expensive step here, so the answer is reused.
-    """
+    """Parse a small YAML or JSON file without unsafe global mutable caches."""
     try:
-        stat = path.stat()
-        key = (str(path), stat.st_mtime_ns, stat.st_size)
-    except OSError as exc:
-        return None, f"{type(exc).__name__}: {exc}"
-    if _LAST["key"] == key:
-        return _LAST["result"]
-    try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         return None, f"{type(exc).__name__}: {exc}"
     try:
         if path.suffix.lower() == ".json":
-            result = (json.loads(text), None)
-        else:
-            deep = yaml_depth_error(text)
-            result = (None, deep) if deep else (yaml.safe_load(text), None)
+            return json.loads(text), None
+        deep = yaml_depth_error(text)
+        return (None, deep) if deep else (yaml.safe_load(text), None)
     except (ValueError, RecursionError, yaml.YAMLError) as exc:  # YAMLError is not a ValueError
-        result = (None, f"{type(exc).__name__}: {exc}")
-    _LAST["key"], _LAST["result"] = key, result
-    return result
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+_RULE_KEYS = frozenset({"applicable_models", "category", "formula", "hint", "severity"})
+_RECIPE_MARKERS = frozenset({"objectives", "optimization", "setup", "study", "export", "ops", "recipe_version"})
 
 
 def _shape(data: Any, name: str) -> str | None:
@@ -101,19 +88,32 @@ def _shape(data: Any, name: str) -> str | None:
         return None
     templates = data.get("templates")
     if isinstance(templates, dict) and any(
-        isinstance(entry, dict) and isinstance(entry.get("ranking"), list)
+        isinstance(entry, dict)
+        and isinstance(entry.get("ranking"), list)
+        and (
+            "target_quantity" in entry
+            or "method" in entry
+            or "n_samples" in entry
+            or "source_run" in entry
+            or str(data.get("schema", "")).startswith("sensitivity")
+        )
         for entry in templates.values()
     ):
         return "sensitivity"
     if isinstance(data.get("entries"), list) and "channel_vocab" in data:
         return "verified_designs"
     rules = data.get("rules")
-    if isinstance(rules, list) and any(isinstance(rule, dict) and "id" in rule for rule in rules):
+    if isinstance(rules, list) and any(
+        isinstance(rule, dict) and "id" in rule and bool(_RULE_KEYS & rule.keys())
+        for rule in rules
+    ):
         return "rules"
     if name.lower() == "meta.yaml" and "template" in data and ("nominal_params" in data or "params" in data):
         return "template"
-    if "model" in data and any(key in data for key in ("objectives", "optimization", "setup", "study")):
-        return "recipe"
+    if "model" in data and isinstance(data.get("model"), str):
+        hits = sum(1 for key in _RECIPE_MARKERS if key in data)
+        if hits >= 2 or (hits >= 1 and "params" in data):
+            return "recipe"
     return None
 
 

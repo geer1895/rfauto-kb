@@ -66,9 +66,12 @@ def _pairs(text: str) -> dict[str, str]:
     return dict(_PAIR.findall(text))
 
 
-def _reference(rest: str) -> dict[str, str]:
+def _reference(rest: str) -> dict[str, str] | None:
     """A file as the netlist refers to it, with the section asked for where there is one."""
-    file, tail = _REFERENCE.match(rest).groups()
+    match = _REFERENCE.match(rest)
+    if match is None:
+        return None
+    file, tail = match.groups()
     section = re.sub(r"\bsection\s*=\s*", "", tail.strip().strip("\"'"), flags=re.IGNORECASE)
     return {"file": file.strip("\"'"), **({"section": section} if section else {})}
 
@@ -175,14 +178,31 @@ def netlist_of(text: str, first: str = "") -> dict:
                 found["models"].append(_model(words, number))
             elif word in ("include", "inc", "lib", "ahdl_include") and len(words) > 1:
                 if not (word == "lib" and words[1].lower() in sections):  # a section of a library file, not a file
-                    found["includes"].append(_reference(_tail(line, 1)))
+                    ref = _reference(_tail(line, 1))
+                    if ref is not None:
+                        found["includes"].append(ref)
             elif word in ("param", "params", "parameters") and len(words) > 1:
                 found["params"].update(_pairs(_tail(line, 1)))
             continue
         inline = low == "inline" and len(words) > 2 and words[1].lower() == "subckt"
-        if low == "subckt" or inline:
+        if (low == "subckt" and len(words) > 1) or inline:
             offset = 3 if inline else 2
-            open_subcircuits.append(_subcircuit(words[offset - 1], _tail(line, offset), number))
+            sub_name = words[offset - 1]
+            sub_rest = _tail(line, offset)
+            # Support single-line Spectre subckt: `subckt foo (a b) ... ends [foo]`
+            closed_inline = False
+            rest_words = sub_rest.split()
+            if len(rest_words) >= 1 and rest_words[-1].lower() == "ends":
+                closed_inline = True
+                sub_rest = " ".join(rest_words[:-1])
+            elif len(rest_words) >= 2 and rest_words[-2].lower() == "ends" and rest_words[-1] == sub_name:
+                closed_inline = True
+                sub_rest = " ".join(rest_words[:-2])
+            sub = _subcircuit(sub_name, sub_rest, number)
+            if closed_inline:
+                found["subcircuits"].append(sub)
+            else:
+                open_subcircuits.append(sub)
             continue
         if low in ("ends", "end") and open_subcircuits:
             found["subcircuits"].append(open_subcircuits.pop())
@@ -191,7 +211,9 @@ def netlist_of(text: str, first: str = "") -> dict:
             found["models"].append(_model(words, number))
             continue
         if low in ("include", "ahdl_include") and len(words) > 1:
-            found["includes"].append(_reference(_tail(line, 1)))
+            ref = _reference(_tail(line, 1))
+            if ref is not None:
+                found["includes"].append(ref)
             continue
         if low == "parameters" and len(words) > 1:
             found["params"].update(_pairs(_tail(line, 1)))
@@ -289,7 +311,12 @@ def _liberty(text: str) -> dict:
     value: list[str] = []
     mode = ""  # "args" inside a group's brackets, "value" inside a statement
     previous, line = "", 0
+    line_num, last_pos = 1, 0
     for token in _LIBERTY_TOKEN.finditer(text):
+        pos = token.start()
+        if pos > last_pos:
+            line_num += text.count("\n", last_pos, pos)
+            last_pos = pos
         word = token.group(1)
         if mode == "args":
             if word == ")":
@@ -314,7 +341,7 @@ def _liberty(text: str) -> dict:
                 value.append(word)
             continue
         if word == "(":
-            mode, line, args = "args", text.count("\n", 0, token.start()) + 1, []
+            mode, line, args = "args", line_num, []
         elif word == ":":
             mode, value = "value", []
         elif word == "}":
@@ -359,9 +386,13 @@ def _netlist_file(ctx: ExtractContext, text: str) -> Iterable[AssetDraft]:
     }
     yield _file_asset(ctx, "netlist", language, found)
     how = "element lines counted between this definition and its end"
+    seen_sub: Counter[str] = Counter()
     for sub in kept:
+        base_loc = f"subckt:{sub['name']}"
+        seen_sub[base_loc] += 1
+        loc = base_loc if seen_sub[base_loc] == 1 else f"{base_loc}#{seen_sub[base_loc]}"
         yield AssetDraft(
-            kind="subcircuit", title=f"subckt {sub['name']}", locator=f"subckt:{sub['name']}",
+            kind="subcircuit", title=f"subckt {sub['name']}", locator=loc,
             text=_searchable(sub["name"], {"ports": sub["ports"], "params": sub["params"], "calls": sub["calls"]}),
             fields={**catalog_fields(rec), "language": language,
                     **{key: value for key, value in sub.items() if key not in ("n_instances", "calls")},
@@ -369,9 +400,13 @@ def _netlist_file(ctx: ExtractContext, text: str) -> Iterable[AssetDraft]:
             tags=["subcircuit", language, rec.ext], level=Level.PARSED, method="deterministic",
             evidence={"line": sub["line"], "derived": how}, parent="root",
         )
+    seen_mod: Counter[str] = Counter()
     for model in kept_models:
+        base_loc = f"model:{model['name']}"
+        seen_mod[base_loc] += 1
+        loc = base_loc if seen_mod[base_loc] == 1 else f"{base_loc}#{seen_mod[base_loc]}"
         yield AssetDraft(
-            kind="model", title=f"model {model['name']}", locator=f"model:{model['name']}",
+            kind="model", title=f"model {model['name']}", locator=loc,
             text=f"{model['name']} {model['type']}",
             fields={**catalog_fields(rec), "language": language, "name": model["name"], "type": model["type"]},
             tags=["model", language, rec.ext], level=Level.PARSED, method="deterministic",
@@ -440,7 +475,7 @@ _SPICE_HINTS = re.compile(
 
 class NetlistConnector:
     id = "netlist"
-    version = "3"
+    version = "4"
     extensions = ("sp", "spi", "cir", "ckt", "net", "spice", "mod", "lib", "scs", "cdl", "dspf",
                   "va", "vams", "asc", "sub", "spf")
 
@@ -449,7 +484,8 @@ class NetlistConnector:
         if Path(path).suffix.lstrip(".").lower() != "mod":
             return True
         try:
-            head = Path(path).read_bytes()[:4096]
+            with open(path, "rb") as handle:
+                head = handle.read(4096)
         except OSError:
             return True
         if b"\x00" in head:

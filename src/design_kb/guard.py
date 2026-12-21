@@ -6,8 +6,9 @@ property of the process: once installed, any attempt to open a protected file
 for writing, or to create, rename, remove or retouch anything under a protected
 folder, raises ``PermissionError`` before the operating system is asked.
 
-It rides on Python's audit hooks, so it also covers libraries the pipeline
-calls into. It cannot be removed once installed; that is the point.
+It rides on a single process-wide Python audit hook, so repeated calls to
+:func:`install` merge their protected and allowed folders instead of piling up
+duplicate hooks. It cannot be removed once installed; that is the point.
 
 Why not just compare timestamps afterwards: a source tree may be in use by its
 own tools while it is being read. A test run or a UI server in the source tree
@@ -20,6 +21,7 @@ from __future__ import annotations
 import errno
 import os
 import sys
+import threading
 from typing import Any
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -50,25 +52,42 @@ _DEST_EVENTS = {
 }
 _SYMLINK_EVENT = "os.symlink"  # (target, link, dir_fd): the link is what gets created
 
+_LOCK = threading.Lock()
+_ACTIVE_GUARD: WriteGuard | None = None
+
 
 class WriteGuard:
     """The live guard. Keeps a short record of what it stopped, for the log."""
 
     def __init__(self, protected: list[str], allowed: list[str]) -> None:
-        self.protected = [_norm(path) for path in protected]
-        self.allowed = [_norm(path) for path in allowed]
+        self._protected_set: set[str] = set()
+        self._allowed_set: set[str] = set()
+        self.protected: list[str] = []
+        self.allowed: list[str] = []
         self.blocked: list[str] = []
+        self.update(protected, allowed)
         sys.addaudithook(self._hook)
+
+    def update(self, protected: list[str], allowed: list[str]) -> None:
+        """Merge additional protected and allowed paths into this guard."""
+        for path in protected:
+            norm = _norm(path)
+            if norm is not None and norm not in self._protected_set:
+                self._protected_set.add(norm)
+                self.protected.append(norm)
+        for path in allowed:
+            norm = _norm(path)
+            if norm is not None and norm not in self._allowed_set:
+                self._allowed_set.add(norm)
+                self.allowed.append(norm)
 
     def protects(self, path: Any) -> bool:
         norm = _norm(path)
         if norm is None:
             return False
-        if any(norm == ok or norm.startswith(ok + os.sep) for ok in self.allowed):
+        if any(_is_under(norm, ok) for ok in self.allowed):
             return False
-        return any(
-            norm == root or norm.startswith(root + os.sep) for root in self.protected
-        )
+        return any(_is_under(norm, root) for root in self.protected)
 
     def _refuse(self, what: str, path: Any) -> None:
         target = path if isinstance(path, str) else repr(path)
@@ -136,13 +155,36 @@ def _resolve_fd(path: Any, dir_fd: Any) -> Any:
 
 
 def _norm(path: Any) -> str | None:
+    if isinstance(path, os.PathLike):
+        path = os.fspath(path)
     if isinstance(path, bytes):
         path = path.decode("utf-8", "replace")
     if not isinstance(path, str) or not path:
         return None  # a file descriptor or something exotic
-    return os.path.normcase(os.path.abspath(path))
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _is_under(norm: str, root: str) -> bool:
+    """True when ``norm`` is ``root`` itself or inside ``root`` (handles drive/POSIX roots)."""
+    if norm == root:
+        return True
+    try:
+        return os.path.commonpath([norm, root]) == root
+    except ValueError:
+        return False  # different drives on Windows
 
 
 def install(protected: list[str], allowed: list[str] = ()) -> WriteGuard:
-    """Protect every folder in ``protected``; ``allowed`` are exceptions inside them."""
-    return WriteGuard(list(protected), list(allowed))
+    """Protect every folder in ``protected``; ``allowed`` are exceptions inside them.
+
+    Installs a single process-wide audit hook on first call; subsequent calls
+    merge their paths into the active guard and start a fresh ``blocked`` list.
+    """
+    global _ACTIVE_GUARD
+    with _LOCK:
+        if _ACTIVE_GUARD is None:
+            _ACTIVE_GUARD = WriteGuard(list(protected), list(allowed))
+        else:
+            _ACTIVE_GUARD.update(list(protected), list(allowed))
+            _ACTIVE_GUARD.blocked = []
+        return _ACTIVE_GUARD

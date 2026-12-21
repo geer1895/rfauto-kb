@@ -10,8 +10,9 @@ from __future__ import annotations
 
 FAMILIES: dict[str, tuple[str, ...]] = {
     "document": (
-        "pdf", "docx", "doc", "pptx", "ppt", "xlsx", "xls", "xlsm", "md", "markdown",
-        "txt", "text", "rst", "html", "htm", "epub", "rtf", "odt", "chm", "mobi",
+        "pdf", "docx", "doc", "dot", "docm", "pptx", "ppt", "pps", "xlsx", "xls", "xlsm",
+        "md", "markdown", "txt", "text", "rst", "log", "adoc", "org", "html", "htm", "epub",
+        "rtf", "odt", "odp", "ods", "wpd", "wb2", "chm", "mobi",
     ),
     "image": ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "gif", "webp", "svg", "heic"),
     "s_param": ("s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts",
@@ -26,19 +27,19 @@ FAMILIES: dict[str, tuple[str, ...]] = {
     ),
     "pcb": (
         "kicad_sch", "kicad_pcb", "kicad_pro", "kicad_sym", "kicad_mod", "kicad_wks",
-        "schdoc", "pcbdoc", "prjpcb", "brd", "gbr", "gtl", "gbl", "gts", "gbs", "drl",
+        "schdoc", "pcbdoc", "prjpcb", "brd", "sch", "pcb", "gbr", "gtl", "gbl", "gts", "gbs", "drl",
         "x2", "ipc356", "odb",
     ),
     "script": ("py", "ipynb", "m", "vbs", "ael", "il", "skl", "tcl", "js", "ps1", "sh",
                "bat"),
     "config": ("yaml", "yml", "toml", "json", "jsonl", "ini", "cfg", "xml"),
-    "em_project": ("aedt", "aedtz", "aedb", "cst", "mph", "son", "wrk"),
+    "em_project": ("aedt", "aedtz", "aedb", "cst", "mws", "par", "sig", "mod", "mcs", "mph", "son", "wrk"),
     "cad": (
         "step", "stp", "iges", "igs", "stl", "obj", "ply", "3mf", "dxf", "dwg", "x_t",
-        "x_b", "sat", "fcstd", "wrl",
+        "x_b", "sat", "sab", "fcstd", "wrl",
     ),
     "data": ("csv", "tsv", "parquet", "h5", "hdf5", "mat", "tdms", "npy", "npz"),
-    "archive": ("zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz"),
+    "archive": ("zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "jar", "whl", "egg", "xpi", "vsix", "skprj"),
 }
 
 _BY_EXT: dict[str, str] = {

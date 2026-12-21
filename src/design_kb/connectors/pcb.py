@@ -236,10 +236,12 @@ def _stackup(root: list) -> list[dict[str, str]]:
 
 def _nets(root: list) -> list[str]:
     """The named nets of a board, in the order the file declares them."""
+    seen: set[str] = set()
     out: list[str] = []
     for net in _kids(root, "net"):
         words = _args(net)
-        if len(words) > 1 and words[1] and words[1] not in out:
+        if len(words) > 1 and words[1] and words[1] not in seen:
+            seen.add(words[1])
             out.append(words[1][:120])
     return out
 
@@ -289,9 +291,19 @@ def _board(root: list) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]
     if (box := _outline(root)) is not None:
         derived |= {"outline_bbox_mm": box, "outline_width_mm": round(box[2] - box[0], 4),
                     "outline_height_mm": round(box[3] - box[1], 4)}
+    stackup = _stackup(root)
+    if stackup:
+        derived["n_stackup_layers"] = len(stackup)
+        derived["n_copper_layers"] = sum(
+            1 for layer in stackup if "copper" in str(layer.get("type", "")).lower()
+        )
+        derived["n_dielectric_layers"] = sum(
+            1 for layer in stackup if "core" in str(layer.get("type", "")).lower()
+            or "prepreg" in str(layer.get("type", "")).lower()
+        )
     fields = {
         "format": "KiCad board", **_stated(root), "title_block": _title_block(root), "layers": layers,
-        "stackup": _stackup(root),
+        "stackup": stackup,
         "footprints": [{"reference": part["reference"], "value": part["value"]} for part in placed[:MAX_NAMES]],
         "nets": nets[:MAX_NAMES], "derived": derived,
     }
@@ -368,7 +380,7 @@ def _worksheet(root: list) -> tuple[dict[str, Any], list, list[str]]:
 
 class KicadConnector:
     id = "kicad"
-    version = "1"
+    version = "2"
     extensions = ("kicad_pcb", "kicad_sch", "kicad_sym", "kicad_mod", "kicad_wks")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
@@ -468,8 +480,8 @@ def _eagle(drawing: ElementTree.Element, version: str | None) -> tuple[str, dict
 
 class EagleConnector:
     id = "eagle"
-    version = "1"
-    extensions = ("schdoc", "pcbdoc", "prjpcb", "brd")
+    version = "2"
+    extensions = ("schdoc", "pcbdoc", "prjpcb", "brd", "sch")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file

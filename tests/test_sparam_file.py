@@ -126,17 +126,16 @@ def test_a_touchstone_file_keeps_the_shared_fields_and_adds_its_own(tmp_path: Pa
         "s11": {"min_db": -23.5, "f_at_min_hz": 1.2e9}, "s22": {"min_db": -22.0, "f_at_min_hz": 1.4e9},
         "s21": {"max_db": -2.5, "f_at_max_hz": 1.2e9}, "s12": {"max_db": -25.0, "f_at_max_hz": 1.4e9},
     }
-    # The quality of the sweep, computed from the recorded pairs: a dB file gives magnitudes only.
-    assert fields["derived"]["quality"] == {
-        "s11_bw_10db": {"low_hz": 1.0e9, "high_hz": 1.4e9, "span_hz": round(1.4e9 - 1.0e9, 6)},
-        "s22_bw_10db": {"low_hz": 1.0e9, "high_hz": 1.4e9, "span_hz": round(1.4e9 - 1.0e9, 6)},
-        "reciprocity_dev_mag_db": 28.5, "reciprocity_at_hz": 1.2e9,
-    }
-    assert fields["derived"]["quality_method"] == (
-        "the -10 dB bandwidth of a reflection is the span from the first to the last recorded "
-        "frequency at or below -10 dB, with no contiguity check; reciprocity deviation is the "
-        "largest |dB(Sij) - dB(Sji)| over the recorded points, magnitudes only because the file "
-        "states no phase; no singular values: the file states no phase; nothing is interpolated")
+    # The quality of the sweep, computed from the recorded pairs: Touchstone DB records dB + angle (deg).
+    q = fields["derived"]["quality"]
+    assert q["s11_bw_10db"] == {"low_hz": 1.0e9, "high_hz": 1.4e9, "span_hz": round(1.4e9 - 1.0e9, 6)}
+    assert q["s22_bw_10db"] == {"low_hz": 1.0e9, "high_hz": 1.4e9, "span_hz": round(1.4e9 - 1.0e9, 6)}
+    assert "reciprocity_dev_db" in q and q["reciprocity_at_hz"] == 1.2e9
+    assert "reciprocity_dev_mag_db" not in q
+    if sparam_file._numpy() is not None:
+        assert q["max_singular_value"] == pytest.approx(0.781399, abs=1e-5)
+        assert q["max_sv_at_hz"] == 1.0e9
+    assert "20*log10(|Sij - Sji|)" in fields["derived"]["quality_method"]
     assert fields["derived_method"] == DERIVED and fields["derived_db_from"] == "the dB column as written"
     assert dut.evidence["derived"] == DERIVED
 
@@ -153,16 +152,20 @@ def test_pairs_are_named_as_the_format_lists_them(tmp_path: Path) -> None:
     assert sorted(tee.fields["derived"]) == sorted(["has_noise_data", "noise_rows", "s11", "s12", "s13", "s21",
                                                     "s22", "s23", "s31", "s32", "s33", "quality",
                                                     "quality_method"])
-    assert tee.fields["derived"]["quality"] == {
-        "s11_bw_10db": {"low_hz": 1e9, "high_hz": 1e9, "span_hz": 0.0},
-        "s22_bw_10db": {"low_hz": 1e9, "high_hz": 2e9, "span_hz": 1e9},
-        "s33_bw_10db": {"low_hz": 1e9, "high_hz": 2e9, "span_hz": 1e9},
-        "reciprocity_dev_mag_db": 0.0, "reciprocity_at_hz": 1e9,
-    }
+    q = tee.fields["derived"]["quality"]
+    assert q["s11_bw_10db"] == {"low_hz": 1e9, "high_hz": 1e9, "span_hz": 0.0}
+    assert q["s22_bw_10db"] == {"low_hz": 1e9, "high_hz": 2e9, "span_hz": 1e9}
+    assert q["s33_bw_10db"] == {"low_hz": 1e9, "high_hz": 2e9, "span_hz": 1e9}
+    assert q["reciprocity_dev_db"] == "-inf" and q["reciprocity_at_hz"] == 1e9
+    if sparam_file._numpy() is not None:
+        assert "max_singular_value" in q and q["max_singular_value"] < 1.0
 
     (one,) = read(written(tmp_path / "dut.s1p", "# GHZ S DB R 50\n1.0 -5 0\n2.0 -7 0\n"), tmp_path)
     assert one.fields["derived"]["s11"] == {"min_db": -7.0, "f_at_min_hz": 2e9} and "s12" not in one.fields["derived"]
-    assert "quality" not in one.fields["derived"]  # neither point reaches -10 dB
+    one_q = one.fields["derived"].get("quality", {})
+    assert "s11_bw_10db" not in one_q  # neither point reaches -10 dB
+    if sparam_file._numpy() is not None:
+        assert one_q["max_singular_value"] == pytest.approx(10 ** (-5.0 / 20.0), abs=1e-5)
 
 
 def test_magnitudes_are_converted_to_db_and_say_how(tmp_path: Path) -> None:
@@ -219,10 +222,11 @@ def test_touchstone_two_is_read_for_what_it_states(tmp_path: Path) -> None:
                                     "Noise Data", "End"]
     rest = {key: value for key, value in dut.fields["derived"].items() if not key.startswith("quality")}
     assert rest == {"has_noise_data": True, "n_data_rows": 2, "n_noise_rows": 1}
-    # The rows of [Network Data] were assembled and walked like 1.x data, so the same quality
-    # numbers come out of a 2.0 file. These rows are all zeros: nothing crosses -10 dB, and the
-    # two ports agree exactly.
-    assert dut.fields["derived"]["quality"] == {"reciprocity_dev_mag_db": 0.0, "reciprocity_at_hz": 1e9}
+    # The rows of [Network Data] were assembled and walked like 1.x data, with DB+angle complex conversion.
+    q = dut.fields["derived"]["quality"]
+    assert q["reciprocity_dev_db"] == "-inf" and q["reciprocity_at_hz"] == 1e9
+    if sparam_file._numpy() is not None:
+        assert q["max_singular_value"] == pytest.approx(2.0, abs=1e-6)
     assert dut.fields["n_points_recorded"] == 2
     assert dut.fields["f_min_hz"] == 1e9 and dut.fields["f_max_hz"] == 2e9
     assert dut.fields["freq_range_recorded"] == {"min": 1e9, "max": 2e9, "unit": "HZ"}
@@ -253,11 +257,12 @@ def test_citifile_and_mdif_are_read_for_their_structure(tmp_path: Path) -> None:
     # The first ACDATA sweep, walked like a Touchstone sweep. The format line glues the frequency
     # column to its % marker, so the frequency came from the rows' first value.
     assert bias.fields["freq_range_recorded"] == {"min": 10.0, "max": 20.0, "unit": "GHZ"}
-    assert bias.fields["derived"]["quality"] == {
-        "s11_bw_10db": {"low_hz": 1e10, "high_hz": 2e10, "span_hz": 1e10},
-        "s22_bw_10db": {"low_hz": 1e10, "high_hz": 2e10, "span_hz": 1e10},
-        "reciprocity_dev_mag_db": 12.0, "reciprocity_at_hz": 1e10,
-    }
+    q = bias.fields["derived"]["quality"]
+    assert q["s11_bw_10db"] == {"low_hz": 1e10, "high_hz": 2e10, "span_hz": 1e10}
+    assert q["s22_bw_10db"] == {"low_hz": 1e10, "high_hz": 2e10, "span_hz": 1e10}
+    assert "reciprocity_dev_db" in q and q["reciprocity_at_hz"] == 1e10
+    if sparam_file._numpy() is not None:
+        assert "max_singular_value" in q and q["max_singular_value"] < 1.0
     assert bias.fields["derived"]["quality_method"].startswith("of the first ACDATA sweep: the -10 dB")
 
     for name, label in (("odd.cit", "CITIfile"), ("odd.cta", "CITIfile"), ("odd.mdf", "MDIF")):

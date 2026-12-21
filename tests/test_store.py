@@ -231,9 +231,12 @@ def test_a_library_from_schema_5_gets_the_relation_and_note_tables_and_keeps_its
     store.close()
 
     store = Store.open(path)
-    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 7
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 8
     tables = {row[0] for row in store.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    assert {"asset_edges", "asset_duplicates", "design_notes", "design_note_evidence"} <= tables
+    assert {
+        "asset_edges", "asset_duplicates", "design_notes", "design_note_evidence",
+        "design_facets", "waveform_signatures",
+    } <= tables
     assert [row[0] for row in store.conn.execute("SELECT asset_id FROM assets ORDER BY rowid")] == ids
     assert store.edge_stats() == {"edges": 0, "by_rel": {}, "nodes": 0} and store.list_notes() == []
     assert store.status()["duplicates"]["copies"] == 0

@@ -25,14 +25,25 @@ _MAX_DATA_CHARS = 60_000
 _MAX_NODES = 100_000  # a document whose full walk costs more than this is summarised, not stored
 
 
+def _decode_bytes(data: bytes) -> str:
+    """Decode structured text bytes with UTF-8 BOM stripping and UTF-16 endianness handling."""
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le", "replace")
+    if data.startswith(b"\xfe\xff"):
+        return data[2:].decode("utf-16-be", "replace")
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:].decode("utf-8", "replace")
+    return data.decode("utf-8", "replace")
+
+
 def load_structured(path: Path) -> tuple[Any, str | None]:
     """Parse by extension. Returns (data, error)."""
     ext = path.suffix.lower()
     try:
         if ext == ".json":
-            return json.loads(path.read_text(encoding="utf-8")), None
+            return json.loads(_decode_bytes(path.read_bytes())), None
         if ext in (".yaml", ".yml"):
-            text = path.read_text(encoding="utf-8")
+            text = _decode_bytes(path.read_bytes())
             deep = yaml_depth_error(text)
             if deep:
                 return None, deep
@@ -68,7 +79,7 @@ def walk_cost(data: Any) -> int:
 
 class StructuredDataConnector:
     id = "structured"
-    version = "2"
+    version = "3"
     extensions = ("yaml", "yml", "json", "toml")
 
     def extract(self, ctx: ExtractContext) -> list[AssetDraft]:

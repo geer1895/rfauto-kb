@@ -31,6 +31,16 @@ from .rfauto_common import SENSITIVE_KEYS, load_json, pick_params, redact
 from .rfauto_run import _campaign
 
 _RECORDS = ("calib.json", "sparams.mask.json", "verdict.json")
+_COMPANION_FILES = frozenset(
+    {
+        "calib.json",
+        "sparams.mask.json",
+        "verdict.json",
+        "port_beta.csv",
+        "_rfauto_runner.py",
+        "simulation.py",
+    }
+)
 _HINTS = {
     "fdtd": "fdtd folder",
     "port_beta.csv": "port_beta.csv",
@@ -41,7 +51,7 @@ _HINTS = {
 
 class RfautoPointConnector:
     id = "rfauto_point"
-    version = "1"
+    version = "2"
     extensions = ("csv",)
     # Also a trigger: the curve is what makes the folder, and it sorts after the
     # files it has to claim ("calib.json", "port_beta.csv"), so it must go first.
@@ -62,13 +72,21 @@ class RfautoPointConnector:
         mask = records["sparams.mask.json"] if isinstance(records["sparams.mask.json"], dict) else None
         verdict = records["verdict.json"] if isinstance(records["verdict.json"], dict) else None
 
-        # Everything here belongs to the point except the raw solver output.
-        ctx.claim(*(rel for rel in files if rel != ctx.file.name))
+        # Claim only explicit companion files so unrelated PDFs/schematics/notes are preserved.
+        companions = [
+            rel
+            for rel in files
+            if rel != ctx.file.name
+            and (rel.lower() in _COMPANION_FILES or rel.lower().endswith(".log"))
+        ]
+        if companions:
+            ctx.claim(*companions)
         if (folder / "fdtd").is_dir():
             ctx.ignore_dir("fdtd")
 
-        campaign = _campaign(ctx.file.rel_path)
-        rel_folder = Path(ctx.file.rel_path).parent.as_posix()
+        rel_clean = ctx.file.rel_path.rsplit("#", 1)[-1]
+        campaign = _campaign(rel_clean)
+        rel_folder = Path(rel_clean).parent.as_posix()
         common = {
             "campaign": campaign,
             "folder": rel_folder,
@@ -154,6 +172,7 @@ def _point_record(
             **common,
             "template_family": calib.get("template") if isinstance(calib, dict) else None,
             "params": params,
+            "params_other": params_other,
             "param_units": units,
             "param_source": params_key,
             "design_params": redact(calib.get("design_params")) if calib else None,

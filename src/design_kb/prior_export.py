@@ -12,10 +12,12 @@ import math
 import statistics
 from typing import Any
 
+from .context import substrate_key
 from .diagnose import _pick_quote
 from .priors import (
     _is_num,
     _linear_quantile,
+    _metric_value_for_leakage,
     derive_prior_bounds,
     enrich_pack_metrics,
     outcome_points_pack,
@@ -170,16 +172,37 @@ def build_prior_spec(
             allow_fake=allow_fake,
         )
         seen = {pt.get("asset_id") for pt in enriched.get("points") or []}
+        want_sub = substrate_key(substrate) if substrate else ""
+        want_band: tuple[float, float] | None = None
+        if band_ghz and len(band_ghz) == 2 and _is_num(band_ghz[0]) and _is_num(band_ghz[1]):
+            want_band = (min(float(band_ghz[0]), float(band_ghz[1])), max(float(band_ghz[0]), float(band_ghz[1])))
+        elif f0_ghz is not None and _is_num(f0_ghz):
+            want_band = (float(f0_ghz), float(f0_ghz))
         for pt in out_pack["points"]:
             if pt.get("asset_id") in seen:
                 continue
-            if substrate and pt.get("substrate") and substrate.lower() not in str(pt["substrate"]).lower():
-                continue
+            if want_sub:
+                rec_sub = pt.get("substrate")
+                if not rec_sub or want_sub not in substrate_key(rec_sub):
+                    continue
+            if want_band is not None:
+                pt_band_raw = pt.get("band_ghz")
+                if not (
+                    isinstance(pt_band_raw, (list, tuple))
+                    and len(pt_band_raw) == 2
+                    and _is_num(pt_band_raw[0])
+                    and _is_num(pt_band_raw[1])
+                ):
+                    continue
+                p_lo, p_hi = min(float(pt_band_raw[0]), float(pt_band_raw[1])), max(float(pt_band_raw[0]), float(pt_band_raw[1]))
+                if p_hi < want_band[0] - 1e-6 or p_lo > want_band[1] + 1e-6:
+                    continue
             enriched.setdefault("points", []).append(pt)
             seen.add(pt.get("asset_id"))
         for k, span in (out_pack.get("recorded_bounds") or {}).items():
             enriched.setdefault("recorded_bounds", {}).setdefault(k, span)
 
+    effective_top_k = max(int(top_k), 1)
     points = enriched.get("points") or []
     if parsed_targets:
         param_names = list(parsed_targets.keys())
@@ -194,24 +217,65 @@ def build_prior_spec(
         })
         param_names = recorded_keys or varying
 
-    derived = derive_prior_bounds(
+    # Derive unclipped historical bounds first so drift_guard measures true overlap before clipping.
+    unclipped = derive_prior_bounds(
         enriched,
         param_names=param_names or None,
-        cold_bounds=parsed_targets or None,
+        cold_bounds=None,
         method=method,
         margin_ratio=margin_ratio,
-        top_k=max(top_k, 15),
+        top_k=effective_top_k,
         exclude_target_le=exclude_target_le,
         metric_key=metric_key,
     )
+    unclipped_bounds = unclipped["bounds"]
+
+    drift_warnings: list[str] = []
+    per_param_overlap: dict[str, float] = {}
+    safe_to_tighten = not unclipped["fallback"] and bool(unclipped_bounds)
+    overlap_prod = 1.0
+    if parsed_targets and unclipped_bounds:
+        for name, (t_lo, t_hi) in parsed_targets.items():
+            if name not in unclipped_bounds:
+                continue
+            p_lo, p_hi = float(unclipped_bounds[name]["low"]), float(unclipped_bounds[name]["high"])
+            inter = max(0.0, min(p_hi, t_hi) - max(p_lo, t_lo))
+            ratio_p = inter / max(p_hi - p_lo, 1e-9)
+            per_param_overlap[name] = round(ratio_p, 4)
+            overlap_prod *= ratio_p
+            if ratio_p < 0.25:
+                safe_to_tighten = False
+                drift_warnings.append(
+                    f"parameter {name} prior [{p_lo:g}, {p_hi:g}] has low overlap ({ratio_p:.1%}) "
+                    f"with target [{t_lo:g}, {t_hi:g}]; possible vintage or synthesis drift"
+                )
+
+    derived = (
+        derive_prior_bounds(
+            enriched,
+            param_names=param_names or None,
+            cold_bounds=parsed_targets,
+            method=method,
+            margin_ratio=margin_ratio,
+            top_k=effective_top_k,
+            exclude_target_le=exclude_target_le,
+            metric_key=metric_key,
+        )
+        if parsed_targets
+        else unclipped
+    )
     bounds = derived["bounds"]
+    if derived["fallback"]:
+        safe_to_tighten = False
+        if not drift_warnings:
+            drift_warnings.append("no qualifying historical points matched; fell back to outer bounds")
 
     # Reconstruct surviving ordered candidates matching derived["bounds"] parameters
     kept_points: list[dict[str, Any]] = []
     for pt in points:
         metrics = pt.get("metrics") or {}
-        mv = metrics.get(metric_key)
-        if exclude_target_le is not None and _is_num(mv) and float(mv) <= float(exclude_target_le):
+        mv = _metric_value_for_leakage(metrics, metric_key)
+        if exclude_target_le is not None and mv is not None and mv <= float(exclude_target_le):
             continue
         params = pt.get("params") or {}
         if bounds and not all(_is_num(params.get(name)) for name in bounds):
@@ -220,13 +284,13 @@ def build_prior_spec(
     kept_points.sort(
         key=lambda pt: (
             float(pt["cost"]) if _is_num(pt.get("cost")) else float("inf"),
-            float((pt.get("metrics") or {}).get(metric_key))
-            if _is_num((pt.get("metrics") or {}).get(metric_key))
+            _metric_value_for_leakage(pt.get("metrics") or {}, metric_key)
+            if _metric_value_for_leakage(pt.get("metrics") or {}, metric_key) is not None
             else float("inf"),
             str(pt.get("asset_id") or ""),
         )
     )
-    chosen = kept_points[: max(top_k, 15)]
+    chosen = kept_points[:effective_top_k]
 
     pibo_priors: dict[str, dict[str, Any]] = {}
     optuna_search_space: dict[str, dict[str, Any]] = {}
@@ -261,29 +325,6 @@ def build_prior_spec(
             "confidence": conf,
             "bimodal_hint": _bimodal_hint(vals),
         }
-
-    drift_warnings: list[str] = []
-    per_param_overlap: dict[str, float] = {}
-    safe_to_tighten = not derived["fallback"] and bool(bounds)
-    overlap_prod = 1.0
-    if parsed_targets and bounds:
-        for name, (t_lo, t_hi) in parsed_targets.items():
-            if name not in bounds:
-                continue
-            p_lo, p_hi = float(bounds[name]["low"]), float(bounds[name]["high"])
-            inter = max(0.0, min(p_hi, t_hi) - max(p_lo, t_lo))
-            ratio_p = inter / max(p_hi - p_lo, 1e-9)
-            per_param_overlap[name] = round(ratio_p, 4)
-            overlap_prod *= ratio_p
-            if ratio_p < 0.25:
-                safe_to_tighten = False
-                drift_warnings.append(
-                    f"parameter {name} prior [{p_lo:g}, {p_hi:g}] has low overlap ({ratio_p:.1%}) "
-                    f"with target [{t_lo:g}, {t_hi:g}]; possible vintage or synthesis drift"
-                )
-    if derived["fallback"]:
-        safe_to_tighten = False
-        drift_warnings.append("no qualifying historical points matched; fell back to outer bounds")
 
     seeds_raw = _select_diverse_seeds(chosen, list(bounds.keys()), bounds, n_diverse_seeds)
     diverse_seeds: list[dict[str, Any]] = []

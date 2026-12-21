@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import secrets
 import shutil
 import statistics
 import time
@@ -32,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from .priors import _is_num
-from .security import clean, scan
+from .security import clean_and_scan
 from .store import Store
 
 
@@ -66,7 +67,13 @@ _DERIVED_METHODS = {
 
 
 def _gather_rows(
-    store: Store, template: str, *, real_only: bool, split_by: str, points: str = "trials"
+    store: Store,
+    template: str,
+    *,
+    real_only: bool,
+    split_by: str,
+    points: str = "trials",
+    include_unverified: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """One flat row per recorded design point of the family, plus counters."""
     if points not in _SOURCES:
@@ -75,15 +82,30 @@ def _gather_rows(
     rows: list[dict[str, Any]] = []
     feature_names: list[str] = []
     label_names: list[str] = []
-    excluded = {"fake_channel": 0, "incomplete": 0, "name_collision": 0}
+    excluded = {"nda_root": 0, "fake_channel": 0, "incomplete": 0, "name_collision": 0}
     fallbacks = 0
     for kind, measured, point_kind in sources:
         for row in store.conn.execute(
-            "SELECT asset_id, fields_json FROM assets WHERE kind = ? "
-            "AND json_extract(fields_json, '$.template_family') = ?",
+            "SELECT a.asset_id, a.fields_json, "
+            "EXISTS ("
+            "  SELECT 1 FROM file_assets fa "
+            "  JOIN files f ON f.file_id = fa.file_id "
+            "  JOIN roots r ON r.id = f.root_id "
+            "  WHERE fa.asset_id = a.asset_id AND r.nda = 1"
+            ") AS is_nda "
+            "FROM assets a "
+            "WHERE a.kind = ? AND json_extract(a.fields_json, '$.template_family') = ?",
             (kind, template),
         ).fetchall():
+            if row["is_nda"]:
+                excluded["nda_root"] += 1
+                continue
             fields = json.loads(row["fields_json"] or "{}")
+            from .contract_bridge import is_contract_verified
+
+            if not include_unverified and is_contract_verified(fields) is False:
+                excluded["contract_unverified"] = excluded.get("contract_unverified", 0) + 1
+                continue
             tier = str(fields.get("fidelity_tier") or fields.get("channel") or "")
             if real_only and tier == "fake":
                 excluded["fake_channel"] += 1
@@ -140,8 +162,15 @@ def _gather_rows(
 
     units: dict[str, str] = {}
     for row in store.conn.execute(
-        "SELECT fields_json FROM assets WHERE kind = 'design_run' "
-        "AND json_extract(fields_json, '$.template_family') = ?",
+        "SELECT a.fields_json FROM assets a "
+        "WHERE a.kind = 'design_run' "
+        "AND json_extract(a.fields_json, '$.template_family') = ? "
+        "AND NOT EXISTS ("
+        "  SELECT 1 FROM file_assets fa "
+        "  JOIN files f ON f.file_id = fa.file_id "
+        "  JOIN roots r ON r.id = f.root_id "
+        "  WHERE fa.asset_id = a.asset_id AND r.nda = 1"
+        ")",
         (template,),
     ).fetchall():
         fields = json.loads(row["fields_json"] or "{}")
@@ -265,7 +294,7 @@ def _write_parquet(path: Path, rows: list[dict[str, Any]], columns: list[str]) -
     except ModuleNotFoundError as err:
         raise RuntimeError(
             "parquet export needs the optional dependency pyarrow "
-            "(pip install 'design-kb[data]' or pip install pyarrow); jsonl always works"
+            '(pip install -e ".[data]" or pip install pyarrow); jsonl always works'
         ) from err
     table = pa.table({column: [row.get(column) for row in rows] for column in columns})
     pq.write_table(table, path)
@@ -317,9 +346,10 @@ def export_dataset(
     existing dataset folder is never overwritten — the export refuses instead.
 
     Everything about to be written is scrubbed and then checked with
-    :mod:`design_kb.security`; if the check still recognises anything, nothing
-    is written and :class:`DatasetRefused` names the kinds of pattern found
-    (never the text itself).
+    :mod:`design_kb.security` before grouping so rewritten group keys never
+    drop rows; if the check still recognises anything, nothing is written and
+    :class:`DatasetRefused` names the kinds of pattern found (never the text
+    itself).
 
     Returns ``{"template", "rows", "splits", "files", "card", "derived",
     "derived_method"}`` where ``splits`` maps each of ``train`` / ``val`` /
@@ -338,38 +368,60 @@ def export_dataset(
     rows, meta = _gather_rows(store, template, real_only=real_only, split_by=split_by, points=points)
     if not rows:
         raise ValueError(f"no usable evaluation points recorded for template {template!r} (points={points})")
-    splits = _split_groups(rows, (float(fractions[0]), float(fractions[1]), float(fractions[2])), seed)
-    card = _build_card(
-        template=template, fmt=format, split_by=split_by, fractions=tuple(float(f) for f in fractions),
-        seed=seed, real_only=real_only, rows=rows, splits=splits, meta=meta,
-    )
 
-    # The privacy gate runs before anything is written: scrub, then check what is left.
-    cleaned = clean({"rows": rows, "card": card})
-    findings = scan(cleaned)
+    # Scrub and verify before splitting/card building so group keys never drift.
+    cleaned_payload, findings = clean_and_scan({
+        "template": template,
+        "rows": rows,
+        "meta": {
+            "feature_names": meta["feature_names"],
+            "label_names": meta["label_names"],
+            "units": meta["units"],
+        },
+    })
     if findings:
         kinds = sorted({item["pattern"] for item in findings})
         raise DatasetRefused(
             f"{len(findings)} thing(s) the privacy check recognises are still in the dataset "
             f"(pattern kind(s): {', '.join(kinds)}); nothing was written"
         )
+    clean_template = cleaned_payload["template"]
+    clean_rows = cleaned_payload["rows"]
+    clean_meta = {
+        **meta,
+        "feature_names": cleaned_payload["meta"]["feature_names"],
+        "label_names": cleaned_payload["meta"]["label_names"],
+        "units": cleaned_payload["meta"]["units"],
+    }
+
+    splits = _split_groups(clean_rows, (float(fractions[0]), float(fractions[1]), float(fractions[2])), seed)
+    card = _build_card(
+        template=clean_template, fmt=format, split_by=split_by,
+        fractions=tuple(float(f) for f in fractions),
+        seed=seed, real_only=real_only, rows=clean_rows, splits=splits, meta=clean_meta,
+    )
+    card, card_findings = clean_and_scan(card)
+    if card_findings:
+        kinds = sorted({item["pattern"] for item in card_findings})
+        raise DatasetRefused(
+            f"{len(card_findings)} thing(s) the privacy check recognises are still in the dataset "
+            f"(pattern kind(s): {', '.join(kinds)}); nothing was written"
+        )
 
     out = Path(out_dir)
     if out.exists():
         raise FileExistsError(f"dataset folder already exists, not overwriting it: pass a new folder ({out})")
-    partial = out.with_name(out.name + ".partial")
-    if partial.exists():
-        shutil.rmtree(partial)
+    partial = out.with_name(f"{out.name}.{os.getpid()}.{secrets.token_hex(4)}.partial")
     partial.mkdir(parents=True)
     try:
         columns = [
             "group", "asset_id", "run_id", "study",
-            *(["point_kind"] if meta["points"] == "both" else []),
-            *meta["feature_names"], *meta["label_names"],
+            *(["point_kind"] if clean_meta["points"] == "both" else []),
+            *clean_meta["feature_names"], *clean_meta["label_names"],
         ]
         ext = "jsonl" if format == "jsonl" else "parquet"
         for name in _SPLITS:
-            split_rows = [row for row in cleaned["rows"] if row["group"] in splits[name]]
+            split_rows = [row for row in clean_rows if row["group"] in splits[name]]
             target = partial / f"{name}.{ext}"
             if format == "jsonl":
                 with target.open("w", encoding="utf-8") as handle:
@@ -378,7 +430,7 @@ def export_dataset(
             else:
                 _write_parquet(target, split_rows, columns)
         (partial / "dataset_card.json").write_text(
-            json.dumps(cleaned["card"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            json.dumps(card, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
         _publish(partial, out)
     except BaseException:
@@ -388,11 +440,11 @@ def export_dataset(
 
     files = [f"{name}.{ext}" for name in _SPLITS] + ["dataset_card.json"]
     return {
-        "template": template,
-        "rows": len(rows),
+        "template": clean_template,
+        "rows": len(clean_rows),
         "splits": {
             name: {
-                "rows": sum(1 for row in rows if row["group"] in splits[name]),
+                "rows": sum(1 for row in clean_rows if row["group"] in splits[name]),
                 "groups": len(splits[name]),
                 "file": f"{name}.{ext}",
             }
@@ -401,5 +453,5 @@ def export_dataset(
         "files": files,
         "card": card,
         "derived": True,
-        "derived_method": "dataset_export_from_recorded_eval_points_group_split_by_run_or_study",
+        "derived_method": _DERIVED_METHODS[clean_meta["points"]],
     }

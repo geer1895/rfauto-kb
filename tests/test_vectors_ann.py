@@ -163,9 +163,9 @@ def test_explicit_backend_without_extra_names_the_extra(tmp_path: Path, monkeypa
     _store, _ids, _vecs = _library(tmp_path, 5)
     monkeypatch.setattr(vi, "_find_spec", lambda name: None)
     for spec in ("usearch", "sqlite-vec"):
-        with pytest.raises(ImportError, match=r"design-kb\[ann\]") as excinfo:
+        with pytest.raises(ImportError, match=r"\.\[ann\]") as excinfo:
             vi.open_backend(spec, encoder_name=ENCODER_NAME, dim=DIM, home=tmp_path, store=None)
-        assert "pip install" in str(excinfo.value)
+        assert "pip install -e" in str(excinfo.value)
     with pytest.raises(ValueError, match="unknown vector_index"):
         vi.open_backend("hyperbole", encoder_name=ENCODER_NAME, dim=DIM, home=tmp_path, store=None)
 

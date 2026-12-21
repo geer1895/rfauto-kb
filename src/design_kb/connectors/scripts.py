@@ -40,7 +40,7 @@ _SCAN = re.compile(r"^\s*(?:async\s+)?(?P<kind>def|class)\s+(?P<name>[A-Za-z_]\w
 
 class ScriptConnector:
     id = "script"
-    version = "1"
+    version = "2"
     extensions = ("py", "ipynb", "m", "vbs", "ael", "il", "skl", "tcl", "js", "ps1", "sh", "bat")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
@@ -90,9 +90,13 @@ def _emit(ctx: ExtractContext, info: dict[str, Any], found: list[_FOUND], *, kin
 
 
 def _decode(data: bytes) -> str:
-    """A script as text. What is not valid UTF-8 is replaced rather than refused."""
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return data.decode("utf-16")
+    """Decode script bytes with explicit UTF-16 endianness and UTF-8 BOM stripping."""
+    if data.startswith(codecs.BOM_UTF16_LE):
+        return data[len(codecs.BOM_UTF16_LE) :].decode("utf-16-le", "replace")
+    if data.startswith(codecs.BOM_UTF16_BE):
+        return data[len(codecs.BOM_UTF16_BE) :].decode("utf-16-be", "replace")
+    if data.startswith(codecs.BOM_UTF8):
+        return data[len(codecs.BOM_UTF8) :].decode("utf-8", "replace")
     return data.decode("utf-8", "replace")
 
 
@@ -264,7 +268,7 @@ _MAGIC = re.compile(r"^\s*(?:[\w.\[\]]+\s*=\s*)?(!|%%?)")
 def _notebook(ctx: ExtractContext) -> Iterator[AssetDraft]:
     """A Jupyter notebook as JSON: its cells are read, their code is never executed."""
     try:
-        notebook = json.loads(ctx.read_bytes())
+        notebook = json.loads(_decode(ctx.read_bytes()))
         cells = notebook["cells"]
     except (ValueError, KeyError, TypeError) as exc:
         raise ValueError(f"Notebook file could not be read: {exc}"[:MAX_DOC_CHARS]) from exc

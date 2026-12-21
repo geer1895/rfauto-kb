@@ -98,8 +98,8 @@ On Windows use the absolute path and double the backslashes in TOML:
 
 ```toml
 [mcp_servers.design-kb]
-command = 'C:\path\to\dkb.exe'
-args = ["--home", 'D:\knowledge\library', "mcp"]
+command = 'dkb.exe'
+args = ["--home", '<library>', "mcp"]
 ```
 
 Verify with `codex mcp list`, or type `/mcp` inside the session.
@@ -259,7 +259,7 @@ to say when the library has nothing instead of filling the gap.
 |---|---|
 | Server listed but tools missing | Restart the harness after editing its MCP config; check the command runs by hand: `dkb --home <library> mcp` should print a banner and wait for JSON-RPC. |
 | `command not found` | The harness does not inherit your shell PATH. Use the absolute path to `dkb.exe` / `bin/dkb`, or launch through the venv's Python: `python -m design_kb ...`. |
-| Windows: config parsed but server exits | In JSON, backslashes must be doubled (`D:\\kb`); in TOML, prefer literal strings (`'D:\kb'`). |
+| Windows: config parsed but server exits | In JSON, backslashes must be doubled (`<drive>:\\kb`); in TOML, prefer literal strings (`'<drive>:\kb'`). |
 | Search returns nothing | The root is not registered or not scanned (`dkb status`), the `--home` points at another library, or a `kind`/`root` filter is too narrow. |
 | First call takes 20–60 s | A local encoder/reranker loads on first use. Raise `tool_timeout_sec` / `timeout`; later calls are fast. |
 | Answers without citations | Add the rules block above; ask explicitly for `dkb_get` + verbatim quotes, and require `dkb_verify_citations` before the final answer. |

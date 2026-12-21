@@ -31,9 +31,38 @@ from typing import Any
 
 from .citations import verify_citations
 from .store import Store
+from .textutil import meaningful, tokenize
 
 EDGE_REL = "supported_by"
 EDGE_METHOD = "design note evidence"
+_PENDING_SUPERSEDE_PREFIX = "pending_supersede:"
+
+
+def _atomic(store: Store):
+    """Context manager ensuring multi-step note/edge updates succeed or roll back atomically."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _guard():
+        conn = store.conn
+        joined = conn.in_transaction
+        if joined:
+            conn.execute("SAVEPOINT dkb_memory")
+        try:
+            yield
+            if joined:
+                conn.execute("RELEASE SAVEPOINT dkb_memory")
+            else:
+                conn.commit()
+        except BaseException:
+            if joined:
+                conn.execute("ROLLBACK TO SAVEPOINT dkb_memory")
+                conn.execute("RELEASE SAVEPOINT dkb_memory")
+            else:
+                conn.rollback()
+            raise
+
+    return _guard()
 
 
 class NoteRejected(ValueError):
@@ -110,13 +139,21 @@ def add_note(
     if verification["failed"]:
         raise _refused(verification)
     pairs = [(str(item["asset_id"]), str(item.get("quote") or "")) for item in evidence]
-    note_id = store.add_note(
-        claim, pairs, scope_template=scope_template, scope_band=scope_band,
-        origin=origin, model=model,
-    )
-    if origin == "person":
-        store.set_edges(_edge_rows(note_id, [asset_id for asset_id, _quote in pairs]))
+    with _atomic(store):
+        note_id = store.add_note(
+            claim, pairs, scope_template=scope_template, scope_band=scope_band,
+            origin=origin, model=model,
+        )
+        if origin == "person":
+            store.set_edges(_edge_rows(note_id, [asset_id for asset_id, _quote in pairs]))
     return store.get_note(note_id)  # type: ignore[return-value]
+
+
+def _extract_pending_supersede(reason: str) -> str | None:
+    if not reason or not reason.startswith(_PENDING_SUPERSEDE_PREFIX):
+        return None
+    tail = reason[len(_PENDING_SUPERSEDE_PREFIX):]
+    return tail.split("|", 1)[0].strip() or None
 
 
 def approve_note(store: Store, note_id: str, *, reason: str = "") -> dict[str, Any]:
@@ -124,7 +161,9 @@ def approve_note(store: Store, note_id: str, *, reason: str = "") -> dict[str, A
 
     Refused when the note is unknown, already retired, or when any asset it
     cites has left the library: an approval is a person standing behind the
-    evidence, and that evidence has to be there to stand behind.
+    evidence, and that evidence has to be there to stand behind. If this note
+    was queued by a model to supersede an approved human note, the old note is
+    retired atomically here upon human approval.
     """
     note = _note(store, note_id)
     if note["status"] == "superseded":
@@ -138,8 +177,15 @@ def approve_note(store: Store, note_id: str, *, reason: str = "") -> dict[str, A
             f"cannot approve note {note_id}: its evidence has left the library: "
             f"{', '.join(note['evidence_missing'])}"
         )
-    store.set_note_status(note_id, "approved", reason)
-    store.set_edges(_edge_rows(note_id, [item["asset_id"] for item in note["evidence"]]))
+    replaces_id = _extract_pending_supersede(str(note.get("reason") or ""))
+    with _atomic(store):
+        store.set_note_status(note_id, "approved", reason)
+        store.set_edges(_edge_rows(note_id, [item["asset_id"] for item in note["evidence"]]))
+        if replaces_id:
+            old = store.get_note(replaces_id)
+            if old is not None and old["status"] != "superseded":
+                store.supersede_note(replaces_id, note_id, reason or f"superseded by approved note {note_id}")
+                store.clear_edges([f"note:{replaces_id}"])
     return store.get_note(note_id)  # type: ignore[return-value]
 
 
@@ -148,8 +194,9 @@ def reject_note(store: Store, note_id: str, *, reason: str = "") -> dict[str, An
     note = _note(store, note_id)
     if note["status"] == "superseded":
         raise ValueError(f"note {note_id} was superseded by {note['superseded_by']} and cannot be rejected")
-    store.set_note_status(note_id, "rejected", reason)
-    store.clear_edges([f"note:{note_id}"])
+    with _atomic(store):
+        store.set_note_status(note_id, "rejected", reason)
+        store.clear_edges([f"note:{note_id}"])
     return store.get_note(note_id)  # type: ignore[return-value]
 
 
@@ -162,13 +209,11 @@ def supersede(
 ) -> dict[str, Any]:
     """Record what replaced a note, and retire the old one.
 
-    The successor goes through the same verification as :func:`add_note`; the
-    old note is marked superseded in favour of it and its edges are cut, so
-    only the new note takes part. ``scope`` accepts the keyword arguments of
-    :func:`add_note` (``scope_template``, ``scope_band``, ``origin``, ``model``,
-    ``expected_path``) plus ``reason``.
-
-    Returns ``{"old": ..., "new": ...}``.
+    The successor goes through the same verification as :func:`add_note`. If a
+    model proposes superseding an approved human note, the successor is queued
+    as ``pending_review`` and the old note stays active until a person calls
+    :func:`approve_note`. Otherwise the old note is marked superseded and its
+    edges are cut atomically.
     """
     old = _note(store, old_note_id)
     if old["status"] == "superseded":
@@ -176,10 +221,37 @@ def supersede(
             f"note {old_note_id} is already superseded by {old['superseded_by']}"
         )
     reason = str(scope.pop("reason", "") or "")
-    new = add_note(store, claim, evidence, **scope)
-    if not store.supersede_note(old_note_id, new["note_id"], reason):
-        raise ValueError(f"could not retire note {old_note_id}")
-    store.clear_edges([f"note:{old_note_id}"])
+    origin = str(scope.get("origin") or "person")
+    defer_retire = origin == "model" and old["status"] == "approved" and old["origin"] == "person"
+    if defer_retire:
+        claims = _pairs(evidence, scope.get("expected_path"))
+        if not claims:
+            raise ValueError("a note needs evidence")
+        verification = verify_citations(store, claims)
+        if verification["failed"]:
+            raise _refused(verification)
+        pairs = [(str(item["asset_id"]), str(item.get("quote") or "")) for item in evidence]
+        pending_reason = f"{_PENDING_SUPERSEDE_PREFIX}{old_note_id}" + (f" | {reason}" if reason else "")
+        with _atomic(store):
+            new_id = store.add_note(
+                claim,
+                pairs,
+                scope_template=str(scope.get("scope_template") or ""),
+                scope_band=str(scope.get("scope_band") or ""),
+                origin="model",
+                model=str(scope.get("model") or ""),
+                reason=pending_reason,
+            )
+        return {
+            "old": store.get_note(old_note_id),
+            "new": store.get_note(new_id),
+            "pending_supersede": True,
+        }
+    with _atomic(store):
+        new = add_note(store, claim, evidence, **scope)
+        if not store.supersede_note(old_note_id, new["note_id"], reason):
+            raise ValueError(f"could not retire note {old_note_id}")
+        store.clear_edges([f"note:{old_note_id}"])
     return {"old": store.get_note(old_note_id), "new": store.get_note(new["note_id"])}
 
 
@@ -229,7 +301,7 @@ def notes_for(
     kept: list[tuple[float, dict[str, Any]]] = []
     wanted = _normalize_tpl(template) if template else None
     words = _words(query)
-    for note in store.list_notes(status="approved", retired=False, limit=500):
+    for note in store.list_notes(status="approved", retired=False, limit=100_000):
         if note["evidence_missing"]:
             continue
         if wanted and not _scope_matches(note["scope_template"], wanted):
@@ -268,17 +340,25 @@ def _scope_matches(scope_template: str, wanted: str) -> bool:
 
 
 def _parse_band(text: str) -> tuple[float, float] | None:
-    """``"2.3-2.5 GHz"`` -> ``(2.3, 2.5)``; ``"2.4"`` -> a point. Anything else: None."""
-    cleaned = str(text or "").lower().replace("–", "-").replace("—", "-")
-    cleaned = re.sub(r"\s*ghz\s*$", "", cleaned.strip())
+    """``"2.3-2.5 GHz"`` -> ``(2.3, 2.5)``; supports ``MHz``/``kHz``/``GHz`` and single points."""
+    cleaned = str(text or "").lower().replace("–", "-").replace("—", "-").strip()
+    scale = 1.0
+    if re.search(r"khz\s*$", cleaned):
+        scale = 1e-6
+        cleaned = re.sub(r"\s*khz\s*$", "", cleaned)
+    elif re.search(r"mhz\s*$", cleaned):
+        scale = 1e-3
+        cleaned = re.sub(r"\s*mhz\s*$", "", cleaned)
+    else:
+        cleaned = re.sub(r"\s*ghz\s*$", "", cleaned)
     cleaned = re.sub(r"\s*to\s*", "-", cleaned.strip())
     numbers = re.findall(r"\d+(?:\.\d+)?", cleaned)
     if not numbers:
         return None
     if len(numbers) == 1:
-        value = float(numbers[0])
+        value = float(numbers[0]) * scale
         return value, value
-    low, high = sorted(float(item) for item in numbers[:2])
+    low, high = sorted(float(item) * scale for item in numbers[:2])
     return low, high
 
 
@@ -287,7 +367,10 @@ def _bands_overlap(one: tuple[float, float], other: tuple[float, float]) -> bool
 
 
 def _words(text: str | None) -> set[str]:
-    return {word for word in re.findall(r"[a-z0-9\u4e00-\u9fff]{2,}", str(text or "").lower())}
+    if not text:
+        return set()
+    toks = tokenize(str(text))
+    return set(meaningful(toks) or toks)
 
 
 def _word_overlap(query_words: set[str], claim: str) -> int:

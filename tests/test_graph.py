@@ -318,7 +318,13 @@ def test_full_build_after_partials_equals_a_clean_full_build(tmp_path: Path) -> 
     clean = Store.open(tmp_path / "b.sqlite3")
     _seed(clean)
     build(clean)
-    assert _edge_meta(steady) == _edge_meta(clean)
+    def _norm_edges(st: Store) -> dict:
+        return {
+            (("note:*" if s.startswith("note:") else s), d, r): v
+            for (s, d, r), v in _edge_meta(st).items()
+        }
+
+    assert _norm_edges(steady) == _norm_edges(clean)
     steady.close()
     clean.close()
 

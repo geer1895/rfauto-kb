@@ -382,14 +382,13 @@ def test_curve_smith_and_pareto_views(tmp_path: Path, home: Path, data: Path) ->
         assert curve["s11"] == [[0.1, 0.0], [0.05, -0.05], [0.03, 0.01]]
         assert curve["band_ghz"] is None  # nothing recorded, and the run lookup finds none
 
-        # ---- a dB-only file: series yes, complex S11 no, with the reason
+        # ---- a DB-format file now preserves phase (dB-Angle -> complex S11)
         code, _, raw = _get(f"{base}/api/curve?id={did}")
         curve = json.loads(raw)
         assert code == 200 and curve["format"] == "DB"
         assert "NaN" not in raw and "Infinity" not in raw
-        assert curve["s11"] is None
-        assert curve["db"]["S11"] == [-20.0, -26.0]
-        assert "without phase" in curve["note"] and "Smith" in curve["note"]
+        assert curve["s11"] is not None and len(curve["s11"]) == 2
+        assert curve["db"]["S11"] == pytest.approx([-20.0, -26.0], abs=1e-4)
 
         # ---- the run-folder CSV layout, with a recorded zero magnitude kept as null dB
         code, _, raw = _get(f"{base}/api/curve?id={cid}")

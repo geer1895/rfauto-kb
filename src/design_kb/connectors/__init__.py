@@ -6,7 +6,7 @@ from collections.abc import Iterable
 
 from ..registry import ConnectorRegistry, build_registry
 from .ansys import AnsysConnector
-from .archive import ZipExpander
+from .archive import TarExpander, ZipExpander
 from .cad import CadConnector
 from .catalog import CatalogConnector
 from .cst import CstConnector
@@ -73,6 +73,7 @@ BUILTIN = (
     TextConnector(),
     StructuredDataConnector(),
     ZipExpander(),
+    TarExpander(),
     CatalogConnector(),
 )
 
@@ -116,6 +117,7 @@ __all__ = [
     "StructuredDataConnector",
     "SvgConnector",
     "TableConnector",
+    "TarExpander",
     "TextConnector",
     "XlsxConnector",
     "ZipExpander",

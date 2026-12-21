@@ -246,7 +246,7 @@ class TestHostileArchives:
     def test_zip_bomb_stops_at_the_total_cap_and_passes_under_it(self, tmp_path, home, data):
         data.mkdir()
         with zipfile.ZipFile(data / "bomb.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("zeros.dat", b"\0" * (4 << 20))  # 4 MB that compresses to kilobytes
+            archive.writestr("zeros.txt", b"a" * (4 << 20))  # 4 MB extractable text that compresses to kilobytes
         before = snapshot(data)
 
         store, report, elapsed = run_scan(home, data, hostile_settings(archive_max_total_mb=1))
@@ -414,9 +414,12 @@ class TestHostileArchives:
         assert elapsed < 30 and report.failed == 0
         broken = file_row(store, ROOT, "truncated.zip")
         assert broken["status"] == "degraded" and broken["error"]
-        for rel in ("shapes.tar", "bundle.7z"):  # not claimed by any expander: catalog only
-            row = file_row(store, ROOT, rel)
-            assert row["status"] == "ok" and row["level"] == 0
+        tar_row = file_row(store, ROOT, "shapes.tar")
+        assert tar_row["status"] == "ok" and tar_row["level"] == 1  # safely unpacked by TarExpander
+        assert store.get_file(ROOT, "shapes.tar#sneaky") is None
+        assert store.get_file(ROOT, "shapes.tar#device") is None
+        sevenz = file_row(store, ROOT, "bundle.7z")  # not claimed by any expander: catalog only
+        assert sevenz["status"] == "ok" and sevenz["level"] == 0
         assert_untouched(tmp_path, data, before)
 
     def test_two_members_with_one_name_do_not_overwrite_each_other(self, tmp_path, home, data):

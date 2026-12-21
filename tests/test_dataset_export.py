@@ -243,11 +243,13 @@ def test_parquet_without_pyarrow_refuses_cleanly(tmp_path: Path, monkeypatch: py
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", blocked)
-    with pytest.raises(RuntimeError, match="pyarrow"):
+    with pytest.raises(RuntimeError, match="pyarrow") as caught:
         export_dataset(store, tmp_path / "ds_noparquet", template="wilkinson_power_divider",
                        format="parquet")
+    assert 'pip install -e ".[data]"' in str(caught.value)
+    assert "pip install 'design-kb" not in str(caught.value)
     assert not (tmp_path / "ds_noparquet").exists()
-    assert not (tmp_path / "ds_noparquet.partial").exists()
+    assert not list(tmp_path.glob("*.partial"))
     store.close()
 
 
@@ -255,15 +257,16 @@ def test_privacy_gate_refuses_and_writes_nothing(tmp_path: Path, monkeypatch: py
     store = _seed_dataset_store(tmp_path, plant="C:\\Users\\alice\\work\\divider")
     out = tmp_path / "leaky"
     import design_kb.dataset_export as module
+    from design_kb.security import scan
 
     # Imagine a scrubber that misses user folders: the check must stop the export.
-    monkeypatch.setattr(module, "clean", lambda value: value)
+    monkeypatch.setattr(module, "clean_and_scan", lambda value: (value, scan(value)))
     with pytest.raises(DatasetRefused) as caught:
         export_dataset(store, out, template="wilkinson_power_divider", seed=0)
     message = str(caught.value)
     assert "user_folder" in message
     assert "alice" not in message and "divider" not in message  # kinds, never the text
-    assert not out.exists() and not (tmp_path / "leaky.partial").exists()
+    assert not out.exists() and not list(tmp_path.glob("*.partial"))
     store.close()
 
 
@@ -340,5 +343,83 @@ def test_publishing_the_folder_waits_out_a_handle_held_on_a_fresh_file(
     with pytest.raises(PermissionError):
         export_dataset(store, tmp_path / "ds2", template="wilkinson_power_divider")
     assert sleeps == [0.2, 0.4, pytest.approx(0.6), 0.8, 1.0]  # five waits, then the refusal stands
-    assert not (tmp_path / "ds2").exists() and not (tmp_path / "ds2.partial").exists()
+    assert not (tmp_path / "ds2").exists() and not list(tmp_path.glob("*.partial"))
+    store.close()
+
+
+def test_nda_roots_are_excluded_from_rows_and_units(tmp_path: Path) -> None:
+    store = _seed_dataset_store(tmp_path)
+    nda_dir = tmp_path / "nda"
+    nda_dir.mkdir()
+    store.upsert_root("nda_root", "nda_root", str(nda_dir), True, {})
+    record = FileRecord(
+        path=nda_dir / "secret.json", rel_path="secret.json", name="secret.json", ext="json",
+        size=10, mtime_ns=1, content_sha256="s" * 64, root_id="nda_root", root_path=nda_dir,
+    )
+    fid = store.upsert_file(record)
+    store.replace_assets(
+        fid,
+        [
+            AssetDraft(
+                kind="design_run", title="nda_run", locator="nda_run",
+                fields={
+                    "run_id": "nda_run", "template_family": "wilkinson_power_divider",
+                    "params": {"w_mm": 0.9}, "param_units": {"secret_unit": "furlong"},
+                    "outcome": {"s11_db_max_in_band": -25.0}, "channel": "openems", "fidelity_tier": "openems",
+                },
+            ),
+            AssetDraft(
+                kind="eval_point", title="nda_trial", locator="nda_t0",
+                fields={
+                    "run_id": "nda_run", "template_family": "wilkinson_power_divider",
+                    "params": {"w_mm": 0.9}, "metrics": {"s11_db_max_in_band": -25.0},
+                    "channel": "openems", "fidelity_tier": "openems",
+                },
+            ),
+        ],
+        content_sha256="s" * 64, connector_id="test", connector_version="1",
+    )
+    store.commit()
+
+    res = export_dataset(store, tmp_path / "no_nda", template="wilkinson_power_divider", points="both", seed=0)
+    assert res["rows"] == 17 + 6
+    assert res["card"]["filters"]["excluded"]["nda_root"] == 2
+    assert res["derived_method"] == dataset_export._DERIVED_METHODS["both"]
+    all_rows = [row for name in ("train", "val", "test") for row in _read_jsonl(tmp_path / "no_nda" / f"{name}.jsonl")]
+    assert all(row["run_id"] != "nda_run" for row in all_rows)
+    assert "furlong" not in json.dumps(res["card"])
+    store.close()
+
+
+def test_scrubbing_before_grouping_never_drops_rewritten_groups(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "dkb.sqlite3")
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    store.upsert_root("runs", "runs", str(runs), False, {})
+    drafts = []
+    for i in range(1, 5):
+        drafts.append(AssetDraft(
+            kind="design_run", title=f"r{i}", locator=f"r{i}",
+            fields={
+                "run_id": f"C:\\Users\\alice\\project\\run_{i}",
+                "template_family": "wilkinson_power_divider",
+                "study": f"alice study {i}",
+                "params": {"w_mm": 0.3 + 0.1 * i},
+                "outcome": {"s11_db_max_in_band": -12.0 - i},
+                "channel": "openems", "fidelity_tier": "openems",
+            },
+        ))
+    _add_file(store, runs, "runs.json", drafts)
+    store.commit()
+
+    out = tmp_path / "scrubbed_groups"
+    res = export_dataset(store, out, template="wilkinson_power_divider", points="runs", seed=1)
+    assert res["rows"] == 4
+    written = [row for name in ("train", "val", "test") for row in _read_jsonl(out / f"{name}.jsonl")]
+    assert len(written) == 4
+    assert sum(part["rows"] for part in res["splits"].values()) == 4
+    assert res["derived_method"] == dataset_export._DERIVED_METHODS["runs"]
+    assert "alice" not in json.dumps(res["card"]).lower()
+    assert "alice" not in "\n".join((out / f).read_text(encoding="utf-8") for f in res["files"]).lower()
+    assert all("<user>" in row["group"] for row in written)
     store.close()

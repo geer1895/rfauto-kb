@@ -16,8 +16,31 @@ EXPANDER_ATTR = "expand"
 def has_library(name: str) -> bool:
     """Whether an optional library is installed, looked up without importing it."""
     try:
-        return util.find_spec(name) is not None
-    except (ImportError, ValueError):  # not there, or a broken package above it
+        if "." not in name:
+            return util.find_spec(name) is not None
+        # Walk dotted names without importing parent packages (which could execute arbitrary code).
+        parts = name.split(".")
+        spec = util.find_spec(parts[0])
+        if spec is None:
+            return False
+        search_locs = list(spec.submodule_search_locations or ())
+        for part in parts[1:]:
+            found = None
+            for loc in search_locs:
+                base = Path(loc)
+                pkg_init = base / part / "__init__.py"
+                mod_file = base / f"{part}.py"
+                if pkg_init.is_file():
+                    found = [str(base / part)]
+                    break
+                if mod_file.is_file():
+                    found = []
+                    break
+            if found is None:
+                return False
+            search_locs = found
+        return True
+    except (ImportError, ValueError, OSError):  # not there, or a broken package above it
         return False
 
 
@@ -33,7 +56,7 @@ class ConnectorRegistry:
         self._connectors: list[Connector] = []
         self._expanders: list[ContainerExpander] = []
         self._by_id: dict[str, Connector | ContainerExpander] = {}
-        self._triggers: dict[str, Connector] = {}
+        self._triggers: dict[str, list[Connector]] = {}
         self._stamps: dict[tuple[str, str, bool], str] = {}
 
     def register(self, plugin: Connector | ContainerExpander) -> None:
@@ -45,7 +68,7 @@ class ConnectorRegistry:
         else:
             self._connectors.append(plugin)  # type: ignore[arg-type]
         for name in triggers_of(plugin):
-            self._triggers.setdefault(name, plugin)  # type: ignore[arg-type]
+            self._triggers.setdefault(name, []).append(plugin)  # type: ignore[arg-type]
 
     def resolve(self, ext: str, path: Path | None = None) -> Connector | None:
         """The connector for this extension; with ``path``, the first one that accepts it.
@@ -92,12 +115,17 @@ class ConnectorRegistry:
                 self._stamps[key] = f"{plugin.version}+{'.'.join(sorted(parts))}"  # type: ignore[attr-defined]
         return self._stamps[key]
 
-    def trigger_for(self, file_name: str) -> Connector | None:
+    def trigger_for(self, file_name: str, path: Path | None = None) -> Connector | None:
         """The connector that owns a folder through this file name, if it accepts it."""
-        connector = self._triggers.get(file_name.lower())
-        if connector is None:
+        candidates = self._triggers.get(file_name.lower())
+        if not candidates:
             return None
-        return connector
+        if path is None:
+            return candidates[0]
+        for connector in candidates:
+            if plugin_accepts(connector, path):
+                return connector
+        return None
 
     def get(self, plugin_id: str) -> Connector | ContainerExpander | None:
         """The registered connector with this id, or None when there is none (or it was disabled)."""

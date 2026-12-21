@@ -9,7 +9,7 @@ from design_kb.textutil import fts_query, make_snippet, match_terms, token_strin
     ("text", "expected"),
     [
         ("2.4GHz", ["2.4", "ghz"]),
-        ("S11_db_max", ["s", "11", "db", "max"]),
+        ("S11_db_max", ["s", "11", "s11", "db", "max"]),
         ("Wilkinson", ["wilkinson"]),
         ("1e-3", ["1e-3"]),
         ("滤波器", ["滤", "波", "器", "滤波", "波器"]),
@@ -48,4 +48,4 @@ def test_snippet_centres_on_the_match_and_marks_cuts() -> None:
 
 
 def test_token_string_round_trips_through_whitespace_split() -> None:
-    assert token_string("S11 滤波").split() == ["s", "11", "滤", "波", "滤波"]
+    assert token_string("S11 滤波").split() == ["s", "11", "s11", "滤", "波", "滤波"]

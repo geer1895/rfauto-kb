@@ -1,4 +1,4 @@
-"""Touchstone 1.0 reader: header, sweep and port count, with no numerical library.
+"""Touchstone 1.0 and 2.0 reader with token streaming and no numerical library.
 
 Two things here deserve a comment because both have caused false conclusions
 elsewhere:
@@ -19,15 +19,27 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 _MAX_BYTES = 256 << 20
+_FREQ_MULTIPLIER = {"HZ": 1.0, "KHZ": 1e3, "MHZ": 1e6, "GHZ": 1e9}
+_PARAMS = {"S", "Y", "Z", "G", "H"}
+_FORMATS = {"DB", "MA", "RI"}
+_DEFAULTS = {
+    "freq_unit": "GHZ",
+    "parameter": "S",
+    "format": "MA",
+    "reference_impedance_comment": "50",
+}
+_BLOCK = re.compile(r"^\[\s*([^\]]+?)\s*\]\s*(.*)$")
+# Backward-compatible regex retained for callers that import _OPTION directly.
 _OPTION = re.compile(
     r"^(?:#\s*)?(GHZ|MHZ|KHZ|HZ)\s+(S|Y|Z|G|H)\s+(DB|MA|RI)\s+R\s*=?\s*([0-9.+eE-]*)",
     re.IGNORECASE,
 )
-_FREQ_MULTIPLIER = {"HZ": 1.0, "KHZ": 1e3, "MHZ": 1e6, "GHZ": 1e9}
 
 
 @dataclass
@@ -49,7 +61,7 @@ class TouchstoneInfo:
     version_2: bool = False
     issues: list[str] = field(default_factory=list)
 
-    def to_fields(self) -> dict:
+    def to_fields(self) -> dict[str, Any]:
         data = {
             "n_ports": self.n_ports,
             "n_ports_from_name": self.n_ports_from_name,
@@ -79,51 +91,464 @@ def _to_float(token: str) -> float:
     return float(token.replace("D", "E").replace("d", "e"))
 
 
+def strip_comment(raw: str) -> tuple[str, str | None]:
+    """Strip an inline ``!`` comment. Returns ``(code_part, comment_or_None)``."""
+    idx = raw.find("!")
+    if idx < 0:
+        return raw.strip(), None
+    return raw[:idx].strip(), raw[idx + 1 :].strip()
+
+
+def parse_option_line(line: str) -> dict[str, Any] | None:
+    """Parse a Touchstone ``#`` option line with tokens in any order.
+
+    Unspecified tokens default to Touchstone spec values: ``GHZ S MA R 50``.
+    Returns ``None`` if the line does not start with ``#``.
+    """
+    stripped = line.strip()
+    if not stripped.startswith("#"):
+        return None
+    body = stripped[1:].strip()
+    result: dict[str, Any] = dict(_DEFAULTS)
+    tokens = body.replace("=", " = ").split()
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        up = tok.upper()
+        if up in _FREQ_MULTIPLIER:
+            result["freq_unit"] = up
+        elif up in _PARAMS:
+            result["parameter"] = up
+        elif up in _FORMATS:
+            result["format"] = up
+        elif up == "R":
+            if i + 1 < len(tokens) and tokens[i + 1] == "=":
+                i += 1
+            if i + 1 < len(tokens):
+                val = tokens[i + 1]
+                try:
+                    _to_float(val)
+                    result["reference_impedance_comment"] = val
+                    i += 1
+                except ValueError:
+                    pass
+        elif up.startswith("R") and len(up) > 1:
+            candidate = tok[1:].lstrip("=")
+            try:
+                _to_float(candidate)
+                result["reference_impedance_comment"] = candidate
+            except ValueError:
+                pass
+        i += 1
+    return result
+
+
+def matrix_order(ports: int, matrix_format: str = "Full") -> list[tuple[int, int]]:
+    """Matrix ``(row, col)`` positions (0-based) in the order Touchstone stores them."""
+    fmt = (matrix_format or "Full").strip().lower()
+    if fmt.startswith("lower"):
+        return [(r, c) for r in range(ports) for c in range(r + 1)]
+    if fmt.startswith("upper"):
+        return [(r, c) for r in range(ports) for c in range(r, ports)]
+    if ports == 2:
+        return [(0, 0), (1, 0), (0, 1), (1, 1)]
+    return [(r, c) for r in range(ports) for c in range(ports)]
+
+
+def pair_count_for_format(ports: int, matrix_format: str = "Full") -> int:
+    fmt = (matrix_format or "Full").strip().lower()
+    if fmt.startswith(("lower", "upper")):
+        return ports * (ports + 1) // 2
+    return ports * ports
+
+
+def param_name(row: int, col: int, ports: int) -> str:
+    """Canonical parameter name for 0-based ``(row, col)``."""
+    if ports >= 10:
+        return f"s{row + 1}_{col + 1}"
+    return f"s{row + 1}{col + 1}"
+
+
+def expand_triangular(
+    order: list[tuple[int, int]],
+    pairs: list[tuple[float, float]],
+    ports: int,
+) -> tuple[list[str], list[tuple[float, float]]]:
+    """Expand a Lower/Upper triangular entry list into a full symmetric matrix."""
+    grid: dict[tuple[int, int], tuple[float, float]] = {}
+    for (r, c), pair in zip(order, pairs, strict=True):
+        grid[(r, c)] = pair
+        if r != c:
+            grid[(c, r)] = pair
+    full_order = matrix_order(ports, "Full")
+    names = [param_name(r, c, ports) for r, c in full_order]
+    full_pairs = [grid[(r, c)] for r, c in full_order]
+    return names, full_pairs
+
+
+def parse_touchstone_stream(
+    text: str,
+    *,
+    n_ports_hint: int | None = None,
+    max_points: int = 2_000_000,
+) -> dict[str, Any]:
+    """Single-pass streaming parser shared by Touchstone 1.0 and 2.0 readers.
+
+    Handles inline ``!`` comments, free-order ``#`` option lines with spec
+    defaults, ``[Noise Data]`` skipping, arbitrary line wrapping (with or
+    without filler frequency tokens on continuation rows), and Touchstone 2.0
+    ``[Matrix Format]`` (Full / Lower / Upper / Sparse).
+    """
+    comments: list[str] = []
+    comment_count = 0
+    stated: dict[str, str] = {}
+    blocks: list[str] = []
+    option: dict[str, Any] | None = None
+    version_2 = False
+    inside = ""
+    network_rows: list[list[float]] = []
+    noise_rows = 0
+    truncated = False
+    max_rows = max_points * 16
+
+    for raw in text.splitlines():
+        code, comment = strip_comment(raw)
+        if comment is not None:
+            comment_count += 1
+            if comment:
+                comments.append(comment[:300])
+        if not code:
+            continue
+        if code[0] == "[":
+            match = _BLOCK.match(code)
+            if match:
+                version_2 = True
+                block_name = match.group(1).strip()
+                inside = block_name.lower()
+                blocks.append(block_name)
+                stated.setdefault(inside, match.group(2).strip())
+            continue
+        if code[0] == "#":
+            parsed_opt = parse_option_line(code)
+            if parsed_opt is not None:
+                option = parsed_opt
+            continue
+        # Parse numeric tokens (allow commas as separator for older exporters)
+        try:
+            numbers = [_to_float(tok) for tok in code.replace(",", " ").split()]
+        except ValueError:
+            continue
+        if not numbers:
+            continue
+        if version_2:
+            if inside == "network data":
+                if len(network_rows) < max_rows:
+                    network_rows.append(numbers)
+                else:
+                    truncated = True
+                    break
+            elif inside == "noise data":
+                noise_rows += 1
+            elif inside == "":
+                # e.g. malformed v2 snippet without [Network Data]
+                continue
+        else:
+            if len(network_rows) < max_rows:
+                network_rows.append(numbers)
+            else:
+                truncated = True
+                break
+
+    return {
+        "version_2": version_2,
+        "blocks": blocks,
+        "stated": stated,
+        "option": option,
+        "comments": comments,
+        "comment_lines": comment_count,
+        "network_rows": network_rows,
+        "noise_rows": noise_rows,
+        "truncated": truncated,
+        "n_ports_hint": n_ports_hint,
+    }
+
+
+def _rows_to_points(
+    rows: list[list[float]],
+    n_ports: int,
+    matrix_format: str = "Full",
+    *,
+    filler_rows: bool = False,
+) -> tuple[Iterator[tuple[float, list[tuple[float, float]]]], int]:
+    """Assemble numeric rows into ``(frequency, pairs)`` records.
+
+    Returns ``(iterator, lines_per_point)``.
+    """
+    n_pairs = pair_count_for_format(n_ports, matrix_format)
+    expected_reals = 1 + 2 * n_pairs
+
+    if filler_rows and n_ports >= 3 and matrix_format.strip().lower().startswith("full"):
+        per_point = n_ports
+
+        def _gen_filler() -> Iterator[tuple[float, list[tuple[float, float]]]]:
+            expected_width = 2 * n_ports + 1
+            group: list[list[float]] = []
+            for row in rows:
+                if len(row) != expected_width:
+                    continue
+                group.append(row)
+                if len(group) < per_point:
+                    continue
+                freq = group[0][0]
+                flat = [val for line in group for val in line[1:]]
+                group = []
+                if len(flat) == 2 * n_pairs:
+                    yield freq, list(zip(flat[::2], flat[1::2], strict=True))
+
+        return _gen_filler(), per_point
+
+    def _gen_stream() -> Iterator[tuple[float, list[tuple[float, float]]]]:
+        buf: list[float] = []
+        for row in rows:
+            buf.extend(row)
+            while len(buf) >= expected_reals:
+                chunk = buf[:expected_reals]
+                buf = buf[expected_reals:]
+                freq = chunk[0]
+                flat = chunk[1:]
+                yield freq, list(zip(flat[::2], flat[1::2], strict=True))
+
+    return _gen_stream(), 1
+
+
+def _detect_1x_layout(
+    rows: list[list[float]],
+    hint: int | None,
+) -> tuple[int | None, int, bool, bool, int]:
+    """Detect port count and layout for Touchstone 1.x rows.
+
+    Returns ``(n_ports, lines_per_point, guessed, filler_rows, noise_rows)``.
+    """
+    if not rows:
+        return None, 1, False, False, 0
+
+    first_width = len(rows[0])
+    # First check uniform-width rows (the common case, including legacy filler-wrapped rows).
+    same_width = [row for row in rows if len(row) == first_width]
+    noise_rows = sum(1 for row in rows if len(row) != first_width and len(row) in (5, 6))
+
+    # Case A: hint matches wrapped filler rows (width == 2*hint + 1, hint >= 3)
+    # Only assume filler frequency tokens when continuation rows ALSO have width 2*hint + 1
+    # (standard Touchstone 1.0/2.0 continuation lines omit the frequency token, e.g. widths 7, 6, 6).
+    if hint is not None and hint >= 3 and first_width == 2 * hint + 1:
+        needed = 1 + 2 * hint * hint
+        if len(rows) >= hint and all(len(r) == first_width for r in rows[:hint]):
+            if sum(len(r) for r in rows) % needed == 0 and len(rows) % hint != 0:
+                return hint, 1, False, False, 0
+            return hint, hint, False, True, noise_rows
+        if len(rows) > 1 and len(rows[1]) < first_width:
+            # Looks like standard continuation lines without filler frequency
+            return hint, 1, False, False, 0
+
+    # Case B: uniform rows with single-line or filler-wrapped layout
+    if first_width >= 3 and (first_width - 1) % 2 == 0 and len(same_width) == len(rows) - noise_rows:
+        n_ports, lines_per_point, guessed = _infer_ports(first_width, hint, same_width)
+        if n_ports is not None:
+            filler = lines_per_point > 1
+            return n_ports, lines_per_point, guessed, filler, noise_rows
+
+    # Case C: Touchstone 1.0/2.0 continuation lines WITHOUT filler frequency
+    # e.g. 3-port wrapped as 1+6, 6, 6 (lengths 7, 6, 6) or 4-port as 1+8, 8, 8, 8 (lengths 9, 8, 8, 8)
+    # or arbitrary wrapping of 1 + 2 * n^2 tokens.
+    if hint is not None and hint >= 1:
+        needed = 1 + 2 * hint * hint
+        total_tokens = sum(len(row) for row in rows)
+        if total_tokens >= needed and total_tokens % needed == 0:
+            return hint, 1, False, False, 0
+        # Even with trailing noise rows: check if leading rows form exact points
+        running = 0
+        for idx, row in enumerate(rows):
+            running += len(row)
+            if running > 0 and running % needed == 0:
+                if idx + 1 == len(rows):
+                    return hint, 1, False, False, 0
+        # Trailing noise rows (5 or 6 tokens) after complete points
+        trimmed = list(rows)
+        dropped = 0
+        while trimmed and len(trimmed[-1]) in (5, 6):
+            total_without = sum(len(r) for r in trimmed[:-1])
+            if total_without >= needed and total_without % needed == 0:
+                trimmed.pop()
+                dropped += 1
+                break
+            trimmed.pop()
+            dropped += 1
+        if trimmed and sum(len(r) for r in trimmed) % needed == 0:
+            return hint, 1, False, False, dropped
+
+    # Fallback: try uniform width inference even with stray rows
+    if first_width >= 3:
+        n_ports, lines_per_point, guessed = _infer_ports(first_width, hint, same_width)
+        if n_ports is not None:
+            return n_ports, lines_per_point, guessed, lines_per_point > 1, noise_rows
+
+    return None, 1, False, False, noise_rows
+
+
+def _separate_noise_rows(rows: list[list[float]], n_ports: int, filler_rows: bool, columns: int) -> tuple[list[list[float]], int]:
+    """Split trailing noise-parameter rows from Touchstone 1.x network rows."""
+    if filler_rows or (n_ports <= 2 and columns == 1 + 2 * n_ports * n_ports):
+        data = [r for r in rows if len(r) == columns]
+        noise = sum(1 for r in rows if len(r) != columns and len(r) in (5, 6))
+        return data, noise
+    needed = 1 + 2 * n_ports * n_ports
+    total = sum(len(r) for r in rows)
+    if total % needed == 0:
+        return rows, 0
+    # Strip trailing 5/6-token rows until divisible by needed
+    trimmed = list(rows)
+    noise = 0
+    while trimmed and sum(len(r) for r in trimmed) % needed != 0 and len(trimmed[-1]) in (5, 6):
+        trimmed.pop()
+        noise += 1
+    return trimmed, noise
+
+
+def iter_points_1x(
+    parsed: dict[str, Any],
+    info: TouchstoneInfo,
+) -> tuple[Iterator[tuple[float, list[str], list[tuple[float, float]]]], int]:
+    """Iterate ``(freq_hz, names, pairs)`` over a Touchstone 1.x parsed stream.
+
+    Returns ``(point_iterator, noise_rows)``.
+    """
+    n_ports = info.n_ports
+    assert n_ports is not None
+    rows = parsed["network_rows"]
+    filler = bool(parsed.get("_filler_rows"))
+    if n_ports >= 3 and info.columns == 2 * n_ports + 1 and "_filler_rows" not in parsed:
+        # Double-check whether continuation rows exist without filler
+        if len(rows) >= n_ports and all(len(r) == 2 * n_ports + 1 for r in rows[: n_ports]):
+            filler = True
+    data_rows, noise_rows = _separate_noise_rows(rows, n_ports, filler, info.columns)
+    gen, _ = _rows_to_points(data_rows, n_ports, "Full", filler_rows=filler)
+    order = matrix_order(n_ports, "Full")
+    names = [param_name(r, c, n_ports) for r, c in order]
+    mult = info.freq_multiplier
+
+    def _wrapped() -> Iterator[tuple[float, list[str], list[tuple[float, float]]]]:
+        for freq, pairs in gen:
+            yield freq * mult, names, pairs
+
+    return _wrapped(), noise_rows
+
+
+def iter_points_2x(
+    parsed: dict[str, Any],
+) -> tuple[Iterator[tuple[float, list[str], list[tuple[float, float]]]], dict[str, Any]]:
+    """Iterate ``(freq_hz, names, pairs)`` over a Touchstone 2.0 parsed stream.
+
+    Handles Full, Lower and Upper ``[Matrix Format]`` (Lower/Upper are expanded
+    into a symmetric full matrix). Sparse is not assembled.
+    """
+    stated = parsed["stated"]
+    ports = int(stated["number of ports"]) if stated.get("number of ports", "").strip().isdigit() else None
+    option = parsed["option"] or {}
+    freq_unit = str(option.get("freq_unit") or "").upper()
+    multiplier = _FREQ_MULTIPLIER.get(freq_unit, 1.0)
+    mat_fmt = stated.get("matrix format", "Full").strip() or "Full"
+    sparse = mat_fmt.lower().startswith("sparse")
+    rows = parsed["network_rows"]
+    meta: dict[str, Any] = {
+        "n_ports": ports,
+        "matrix_format": mat_fmt,
+        "sparse": sparse,
+        "freq_unit": freq_unit or None,
+        "multiplier": multiplier,
+        "assembled": False,
+    }
+    if not ports or not rows or sparse:
+        return iter(()), meta
+
+    first_width = len(rows[0])
+    filler = (
+        mat_fmt.lower().startswith("full")
+        and ports >= 3
+        and first_width == 2 * ports + 1
+        and (
+            len(rows) >= ports
+            and all(len(r) == 2 * ports + 1 for r in rows[: min(len(rows), ports * 2)])
+        )
+    )
+    # If every row has exact single-point full width, not filler
+    n_pairs = pair_count_for_format(ports, mat_fmt)
+    if first_width == 1 + 2 * n_pairs:
+        filler = False
+
+    # Filter out obviously malformed lines (e.g. a text line was already skipped in stream parse).
+    # For filler mode, rows of wrong length are skipped inside _rows_to_points.
+    if not filler:
+        # Check if rows are uniform single-point width; skip stray wrong-width rows if so
+        if first_width == 1 + 2 * n_pairs:
+            rows = [r for r in rows if len(r) == first_width]
+        elif sum(len(r) for r in rows) < 1 + 2 * n_pairs:
+            return iter(()), meta
+
+    order = matrix_order(ports, mat_fmt)
+    is_triangular = mat_fmt.lower().startswith(("lower", "upper"))
+    names = [param_name(r, c, ports) for r, c in order]
+    gen, _ = _rows_to_points(rows, ports, mat_fmt, filler_rows=filler)
+    meta["assembled"] = True
+
+    def _wrapped() -> Iterator[tuple[float, list[str], list[tuple[float, float]]]]:
+        for freq, pairs in gen:
+            if is_triangular:
+                full_names, full_pairs = expand_triangular(order, pairs, ports)
+                yield freq * multiplier, full_names, full_pairs
+            else:
+                yield freq * multiplier, names, pairs
+
+    return _wrapped(), meta
+
+
 def read_touchstone(path: str | Path, *, max_points: int = 2_000_000) -> TouchstoneInfo:
     info = TouchstoneInfo(n_ports_from_name=ports_from_name(Path(path).name))
     with open(path, "rb") as handle:
-        text = handle.read(_MAX_BYTES).decode("latin-1")
+        raw = handle.read(_MAX_BYTES)
+    # Strip UTF-8 BOM if present while keeping latin-1 safety for arbitrary bytes
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    text = raw.decode("latin-1")
 
-    rows: list[list[float]] = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        if line.startswith("!"):
-            info.comment_lines += 1
-            continue
-        if line.startswith("["):
-            info.version_2 = True
-            return info  # Touchstone 2.0 has a different layout; not read here
-        if info.data_format is None:
-            option = _OPTION.match(line)
-            if option:
-                info.freq_unit = option.group(1).upper()
-                info.freq_multiplier = _FREQ_MULTIPLIER[info.freq_unit]
-                info.parameter = option.group(2).upper()
-                info.data_format = option.group(3).upper()
-                info.reference_text = option.group(4) or None
-                continue
-        tokens = line.split()
-        try:
-            numbers = [_to_float(token) for token in tokens]
-        except ValueError:
-            continue  # a stray non-numeric line
-        if len(numbers) >= 3:
-            rows.append(numbers)
-            if len(rows) > max_points * 16:
-                info.truncated = True
-                break
-    if not rows:
+    parsed = parse_touchstone_stream(text, n_ports_hint=info.n_ports_from_name, max_points=max_points)
+    info.comment_lines = parsed["comment_lines"]
+    info.truncated = parsed["truncated"]
+    info.version_2 = parsed["version_2"]
+
+    option = parsed["option"]
+    if option is not None:
+        info.freq_unit = option["freq_unit"]
+        info.freq_multiplier = _FREQ_MULTIPLIER[info.freq_unit]
+        info.parameter = option["parameter"]
+        info.data_format = option["format"]
+        info.reference_text = option["reference_impedance_comment"]
+
+    if info.version_2:
+        return info  # Touchstone 2.0 is assembled by SParamFileConnector / iter_points_2x
+
+    rows: list[list[float]] = parsed["network_rows"]
+    if not rows or sum(len(r) for r in rows) < 3:
         info.issues.append("no data rows")
         return info
-    info.columns = len(rows[0])
-    rows = [row for row in rows if len(row) == info.columns]
 
-    n_ports, lines_per_point, guessed = _infer_ports(info.columns, info.n_ports_from_name, rows)
+    info.columns = len(rows[0])
+    n_ports, _lines_per_point, guessed, filler_rows, _noise = _detect_1x_layout(
+        rows, info.n_ports_from_name
+    )
     if n_ports is None:
         info.issues.append(f"cannot infer the port count from {info.columns} columns")
         return info
+
     info.n_ports = n_ports
     if guessed:
         info.issues.append(f"port count of {n_ports} inferred from the layout of the data")
@@ -134,17 +559,32 @@ def read_touchstone(path: str | Path, *, max_points: int = 2_000_000) -> Touchst
     if info.data_format is None:
         info.issues.append("no option line; format and units are not recorded")
 
-    points = rows[::lines_per_point]
-    info.n_points = len(points)
-    frequencies = [point[0] for point in points]
-    info.f_min_hz = min(frequencies) * info.freq_multiplier
-    info.f_max_hz = max(frequencies) * info.freq_multiplier
-    if n_ports >= 2 and not info.truncated and info.parameter == "S":
-        info.offdiagonal_all_zero = _offdiagonal_all_zero(rows, n_ports, lines_per_point)
+    data_rows, _noise_rows = _separate_noise_rows(rows, n_ports, filler_rows, info.columns)
+    gen, _ = _rows_to_points(data_rows, n_ports, "Full", filler_rows=filler_rows)
+    frequencies: list[float] = []
+    all_zero: bool | None = True if (n_ports >= 2 and not info.truncated and info.parameter == "S") else None
+    for freq, pairs in gen:
+        frequencies.append(freq)
+        if all_zero:
+            for idx, (mag_or_re, ang_or_im) in enumerate(pairs):
+                if idx // n_ports == idx % n_ports:
+                    continue
+                if mag_or_re != 0.0 or ang_or_im != 0.0:
+                    all_zero = False
+                    break
+
+    info.n_points = len(frequencies)
+    if frequencies:
+        info.f_min_hz = min(frequencies) * info.freq_multiplier
+        info.f_max_hz = max(frequencies) * info.freq_multiplier
+    if frequencies and n_ports >= 2 and not info.truncated and info.parameter == "S":
+        info.offdiagonal_all_zero = all_zero
     return info
 
 
-def _infer_ports(columns: int, hint: int | None, rows: list[list[float]]) -> tuple[int | None, int, bool]:
+def _infer_ports(
+    columns: int, hint: int | None, rows: list[list[float]]
+) -> tuple[int | None, int, bool]:
     """Return (ports, data lines per frequency point, whether this was a guess).
 
     One line holds a full matrix when ``columns == 1 + 2 * n * n``. For three or
@@ -173,25 +613,3 @@ def _frequencies_increase(rows: list[list[float]]) -> bool:
     """True when the first column runs upwards, as a frequency axis would."""
     first = [row[0] for row in rows[:12]]
     return all(later > earlier for earlier, later in zip(first, first[1:], strict=False))
-
-
-def _offdiagonal_all_zero(rows: list[list[float]], n_ports: int, lines_per_point: int) -> bool | None:
-    """Whether every off-diagonal term of every complete record is exactly zero.
-
-    The first number of each line is a frequency or a filler and is skipped, so
-    the same walk serves a one-line matrix and a wrapped one.
-    """
-    seen_complete_record = False
-    for start in range(0, len(rows) - lines_per_point + 1, lines_per_point):
-        pairs: list[float] = []
-        for line in rows[start : start + lines_per_point]:
-            pairs.extend(line[1:])
-        if len(pairs) != 2 * n_ports * n_ports:
-            continue
-        seen_complete_record = True
-        for index in range(n_ports * n_ports):
-            if index // n_ports == index % n_ports:
-                continue
-            if pairs[2 * index] != 0.0 or pairs[2 * index + 1] != 0.0:
-                return False
-    return True if seen_complete_record else None

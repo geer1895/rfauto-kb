@@ -13,6 +13,7 @@ library reports, it does not guess.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from importlib import import_module
@@ -47,19 +48,22 @@ class OcrResult:
 _engine: Any = None
 _failure: str | None = None
 _tried = False
+_lock = threading.Lock()
 
 
 def engine() -> Any:
-    """The recognition engine, loaded on first use; None when it cannot be loaded."""
+    """The recognition engine, loaded lazily under a lock; None when it cannot be loaded."""
     global _engine, _failure, _tried
     if not _tried:
-        _tried = True
-        try:
-            _engine = import_module("rapidocr_onnxruntime").RapidOCR()
-        except Exception as exc:  # a half-installed extra must not break a scan
-            _engine = None
-            _failure = f"{type(exc).__name__}: {str(exc)[:200]}"
-            logger.warning("text recognition is unavailable: %s", _failure)
+        with _lock:
+            if not _tried:
+                _tried = True
+                try:
+                    _engine = import_module("rapidocr_onnxruntime").RapidOCR()
+                except Exception as exc:  # a half-installed extra must not break a scan
+                    _engine = None
+                    _failure = f"{type(exc).__name__}: {str(exc)[:200]}"
+                    logger.warning("text recognition is unavailable: %s", _failure)
     return _engine
 
 
@@ -70,7 +74,7 @@ def available() -> bool:
 def unavailable_reason() -> str:
     if not _tried:
         engine()
-    return _failure or "the ocr extra is not installed (pip install design-kb[ocr])"
+    return _failure or 'the ocr extra is not installed (pip install -e ".[ocr]")'
 
 
 def fit(image, max_pixels: int):
@@ -108,7 +112,10 @@ def recognize(source, *, max_pixels: int = 20_000_000) -> OcrResult:
 
 
 def _read(data: Any, started: float) -> OcrResult:
-    found, _elapsed = engine()(data)
+    eng = engine()
+    if eng is None:
+        raise RuntimeError(unavailable_reason())
+    found, _elapsed = eng(data)
     lines = [
         OcrLine(
             text=str(text).strip(), confidence=float(confidence),

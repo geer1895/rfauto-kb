@@ -412,7 +412,7 @@ def _sdf(clean: str) -> dict | None:
                     before=r"\(", after=r"[^\n)]*")
     if "sdfversion" not in fields:
         return None
-    fields["design_name"], fields["cell_types"] = fields.pop("design"), list(dict.fromkeys(
+    fields["design_name"], fields["cell_types"] = fields.pop("design", ""), list(dict.fromkeys(
         re.findall(r'\(\s*CELLTYPE\s+"([^"\n]*)"', clean)))[:MAX_LIST]
     return {
         **{key: _unquote(value) for key, value in fields.items()},
@@ -427,7 +427,7 @@ def _spef(clean: str) -> dict | None:
                            "BUS_DELIMITER T_UNIT C_UNIT R_UNIT L_UNIT", before=r"(?m)^\s*\*", after=r"[^\n;]*")
     if "spef" not in fields:
         return None
-    fields["design_name"] = fields.pop("design")
+    fields["design_name"] = fields.pop("design", "")
     return {**{key: _unquote(value) for key, value in fields.items()},
             "derived": {"n_nets": _count(clean, r"(?m)^\s*\*(?:D_NET|R_NET|D_PNET|R_PNET)\b")}}
 
@@ -450,7 +450,7 @@ def _def(clean: str) -> dict | None:
     fields = _keyed(clean, "DESIGN VERSION UNITS DIEAREA BUSBITCHARS DIVIDERCHAR", before=r"(?m)^\s*", after=r"[^;\n]*")
     if "design" not in fields:
         return None
-    fields["design_name"] = fields.pop("design")
+    fields["design_name"] = fields.pop("design", "")
     stated = {key.lower(): int(value) for key, value in re.findall(
         r"(?m)^\s*(COMPONENTS|PINS|NETS|SPECIALNETS|VIAS|BLOCKAGES)\s+(\d+)\b", clean)}
     return {**{key: _unquote(value) for key, value in fields.items()}, "counts_as_written": stated}
@@ -484,7 +484,7 @@ def _saif(clean: str) -> dict | None:
                     before=r"\(\s*", after=r"[^\n)]*")
     if "saifversion" not in fields:
         return None
-    fields["design_name"] = fields.pop("design")
+    fields["design_name"] = fields.pop("design", "")
     return {**{key: _unquote(value) for key, value in fields.items()},
             "derived": {"n_instances": _count(clean, r"\(\s*INSTANCE\b"), "n_nets": _count(clean, r"\(\s*NET\b"),
                         "n_ports": _count(clean, r"\(\s*PORT\b")}}
@@ -541,7 +541,7 @@ _MARKERS = {"sdc": "constraint command", "sdf": "SDFVERSION", "spef": "*SPEF hea
 
 class HdlConnector:
     id = "hdl"
-    version = "1"
+    version = "2"
     extensions = ("v", "sv", "vhd", "vhdl")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
@@ -570,9 +570,13 @@ class HdlConnector:
             tags=["hdl", language, rec.ext], level=Level.PARSED, method="deterministic",
             evidence={"text_sha256": text_hash(text), "derived": how},
         )
+        seen_mods: Counter[str] = Counter()
         for module in modules[:MAX_ITEMS]:
+            base_loc = f"module:{module['name']}"
+            seen_mods[base_loc] += 1
+            loc = base_loc if seen_mods[base_loc] == 1 else f"{base_loc}#{seen_mods[base_loc]}"
             yield AssetDraft(
-                kind="module", title=f"{module['name']} ({language})", locator=f"module:{module['name']}",
+                kind="module", title=f"{module['name']} ({language})", locator=loc,
                 text=_search_module(module),
                 fields={**catalog_fields(rec), "language": language,
                         **{key: value for key, value in module.items() if key != "n_instances"},
@@ -584,7 +588,7 @@ class HdlConnector:
 
 class ConstraintConnector:
     id = "constraints"
-    version = "1"
+    version = "2"
     extensions = ("sdc", "sdf", "spef", "lef", "def", "upf", "saif", "vcd", "gds", "gds2", "oas")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
@@ -603,7 +607,7 @@ def _constraint_file(ctx: ExtractContext) -> Iterable[AssetDraft]:
         return
     text = _source(ctx, rec.ext.upper())
     if rec.ext in ("sdc", "upf"):
-        text = text.replace("\\\n", " ")  # a command carried over to the next line is one command
+        text = text.replace("\\\r\n", " ").replace("\\\n", " ")  # a command carried over to the next line is one command
     clean = _strip_comments(text, *_LITTER[rec.ext])
     parsed = _PARSERS[rec.ext](clean) if clean.strip() else None
     if parsed is None:

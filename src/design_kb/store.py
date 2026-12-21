@@ -14,6 +14,7 @@ Design rules that come from other people's painful experience:
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from array import array
 from collections.abc import Iterable, Sequence
@@ -25,7 +26,12 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
+
+FACET_KINDS = frozenset({
+    "design_run", "eval_point", "design_point", "s_param", "template",
+    "recipe", "sensitivity_ranking", "verified_design", "em_project", "design",
+})
 
 STATUS_OK = "ok"
 STATUS_EMPTY = "empty"  # a connector ran and reported nothing: not a success
@@ -92,6 +98,7 @@ CREATE TABLE IF NOT EXISTS assets (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS assets_kind ON assets (kind);
+CREATE INDEX IF NOT EXISTS assets_kind_created ON assets (kind, created_at);
 CREATE TABLE IF NOT EXISTS file_assets (
     file_id TEXT NOT NULL,
     asset_id TEXT NOT NULL,
@@ -126,6 +133,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     reason TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS reviews_asset ON reviews (asset_id);
 -- One vector per asset and per encoder.
 CREATE TABLE IF NOT EXISTS asset_vectors (
     asset_id TEXT NOT NULL,
@@ -134,6 +142,7 @@ CREATE TABLE IF NOT EXISTS asset_vectors (
     vector BLOB NOT NULL,
     PRIMARY KEY (asset_id, encoder)
 );
+CREATE INDEX IF NOT EXISTS asset_vectors_encoder_asset ON asset_vectors (encoder, asset_id);
 -- Relations stated between assets, derived deterministically from what the assets record
 -- (see graph.py). Derived data like the full-text index: rebuildable from the assets at any
 -- time. An id that starts with "note:" is a design note, not an asset.
@@ -185,11 +194,234 @@ CREATE TABLE IF NOT EXISTS design_note_evidence (
     PRIMARY KEY (note_id, ordinal)
 );
 CREATE INDEX IF NOT EXISTS design_note_evidence_asset ON design_note_evidence (asset_id);
+CREATE INDEX IF NOT EXISTS design_notes_status_tpl ON design_notes (status, scope_template);
+-- Indexed numeric/categorical projection of RF design assets for fast structured queries,
+-- priors, Pareto, finder and worked-case assembly without scanning JSON payloads.
+CREATE TABLE IF NOT EXISTS design_facets (
+    asset_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    template TEXT NOT NULL DEFAULT '',
+    run_id TEXT NOT NULL DEFAULT '',
+    band TEXT NOT NULL DEFAULT '',
+    substrate TEXT NOT NULL DEFAULT '',
+    er REAL,
+    h_mm REAL,
+    f_min_ghz REAL,
+    f_max_ghz REAL,
+    bw_pct REAL,
+    s11_max_db REAL,
+    s11_min_db REAL,
+    s21_min_db REAL,
+    s21_max_db REAL,
+    s21_ripple_db REAL,
+    feasible INTEGER,
+    cost REAL,
+    solver TEXT NOT NULL DEFAULT '',
+    fidelity_tier TEXT NOT NULL DEFAULT '',
+    real_solver INTEGER,
+    status TEXT NOT NULL DEFAULT '',
+    contract_verified INTEGER,
+    n_ports INTEGER,
+    params_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS design_facets_tpl_band ON design_facets (template, band, feasible);
+CREATE INDEX IF NOT EXISTS design_facets_kind_freq ON design_facets (kind, f_min_ghz, f_max_ghz);
+CREATE INDEX IF NOT EXISTS design_facets_run ON design_facets (run_id);
+CREATE INDEX IF NOT EXISTS design_facets_substrate ON design_facets (substrate, feasible);
+-- Compact resampled S-parameter waveform signatures for mask & curve similarity search.
+CREATE TABLE IF NOT EXISTS waveform_signatures (
+    asset_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    n_ports INTEGER NOT NULL,
+    f_min_ghz REAL NOT NULL,
+    f_max_ghz REAL NOT NULL,
+    n_points INTEGER NOT NULL,
+    n_bins INTEGER NOT NULL,
+    s11_db BLOB,
+    s21_db BLOB,
+    s11_phase_rad BLOB,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS waveform_sig_freq ON waveform_signatures (n_ports, f_min_ghz, f_max_ghz);
 """
 
 
 def utcnow() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def utcnow_precise() -> str:
+    return datetime.now(UTC).isoformat(timespec="microseconds")
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _clean_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
+def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | None:
+    """Project an RF design asset's recorded ``fields`` into indexed facet columns.
+
+    Strictly records values already present in ``fields`` (plus band width derived
+    only when both band bounds are recorded). Never invents physics or verdicts.
+    """
+    if kind not in FACET_KINDS or not isinstance(fields, dict):
+        return None
+    template = _clean_text(fields.get("template_family") or fields.get("template"))
+    run_id = _clean_text(fields.get("run_id") or fields.get("source_run"))
+
+    sub_raw = fields.get("substrate")
+    substrate = ""
+    er: float | None = None
+    h_mm: float | None = None
+    if isinstance(sub_raw, dict):
+        substrate = _clean_text(sub_raw.get("name") or sub_raw.get("material"))
+        er = _finite_float(sub_raw.get("er"))
+        h_mm = _finite_float(sub_raw.get("h_mm"))
+    elif isinstance(sub_raw, str):
+        substrate = sub_raw.strip()
+
+    f_min_ghz: float | None = None
+    f_max_ghz: float | None = None
+    band_str = ""
+    band_raw = fields.get("band_ghz")
+    if isinstance(band_raw, (list, tuple)) and len(band_raw) >= 2:
+        lo, hi = _finite_float(band_raw[0]), _finite_float(band_raw[1])
+        if lo is not None and hi is not None and hi >= lo:
+            f_min_ghz, f_max_ghz = lo, hi
+            band_str = f"{lo:g}-{hi:g}"
+    elif isinstance(band_raw, str):
+        band_str = band_raw.strip()
+
+    if f_min_ghz is None or f_max_ghz is None:
+        freq_range = fields.get("freq_range_ghz")
+        if isinstance(freq_range, (list, tuple)) and len(freq_range) >= 2:
+            lo, hi = _finite_float(freq_range[0]), _finite_float(freq_range[1])
+            if lo is not None and hi is not None and hi >= lo:
+                f_min_ghz, f_max_ghz = lo, hi
+    if f_min_ghz is None:
+        f_min_hz = _finite_float(fields.get("f_min_hz"))
+        f_max_hz = _finite_float(fields.get("f_max_hz"))
+        if f_min_hz is not None and f_max_hz is not None and f_max_hz >= f_min_hz:
+            f_min_ghz = f_min_hz / 1e9
+            f_max_ghz = f_max_hz / 1e9
+    if f_min_ghz is None:
+        f0 = _finite_float(fields.get("f0_ghz"))
+        if f0 is not None:
+            f_min_ghz, f_max_ghz = f0, f0
+
+    bw_pct: float | None = None
+    if f_min_ghz is not None and f_max_ghz is not None and f_max_ghz > f_min_ghz:
+        center = 0.5 * (f_min_ghz + f_max_ghz)
+        if center > 0:
+            bw_pct = 100.0 * (f_max_ghz - f_min_ghz) / center
+
+    metrics: dict[str, Any] = {}
+    for src_key in ("metrics", "outcome", "metrics_recorded"):
+        val = fields.get(src_key)
+        if isinstance(val, dict):
+            for mk, mv in val.items():
+                metrics.setdefault(str(mk), mv)
+
+    def pick_metric(*keys: str) -> float | None:
+        for key in keys:
+            num = _finite_float(metrics.get(key))
+            if num is not None:
+                return num
+            num = _finite_float(fields.get(key))
+            if num is not None:
+                return num
+        # Fall back to band-suffixed metric keys like s11_db_max_in_band@2.3-2.5
+        for key in keys:
+            prefix = key + "@"
+            for mk, mv in metrics.items():
+                if mk.startswith(prefix):
+                    num = _finite_float(mv)
+                    if num is not None:
+                        return num
+        return None
+
+    s11_max_db = pick_metric("s11_db_max_in_band", "s11_max_db", "s11_worst_db")
+    s11_min_db = pick_metric("s11_db_min_in_band", "s11_min_db", "s11_notch_db")
+    s21_min_db = pick_metric("s21_db_min_in_band", "s21_min_db", "s21_db_mean_in_band")
+    s21_max_db = pick_metric("s21_db_max_in_band", "s21_max_db")
+    s21_ripple_db = pick_metric("s21_db_ripple_in_band", "s21_ripple_db", "ripple_db")
+
+    verdict = _clean_text(fields.get("verdict") or fields.get("verdict_record"))
+    status = _clean_text(fields.get("status"))
+    feasible: int | None = None
+    v_up = verdict.upper()
+    if v_up in ("PASS", "FEASIBLE", "OK"):
+        feasible = 1
+    elif v_up in ("FAIL", "INFEASIBLE", "REJECT", "REJECTED"):
+        feasible = 0
+    elif isinstance(fields.get("feasible"), bool):
+        feasible = int(fields["feasible"])
+
+    cost = _finite_float(fields.get("cost"))
+    solver = _clean_text(fields.get("solver"))
+    fidelity_tier = _clean_text(fields.get("fidelity_tier"))
+    real_solver_raw = fields.get("real_solver")
+    real_solver = int(real_solver_raw) if isinstance(real_solver_raw, bool) else None
+
+    contract_verified: int | None = None
+    audit = fields.get("contract_audit")
+    if isinstance(audit, dict) and isinstance(audit.get("physics_verified"), bool):
+        contract_verified = int(audit["physics_verified"])
+
+    n_ports_raw = fields.get("n_ports")
+    n_ports = int(n_ports_raw) if isinstance(n_ports_raw, int) and not isinstance(n_ports_raw, bool) else None
+
+    params_raw = fields.get("params") or fields.get("design_params") or fields.get("nominal_params")
+    params_clean: dict[str, Any] = {}
+    if isinstance(params_raw, dict):
+        for pk, pv in params_raw.items():
+            if isinstance(pv, (int, float, str, bool)) or pv is None:
+                if isinstance(pv, float) and not math.isfinite(pv):
+                    continue
+                params_clean[str(pk)] = pv
+
+    return {
+        "kind": kind,
+        "template": template,
+        "run_id": run_id,
+        "band": band_str,
+        "substrate": substrate,
+        "er": er,
+        "h_mm": h_mm,
+        "f_min_ghz": f_min_ghz,
+        "f_max_ghz": f_max_ghz,
+        "bw_pct": bw_pct,
+        "s11_max_db": s11_max_db,
+        "s11_min_db": s11_min_db,
+        "s21_min_db": s21_min_db,
+        "s21_max_db": s21_max_db,
+        "s21_ripple_db": s21_ripple_db,
+        "feasible": feasible,
+        "cost": cost,
+        "solver": solver,
+        "fidelity_tier": fidelity_tier,
+        "real_solver": real_solver,
+        "status": status or verdict,
+        "contract_verified": contract_verified,
+        "n_ports": n_ports,
+        "params_json": json.dumps(params_clean, ensure_ascii=False, sort_keys=True),
+    }
 
 
 def file_id_for(root_id: str, rel_path: str) -> str:
@@ -271,16 +503,28 @@ class Store:
             # Nothing to do, so nothing is written: opening an up-to-date library
             # while another process is indexing it must not contend for the lock.
             return
+        # Additive column migrations MUST run before executescript creates indexes on them
+        # (fixes schema v1 libraries crashing on files_claimed_by index creation).
+        has_files = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'files'"
+        ).fetchone()
+        if has_files:
+            present = {row[1] for row in self.conn.execute("PRAGMA table_info(files)")}
+            for column, declaration in (("claimed_by", "TEXT"), ("claims_json", "TEXT")):
+                if column not in present:
+                    self.conn.execute(f"ALTER TABLE files ADD COLUMN {column} {declaration}")
         try:
             self.conn.executescript(_SCHEMA)
         except sqlite3.OperationalError as exc:
-            raise RuntimeError(
-                "this Python's SQLite lacks FTS5, which design-kb needs for search"
-            ) from exc
+            if "fts5" in str(exc).lower():
+                raise RuntimeError(
+                    "this Python's SQLite lacks FTS5, which design-kb needs for search"
+                ) from exc
+            raise
         made = self.conn.execute("SELECT sql FROM sqlite_master WHERE name = 'assets_fts'").fetchone()
         if made and "porter" not in made[0]:
             self._restem()
-        # Additive migrations: a library made by an older build keeps working.
+        # Defensive check for newly created databases or exotic partial schemas.
         present = {row[1] for row in self.conn.execute("PRAGMA table_info(files)")}
         for column, declaration in (("claimed_by", "TEXT"), ("claims_json", "TEXT")):
             if column not in present:
@@ -523,13 +767,18 @@ class Store:
             )
         ]
         self.conn.execute("DELETE FROM file_assets WHERE file_id = ?", (file_id,))
-        orphaned: list[str] = []
-        for asset_id in old:
-            still_used = self.conn.execute(
-                "SELECT 1 FROM file_assets WHERE asset_id = ? LIMIT 1", (asset_id,)
-            ).fetchone()
-            if still_used is None:
-                orphaned.append(asset_id)
+        if not old:
+            return []
+        still_used: set[str] = set()
+        for chunk in _chunks(old):
+            marks = ",".join("?" * len(chunk))
+            still_used.update(
+                r[0] for r in self.conn.execute(
+                    f"SELECT DISTINCT asset_id FROM file_assets WHERE asset_id IN ({marks})",
+                    chunk,
+                )
+            )
+        orphaned = [asset_id for asset_id in old if asset_id not in still_used]
         self._delete_assets(orphaned)
         return orphaned
 
@@ -553,26 +802,30 @@ class Store:
         self.conn.execute("DELETE FROM fts_rows WHERE asset_id = ?", (asset_id,))
 
     def _delete_assets(self, asset_ids: Iterable[str]) -> None:
-        deleted = False
-        for asset_id in asset_ids:
-            deleted = True
+        ids = list(dict.fromkeys(str(aid) for aid in asset_ids))
+        if not ids:
+            return
+        for asset_id in ids:
             self.fts_remove(asset_id)
-            self.conn.execute("DELETE FROM assets WHERE asset_id = ?", (asset_id,))
+        for chunk in _chunks(ids):
+            marks = ",".join("?" * len(chunk))
+            self.conn.execute(f"DELETE FROM assets WHERE asset_id IN ({marks})", chunk)
             # Reviews are kept: they are the record of what was asked and what came back.
             # So are design notes: whether their evidence is still there is checked when they are read.
-            for table in ("asset_vectors", "promotions"):
-                self.conn.execute(f"DELETE FROM {table} WHERE asset_id = ?", (asset_id,))
+            for table in ("asset_vectors", "promotions", "design_facets", "waveform_signatures"):
+                self.conn.execute(f"DELETE FROM {table} WHERE asset_id IN ({marks})", chunk)
             # Relations are derived from the assets, so they go with the asset, both ways. So does
             # what stood behind the asset or pointed to it: the copies are found again, not guessed.
             self.conn.execute(
-                "DELETE FROM asset_edges WHERE src_id = ? OR dst_id = ?", (asset_id, asset_id)
+                f"DELETE FROM asset_edges WHERE src_id IN ({marks}) OR dst_id IN ({marks})",
+                (*chunk, *chunk),
             )
             self.conn.execute(
-                "DELETE FROM asset_duplicates WHERE asset_id = ? OR canonical_id = ?", (asset_id, asset_id)
+                f"DELETE FROM asset_duplicates WHERE asset_id IN ({marks}) OR canonical_id IN ({marks})",
+                (*chunk, *chunk),
             )
-        if deleted:
-            self._vec_cache.clear()
-            self._edge_generation += 1
+        self._vec_cache.clear()
+        self._edge_generation += 1
 
     def replace_assets(
         self,
@@ -592,16 +845,87 @@ class Store:
             asset_id_for(draft, connector_id, connector_version, content_sha256, ordinal)
             for ordinal, draft in enumerate(drafts)
         ]
+        new_id_set = set(ids)
+        # Snapshot existing file's promoted or note-cited assets before detaching so a connector
+        # upgrade (which changes asset_id even for unchanged file content) preserves human marks
+        # and design note evidence links.
+        prev_file = self.conn.execute(
+            "SELECT content_sha256 FROM files WHERE file_id = ?", (file_id,)
+        ).fetchone()
+        same_content = bool(prev_file and prev_file[0] and prev_file[0] == content_sha256)
+        old_rows = self.conn.execute(
+            "SELECT a.asset_id, a.kind, a.locator, a.title FROM file_assets fa "
+            "JOIN assets a ON a.asset_id = fa.asset_id WHERE fa.file_id = ?",
+            (file_id,),
+        ).fetchall()
+        old_ids = [r["asset_id"] for r in old_rows]
+        old_promo_map: dict[str, tuple[str, str]] = {}
+        for chunk in _chunks(old_ids):
+            marks_q = ",".join("?" * len(chunk))
+            for row in self.conn.execute(
+                f"SELECT asset_id, note, at FROM promotions WHERE asset_id IN ({marks_q})", chunk
+            ):
+                old_promo_map[row[0]] = (row[1], row[2])
+        note_cited_ids: set[str] = set()
+        for chunk in _chunks(old_ids):
+            marks_q = ",".join("?" * len(chunk))
+            note_cited_ids.update(
+                r[0] for r in self.conn.execute(
+                    f"SELECT DISTINCT asset_id FROM design_note_evidence WHERE asset_id IN ({marks_q})",
+                    chunk,
+                )
+            )
         # A mark a person put on a design belongs to the design, not to one scan of it: when the
         # same asset comes back with the next scan, its promotion comes back with it.
-        marks = [tuple(row) for row in self.conn.execute(
-            f"SELECT asset_id, note, at FROM promotions WHERE asset_id IN ({', '.join('?' * len(ids))})", ids
-        )] if ids else []
+        marks: list[tuple[str, str, str]] = []
+        for chunk in _chunks(ids):
+            marks_q = ",".join("?" * len(chunk))
+            marks.extend(
+                tuple(row) for row in self.conn.execute(
+                    f"SELECT asset_id, note, at FROM promotions WHERE asset_id IN ({marks_q})",
+                    chunk,
+                )
+            )
         self._detach(file_id)
-        self.conn.executemany(
-            "INSERT OR IGNORE INTO promotions (asset_id, note, at) VALUES (?, ?, ?)", marks)
+        if marks:
+            self.conn.executemany(
+                "INSERT OR IGNORE INTO promotions (asset_id, note, at) VALUES (?, ?, ?)", marks
+            )
+        # Build lookup for migrating promotions / note evidence across asset_id changes.
+        by_kl_title: dict[tuple[str, str, str], str] = {}
+        by_kl: dict[tuple[str, str], list[str]] = {}
         for draft, asset_id in zip(drafts, ids, strict=True):
             by_locator.setdefault(draft.locator, asset_id)
+            by_kl_title.setdefault((draft.kind, draft.locator, draft.title), asset_id)
+            by_kl.setdefault((draft.kind, draft.locator), []).append(asset_id)
+        migrated_promos: list[tuple[str, str, str]] = []
+        for old_row in old_rows:
+            old_aid = old_row["asset_id"]
+            if old_aid in new_id_set:
+                continue
+            if old_aid not in old_promo_map and old_aid not in note_cited_ids:
+                continue
+            key_kl = (old_row["kind"], old_row["locator"])
+            key_klt = (old_row["kind"], old_row["locator"], old_row["title"])
+            target_id: str | None = None
+            if same_content:
+                cands = by_kl.get(key_kl, [])
+                if old_row["locator"] and len(cands) == 1:
+                    target_id = cands[0]
+                else:
+                    target_id = by_kl_title.get(key_klt)
+            elif old_row["locator"]:
+                target_id = by_kl_title.get(key_klt)
+            if target_id is None:
+                continue
+            if old_aid in old_promo_map:
+                note_txt, at_txt = old_promo_map[old_aid]
+                migrated_promos.append((target_id, note_txt, at_txt))
+            if old_aid in note_cited_ids:
+                self.conn.execute(
+                    "UPDATE design_note_evidence SET asset_id = ? WHERE asset_id = ?",
+                    (target_id, old_aid),
+                )
         for ordinal, (draft, asset_id) in enumerate(zip(drafts, ids, strict=True)):
             parent_id = by_locator.get(draft.parent) if draft.parent else None
             self._write_asset(asset_id, draft, now)
@@ -617,6 +941,11 @@ class Store:
                 (file_id, asset_id, ordinal, parent_id),
             )
             written.append(asset_id)
+        if migrated_promos:
+            self.conn.executemany(
+                "INSERT OR IGNORE INTO promotions (asset_id, note, at) VALUES (?, ?, ?)",
+                migrated_promos,
+            )
         return written
 
     def _write_asset(self, asset_id: str, draft: AssetDraft, now: str) -> None:
@@ -637,6 +966,152 @@ class Store:
              int(draft.level), draft.method,
              json.dumps(draft.evidence, ensure_ascii=False, default=str), now),
         )
+        if draft.kind in FACET_KINDS:
+            facet = extract_design_facet(draft.kind, draft.fields)
+            if facet is not None:
+                self._write_facet(asset_id, facet, now)
+
+    def _write_facet(self, asset_id: str, facet: dict[str, Any], now: str) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO design_facets (
+                asset_id, kind, template, run_id, band, substrate, er, h_mm,
+                f_min_ghz, f_max_ghz, bw_pct, s11_max_db, s11_min_db,
+                s21_min_db, s21_max_db, s21_ripple_db, feasible, cost,
+                solver, fidelity_tier, real_solver, status, contract_verified,
+                n_ports, params_json, updated_at
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            )
+            ON CONFLICT(asset_id) DO UPDATE SET
+                kind = excluded.kind, template = excluded.template, run_id = excluded.run_id,
+                band = excluded.band, substrate = excluded.substrate, er = excluded.er,
+                h_mm = excluded.h_mm, f_min_ghz = excluded.f_min_ghz, f_max_ghz = excluded.f_max_ghz,
+                bw_pct = excluded.bw_pct, s11_max_db = excluded.s11_max_db,
+                s11_min_db = excluded.s11_min_db, s21_min_db = excluded.s21_min_db,
+                s21_max_db = excluded.s21_max_db, s21_ripple_db = excluded.s21_ripple_db,
+                feasible = excluded.feasible, cost = excluded.cost, solver = excluded.solver,
+                fidelity_tier = excluded.fidelity_tier, real_solver = excluded.real_solver,
+                status = excluded.status, contract_verified = excluded.contract_verified,
+                n_ports = excluded.n_ports, params_json = excluded.params_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                asset_id, facet["kind"], facet["template"], facet["run_id"],
+                facet["band"], facet["substrate"], facet["er"], facet["h_mm"],
+                facet["f_min_ghz"], facet["f_max_ghz"], facet["bw_pct"],
+                facet["s11_max_db"], facet["s11_min_db"], facet["s21_min_db"],
+                facet["s21_max_db"], facet["s21_ripple_db"], facet["feasible"],
+                facet["cost"], facet["solver"], facet["fidelity_tier"],
+                facet["real_solver"], facet["status"], facet["contract_verified"],
+                facet["n_ports"], facet["params_json"], now,
+            ),
+        )
+
+    def rebuild_design_facets(self) -> int:
+        """Rebuild ``design_facets`` from all facet-eligible rows in ``assets``."""
+        now = utcnow()
+        self.conn.execute("DELETE FROM design_facets")
+        marks_q = ",".join("?" * len(FACET_KINDS))
+        rows = self.conn.execute(
+            f"SELECT asset_id, kind, fields_json FROM assets WHERE kind IN ({marks_q})",
+            tuple(sorted(FACET_KINDS)),
+        )
+        batch: list[tuple[Any, ...]] = []
+        written = 0
+        sql = """
+            INSERT OR REPLACE INTO design_facets (
+                asset_id, kind, template, run_id, band, substrate, er, h_mm,
+                f_min_ghz, f_max_ghz, bw_pct, s11_max_db, s11_min_db,
+                s21_min_db, s21_max_db, s21_ripple_db, feasible, cost,
+                solver, fidelity_tier, real_solver, status, contract_verified,
+                n_ports, params_json, updated_at
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            )
+        """
+        for row in rows:
+            try:
+                fields = json.loads(row["fields_json"] or "{}")
+            except Exception:
+                continue
+            facet = extract_design_facet(row["kind"], fields)
+            if facet is None:
+                continue
+            batch.append((
+                row["asset_id"], facet["kind"], facet["template"], facet["run_id"],
+                facet["band"], facet["substrate"], facet["er"], facet["h_mm"],
+                facet["f_min_ghz"], facet["f_max_ghz"], facet["bw_pct"],
+                facet["s11_max_db"], facet["s11_min_db"], facet["s21_min_db"],
+                facet["s21_max_db"], facet["s21_ripple_db"], facet["feasible"],
+                facet["cost"], facet["solver"], facet["fidelity_tier"],
+                facet["real_solver"], facet["status"], facet["contract_verified"],
+                facet["n_ports"], facet["params_json"], now,
+            ))
+            if len(batch) >= 500:
+                self.conn.executemany(sql, batch)
+                written += len(batch)
+                batch.clear()
+        if batch:
+            self.conn.executemany(sql, batch)
+            written += len(batch)
+        return written
+
+    def query_facets(
+        self,
+        *,
+        kinds: Sequence[str] | None = None,
+        template: str | None = None,
+        band: str | None = None,
+        substrate: str | None = None,
+        f_min_ghz: float | None = None,
+        f_max_ghz: float | None = None,
+        feasible: bool | None = None,
+        require_verified: bool = False,
+        exclude_unverified: bool = False,
+        real_solver_only: bool = False,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Indexed SQL lookup over ``design_facets``."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if kinds:
+            marks_q = ",".join("?" * len(kinds))
+            clauses.append(f"kind IN ({marks_q})")
+            params.extend(kinds)
+        if template:
+            clauses.append("template = ?")
+            params.append(template)
+        if band:
+            clauses.append("band = ?")
+            params.append(band)
+        if substrate:
+            clauses.append("substrate = ?")
+            params.append(substrate)
+        if f_min_ghz is not None:
+            clauses.append("(f_max_ghz IS NULL OR f_max_ghz >= ?)")
+            params.append(float(f_min_ghz))
+        if f_max_ghz is not None:
+            clauses.append("(f_min_ghz IS NULL OR f_min_ghz <= ?)")
+            params.append(float(f_max_ghz))
+        if feasible is not None:
+            clauses.append("feasible = ?")
+            params.append(int(feasible))
+        if require_verified:
+            clauses.append("contract_verified = 1")
+        elif exclude_unverified:
+            clauses.append("(contract_verified IS NULL OR contract_verified != 0)")
+        if real_solver_only:
+            clauses.append("real_solver = 1")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = f"SELECT * FROM design_facets{where} ORDER BY cost IS NULL, cost ASC, asset_id LIMIT ?"
+        params.append(int(limit))
+        out: list[dict[str, Any]] = []
+        for row in self.conn.execute(sql, params):
+            item = dict(row)
+            item["params"] = json.loads(item.pop("params_json") or "{}")
+            out.append(item)
+        return out
 
     def add_asset(
         self, file_id: str, draft: AssetDraft, *, connector_id: str, connector_version: str,
@@ -687,12 +1162,20 @@ class Store:
         self, kind: str, asset_id: str, model: str, content: dict[str, Any], evidence: dict[str, Any],
         *, status: str = "pending", reason: str = "",
     ) -> str:
-        review_id = short_id("review", kind, asset_id, model, json.dumps(content, sort_keys=True), utcnow())
+        stamp = utcnow()
+        nonce = 0
+        payload = json.dumps(content, sort_keys=True)
+        while True:
+            seed = utcnow_precise() if nonce == 0 else f"{utcnow_precise()}#{nonce}"
+            review_id = short_id("review", kind, asset_id, model, payload, seed)
+            if self.conn.execute("SELECT 1 FROM reviews WHERE id = ?", (review_id,)).fetchone() is None:
+                break
+            nonce += 1
         self.conn.execute(
             "INSERT INTO reviews (id, kind, asset_id, model, content, evidence, status, reason, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (review_id, kind, asset_id, model, json.dumps(content, ensure_ascii=False),
-             json.dumps(evidence, ensure_ascii=False), status, reason, utcnow()),
+             json.dumps(evidence, ensure_ascii=False), status, reason, stamp),
         )
         return review_id
 
@@ -878,7 +1361,14 @@ class Store:
             raise ValueError("a note needs evidence")
         now = utcnow()
         pairs = [(str(asset_id), str(quote)) for asset_id, quote in evidence]
-        note_id = short_id("note", claim, json.dumps(pairs, ensure_ascii=False), now)
+        pairs_json = json.dumps(pairs, ensure_ascii=False)
+        nonce = 0
+        while True:
+            seed = utcnow_precise() if nonce == 0 else f"{utcnow_precise()}#{nonce}"
+            note_id = short_id("note", claim, pairs_json, seed)
+            if self.conn.execute("SELECT 1 FROM design_notes WHERE note_id = ?", (note_id,)).fetchone() is None:
+                break
+            nonce += 1
         state = status or ("approved" if origin == "person" else "pending_review")
         self.conn.execute(
             "INSERT INTO design_notes (note_id, scope_template, scope_band, claim, status, origin, model, "
@@ -1171,6 +1661,8 @@ class Store:
             "files_by_level": {str(k): v for k, v in sorted(by_level.items())},
             "assets": one("SELECT COUNT(*) FROM assets"),
             "assets_by_kind": by_kind,
+            "design_facets": one("SELECT COUNT(*) FROM design_facets"),
+            "waveform_signatures": one("SELECT COUNT(*) FROM waveform_signatures"),
             "edges": self.edge_stats(),
             "duplicates": self.duplicate_stats(),
             "design_notes": notes_by_status,

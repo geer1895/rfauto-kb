@@ -41,7 +41,7 @@ _KEPT_TAGS = {
 # Tags that say where the photographer stood or who they are: noted, then dropped.
 _PRIVATE_TAGS = {
     34853: "GPS", 315: "artist", 33432: "copyright", 0xA430: "camera_owner_name", 0xA431: "body_serial",
-    0xA432: "lens_serial", 0x42016: "image_unique_id", 0x9286: "user_comment", 0x9C9B: "xp_title",
+    0xA432: "lens_serial", 0xA420: "image_unique_id", 0x9286: "user_comment", 0x9C9B: "xp_title",
     0x9C9C: "xp_comment", 0x9C9D: "xp_author", 0x9C9E: "xp_keywords", 0x9C9F: "xp_subject",
 }
 _EXIF_IFD, _GPS_IFD = 0x8769, 0x8825
@@ -70,7 +70,7 @@ def length_of(value: Any) -> list | None:
 
 class ImageConnector:
     id = "image"
-    version = "2"
+    version = "3"
     extensions = ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "gif", "webp")
     optional = ("PIL", "rapidocr_onnxruntime")  # the docs and ocr extras
     settings = ("ocr", "ocr_max_pixels")
@@ -170,7 +170,7 @@ def _scalar(value: Any) -> Any:
 
 class SvgConnector:
     id = "svg"
-    version = "2"
+    version = "3"
     extensions = ("svg",)
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
@@ -201,6 +201,7 @@ class SvgConnector:
                 fields[target] = root.get(source).strip()[:120]
         counts: Counter[str] = Counter()
         texts: list[str] = []
+        seen_texts: set[str] = set()
         ids: list[str] = []
         layers: list[str] = []
         links: set[str] = set()
@@ -216,7 +217,8 @@ class SvgConnector:
             if name in ("text", "tspan", "title") and element.text and piece_of(element) not in own:
                 # A title inside the drawing names a part of it: a pin, a block. That is a label.
                 piece = " ".join(element.text.split())
-                if piece and piece not in texts:
+                if piece and piece not in seen_texts:
+                    seen_texts.add(piece)
                     texts.append(piece)
             if element.get("id"):
                 ids.append(element.get("id")[:120])

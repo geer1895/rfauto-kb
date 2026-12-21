@@ -18,6 +18,7 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,14 @@ class ModelError(RuntimeError):
     """The endpoint did not answer with a completion. The message says what it did answer."""
 
 
+def _validate_http_url(base_url: str) -> str:
+    cleaned = (base_url or "").strip()
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ModelError(f"unsupported endpoint URL scheme (only http/https allowed): {base_url!r}")
+    return cleaned
+
+
 @dataclass
 class Provider:
     """An OpenAI-compatible chat endpoint."""
@@ -43,9 +52,10 @@ class Provider:
 
     def complete(self, messages: list[dict[str, Any]], *, temperature: float = 0.0) -> str:
         """One completion. ``messages`` is the endpoint's own format (see :func:`text_part`, :func:`image_part`)."""
+        base = _validate_http_url(self.base_url)
         body = json.dumps({"model": self.model, "messages": messages, "temperature": temperature}).encode("utf-8")
         request = urllib.request.Request(
-            self.base_url.rstrip("/") + "/chat/completions", data=body, method="POST",
+            base.rstrip("/") + "/chat/completions", data=body, method="POST",
             headers={"Content-Type": "application/json",
                      **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {})},
         )
@@ -62,6 +72,8 @@ class Provider:
             content = payload["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ModelError(f"the model endpoint answered without a completion: {str(payload)[:200]}") from exc
+        if content is None:
+            raise ModelError("the model endpoint answered with null content")
         return _THINKING.sub("", str(content)).strip()
 
     @property
@@ -85,11 +97,17 @@ class Provider:
         if not ping or not info["configured"]:
             return info
         info["pinged"] = True
+        try:
+            base = _validate_http_url(self.base_url)
+        except ModelError as exc:
+            info["reachable"] = False
+            info["error"] = str(exc)
+            return info
         headers = {"Accept": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         request = urllib.request.Request(
-            self.base_url.rstrip("/") + "/models",
+            base.rstrip("/") + "/models",
             method="GET",
             headers=headers,
         )
@@ -111,7 +129,7 @@ class Provider:
                     pass
         except urllib.error.HTTPError as exc:
             info["status_code"] = exc.code
-            info["reachable"] = exc.code in (401, 403, 404, 405)
+            info["reachable"] = False
             info["error"] = f"HTTP {exc.code}: {exc.read()[:160].decode('utf-8', 'replace')}"
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             info["reachable"] = False
@@ -171,22 +189,35 @@ def check_models(config: Any, *, ping: bool = False) -> dict[str, Any]:
     }
 
 
+def _same_origin(url_a: str, url_b: str) -> bool:
+    pa = urllib.parse.urlsplit((url_a or "").strip())
+    pb = urllib.parse.urlsplit((url_b or "").strip())
+    return (pa.scheme.lower(), pa.netloc.lower()) == (pb.scheme.lower(), pb.netloc.lower())
+
+
 def provider_from(config: Any, kind: str = "chat") -> Provider | None:
     """The endpoint the user configured, or None when there is none.
 
-    ``kind`` is "chat" or "vision". A vision endpoint of its own is used when one
-    is set; otherwise pictures go to the chat endpoint. The key is read from the
-    environment variable the user named, at the moment of the call, and is never
-    stored in the library.
+    ``kind`` is "chat" or "vision". A vision endpoint or model of its own is used
+    when configured; otherwise pictures go to the chat endpoint. The chat API key
+    is never forwarded to a separate ``vision_base_url`` with a different origin.
     """
     settings = config.models
-    if kind == "vision" and settings.vision_base_url:
-        base, model = settings.vision_base_url, settings.vision_model or settings.chat_model
+    separate_vision_origin = False
+    if kind == "vision" and (settings.vision_base_url or settings.vision_model):
+        base = settings.vision_base_url or settings.chat_base_url
+        model = settings.vision_model or settings.chat_model
+        if settings.vision_base_url and not _same_origin(settings.vision_base_url, settings.chat_base_url):
+            separate_vision_origin = True
     else:
         base, model = settings.chat_base_url, settings.chat_model
     if not base or not model:
         return None
-    key = os.environ.get(settings.chat_api_key_env) if settings.chat_api_key_env else None
+    vision_key_env = getattr(settings, "vision_api_key_env", "") or ""
+    if kind == "vision" and separate_vision_origin:
+        key = os.environ.get(vision_key_env) if vision_key_env else None
+    else:
+        key = os.environ.get(settings.chat_api_key_env) if settings.chat_api_key_env else None
     return Provider(base, model, key or None)
 
 

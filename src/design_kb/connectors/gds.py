@@ -280,7 +280,7 @@ def _ref_name(reference: Any) -> str:
 
 
 def _oasis(ctx: ExtractContext) -> tuple[dict[str, Any], list[_Cell], list[str]]:
-    """OASIS through gdstk: the same fields as the record walk, from the library it returns."""
+    """OASIS through gdstk: compute full placed set across all cells before truncating."""
     gdstk = library("gdstk")
     if gdstk is None:  # accepts() keeps this from happening; if it does, the file waits at the catalog
         return {}, [], ["no gdstk to read OASIS with: registered, not parsed"]
@@ -300,6 +300,12 @@ def _oasis(ctx: ExtractContext) -> tuple[dict[str, Any], list[_Cell], list[str]]
     cells: list[_Cell] = []
     references = 0
     all_cells = list(getattr(lib, "cells", []) or [])
+    # Compute placed references across ALL cells before truncating to MAX_CELLS_KEPT.
+    all_placed: set[str] = set()
+    for cell_obj in all_cells:
+        for reference in getattr(cell_obj, "references", []) or []:
+            all_placed.add(_ref_name(reference))
+    info["_all_placed"] = all_placed
     for cell_obj in all_cells[:MAX_CELLS_KEPT]:
         cell = _Cell(str(getattr(cell_obj, "name", ""))[:200])
         cells.append(cell)
@@ -354,7 +360,7 @@ def _oasis(ctx: ExtractContext) -> tuple[dict[str, Any], list[_Cell], list[str]]
 
 class GdsConnector:
     id = "gds"
-    version = "1"
+    version = "2"
     extensions = ("gds", "gds2", "oas")
     # OASIS is read through gdstk; the pipeline appends it to the version it records when present,
     # so installing the gds extra has these files read again by an ordinary scan.
@@ -383,7 +389,9 @@ class GdsConnector:
                 "registered, not parsed")
             yield draft
             return
-        placed = _placed(cells)
+        placed = lib.pop("_all_placed", None)
+        if placed is None:
+            placed = _placed(cells)
         if len(cells) > MAX_CELL_ASSETS:
             notes.append(f"{len(cells) - MAX_CELL_ASSETS} more cells have no asset of their own")
         yield _layout(ctx, lib, cells, placed, notes)

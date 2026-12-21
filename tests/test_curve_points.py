@@ -106,9 +106,18 @@ def test_ma_pairs_are_converted_and_db_records_only_magnitudes(tmp_path: Path) -
 
     db = read_curve(written(tmp_path / "dut.s2p", "\n".join(DB_ONLY) + "\n"))
     assert db["format"] == "DB"
-    # The dB column as written; the second slot is None because no phase is recorded.
-    assert db["s"]["11"] == [[-20.0, None], [-26.0, None]]
-    assert db["s"]["21"] == [[-0.92, None], [-1.2, None]]
+    # Touchstone DB is dB magnitude + phase angle (deg), converted to complex [re, im].
+    assert db["s"]["11"][0] == [pytest.approx(0.1, rel=1e-9), pytest.approx(0.0, abs=1e-12)]
+    mag20 = 10 ** (-26.0 / 20.0)
+    assert db["s"]["11"][1] == [
+        pytest.approx(mag20 * math.cos(math.radians(-30.0)), rel=1e-9),
+        pytest.approx(mag20 * math.sin(math.radians(-30.0)), rel=1e-9),
+    ]
+    mag21 = 10 ** (-0.92 / 20.0)
+    assert db["s"]["21"][0] == [
+        pytest.approx(mag21 * math.cos(math.radians(10.0)), rel=1e-9),
+        pytest.approx(mag21 * math.sin(math.radians(10.0)), rel=1e-9),
+    ]
 
 
 def test_points_are_capped_by_max_points_with_the_ends_kept(tmp_path: Path) -> None:
@@ -158,8 +167,12 @@ def test_touchstone_two_citifile_and_mdif_are_read_the_same_way(tmp_path: Path) 
     mdif = read_curve(written(tmp_path / "bias.mdf", MDIF))
     assert mdif["format"] == "DB" and mdif["n_points_file"] == 2  # the NDATA block is not an ACDATA sweep
     assert mdif["freq_hz"] == [1e9, 2e9]
-    assert mdif["s"]["11"] == [[-20.0, None], [-26.0, None]]
-    assert mdif["s"]["21"] == [[-1.0, None], [-1.2, None]]
+    assert mdif["s"]["11"][0] == [pytest.approx(0.1, rel=1e-9), pytest.approx(0.0, abs=1e-12)]
+    mag21 = 10 ** (-1.0 / 20.0)
+    assert mdif["s"]["21"][0] == [
+        pytest.approx(mag21 * math.cos(math.radians(10.0)), rel=1e-9),
+        pytest.approx(mag21 * math.sin(math.radians(10.0)), rel=1e-9),
+    ]
 
 
 def test_what_cannot_be_read_raises_and_says_why(tmp_path: Path) -> None:

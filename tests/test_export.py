@@ -120,7 +120,7 @@ def test_the_pack_is_refused_while_the_check_recognises_something(tmp_path: Path
     import design_kb.export as exporter
 
     # Imagine a scrubber that misses mail addresses: the check must stop the pack.
-    monkeypatch.setattr(exporter, "clean", lambda value: value)
+    monkeypatch.setattr(exporter, "clean_and_scan", lambda value: (value, scan(value)))
     with pytest.raises(ExportRefused, match="still in the export") as caught:
         export(store, pack)
     assert "email" in str(caught.value) and "where" not in str(caught.value)  # where it is, never what it was
@@ -137,3 +137,58 @@ def test_selecting_by_query_takes_what_the_search_returns(tmp_path: Path) -> Non
     chosen, _skipped = select(store, query="divider")
     assert {asset["title"] for asset in chosen} == {"notes", "how it was made"}
     assert select(store, query="zzzzzz")[0] == []
+
+
+def test_title_is_scrubbed_and_checked_with_learned_users(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, _ids = store_with(tmp_path)
+    pack = tmp_path / "title_pack.zip"
+    manifest = export(store, pack, title="pack for alice at C:\\Users\\alice\\out")
+    assert "alice" not in manifest["title"].lower()
+    assert "<user>" in manifest["title"]
+
+    import design_kb.export as exporter
+
+    monkeypatch.setattr(exporter, "clean_and_scan", lambda value: (value, scan(value)))
+    with pytest.raises(ExportRefused, match="title"):
+        export(store, tmp_path / "refused_title.zip", title="mail owner@example.org")
+
+
+def test_portable_sqlite_preserves_provenance_and_has_no_scratch_path_leaks(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "lib.sqlite3")
+    store.upsert_root("alpha", "alpha", str(tmp_path / "alpha"), False, {})
+    store.upsert_root("beta", "beta", str(tmp_path / "beta"), False, {})
+    for root, rel, text in (
+        ("alpha", "docs/a.md", "alpha wilkinson coupler"),
+        ("beta", "runs/b.md", "beta matching network"),
+    ):
+        record = FileRecord(
+            path=tmp_path / root / rel, rel_path=rel, name=Path(rel).name, ext="md",
+            size=1, mtime_ns=1, content_sha256="1" * 64, root_id=root, root_path=tmp_path / root,
+        )
+        store.replace_assets(
+            store.upsert_file(record),
+            [AssetDraft(kind="document", title=Path(rel).stem, locator="root", text=text)],
+            content_sha256=f"{root}:{rel}", connector_id="test", connector_version="1",
+        )
+    store.commit()
+
+    pack = tmp_path / "prov.zip"
+    export(store, pack, title="provenance check")
+    target = tmp_path / "opened"
+    target.mkdir()
+    with zipfile.ZipFile(pack) as box:
+        db_bytes = box.read("library.sqlite3")
+        (target / "dkb.sqlite3").write_bytes(db_bytes)
+
+    assert b"pack.json" not in db_bytes
+    assert str(tmp_path).encode("utf-8") not in db_bytes
+    carried = Store.open(target / "dkb.sqlite3")
+    roots = {row["name"]: row["path"] for row in carried.list_roots()}
+    assert roots == {"alpha": "", "beta": ""}
+    files = {
+        (row["root_id"], row["rel_path"])
+        for row in carried.conn.execute("SELECT root_id, rel_path FROM files")
+    }
+    assert files == {("alpha", "docs/a.md"), ("beta", "runs/b.md")}
+    carried.close()
+    store.close()

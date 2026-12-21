@@ -58,7 +58,7 @@ _SKIP_DIRS = (".aedtresults",)
 
 class RfautoRunConnector:
     id = "rfauto_run"
-    version = "3"
+    version = "4"
     extensions: tuple[str, ...] = ()  # found through its trigger, never by extension
     triggers = (_ENTRY,)
 
@@ -200,11 +200,14 @@ class RfautoRunConnector:
             "template_family": model, "channel": adapter, "fidelity_tier": tier,
         }
         for curve in curves:
+            if curve.get("kind") == "limit":
+                continue
             drafts.append(_curve_asset(curve, common, folder))
+        seen_points: dict[str, int] = {}
         for point in trials["points"]:
-            drafts.append(_point_asset(point, common, "trial"))
+            drafts.append(_point_asset(point, common, "trial", seen_points))
         for point in calibration["points"]:
-            drafts.append(_point_asset(point, common, "calibration_sample"))
+            drafts.append(_point_asset(point, common, "calibration_sample", seen_points))
         return drafts
 
 
@@ -212,9 +215,10 @@ class RfautoRunConnector:
 def _curve_asset(curve: dict, common: dict, folder: Path) -> AssetDraft:
     rel = curve["file"]
     name = Path(rel).name
+    curve_kind = str(curve.get("kind") or "unknown")
     fields = {**{key: value for key, value in curve.items() if key != "file"},
               **common, "file": rel}
-    if curve.get("kind") == "touchstone":
+    if curve_kind == "touchstone":
         sidecar, _error = load_json(folder / f"{rel}.meta.json")
         fields["sidecar"] = redact(sidecar) if isinstance(sidecar, dict) else None
     return AssetDraft(
@@ -224,23 +228,33 @@ def _curve_asset(curve: dict, common: dict, folder: Path) -> AssetDraft:
         text=f"{common['template_family'] or ''} {name} {Path(rel).parent.name} "
              f"{common['fidelity_tier']} {common['run_id']}",
         fields=fields,
-        tags=["rfauto", "s_param", common["fidelity_tier"], curve["kind"]],
+        tags=["rfauto", "s_param", common["fidelity_tier"], curve_kind],
         level=Level.PARSED,
         parent="run",
     )
 
 
-def _point_asset(point: dict, common: dict, kind: str) -> AssetDraft:
+def _point_asset(point: dict, common: dict, kind: str, seen: dict[str, int] | None = None) -> AssetDraft:
     label = "trial" if kind == "trial" else "calibration sample"
     number = point.get("trial_number", point.get("sample_number"))
+    if number is None:
+        source_file = str(point.get("source_file") or "")
+        base_id = Path(source_file).stem or "unnamed"
+    else:
+        base_id = str(number)
+    locator = f"{kind}:{base_id}"
+    if seen is not None:
+        seen[locator] = seen.get(locator, 0) + 1
+        if seen[locator] > 1:
+            locator = f"{locator}#{seen[locator]}"
     cost = point.get("cost")
-    title = f"{common['template_family'] or 'run'} · {label} {number}"
+    title = f"{common['template_family'] or 'run'} · {label} {base_id}"
     if isinstance(cost, _NUMBER):
         title += f" · cost {cost:g}"
     return AssetDraft(
         kind="eval_point",
         title=title,
-        locator=f"{kind}:{number}",
+        locator=locator,
         text=" ".join([title, *map(str, point.get("params") or {})]),
         fields={**common, **point, "point_kind": kind},
         tags=["rfauto", "eval_point", kind, common["fidelity_tier"]],
@@ -413,9 +427,10 @@ def _curves(folder: Path) -> list[dict]:
     found: list[dict] = []
     for rel, path in _walk(folder):
         if len(found) >= _MAX_CURVES:
-            found.append({"file": rel, "issues": ["curve limit for one run reached"]})
+            found.append({"file": rel, "kind": "limit", "issues": ["curve limit for one run reached"]})
             break
         lower = rel.lower()
+        name_lower = Path(lower).name
         if _TOUCHSTONE_NAME.search(lower):
             try:
                 info = read_touchstone(path)
@@ -423,14 +438,15 @@ def _curves(folder: Path) -> list[dict]:
                 found.append({"file": rel, "kind": "touchstone", "issues": [f"unreadable: {exc}"]})
                 continue
             found.append({"file": rel, "kind": "touchstone", **info.to_fields()})
-        elif lower.endswith(".csv") and "sparam" in Path(lower).name:
+        elif lower.endswith(".csv") and ("sparam" in name_lower or "s_param" in name_lower):
             try:
                 info = read_sparams_csv(path)
             except (OSError, ValueError) as exc:
                 info = None
                 found.append({"file": rel, "kind": "sparams_csv", "issues": [f"unreadable: {exc}"]})
             if info is not None:
-                mask, _error = load_json(path.parent / path.name.replace(".csv", ".mask.json"))
+                mask_path = path.with_suffix(".mask.json")
+                mask, _error = load_json(mask_path)
                 found.append({
                     "file": rel, "kind": "sparams_csv", **info.to_fields(),
                     "point": path.parent.name,
@@ -461,7 +477,9 @@ def _trials(folder: Path) -> dict:
             point = redact(payload) or {}
             point["source_file"] = f"trials/{entry.name}"
             if not isinstance(point.get("trial_number"), int):
-                point["trial_number"] = _trial_key(entry.name)
+                match = re.search(r"(\d+)", entry.name)
+                if match:
+                    point["trial_number"] = int(match.group(1))
             if point.get("cache_hit") is True:
                 cache_hits += 1
             if _finite(point.get("cost")):
@@ -538,7 +556,7 @@ def _count_files(folder: Path) -> int:
     return total
 
 
-def _list_folder(folder: Path, *, max_entries: int = 2000, max_depth: int = 4) -> dict:
+def _list_folder(folder: Path, *, max_entries: int = 2000, max_depth: int = _DEPTH) -> dict:
     """A bounded listing: every file by name and size up to a cap, then counts."""
     entries: list[dict] = []
     total = 0
@@ -555,7 +573,7 @@ def _list_folder(folder: Path, *, max_entries: int = 2000, max_depth: int = 4) -
         for entry in listing:
             path = f"{rel}/{entry.name}" if rel else entry.name
             if entry.is_dir(follow_symlinks=False):
-                deep = entry.name.endswith(".aedtresults") or depth + 1 >= max_depth
+                deep = entry.name.endswith(".aedtresults") or depth >= max_depth
                 if deep:
                     not_listed[path] = _count_files(Path(entry.path))
                     total += not_listed[path]

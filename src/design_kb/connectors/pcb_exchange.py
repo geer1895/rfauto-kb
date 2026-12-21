@@ -48,7 +48,7 @@ _FORMAT = re.compile(r"FS([LT])([AI])")
 _DIGITS = re.compile(r"([XY])(\d)(\d)")
 _UNITS = {"MM": "mm", "IN": "inch"}
 _APERTURE = re.compile(r"ADD(\d+)([A-Za-z_.$][\w.$]*)(?:,(.*))?", re.DOTALL)
-_WORD = re.compile(r"(X|Y)(-?[\d.]+)")
+_WORD = re.compile(r"(X|Y)([+-]?[\d.]+)")
 _FIELDS = re.compile(r'"[^"]*"|[^,]+')
 _GAP = re.compile(r"\s")
 
@@ -119,6 +119,7 @@ class _Gerber:
         self.digits: dict[str, list[int]] = {}
         self.polarity = self.mirror = 0
         self.redacted = False
+        self.last_op: str | None = None
         self.bounds = [math.inf, math.inf, -math.inf, -math.inf]
 
     def read(self, text: str) -> None:
@@ -188,19 +189,33 @@ class _Gerber:
 
     def data(self, block: str) -> None:
         """A data block: a coordinate word, a comment, an aperture selection, a mode."""
-        op = _OPS.get(block[-3:])
-        if op:
-            self.drawn[op] += 1
-            digits = self.digits.get("X")
-            if digits and self.notation == "absolute":
-                for axis, word in _WORD.findall(block):
-                    self.widen("XY".index(axis), _scaled(word, digits, self.zero_omission == "leading zeros omitted"))
-        elif block.startswith("G04"):
+        if block.startswith("G04"):
             comment = self._clean(" ".join(block[3:].split()))
             if comment and len(self.comments) < MAX_COMMENTS:
                 self.comments.setdefault(comment, None)
+            return
+        op = _OPS.get(block[-3:])
+        if op:
+            self.last_op = op
+        elif block[:1] in ("X", "Y") and self.last_op is not None:
+            op = self.last_op  # Gerber RS-274X: D01/D02/D03 are modal
+        if op:
+            self.drawn[op] += 1
+            if self.notation == "absolute":
+                for axis, word in _WORD.findall(block):
+                    digits = self.digits.get(axis) or self.digits.get("X")
+                    if not digits:
+                        continue
+                    try:
+                        val = _scaled(word, digits, self.zero_omission == "leading zeros omitted")
+                    except (ValueError, OverflowError):
+                        continue
+                    if math.isfinite(val):
+                        self.widen("XY".index(axis), val)
 
     def widen(self, axis: int, value: float) -> None:
+        if not math.isfinite(value):
+            return
         low, high = axis, axis + 2
         self.bounds[low] = min(self.bounds[low], value)
         self.bounds[high] = max(self.bounds[high], value)
@@ -208,7 +223,7 @@ class _Gerber:
     def extents(self) -> dict[str, Any] | None:
         """The smallest and the largest coordinate drawn, in the units the file declares."""
         x0, y0, x1, y1 = self.bounds
-        if x0 > x1:
+        if not all(math.isfinite(v) for v in self.bounds) or x0 > x1 or y0 > y1:
             return None
         low, high = [round(x0, 4), round(y0, 4)], [round(x1, 4), round(y1, 4)]
         return {"unit": self.units, "min": low, "max": high, "size": [round(x1 - x0, 4), round(y1 - y0, 4)]}
@@ -227,8 +242,8 @@ class _Gerber:
 
 class GerberConnector:
     id = "gerber"
-    version = "1"
-    extensions = ("gbr", "gtl", "gbl", "gts", "gbs")
+    version = "2"
+    extensions = ("gbr", "gtl", "gbl", "gts", "gbs", "x2")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file
@@ -361,8 +376,8 @@ def _excellon(body: str) -> dict[str, Any]:
 
 class ExcellonConnector:
     id = "excellon"
-    version = "1"
-    extensions = ("drl", "x2")
+    version = "2"
+    extensions = ("drl",)
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file
@@ -386,7 +401,7 @@ class ExcellonConnector:
 
 # ---------------------------------------------------------------------- IPC-D-356
 _KNOWN = frozenset("039CPQNDV")  # the characters an IPC-D-356 record starts with
-_TESTED = frozenset("PNDV")  # ... and those of a test record that is not a "3" record
+_TESTED = frozenset("NDV")  # test records that are not "3" records (P lines are parameters)
 _PINS = ("317", "327", "367")  # a through-hole pin, an SMD pad, a non-plated hole
 _ALIAS = re.compile(r"NNAME\d+")
 _PARAMETER = re.compile(r"[A-Z][A-Z_]*")
@@ -409,8 +424,8 @@ def _ipc356(body: str) -> dict[str, Any]:
         if kind == "0":
             continue  # the rest of a record too long for one line
         records[line[:3] if kind == "3" else kind] += 1
-        if kind == "C" or kind == "P":  # a comment, or a parameter ("P  JOB demo"): the netlist dialect names
-            name, _, value = line[2:].strip().partition(" ")  # long nets through aliases
+        if kind in ("C", "P"):  # comment or parameter ("P  JOB demo"): never a test point or net
+            name, _, value = line[2:].strip().partition(" ")
             if _ALIAS.fullmatch(name) and len(aliases) < MAX_NAMES:
                 aliases[name] = value.strip()[:120]
                 continue
@@ -420,6 +435,9 @@ def _ipc356(body: str) -> dict[str, Any]:
                 continue
             if kind == "C":
                 continue
+            # Non-parameter "P" line (alternate pin-test dialect): count as test point without guessing nets.
+            pins += 1
+            continue
         # A test record. The net name is written in columns 4-17; more than one word there means the
         # record is laid out some other way, and the name is left out rather than guessed.
         if kind == "3" or kind in _TESTED:
@@ -429,7 +447,6 @@ def _ipc356(body: str) -> dict[str, Any]:
                     nets.setdefault(aliases.get(net, net), None)
                 else:
                     frozen = True
-            pins += kind == "P"
             if kind == "3" and line[:3] in _PINS:
                 reference = line[20:26].strip()  # columns 21-26; "VIA" stands where a part would
                 if reference and reference != "VIA":
@@ -444,7 +461,8 @@ def _ipc356(body: str) -> dict[str, Any]:
         "nets": list(nets)[:MAX_NAMES], "references": list(references)[:MAX_NAMES],
         "derived": {
             "method": "records are counted by the characters they start with; nets and references are read from "
-                      "columns 4-17 and 21-26 of the test records; n_test_points counts the P, 317, 327 and 367 records"
+                      "columns 4-17 and 21-26 of the test records; n_test_points counts the 317, 327 and 367 records "
+                      "plus non-parameter P test-point records (P parameter lines excluded)"
                       + ("; n_nets and n_references are lower bounds: the file names more than the reader keeps apart"
                          if frozen else ""),
             "n_test_points": pins + sum(records[key] for key in _PINS),
@@ -455,7 +473,7 @@ def _ipc356(body: str) -> dict[str, Any]:
 
 class Ipc356Connector:
     id = "ipc356"
-    version = "1"
+    version = "2"
     extensions = ("ipc356",)
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
@@ -501,7 +519,10 @@ def _zip(path: Path) -> tuple[list[str], bytes | None]:
             names.append(item.filename)
             if info is None and _parts(item.filename)[-2:] == ["misc", "info"]:
                 info = item
-        return names, archive.open(info).read(MAX_INFO_BYTES) if info else None
+        if info is None:
+            return names, None
+        with archive.open(info) as stream:
+            return names, stream.read(MAX_INFO_BYTES)
 
 
 def _odb(path: Path) -> tuple[list[str], bytes | None]:
@@ -527,7 +548,10 @@ def _odb(path: Path) -> tuple[list[str], bytes | None]:
                 raise _TooMany
             names.append(member.name)
             if info is None and _parts(member.name)[-2:] == ["misc", "info"]:
-                info = archive.extractfile(member).read(MAX_INFO_BYTES)
+                extracted = archive.extractfile(member)
+                if extracted is not None:
+                    with extracted:
+                        info = extracted.read(MAX_INFO_BYTES)
     return names, info
 
 
@@ -574,7 +598,7 @@ def _job(names: list[str], info: bytes | None) -> dict[str, Any]:
 
 class OdbConnector:
     id = "odb"
-    version = "1"
+    version = "2"
     extensions = ("odb",)
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:

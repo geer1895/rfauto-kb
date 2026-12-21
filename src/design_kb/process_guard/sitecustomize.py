@@ -15,6 +15,7 @@ This file is deliberately standalone: it must not import anything that is not
 already being loaded, because it runs before the application starts.
 """
 
+import errno
 import os
 import sys
 
@@ -22,6 +23,7 @@ _PROTECTED = []
 _ALLOWED = []
 _LOG = os.environ.get("DKB_GUARD_LOG") or None
 _STOPPED = []
+_HOOK_INSTALLED = False
 
 
 def _split(name):
@@ -29,20 +31,59 @@ def _split(name):
 
 
 def _norm(path):
+    if isinstance(path, os.PathLike):
+        path = os.fspath(path)
     if isinstance(path, bytes):
         path = path.decode("utf-8", "replace")
     if not isinstance(path, str) or not path:
         return None
-    return os.path.normcase(os.path.abspath(path))
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _is_under(norm, root):
+    if norm == root:
+        return True
+    try:
+        return os.path.commonpath([norm, root]) == root
+    except ValueError:
+        return False
 
 
 def _protects(path):
     norm = _norm(path)
     if norm is None:
         return False
-    if any(norm == ok or norm.startswith(ok + os.sep) for ok in _ALLOWED):
+    if any(_is_under(norm, ok) for ok in _ALLOWED):
         return False
-    return any(norm == root or norm.startswith(root + os.sep) for root in _PROTECTED)
+    return any(_is_under(norm, root) for root in _PROTECTED)
+
+
+def _arg(args, index):
+    if index is None or index >= len(args):
+        return None
+    return args[index]
+
+
+def _resolve_fd(path, dir_fd):
+    """Resolve a path that POSIX names relative to a directory descriptor."""
+    if dir_fd is None or not isinstance(path, (str, bytes)):
+        return path
+    name = os.fsdecode(path)
+    if os.path.isabs(name):
+        return name
+    try:
+        fd = int(dir_fd)
+    except (TypeError, ValueError):
+        return path
+    for link in (f"/proc/self/fd/{fd}", f"/dev/fd/{fd}"):
+        try:
+            base = os.readlink(link)
+        except OSError:
+            continue
+        if base.endswith(" (deleted)"):
+            base = base[: -len(" (deleted)")]
+        return os.path.join(base, name)
+    return path
 
 
 def _refuse(what, path):
@@ -55,47 +96,68 @@ def _refuse(what, path):
         except OSError:
             pass
     raise PermissionError(
-        f"write guard: refusing {what} on {shown}: that folder is only being read"
+        errno.EPERM,
+        f"write guard: refusing {what} on {shown}: that folder is only being read",
+        shown,
     )
 
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
-_PATH_EVENTS = (
-    "os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.chown", "os.utime",
-    "os.truncate", "shutil.rmtree", "shutil.unpack_archive", "tempfile.mkstemp",
-)
-_DEST_EVENTS = {
-    "os.rename": (0, 1), "os.link": (0, 1), "shutil.move": (0, 1),
-    "shutil.copyfile": (0, 1), "shutil.copytree": (0, 1),
+_WRITE_MODES = frozenset("wax+")
+_PATH_EVENTS = {
+    "os.remove": ((0, 1),),
+    "os.rmdir": ((0, 1),),
+    "os.mkdir": ((0, 2),),
+    "os.chmod": ((0, 2),),
+    "os.chown": ((0, 3),),
+    "os.utime": ((0, 3),),
+    "os.truncate": ((0, None),),
+    "shutil.rmtree": ((0, 1),),
+    "shutil.unpack_archive": ((0, None), (1, None)),
+    "tempfile.mkstemp": ((0, None),),
 }
+_DEST_EVENTS = {
+    "os.rename": ((0, 2), (1, 3)),
+    "os.link": ((0, 2), (1, 3)),
+    "shutil.move": ((0, None), (1, None)),
+    "shutil.copyfile": ((0, None), (1, None)),
+    "shutil.copytree": ((0, None), (1, None)),
+}
+_SYMLINK_EVENT = "os.symlink"
 
 
 def _hook(event, args):
     if event == "open":
         path, mode, flags = args
         writing = (
-            isinstance(mode, str) and any(letter in "wax+" for letter in mode)
+            isinstance(mode, str) and any(letter in _WRITE_MODES for letter in mode)
         ) or (isinstance(flags, int) and bool(flags & _WRITE_FLAGS))
         if writing and _protects(path):
             _refuse("write open", path)
     elif event in _PATH_EVENTS:
-        if _protects(args[0]):
-            _refuse(event, args[0])
+        for index, fd_index in _PATH_EVENTS[event]:
+            target = _resolve_fd(_arg(args, index), _arg(args, fd_index))
+            if _protects(target):
+                _refuse(event, target)
     elif event in _DEST_EVENTS:
-        for index in _DEST_EVENTS[event]:
-            if _protects(args[index]):
-                _refuse(event, args[index])
-    elif event == "os.symlink":
-        if _protects(args[1]):
-            _refuse(event, args[1])
+        for index, fd_index in _DEST_EVENTS[event]:
+            target = _resolve_fd(_arg(args, index), _arg(args, fd_index))
+            if _protects(target):
+                _refuse(event, target)
+    elif event == _SYMLINK_EVENT:
+        target = _resolve_fd(_arg(args, 1), _arg(args, 2))
+        if _protects(target):
+            _refuse(event, target)
 
 
 def install():
-    global _PROTECTED, _ALLOWED
-    _PROTECTED = [_norm(item) for item in _split("DKB_GUARD_PATHS") if item]
-    _ALLOWED = [_norm(item) for item in _split("DKB_GUARD_ALLOW") if item]
+    global _PROTECTED, _ALLOWED, _HOOK_INSTALLED
+    _PROTECTED = [norm for item in _split("DKB_GUARD_PATHS") if (norm := _norm(item)) is not None]
+    _ALLOWED = [norm for item in _split("DKB_GUARD_ALLOW") if (norm := _norm(item)) is not None]
     if _PROTECTED:
-        sys.addaudithook(_hook)
+        if not _HOOK_INSTALLED:
+            sys.addaudithook(_hook)
+            _HOOK_INSTALLED = True
         sys.dont_write_bytecode = True  # the commonest accidental write
 
 

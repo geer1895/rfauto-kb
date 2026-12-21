@@ -5,10 +5,9 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
-
-import numpy as np
 
 from .context import _REAL, substrate_key
 from .diagnose import _pick_quote
@@ -17,6 +16,7 @@ from .store import Store
 
 _DEFAULT_KINDS = ("design_run", "eval_point", "verified_design", "template", "s_param")
 _FREQ_SCALE = {"hz": 1e-9, "khz": 1e-6, "mhz": 1e-3, "ghz": 1.0}
+_BAND_SUFFIX = re.compile(r"@(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)$")
 
 
 def _extract_band_ghz(fields: dict[str, Any]) -> tuple[float, float] | None:
@@ -38,31 +38,99 @@ def _extract_band_ghz(fields: dict[str, Any]) -> tuple[float, float] | None:
     return None
 
 
-def _extract_s11_db(fields: dict[str, Any]) -> float | None:
+def _match_band_suffixed(
+    container: dict[str, Any],
+    prefixes: tuple[str, ...],
+    target_band: tuple[float, float] | None,
+    *,
+    exclude_substrings: tuple[str, ...] = (),
+) -> float | None:
+    if target_band is None:
+        return None
+    tc = 0.5 * (target_band[0] + target_band[1])
+    best: tuple[int, float, float] | None = None
+    for k, v in container.items():
+        if not _is_num(v):
+            continue
+        low_k = str(k).lower()
+        if any(bad in low_k for bad in exclude_substrings):
+            continue
+        if not any(low_k.startswith(pref) for pref in prefixes):
+            continue
+        m = _BAND_SUFFIX.search(low_k)
+        if not m:
+            continue
+        lo, hi = min(float(m.group(1)), float(m.group(2))), max(float(m.group(1)), float(m.group(2)))
+        covers = lo <= target_band[0] + 1e-6 and hi >= target_band[1] - 1e-6
+        overlaps = hi >= target_band[0] - 1e-6 and lo <= target_band[1] + 1e-6
+        if not covers and not overlaps:
+            continue
+        tier = 0 if covers else 1
+        dist = abs(0.5 * (lo + hi) - tc)
+        cand = (tier, dist, float(v))
+        if best is None or cand < best:
+            best = cand
+    return best[2] if best is not None else None
+
+
+def _extract_s11_db(fields: dict[str, Any], *, target_band: tuple[float, float] | None = None) -> float | None:
+    """Extract worst in-band S11 (dB). Never substitutes single-point dip ``s11_db_min_in_band``."""
     for container_key in ("outcome", "metrics"):
         c = fields.get(container_key)
         if isinstance(c, dict):
-            for key in ("s11_db_max_in_band", "s11_max_db", "s11_db_min_in_band"):
+            band_val = _match_band_suffixed(c, ("s11_db_max",), target_band, exclude_substrings=("min",))
+            if band_val is not None:
+                return band_val
+            for key in ("s11_db_max_in_band", "s11_max_db"):
                 if _is_num(c.get(key)):
                     return float(c[key])
             for k, v in c.items():
-                if str(k).startswith("s11_db_max") and _is_num(v):
+                low_k = str(k).lower()
+                if low_k.startswith("s11_db_max") and "min" not in low_k and _is_num(v):
                     return float(v)
-    for direct in ("s11_max_db", "s11_min_db"):
-        if _is_num(fields.get(direct)):
-            return float(fields[direct])
+    if _is_num(fields.get("s11_max_db")):
+        return float(fields["s11_max_db"])
     return None
 
 
-def _extract_s21_db(fields: dict[str, Any]) -> float | None:
+def _extract_s11_min_db(fields: dict[str, Any], *, target_band: tuple[float, float] | None = None) -> float | None:
+    """Extract single-point deepest dip ``s11_db_min_in_band`` separately from worst in-band S11."""
     for container_key in ("outcome", "metrics"):
         c = fields.get(container_key)
         if isinstance(c, dict):
+            band_val = _match_band_suffixed(c, ("s11_db_min",), target_band, exclude_substrings=("max",))
+            if band_val is not None:
+                return band_val
+            for key in ("s11_db_min_in_band", "s11_min_db"):
+                if _is_num(c.get(key)):
+                    return float(c[key])
+            for k, v in c.items():
+                low_k = str(k).lower()
+                if low_k.startswith("s11_db_min") and "max" not in low_k and _is_num(v):
+                    return float(v)
+    if _is_num(fields.get("s11_min_db")):
+        return float(fields["s11_min_db"])
+    return None
+
+
+def _extract_s21_db(fields: dict[str, Any], *, target_band: tuple[float, float] | None = None) -> float | None:
+    for container_key in ("outcome", "metrics"):
+        c = fields.get(container_key)
+        if isinstance(c, dict):
+            band_val = _match_band_suffixed(
+                c,
+                ("s21_db_mean", "s21_db_min", "s21_db_"),
+                target_band,
+                exclude_substrings=("ripple",),
+            )
+            if band_val is not None:
+                return band_val
             for key in ("s21_db_mean_in_band", "s21_db_min_in_band", "s21_max_db"):
                 if _is_num(c.get(key)):
                     return float(c[key])
             for k, v in c.items():
-                if str(k).startswith("s21_db_") and _is_num(v):
+                low_k = str(k).lower()
+                if low_k.startswith("s21_db_") and "ripple" not in low_k and _is_num(v):
                     return float(v)
     for direct in ("s21_max_db", "s21_min_db"):
         if _is_num(fields.get(direct)):
@@ -84,6 +152,7 @@ def find_by_spec(
     allow_fake: bool = False,
     kinds: list[str] | None = None,
     limit: int = 20,
+    include_unverified: bool = False,
 ) -> dict[str, Any]:
     """Filter and rank recorded designs/runs/S-params meeting explicit electrical specs."""
     target_band: tuple[float, float] | None = None
@@ -99,11 +168,15 @@ def find_by_spec(
         kept_kinds,
     ).fetchall()
 
+    from .contract_bridge import is_contract_verified
+
     matches: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     scanned = 0
     for row in rows:
         scanned += 1
         fields = json.loads(row["fields_json"] or "{}")
+        if not include_unverified and is_contract_verified(fields) is False:
+            continue
         tier = str(fields.get("fidelity_tier") or fields.get("channel") or "unknown")
         if not allow_fake and tier == "fake":
             continue
@@ -133,14 +206,15 @@ def find_by_spec(
             rec_c = 0.5 * (band[0] + band[1])
             band_dist = abs(rec_c - target_c)
 
-        s11 = _extract_s11_db(fields)
+        s11 = _extract_s11_db(fields, target_band=target_band)
+        s11_dip = _extract_s11_min_db(fields, target_band=target_band)
         s11_margin: float | None = None
         if s11_max_db is not None:
             if s11 is None or s11 > float(s11_max_db):
                 continue
             s11_margin = round(float(s11_max_db) - s11, 4)
 
-        s21 = _extract_s21_db(fields)
+        s21 = _extract_s21_db(fields, target_band=target_band)
         s21_margin: float | None = None
         if s21_min_db is not None:
             if s21 is None or s21 < float(s21_min_db):
@@ -166,6 +240,7 @@ def find_by_spec(
             "params": fields.get("params") or fields.get("nominal_params"),
             "metrics": {
                 "s11_db": round(s11, 4) if s11 is not None else None,
+                "s11_min_db": round(s11_dip, 4) if s11_dip is not None else None,
                 "s21_db": round(s21, 4) if s21 is not None else None,
             },
             "spec_check": {
@@ -224,7 +299,9 @@ def _to_db(a: float, b: float, fmt: str) -> float:
     return 20.0 * math.log10(mag)
 
 
-def _load_touchstone(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+def _load_touchstone(path: Path) -> tuple[Any, Any, Any | None]:
+    import numpy as np
+
     suffix = path.suffix.lower()
     if len(suffix) < 4 or not suffix.startswith(".s") or not suffix.endswith("p"):
         raise ValueError(f"unsupported Touchstone extension: {path.suffix}")
@@ -269,24 +346,59 @@ def _load_touchstone(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray | N
     )
 
 
-def _load_csv_sparams(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+def _load_csv_sparams(path: Path) -> tuple[Any, Any, Any | None]:
+    import numpy as np
+
     with path.open("r", encoding="utf-8", errors="replace", newline="") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames:
             raise ValueError(f"empty CSV file: {path.name}")
         cols = {name.strip().lower(): name for name in reader.fieldnames}
-        f_col = next((cols[k] for k in ("freq_ghz", "f_ghz", "freq_hz", "f_hz", "freq", "frequency") if k in cols), None)
+        f_col = next(
+            (
+                cols[k]
+                for k in (
+                    "freq_ghz",
+                    "f_ghz",
+                    "freq_mhz",
+                    "f_mhz",
+                    "freq_khz",
+                    "f_khz",
+                    "freq_hz",
+                    "f_hz",
+                    "freq",
+                    "frequency",
+                )
+                if k in cols
+            ),
+            None,
+        )
         if f_col is None:
             raise ValueError(f"no frequency column found in {path.name}")
-        scale = 1.0 if "ghz" in f_col.lower() else 1e-9
         rows = list(reader)
     if not rows:
         raise ValueError(f"no data rows in {path.name}")
 
-    freqs = np.asarray([float(r[f_col]) * scale for r in rows], dtype=float)
-    if float(np.max(freqs)) < 1e-3 and "ghz" not in f_col.lower():
-        # Handle MHz edge only when explicit; Hz < 1e6 Hz = < 1 MHz GHz anyway
-        pass
+    raw_freqs = np.asarray([float(r[f_col]) for r in rows], dtype=float)
+    f_low = f_col.lower()
+    if "ghz" in f_low:
+        scale = 1.0
+    elif "mhz" in f_low:
+        scale = 1e-3
+    elif "khz" in f_low:
+        scale = 1e-6
+    elif "hz" in f_low:
+        scale = 1e-9
+    else:
+        # Bare 'freq'/'frequency': infer unit safely by order of magnitude.
+        max_f = float(np.max(np.abs(raw_freqs))) if raw_freqs.size else 0.0
+        if max_f >= 1e6:
+            scale = 1e-9
+        elif max_f >= 1e3:
+            scale = 1e-3
+        else:
+            scale = 1.0
+    freqs = raw_freqs * scale
     if "s11_db" in cols:
         s11 = np.asarray([float(r[cols["s11_db"]]) for r in rows], dtype=float)
     elif "s11_re" in cols and "s11_im" in cols:
@@ -296,7 +408,7 @@ def _load_csv_sparams(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray | 
     else:
         raise ValueError(f"no S11 column found in {path.name}")
 
-    s21: np.ndarray | None = None
+    s21: Any | None = None
     if "s21_db" in cols:
         s21 = np.asarray([float(r[cols["s21_db"]]) for r in rows], dtype=float)
     elif "s21_re" in cols and "s21_im" in cols:
@@ -306,7 +418,7 @@ def _load_csv_sparams(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray | 
     return freqs, s11, s21
 
 
-def _load_curve(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+def _load_curve(path: Path) -> tuple[Any, Any, Any | None]:
     if not path.is_file():
         raise ValueError(f"curve file not found: {path}")
     if path.suffix.lower() == ".csv":
@@ -321,6 +433,8 @@ def compare_s_param_curves(
     band_ghz: list[float] | None = None,
 ) -> dict[str, Any]:
     """Compare two Touchstone (.sNp) or S-parameter CSV curves on their overlapping frequency grid."""
+    import numpy as np
+
     fa, s11_a, s21_a = _load_curve(Path(path_a))
     fb, s11_b, s21_b = _load_curve(Path(path_b))
 

@@ -274,7 +274,7 @@ def _keep_picture(ctx: ExtractContext, locator: str, src: Any,
 
 class HtmlConnector:
     id = "html"
-    version = "2"
+    version = "3"
     extensions = ("html", "htm")
     optional = ("bs4", "lxml")  # the docs extra; lxml changes how a page is parsed
 
@@ -282,6 +282,8 @@ class HtmlConnector:
         return library() is not None
 
     def extract(self, ctx: ExtractContext) -> list[AssetDraft]:
+        if ctx.file.size > MAX_RESOURCE_MB << 20:
+            raise ValueError(f"HTML file is larger than {MAX_RESOURCE_MB} MB: not parsed")
         builder = DocumentBuilder(ctx.file, fmt="html")
         builder.info = read_markup(ctx.read_bytes(), builder, ctx=ctx)
         return list(builder.drafts(ctx, level=Level.DOCUMENT, method="deterministic", tags=["page"]))
@@ -289,7 +291,7 @@ class HtmlConnector:
 
 class EpubConnector:
     id = "epub"
-    version = "2"
+    version = "3"
     extensions = ("epub",)
     optional = ("bs4", "lxml")
 
@@ -297,6 +299,8 @@ class EpubConnector:
         return library() is not None
 
     def extract(self, ctx: ExtractContext) -> list[AssetDraft]:
+        if ctx.file.size > MAX_RESOURCE_MB << 20:
+            raise ValueError(f"EPUB file is larger than {MAX_RESOURCE_MB} MB: not parsed")
         builder = DocumentBuilder(ctx.file, fmt="epub")
         try:
             with zipfile.ZipFile(ctx.file.path) as book:
@@ -355,7 +359,7 @@ class EpubConnector:
                                load=lambda reference, base=chapter_folder: read(
                                    _relative(reference, base)))
             if meta.get("title") and not builder.info.get("title"):
-                builder.info["title"] = meta["page_title"]
+                builder.info["title"] = meta["title"]
 
 
 def _relative(reference: str, base: str) -> str:

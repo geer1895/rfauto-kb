@@ -2,33 +2,43 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 from .config import LibraryConfig, RootConfig
 from .connectors import default_registry
-from .pipeline import Ingestor, _excluded, dir_excluded
+from .pipeline import Ingestor, _excluded, dir_excluded, is_within
 from .store import Store
 from .vectors import DEFAULT_EMBED_KINDS, embed, encoder_cached
 
 
-def root_snapshot(root: RootConfig, exclude_dirs: set[str]) -> tuple[int, int, int]:
-    """Lightweight fingerprint ``(n_files, total_bytes, max_mtime_ns)`` of non-excluded files."""
+def root_snapshot(
+    root: RootConfig,
+    exclude_dirs: set[str],
+    skip_inside: Sequence[Path] = (),
+) -> tuple[int, int, int, str]:
+    """Lightweight fingerprint ``(n_files, total_bytes, max_mtime_ns, digest)`` of non-excluded files."""
     count = 0
     total_bytes = 0
     max_mtime_ns = 0
     base = Path(root.path)
     if not base.is_dir():
-        return (0, 0, 0)
+        return (0, 0, 0, "")
+    skip_paths = [Path(p).resolve() for p in skip_inside]
+    entries: list[str] = []
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         rel_dir = os.path.relpath(dirpath, base).replace("\\", "/")
         if rel_dir == ".":
             rel_dir = ""
         kept_dirs = []
         for name in dirnames:
+            child_path = Path(dirpath) / name
+            if any(is_within(child_path, sp) for sp in skip_paths):
+                continue
             if dir_excluded(name, exclude_dirs):
                 continue
             cand = f"{rel_dir}/{name}" if rel_dir else name
@@ -37,19 +47,28 @@ def root_snapshot(root: RootConfig, exclude_dirs: set[str]) -> tuple[int, int, i
             kept_dirs.append(name)
         dirnames[:] = kept_dirs
         for fname in filenames:
+            full = Path(dirpath) / fname
+            if any(is_within(full, sp) for sp in skip_paths):
+                continue
             rel = f"{rel_dir}/{fname}" if rel_dir else fname
             if root.exclude and _excluded(rel, root.exclude):
                 continue
-            full = Path(dirpath) / fname
             try:
                 st = full.stat()
             except OSError:
                 continue
             count += 1
             total_bytes += int(st.st_size)
-            if st.st_mtime_ns > max_mtime_ns:
-                max_mtime_ns = int(st.st_mtime_ns)
-    return (count, total_bytes, max_mtime_ns)
+            mtime = int(st.st_mtime_ns)
+            if mtime > max_mtime_ns:
+                max_mtime_ns = mtime
+            entries.append(f"{rel}\0{st.st_size}\0{mtime}")
+    entries.sort()
+    hasher = hashlib.blake2b(digest_size=16)
+    for item in entries:
+        hasher.update(item.encode("utf-8", errors="surrogateescape"))
+        hasher.update(b"\n")
+    return (count, total_bytes, max_mtime_ns, hasher.hexdigest())
 
 
 def watch_roots(
@@ -79,9 +98,10 @@ def watch_roots(
         raise ValueError("no roots configured; run `dkb root add` first")
 
     exclude_dirs = {d.lower() for d in config.ingest.exclude_dirs}
+    home_resolved = config.home.resolve()
     registry = default_registry(config.connectors_disabled)
     ingestor = Ingestor(store, registry, config.home, config.ingest, guard=guard)
-    prev_snaps: dict[str, tuple[int, int, int]] = {}
+    prev_snaps: dict[str, tuple[int, int, int, str]] = {}
     history: list[dict[str, Any]] = []
     cycle = 0
 
@@ -91,7 +111,9 @@ def watch_roots(
             scanned: list[dict[str, Any]] = []
             need_embed = False
             for target in targets:
-                snap = root_snapshot(target, exclude_dirs)
+                target_path = Path(target.path).expanduser().resolve()
+                skip_inside = (home_resolved,) if is_within(home_resolved, target_path) else ()
+                snap = root_snapshot(target, exclude_dirs, skip_inside=skip_inside)
                 if prev_snaps.get(target.name) != snap:
                     report = ingestor.scan(target)
                     prev_snaps[target.name] = snap

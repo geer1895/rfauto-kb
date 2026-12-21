@@ -25,7 +25,7 @@ from typing import Any
 from ..contracts import AssetDraft, ExtractContext, FileRecord, Level
 from ..textutil import text_hash
 from .catalog import catalog_fields
-from .text import MAX_CHARS, _split_long
+from .text import MAX_CHARS, split_paragraphs
 
 MAX_SECTIONS = 6000  # per file; the rest is counted and reported, not indexed
 MAX_TABLES = 1500
@@ -80,7 +80,19 @@ class DocumentBuilder:
         self.figures: list[Part] = []
         self.notes: list[str] = []
         self.info: dict[str, Any] = {}
-        self.dropped = 0
+        self.dropped_sections = 0
+        self.dropped_tables = 0
+        self.dropped_figures = 0
+
+    @property
+    def dropped(self) -> int:
+        return self.dropped_sections + self.dropped_tables + self.dropped_figures
+
+    @dropped.setter
+    def dropped(self, value: int) -> None:
+        self.dropped_sections = value
+        self.dropped_tables = 0
+        self.dropped_figures = 0
 
     @property
     def title(self) -> str:
@@ -97,7 +109,7 @@ class DocumentBuilder:
         if not text:
             return
         if len(self.parts) >= MAX_SECTIONS:
-            self.dropped += 1
+            self.dropped_sections += 1
             return
         self.parts.append(Part(locator, [clean_space(item) for item in heading_path if clean_space(item)], text,
                                **where))
@@ -107,7 +119,7 @@ class DocumentBuilder:
                   fields: dict[str, Any] | None = None) -> None:
         """A table. ``fields`` holds what is specific to the format (its box on the page, say)."""
         if len(self.tables) >= MAX_TABLES:
-            self.dropped += 1
+            self.dropped_tables += 1
             return
         self.tables.append(Part(locator, [], clip(caption) if caption else "", page, anchor,
                                 {"rows": table_rows(rows), **(fields or {})}, caption=caption))
@@ -117,7 +129,7 @@ class DocumentBuilder:
                    fields: dict[str, Any] | None = None) -> None:
         """A picture, with the caption next to it when there is one and its alt text when there is one."""
         if len(self.figures) >= MAX_FIGURES:
-            self.dropped += 1
+            self.dropped_figures += 1
             return
         self.figures.append(Part(locator, [], clip(caption or alt) if (caption or alt) else "", page, anchor,
                                  {"alt": alt, **(fields or {})}, caption=caption))
@@ -130,14 +142,20 @@ class DocumentBuilder:
             **self.base,
             **{key: value for key, value in self.info.items() if value not in (None, "", [], {})},
             "n_pages": n_pages,
-            "n_sections": len(self.parts) + self.dropped,
-            "n_tables": len(self.tables),
-            "n_figures": len(self.figures),
+            "n_sections": len(self.parts) + self.dropped_sections,
+            "n_tables": len(self.tables) + self.dropped_tables,
+            "n_figures": len(self.figures) + self.dropped_figures,
         }
         if outline:
             fields["outline"] = outline[:MAX_OUTLINE]
         if self.dropped:
             fields["parts_dropped"] = self.dropped
+        if self.dropped_sections:
+            fields["sections_dropped"] = self.dropped_sections
+        if self.dropped_tables:
+            fields["tables_dropped"] = self.dropped_tables
+        if self.dropped_figures:
+            fields["figures_dropped"] = self.dropped_figures
         if self.notes:
             fields["notes"] = self.notes
         first = next((part.text for part in self.parts), "")
@@ -157,11 +175,11 @@ class DocumentBuilder:
             where = {key: value for key, value in (("page", part.page), ("anchor", part.anchor)) if value is not None}
             heading = " > ".join(part.heading_path)
             head = self.title if not heading else f"{self.title} > {heading}"
-            for piece, chunk in enumerate(_split_long(" ".join(part.text.split("\n")), MAX_CHARS) or [""], start=1):
+            for piece, chunk in enumerate(split_paragraphs(part.text, MAX_CHARS) or [""], start=1):
                 yield AssetDraft(
                     kind="section",
                     title=clip(f"{head} · {_where(part, self.fmt)}", 300),
-                    locator=part.locator + (f".{piece}" if piece > 1 else ""),
+                    locator=part.locator + (f"#p{piece}" if piece > 1 else ""),
                     text=chunk,
                     fields={**self.base, **where, **part.extra, "heading_path": part.heading_path, "ordinal": number},
                     tags=["section", self.fmt, *tags, *(["ocr"] if (part.method or method) == "ocr" else [])],

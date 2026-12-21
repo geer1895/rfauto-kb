@@ -90,8 +90,8 @@ DETAILS: dict[str, dict[str, str]] = {
         "about": "CAD files: format, units, parts and quantities; no geometry is measured",
     },
     "ansys": {
-        "level": "L2",
-        "about": "Ansys electronics projects, read through AEDT on a copy; only when ansys_read is on and PyAEDT is installed",
+        "level": "L1-L2",
+        "about": "Ansys electronics projects (.aedt/.aedtz): zero-AEDT static L1 text parsing by default, optional L2 PyAEDT read on a copy when ansys_read is on",
     },
     "text": {
         "level": "L1/L3",
@@ -104,6 +104,10 @@ DETAILS: dict[str, dict[str, str]] = {
     "zip": {
         "level": "L1",
         "about": "ZIP-family archives: one entry each, members written to scratch and processed by their own connectors",
+    },
+    "tar": {
+        "level": "L1",
+        "about": "TAR-family archives (.tar, .tgz, .tar.gz, .tar.bz2, .tar.xz): safe extraction rejecting links and traversal paths",
     },
     "netlist": {
         "level": "L1",

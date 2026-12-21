@@ -29,6 +29,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
+from array import array
 from collections.abc import Iterable, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -114,7 +116,7 @@ class OnnxEncoder:
         except ImportError as exc:
             raise RuntimeError(
                 "reading a local embedding model needs onnxruntime, tokenizers and numpy "
-                "(pip install design-kb[vectors])"
+                '(pip install -e ".[vectors]")'
             ) from exc
         folder = Path(model_dir)
         model_path = _find_first(folder, _ONNX_CANDIDATES)
@@ -135,7 +137,7 @@ class OnnxEncoder:
         self.name = str(meta.get("name") or f"onnx:{folder.name}")
         self.max_length = int(meta.get("max_length") or 256)
         self.pooling = str(meta.get("pooling") or "mean").lower()
-        is_e5 = "e5" in folder.name.lower()
+        is_e5 = bool(re.search(r"(?:^|[-_/.])e5(?:[-_/.]|$)", folder.name.lower()))
         self.query_prefix = str(meta.get("query_prefix") if "query_prefix" in meta else ("query: " if is_e5 else ""))
         self.passage_prefix = str(
             meta.get("passage_prefix") if "passage_prefix" in meta else ("passage: " if is_e5 else "")
@@ -185,7 +187,14 @@ class OnnxEncoder:
         if "attention_mask" in self._input_names:
             feeds["attention_mask"] = mask
         if "token_type_ids" in self._input_names:
-            feeds["token_type_ids"] = np.zeros_like(ids, dtype=np.int64)
+            feeds["token_type_ids"] = np.asarray(
+                [
+                    (list(getattr(item, "type_ids", None) or [0] * len(item.ids))[:width])
+                    + [0] * (width - min(len(item.ids), width))
+                    for item in encoded
+                ],
+                dtype=np.int64,
+            )
         hidden = np.asarray(self.session.run([self._out_name], feeds)[0], dtype=np.float32)
         if hidden.ndim == 2:
             pooled = hidden
@@ -240,7 +249,7 @@ class OnnxReranker:
         except ImportError as exc:
             raise RuntimeError(
                 "reading a local reranker model needs onnxruntime, tokenizers and numpy "
-                "(pip install design-kb[vectors])"
+                '(pip install -e ".[vectors]")'
             ) from exc
         folder = Path(model_dir)
         model_path = _find_first(folder, _ONNX_CANDIDATES)
@@ -294,8 +303,20 @@ class OnnxReranker:
             if "attention_mask" in self._input_names:
                 feeds["attention_mask"] = mask
             if "token_type_ids" in self._input_names:
-                feeds["token_type_ids"] = np.zeros_like(ids, dtype=np.int64)
-            logits = np.asarray(self.session.run([self._out_name], feeds)[0], dtype=np.float32).reshape(-1)
+                feeds["token_type_ids"] = np.asarray(
+                    [
+                        (list(getattr(item, "type_ids", None) or [0] * len(item.ids))[:width])
+                        + [0] * (width - min(len(item.ids), width))
+                        for item in encoded
+                    ],
+                    dtype=np.int64,
+                )
+            raw_logits = np.asarray(self.session.run([self._out_name], feeds)[0], dtype=np.float32)
+            if raw_logits.ndim == 2 and raw_logits.shape[1] == 2:
+                # Binary classification logits [neg, pos]: sigmoid(pos - neg) equals softmax[:, 1].
+                logits = raw_logits[:, 1] - raw_logits[:, 0]
+            else:
+                logits = raw_logits.reshape(-1)
             probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -30.0, 30.0)))
             out.extend(float(val) for val in probs)
         return out
@@ -346,7 +367,7 @@ def embed(
     """
     done = 0
     wrote = False
-    cache: dict[bytes, list[float]] = {}
+    cache: dict[bytes, bytes] = {}
     cache_cap = 50_000
     try:
         while True:
@@ -371,6 +392,7 @@ def embed(
                 digests.append(digest)
                 if digest not in cache and digest not in unique_missing:
                     unique_missing[digest] = text
+            batch_vecs: dict[bytes, list[float]] = {}
             if unique_missing:
                 # Bucket by character length so batches minimize padding overhead on CPU inference.
                 items = sorted(unique_missing.items(), key=lambda kv: len(kv[1]))
@@ -378,21 +400,17 @@ def embed(
                     chunk = items[start : start + batch]
                     vectors = _encode_passages(encoder, [text for _dig, text in chunk])
                     for (digest, _text), vector in zip(chunk, vectors, strict=True):
+                        batch_vecs[digest] = vector
                         if len(cache) < cache_cap:
-                            cache[digest] = vector
-                        else:
-                            unique_missing[digest] = vector  # type: ignore[assignment]
-                    # Keep fallback map for items past cache_cap
-                if len(cache) >= cache_cap:
-                    tmp_vecs = {d: cache.get(d) or unique_missing[d] for d in unique_missing}  # type: ignore[misc]
-                    for (asset_id, _text), digest in zip(pending, digests, strict=True):
-                        store.set_vector(asset_id, encoder.name, tmp_vecs[digest])  # type: ignore[arg-type]
-                    done += len(pending)
-                    wrote = True
-                    store.commit()
-                    continue
+                            cache[digest] = array("f", vector).tobytes()
             for (asset_id, _text), digest in zip(pending, digests, strict=True):
-                store.set_vector(asset_id, encoder.name, cache[digest])
+                if digest in batch_vecs:
+                    vec = batch_vecs[digest]
+                else:
+                    buf = array("f")
+                    buf.frombytes(cache[digest])
+                    vec = buf.tolist()
+                store.set_vector(asset_id, encoder.name, vec)
             done += len(pending)
             wrote = True
             store.commit()

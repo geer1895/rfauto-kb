@@ -25,18 +25,48 @@ _TOKEN = re.compile(
     re.UNICODE,
 )
 _CJK_START = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_RF_COMPOSITE = re.compile(r"(?<![A-Za-z0-9])([Ss][1-9]\d?|[Ff]0|[Zz]0)(?![A-Za-z0-9])")
+_NEG_DB = re.compile(r"(?<![A-Za-z0-9])(-\d+(?:\.\d+)?)\s*(?=[dD][bB]\b)")
 
 
 def tokenize(text: str) -> list[str]:
-    """Split text into index tokens. Deterministic and dependency-free."""
+    """Split text into index tokens. Deterministic and dependency-free.
+
+    Preserves base tokens (so ``"S11"`` yields ``"s"``, ``"11"``) and also
+    emits dual-indexed RF composite symbols (``"s11"``, ``"f0"``, ``"z0"``,
+    and negative dB values like ``"-15"`` in ``"-15 dB"``).
+    """
     tokens: list[str] = []
-    for match in _TOKEN.finditer(text):
+    pos = 0
+    length = len(text)
+    matches = list(_TOKEN.finditer(text))
+    i = 0
+    while i < len(matches):
+        match = matches[i]
         piece = match.group(0)
         if _CJK_START.match(piece):
             tokens.extend(piece)
-            tokens.extend(piece[i : i + 2] for i in range(len(piece) - 1))
-        else:
-            tokens.append(piece.lower())
+            tokens.extend(piece[j : j + 2] for j in range(len(piece) - 1))
+            i += 1
+            continue
+        low = piece.lower()
+        tokens.append(low)
+        # Dual-index RF composite symbols (e.g. S11 -> s, 11, s11; f0 -> f, 0, f0; Z0 -> z, 0, z0).
+        if i > 0:
+            prev = matches[i - 1]
+            if prev.end() == match.start():
+                combined = prev.group(0) + piece
+                if _RF_COMPOSITE.fullmatch(combined):
+                    tokens.append(combined.lower())
+        # Dual-index negative dB values (e.g. "-15 dB" -> ..., -15, db).
+        start = match.start()
+        if start > 0 and text[start - 1] == "-" and piece[:1].isdigit():
+            if _NEG_DB.match(text, start - 1):
+                tokens.append("-" + low)
+        pos = match.end()
+        _ = pos
+        i += 1
+    _ = length
     return tokens
 
 
@@ -60,6 +90,15 @@ _STOP_WORDS = frozenset(
     our their theirs what which who whom whose how when where why""".split()
 )
 _STOP_CJK = frozenset("的了在是我有和就都不也一你上到说要以其这那与呢吧吗啊之还为于及把被让从向对着个们它他她")
+# Structural particles that almost never belong inside a real technical bigram (e.g. "器的", "的隔").
+_BOUNDARY_PARTICLES = frozenset("的了呢吧吗啊之与及把被让们这那其你我他她它")
+# Explicit two-character Chinese stopwords; avoids wiping real RF bigrams containing
+# content-bearing single chars like 一/上/为/从/向/对/个/在/有/和/不/到.
+_STOP_CJK_BIGRAMS = frozenset(
+    """我们 你们 他们 她们 它们 这个 那个 什么 怎么 可以 就是 不是 没有 以及 因为 所以 但是 如果 虽然
+    或者 还是 这里 那里 一下 一些 一个 一种 之后 之前 其中 进行 对于 关于 由于 通过 使用 作为 成为
+    也是 都是 还是 只是 正在 已经 需要 应该 能够""".split()
+)
 
 
 def meaningful(tokens: list[str]) -> list[str]:
@@ -67,7 +106,10 @@ def meaningful(tokens: list[str]) -> list[str]:
     kept: list[str] = []
     for token in tokens:
         if _CJK_START.match(token):
-            if any(character in _STOP_CJK for character in token):
+            if len(token) == 1:
+                if token in _STOP_CJK:
+                    continue
+            elif token in _STOP_CJK_BIGRAMS or any(ch in _BOUNDARY_PARTICLES for ch in token):
                 continue
         elif token in _STOP_WORDS:
             continue
@@ -80,15 +122,19 @@ def match_terms(text: str, *, prefix_last: bool = True) -> list[str]:
     """The index terms of a query as quoted FTS5 expressions, stop words left out.
 
     A trailing ASCII word gets a prefix match unless the query ends with
-    whitespace, so "wilkins" still finds "wilkinson". A query made of stop
-    words alone keeps them: it is better to search for something than for nothing.
+    whitespace (or a dropped trailing stop word), so "wilkins" still finds
+    "wilkinson". A query made of stop words alone keeps them: it is better to
+    search for something than for nothing.
     """
     raw = text.strip()
     if not raw:
         return []
-    tokens = meaningful(tokenize(raw)) or tokenize(raw)
-    # A prefix match only makes sense when the user may have stopped mid-word.
-    open_ended = text[-1:].isalnum()
+    all_tokens = tokenize(raw)
+    tokens = meaningful(all_tokens) or all_tokens
+    # A prefix match only makes sense when the user may have stopped mid-word
+    # and the final token was not a dropped trailing stop word.
+    last_raw = all_tokens[-1] if all_tokens else ""
+    open_ended = bool(text[-1:].isalnum()) and bool(tokens) and tokens[-1] == last_raw
     parts: list[str] = []
     for index, token in enumerate(tokens):
         if (
@@ -119,7 +165,9 @@ def make_snippet(text: str, query: str | None, width: int = 180) -> str:
     if query:
         lowered = flat.lower()
         needle = None
-        for token in tokenize(query):
+        raw_tokens = tokenize(query)
+        focus_tokens = meaningful(raw_tokens) or raw_tokens
+        for token in focus_tokens:
             if len(token) < 2:
                 continue
             position = lowered.find(token)

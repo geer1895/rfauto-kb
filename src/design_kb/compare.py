@@ -99,7 +99,7 @@ def compare_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
             if vmax - vmin <= 1e-12:
                 common_params[key] = vals[0]
             else:
-                denom = max(abs(vmin), 1e-9)
+                denom = max(abs(vmin), abs(vmax), 1e-9)
                 varying_params[key] = {
                     "values": [round(v, 6) for v in num_vals],
                     "min": round(vmin, 6),
@@ -126,6 +126,7 @@ def compare_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
             "delta": round(max(num_m) - min(num_m), 6) if len(num_m) >= 2 else None,
         }
 
+    confounded = len(varying_params) > 1
     empirical_deltas: list[dict[str, Any]] = []
     for pkey in varying_params:
         for mkey in all_metric_keys:
@@ -149,6 +150,7 @@ def compare_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
                     "delta_param": round(xs[1] - xs[0], 6),
                     "delta_metric": round(ys[1] - ys[0], 6),
                     "slope": round(slope, 6),
+                    "confounded_multivariate": confounded,
                     "derived": True,
                     "derived_method": "empirical_delta_across_recorded_assets",
                 })
@@ -160,11 +162,16 @@ def compare_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
                         "metric": mkey,
                         "n_assets": len(pairs),
                         "pearson_r": round(corr, 4),
+                        "confounded_multivariate": confounded,
                         "derived": True,
                         "derived_method": "empirical_delta_across_recorded_assets",
                     })
+    # Keep Pearson correlation and two-point finite-difference slopes ordered separately.
     empirical_deltas.sort(
-        key=lambda d: -(abs(d["pearson_r"]) if "pearson_r" in d else abs(d["slope"]))
+        key=lambda d: (
+            0 if "pearson_r" in d else 1,
+            -(abs(d["pearson_r"]) if "pearson_r" in d else abs(d["slope"])),
+        )
     )
 
     templates = sorted({str(item["template_family"]) for item in entries if item.get("template_family")})
@@ -203,6 +210,7 @@ def compare_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
         "items": entries,
         "common_params": common_params,
         "varying_params": varying_params,
+        "confounded_multivariate": confounded,
         "metrics_comparison": metrics_comparison,
         "empirical_deltas": empirical_deltas[:20],
         "sensitivities": sensitivities,

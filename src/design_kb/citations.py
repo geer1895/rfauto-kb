@@ -3,14 +3,64 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .store import Store, embed_text
+from .textutil import meaningful, tokenize
+
+_PURE_NUMERIC = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
+_MIN_NON_NUMERIC_CHARS = 3
 
 
 def _normalize(text: Any) -> str:
     """Normalize whitespace, case, and surrounding quotes/punctuation for verbatim lookup."""
     return " ".join(str(text or "").split()).casefold().strip("\"'“”‘’.,;: ")
+
+
+def _core_chars(needle: str) -> str:
+    """Strip whitespace and punctuation so single-char bypass quotes are caught."""
+    return re.sub(r"[\s\W_]+", "", needle, flags=re.UNICODE)
+
+
+def _match_needle(needle: str, haystack: str, *, is_pure_numeric: bool) -> bool:
+    if is_pure_numeric:
+        pattern = rf"(?<![\d.]){re.escape(needle)}(?![\d.])"
+        return re.search(pattern, haystack) is not None
+    return needle in haystack
+
+
+def _suggest_quotes(asset: dict[str, Any], quote: str, limit: int = 2) -> list[str]:
+    """Return 1-2 closest real verbatim lines/field strings from ``asset`` to help self-correction."""
+    candidates: list[str] = []
+    seen_norm: set[str] = set()
+    for raw_line in (asset.get("text") or "").splitlines():
+        line = " ".join(raw_line.split()).strip()
+        norm = _normalize(line)
+        if len(_core_chars(norm)) >= _MIN_NON_NUMERIC_CHARS and norm not in seen_norm:
+            seen_norm.add(norm)
+            candidates.append(line[:180])
+    fields = asset.get("fields") or {}
+    for entry in _flatten_fields(fields):
+        if ":" not in entry and "=" not in entry:
+            continue
+        clean = " ".join(entry.split()).strip()
+        norm = _normalize(clean)
+        if len(_core_chars(norm)) >= _MIN_NON_NUMERIC_CHARS and norm not in seen_norm:
+            seen_norm.add(norm)
+            candidates.append(clean[:180])
+    if not candidates:
+        return []
+    q_toks = set(meaningful(tokenize(quote)) or tokenize(quote))
+    if not q_toks:
+        return candidates[:limit]
+    scored = []
+    for cand in candidates:
+        c_toks = set(meaningful(tokenize(cand)) or tokenize(cand))
+        overlap = len(q_toks & c_toks)
+        scored.append((overlap, -len(cand), cand))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [item[2] for item in scored[:limit]]
 
 
 def _flatten_fields(value: Any, prefix: str = "") -> list[str]:
@@ -134,6 +184,51 @@ def verify_citations(store: Store, claims: list[dict[str, Any]]) -> dict[str, An
                 "reason": "empty quote",
                 "matched_in": None,
                 "provenance": provenance,
+                "suggestions": _suggest_quotes(asset, quote),
+            })
+            continue
+
+        core = _core_chars(needle)
+        is_pure_numeric = bool(_PURE_NUMERIC.fullmatch(needle))
+        if not core:
+            items.append({
+                "index": index,
+                "claim": claim,
+                "asset_id": asset_id,
+                "quote": quote,
+                "ok": False,
+                "reason": "empty quote",
+                "matched_in": None,
+                "provenance": provenance,
+                "suggestions": _suggest_quotes(asset, quote),
+            })
+            continue
+        if is_pure_numeric:
+            digits_only = re.sub(r"\D", "", needle)
+            if len(digits_only) < 2:
+                items.append({
+                    "index": index,
+                    "claim": claim,
+                    "asset_id": asset_id,
+                    "quote": quote,
+                    "ok": False,
+                    "reason": "single-digit numeric quote requires key context (e.g. 'n_ports: 3')",
+                    "matched_in": None,
+                    "provenance": provenance,
+                    "suggestions": _suggest_quotes(asset, quote),
+                })
+                continue
+        elif len(core) < _MIN_NON_NUMERIC_CHARS:
+            items.append({
+                "index": index,
+                "claim": claim,
+                "asset_id": asset_id,
+                "quote": quote,
+                "ok": False,
+                "reason": f"quote too short (minimum {_MIN_NON_NUMERIC_CHARS} alphanumeric/CJK characters)",
+                "matched_in": None,
+                "provenance": provenance,
+                "suggestions": _suggest_quotes(asset, quote),
             })
             continue
 
@@ -143,15 +238,15 @@ def verify_citations(store: Store, claims: list[dict[str, Any]]) -> dict[str, An
         fields_haystack = _normalize(" | ".join(fields_parts))
 
         matched_in: str | None = None
-        if needle in text_haystack:
+        if _match_needle(needle, text_haystack, is_pure_numeric=is_pure_numeric):
             matched_in = "text"
-        elif needle in fields_haystack:
+        elif _match_needle(needle, fields_haystack, is_pure_numeric=is_pure_numeric):
             matched_in = "fields"
 
         ok = matched_in is not None
         if ok:
             verified += 1
-        items.append({
+        result_item: dict[str, Any] = {
             "index": index,
             "claim": claim,
             "asset_id": asset_id,
@@ -160,7 +255,10 @@ def verify_citations(store: Store, claims: list[dict[str, Any]]) -> dict[str, An
             "reason": "ok" if ok else "quote not found verbatim in asset text or fields",
             "matched_in": matched_in,
             "provenance": provenance,
-        })
+        }
+        if not ok:
+            result_item["suggestions"] = _suggest_quotes(asset, quote)
+        items.append(result_item)
 
     total = len(items)
     return {

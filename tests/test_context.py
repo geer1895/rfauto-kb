@@ -98,9 +98,9 @@ def test_a_context_pack_gathers_runs_points_and_passages_with_their_origins(stor
 
 
 def test_a_pack_stays_inside_its_budget_and_says_what_it_left_out(store: Store) -> None:
-    pack = context_pack(store, "wilkinson", budget_chars=300)
+    pack = context_pack(store, "wilkinson", budget_chars=120)
     assert 0 < len(pack["items"]) < pack["candidates"]  # ran out of room before it ran out of material
-    assert sum(len(item["text"]) for item in pack["items"]) <= 300
+    assert sum(len(item["text"]) for item in pack["items"]) <= 120
     assert pack["omitted"] == pack["candidates"] - len(pack["items"])
     assert all(item["truncated"] is False for item in pack["items"])  # short items, simply fewer of them
 

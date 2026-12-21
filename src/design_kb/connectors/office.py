@@ -25,6 +25,7 @@ import glob
 import os
 import re
 import shutil
+import signal
 import subprocess
 import zipfile
 from collections.abc import Iterable, Iterator
@@ -98,13 +99,25 @@ def convert(source: Path, work: Path, target: str, program: str) -> Path:
         program, f"-env:UserInstallation={profile.resolve().as_uri()}", "--headless", "--norestore",
         "--nolockcheck", "--nodefault", "--convert-to", target, "--outdir", str(outbox), str(copy),
     ]
+    kwargs: dict[str, Any] = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "cwd": work}
+    if os.name != "nt":
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(command, **kwargs)
     try:
-        done = subprocess.run(command, capture_output=True, timeout=CONVERT_TIMEOUT_S, cwd=work)
+        stdout_b, stderr_b = proc.communicate(timeout=CONVERT_TIMEOUT_S)
     except subprocess.TimeoutExpired as exc:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        else:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                proc.kill()
+        proc.communicate()
         raise RuntimeError(f"the converter did not finish in {CONVERT_TIMEOUT_S} s") from exc
     result = outbox / f"{source.stem}.{target}"
     if not result.is_file():
-        tail = (done.stderr or done.stdout or b"").decode("utf-8", "replace").strip()[-200:]
+        tail = (stderr_b or stdout_b or b"").decode("utf-8", "replace").strip()[-200:]
         raise RuntimeError(f"the converter produced no {target} file" + (f": {tail}" if tail else ""))
     return result
 
@@ -252,6 +265,21 @@ def _save_word_picture(ctx: ExtractContext, document: Any, blip: str, number: in
 
 
 # ------------------------------------------------------------------- PowerPoint
+def _save_pptx_picture(ctx: ExtractContext, shape: Any, slide_number: int, fig_number: int) -> str | None:
+    """Save an embedded slide picture to ``derived/figures/`` within the size cap."""
+    try:
+        image = shape.image
+        blob = image.blob
+        if not blob or len(blob) > MAX_PICTURE_MB << 20:
+            return None
+        ext = str(getattr(image, "ext", "") or "png").lstrip(".").lower()
+        if not ext.isalnum() or len(ext) > 6:
+            ext = "png"
+        return ctx.save_derived(f"figures/slide-{slide_number}-f{fig_number}.{ext}", blob)
+    except Exception:
+        return None
+
+
 def read_pptx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None:
     pptx = library("pptx")
     assert pptx is not None
@@ -259,7 +287,7 @@ def read_pptx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None
     deck = pptx.Presentation(str(path))
     _properties(builder, deck.core_properties, ("title", "subject", "keywords", "category"))
     builder.info["n_slides"] = len(deck.slides)
-    tables = figures = 0
+    tables = figures = saved = 0
     for number, slide in enumerate(deck.slides, start=1):
         title = slide.shapes.title.text.strip() if slide.shapes.title is not None else ""
         texts: list[str] = []
@@ -273,9 +301,14 @@ def read_pptx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None
                                   fields={"slide": number})
             if shape._element.tag.rsplit("}", 1)[-1] == "pic":
                 figures += 1
+                kept = None
+                if saved < MAX_SAVED_PICTURES:
+                    kept = _save_pptx_picture(ctx, shape, number, figures)
+                    saved += kept is not None
                 builder.add_figure(
                     f"slide-{number}:f{figures}", alt=shape._element.xpath("string(.//p:cNvPr/@descr)") or shape.name,
-                    caption=_near(slide, shape, below=True), fields={"slide": number, "name": shape.name},
+                    caption=_near(slide, shape, below=True),
+                    fields={"slide": number, "name": shape.name, "image": kept},
                 )
         notes = ""
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
@@ -287,6 +320,7 @@ def read_pptx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None
         )
     builder.info["n_tables"] = tables
     builder.info["n_figures"] = figures
+    builder.info["pictures_saved"] = saved
 
 
 def _leaves(shapes: Any) -> Iterator[Any]:
@@ -314,6 +348,25 @@ def _near(slide: Any, shape: Any, *, below: bool) -> str | None:
 
 
 # ------------------------------------------------------------------------ Excel
+_RF_FREQ_COL = re.compile(r"\b(?:freq|frequency|f_?ghz|f_?mhz|f_?hz)\b", re.IGNORECASE)
+_RF_PARAM_COL = re.compile(
+    r"\b(?:s[1-9][1-9]|gain|nf|noise\s*figure|vswr|il|rl|p1db|oip3|pae|return\s*loss|insertion\s*loss)\b",
+    re.IGNORECASE,
+)
+
+
+def _rf_sheet_summary(rows: list[list[Any]]) -> dict[str, Any] | None:
+    """Detect an RF parameter table header and summarize its matched columns."""
+    if len(rows) < 2:
+        return None
+    header = [str(cell).strip() if cell is not None else "" for cell in rows[0]]
+    freq_cols = [h for h in header if h and _RF_FREQ_COL.search(h)]
+    rf_cols = [h for h in header if h and _RF_PARAM_COL.search(h)]
+    if not (freq_cols and rf_cols):
+        return None
+    return {"frequency_columns": freq_cols[:8], "rf_columns": rf_cols[:24]}
+
+
 def read_xlsx(path: Path, builder: DocumentBuilder) -> None:
     openpyxl = library("openpyxl")
     assert openpyxl is not None
@@ -322,6 +375,7 @@ def read_xlsx(path: Path, builder: DocumentBuilder) -> None:
     _properties(builder, workbook.properties, ("title", "subject", "keywords", "category"))
     builder.info["sheets"] = list(workbook.sheetnames)
     builder.info["n_sheets"] = len(workbook.sheetnames)
+    rf_sheets: list[str] = []
     try:
         for name in workbook.sheetnames:
             sheet = workbook[name]
@@ -331,12 +385,19 @@ def read_xlsx(path: Path, builder: DocumentBuilder) -> None:
                 rows.pop()
             if not rows:
                 continue
-            builder.add_table(f"sheet:{name}", rows, fields={
+            extra: dict[str, Any] = {
                 "sheet": name, "sheet_state": sheet.sheet_state, "rows_shown": len(rows),
                 "rows_cut": bool(sheet.max_row and sheet.max_row > len(rows)),
-            })
+            }
+            rf_sum = _rf_sheet_summary(rows)
+            if rf_sum is not None:
+                extra["rf_summary"] = rf_sum
+                rf_sheets.append(name)
+            builder.add_table(f"sheet:{name}", rows, fields=extra)
     finally:
         workbook.close()
+    if rf_sheets:
+        builder.info["rf_sheets"] = rf_sheets
 
 
 # ----------------------------------------------------------------- connectors
@@ -360,7 +421,7 @@ class DocxConnector:
 
 class PptxConnector:
     id = "pptx"
-    version = "2"
+    version = "3"
     extensions = ("pptx",)
     optional = ("pptx",)
 
@@ -378,7 +439,7 @@ class PptxConnector:
 
 class XlsxConnector:
     id = "xlsx"
-    version = "2"
+    version = "3"
     extensions = ("xlsx",)
     optional = ("openpyxl",)
 
@@ -401,14 +462,24 @@ class LegacyOfficeConnector:
     """DOC, PPT, XLS, RTF and the OpenDocument formats, read through LibreOffice."""
 
     id = "office_legacy"
-    version = "1"
+    version = "2"
     extensions = tuple(_CONVERTS)
+    optional = ("docx", "pptx", "openpyxl")
     # LibreOffice is a program, not a library: where it is comes from the ingest settings, and
     # setting that has the files read again.
     settings = ("office_converter",)
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         target = _CONVERTS[ctx.file.ext]
+        needed_lib = "openpyxl" if target == "xlsx" else target
+        if library(needed_lib) is None:
+            draft = catalog_draft(ctx.file)
+            draft.fields["note"] = (
+                f"missing optional reader {needed_lib!r} for converted {target} output: "
+                'install docs extra (pip install -e ".[docs]")'
+            )
+            yield draft
+            return
         program = converter(ctx.settings)
         if program is None:
             # Waiting at the catalog, with the reason where the coverage report shows it.

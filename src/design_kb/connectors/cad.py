@@ -35,9 +35,9 @@ MAX_POINTS_FOR_EXTENT = 2_000_000
 MAX_NAMES = 300
 MAX_PARTS = 500
 
-_STEP_HEADER = re.compile(r"(FILE_DESCRIPTION|FILE_NAME|FILE_SCHEMA)\s*\((.*?)\)\s*;")
+_STEP_HEADER = re.compile(r"(FILE_DESCRIPTION|FILE_NAME|FILE_SCHEMA)\s*\((.*?)\)\s*;", re.DOTALL)
 _STEP_ENTITY = re.compile(r"#\d+\s*=\s*\(?\s*([A-Z][A-Z_0-9]*)\s*\(")  # a plain or a complex instance
-_STEP_PRODUCT = re.compile(r"PRODUCT\s*\(\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'")
+_STEP_PRODUCT = re.compile(r"PRODUCT\s*\(\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'", re.DOTALL)
 _STEP_USAGE = re.compile(
     r"NEXT_ASSEMBLY_USAGE_OCCURRENCE\s*\(\s*'[^']*'\s*,\s*'((?:[^']|'')*)'\s*,\s*'[^']*'\s*,\s*(#\d+)\s*,\s*(#\d+)"
 )
@@ -89,7 +89,7 @@ def _counted(fields: dict[str, Any]) -> list[str]:
 
 class CadConnector:
     id = "cad"
-    version = "4"
+    version = "5"
     extensions = ("step", "stp", "iges", "igs", "stl", "obj", "ply", "3mf", "dxf", "dwg", "x_t", "x_b", "sat",
                   "sab", "fcstd", "wrl")
 
@@ -125,9 +125,13 @@ class CadConnector:
             method="deterministic",
             evidence={key: fields[key] for key in ("format", "n_entities", "n_points") if key in fields},
         )
+        seen_products: Counter[str] = Counter()
         for part in parts:
+            base_loc = f"product:{part['id']}"
+            seen_products[base_loc] += 1
+            loc = base_loc if seen_products[base_loc] == 1 else f"{base_loc}#{seen_products[base_loc]}"
             yield AssetDraft(
-                kind="part", title=f"{rec.name} > {part['name']}"[:300], locator=f"product:{part['id']}",
+                kind="part", title=f"{rec.name} > {part['name']}"[:300], locator=loc,
                 text=" ".join([part["name"], part.get("description", "")]),
                 fields={**base, **part, "cad_format": fields.get("format")}, tags=["cad", "part"],
                 level=Level.PARSED, method="deterministic", evidence={"source": "PRODUCT entity"}, parent="root",
@@ -138,7 +142,7 @@ class CadConnector:
 def _step(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
     text = ctx.read_bytes().decode("utf-8", "replace")
     # "DATA;" in most exports, "DATA(...)" with parameters in some.
-    cut = re.search(r";\s*DATA\s*(?:\(.*?\))?\s*;", text)
+    cut = re.search(r";\s*DATA\s*(?:\(.*?\))?\s*;", text, re.DOTALL)
     if cut:
         header, data = text[:cut.start() + 1], text[cut.end():]
     else:
@@ -188,8 +192,6 @@ def _iges(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str
     if not lines:
         raise _Unread("no IGES sections found: registered, not parsed")
     sections = Counter(line[72] for line in lines)
-    if not lines:
-        raise _Unread("no IGES sections found: registered, not parsed")
     fields: dict[str, Any] = {"format": "IGES", "n_lines": len(lines),
                               "sections": {name: sections[name] for name in sorted(sections)}}
     start = " ".join(line[:72].rstrip() for line in lines[:12] if line[72] == "S")
@@ -225,7 +227,14 @@ def _stl(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
     data = ctx.read_bytes()
     fields: dict[str, Any] = {"format": "STL"}
     points: list[tuple[float, float, float]] = []
-    if len(data) >= 84 and not data.lstrip()[:5].lower() == b"solid":
+    is_binary = False
+    if len(data) >= 84:
+        bin_count = int.from_bytes(data[80:84], "little")
+        if len(data) == 84 + 50 * bin_count:
+            is_binary = True
+        elif not data.lstrip()[:5].lower() == b"solid":
+            is_binary = True
+    if is_binary:
         count = int.from_bytes(data[80:84], "little")
         fields["encoding"] = "binary"
         fields["n_facets"] = count if len(data) == 84 + 50 * count else (len(data) - 84) // 50
@@ -313,15 +322,19 @@ def _container(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dic
     is_3mf = ctx.file.ext == "3mf"
     fields: dict[str, Any] = {"format": "3MF" if is_3mf else "FreeCAD"}
     names: list[str] = []
+    wanted = "3D/3dmodel.xml" if is_3mf else "Document.xml"
     with zipfile.ZipFile(ctx.file.path) as box:
         infos = box.infolist()
         if len(infos) > 5000:
             raise _Unread("more than 5,000 members: registered, not parsed")
         fields["n_members"] = len(infos)
         fields["members"] = [info.filename for info in infos[:200]]
+        found_model = False
         for info in infos:
-            wanted = "3D/3dmodel.xml" if is_3mf else "Document.xml"
-            if info.filename != wanted or info.file_size > MAX_MEMBER_MB << 20:
+            if info.filename != wanted:
+                continue
+            found_model = True
+            if info.file_size > MAX_MEMBER_MB << 20:
                 continue
             try:
                 with box.open(info) as stream:
@@ -342,7 +355,7 @@ def _container(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dic
                 fields["n_objects"] = len(re.findall(r"<Object\b", text))
                 names = re.findall(r"<Object\b[^>]*\bname=\"([^\"]+)\"", text)[:MAX_NAMES]
                 fields["types"] = dict(Counter(re.findall(r"<Object\b[^>]*\btype=\"([^\"]+)\"", text)).most_common(25))
-    if fields["n_members"] and not any(name in ("3D/3dmodel.xml", "Document.xml") for name in fields["members"]):
+    if fields["n_members"] and not found_model:
         raise _Unread("the model document is missing: registered, not parsed")
     return fields, names, []
 
@@ -380,27 +393,47 @@ def _dxf(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
     blocks: list[str] = []
     entities: Counter[str] = Counter()
     section = ""
+    pending_obj = ""  # "SECTION" | "LAYER" | "BLOCK"
+    header_var = ""
     for index in range(0, len(lines) - 1, 2):
         code, value = lines[index].strip(), lines[index + 1].strip()
         if code == "0":
+            pending_obj = ""
+            header_var = ""
             if value == "SECTION":
-                section = lines[index + 3].strip() if index + 3 < len(lines) else ""
+                pending_obj = "SECTION"
             elif value == "ENDSEC":
                 section = ""
             elif section == "ENTITIES":
                 entities[value] += 1
-            elif section == "BLOCKS" and value == "BLOCK" and index + 3 < len(lines):
-                blocks.append(lines[index + 3].strip())  # the next pair is "2 <name>"
-            elif section == "TABLES" and value == "LAYER" and index + 3 < len(lines):
-                layers.append(lines[index + 3].strip())
-        elif code == "9" and section == "HEADER" and index + 3 < len(lines):
-            following = lines[index + 3].strip()  # the value in the pair after the variable's name
-            if value == "$INSUNITS" and following.lstrip("-").isdigit():
-                fields["length_unit"] = _DXF_UNITS.get(int(following), following)
-            elif value == "$ACADVER":
-                fields["version"] = _DXF_VERSIONS.get(following, following)
-            elif value == "$PROJECTNAME":
-                fields["project"] = following[:200]
+            elif section == "BLOCKS" and value == "BLOCK":
+                pending_obj = "BLOCK"
+            elif section == "TABLES" and value == "LAYER":
+                pending_obj = "LAYER"
+        elif code == "2":
+            if pending_obj == "SECTION":
+                section = value
+                pending_obj = ""
+            elif pending_obj == "BLOCK":
+                if value:
+                    blocks.append(value)
+                pending_obj = ""
+            elif pending_obj == "LAYER":
+                if value:
+                    layers.append(value)
+                pending_obj = ""
+        elif section == "HEADER":
+            if code == "9":
+                header_var = value
+            elif header_var == "$INSUNITS" and code == "70" and value.lstrip("-").isdigit():
+                fields["length_unit"] = _DXF_UNITS.get(int(value), value)
+                header_var = ""
+            elif header_var == "$ACADVER" and code == "1":
+                fields["version"] = _DXF_VERSIONS.get(value, value)
+                header_var = ""
+            elif header_var == "$PROJECTNAME" and code == "1":
+                fields["project"] = value[:200]
+                header_var = ""
     fields["n_entities"] = sum(entities.values())
     if entities:
         fields["entity_types"] = dict(entities.most_common(25))
@@ -408,7 +441,7 @@ def _dxf(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
         fields["layers"] = list(dict.fromkeys(layers))[:MAX_NAMES]
     if blocks:
         fields["blocks"] = list(dict.fromkeys(blocks))[:MAX_NAMES]
-    if "DXF" in fields and "version" not in fields and not entities:
+    if "version" not in fields and not entities and not layers and not blocks:
         raise _Unread("no DXF header or entities found: registered, not parsed")
     return fields, list(dict.fromkeys(layers + blocks))[:MAX_NAMES], []
 

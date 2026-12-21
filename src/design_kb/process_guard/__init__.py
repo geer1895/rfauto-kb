@@ -24,9 +24,16 @@ def guarded_command(
 
     Returns ``(command, environment additions)``. ``-B`` is added when the
     command starts with a Python interpreter, so bytecode caches stay off.
+    Any existing ``PYTHONPATH`` entries are preserved after this package's folder.
     """
+    here_str = str(HERE)
+    existing = [
+        part for part in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+        if part and part != here_str
+    ]
+    pythonpath = os.pathsep.join([here_str, *existing])
     env = {
-        "PYTHONPATH": str(HERE),
+        "PYTHONPATH": pythonpath,
         "DKB_GUARD_PATHS": os.pathsep.join(str(Path(item).resolve()) for item in protected),
         "DKB_GUARD_ALLOW": os.pathsep.join(str(Path(item).resolve()) for item in (allowed or [])),
         "PYTHONDONTWRITEBYTECODE": "1",

@@ -24,10 +24,11 @@ import csv
 import io
 import math
 import re
+import threading
 import zipfile
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from functools import lru_cache
+from contextlib import contextmanager
 from importlib import import_module
 from itertools import chain, islice
 from math import prod
@@ -53,7 +54,8 @@ MAX_SUM_TOTAL = 8_000_000  # values summarized per file; the budget runs out and
 _FREQ_HINTS = ("freq", "f_ghz", "f_hz")  # a name containing one of these reads as a frequency axis
 
 _DELIMITERS = (",", "\t", ";", "|")
-_BOMS = ((codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
+_BOMS = ((codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"))
+_CSV_LIMIT_LOCK = threading.Lock()
 _INT = re.compile(r"[+-]?[0-9]{1,19}")  # an integer is kept exact; a longer row of digits reads as a float
 _FLOAT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?", re.IGNORECASE)
 _SPECIAL = re.compile(r"[+-]?(?:nan|inf(?:inity)?)", re.IGNORECASE)  # as numpy and pandas write them
@@ -82,7 +84,7 @@ def _count(n: int, word: str) -> str:
 
 class TableConnector:
     id = "table"
-    version = "1"
+    version = "2"
     extensions = ("csv", "tsv")
     # The ingest settings that bound what it reads. The pipeline records their values with the file,
     # so raising or lowering a limit has the tables read again by an ordinary scan.
@@ -99,13 +101,16 @@ class TableConnector:
         if cut and "\n" in text:  # the read stopped in the middle of a line
             text = text[: text.rfind("\n")]
         try:
-            old = csv.field_size_limit()
-            csv.field_size_limit(len(text) + 1)  # a long cell is still a cell
-            table = _read(text, rec.ext, int(ctx.settings.get("table_max_rows", MAX_ROWS)))
+            with _CSV_LIMIT_LOCK:
+                old = csv.field_size_limit()
+                if len(text) + 1 > old:
+                    csv.field_size_limit(len(text) + 1)  # a long cell is still a cell
+                try:
+                    table = _read(text, rec.ext, int(ctx.settings.get("table_max_rows", MAX_ROWS)))
+                finally:
+                    csv.field_size_limit(old)
         except csv.Error as exc:
             raise ValueError(f"CSV file could not be read: {exc}") from exc
-        finally:
-            csv.field_size_limit(old)
         if not table:
             return  # nothing in it: the pipeline records the file as empty
         if "\ufffd" not in text:
@@ -163,7 +168,7 @@ def _decode(data: bytes, cut: bool) -> tuple[str, dict[str, Any]]:
             data, info["encoding"] = data[len(bom):], encoding
             break
     codec = "utf-8" if info["encoding"] == "utf-8-sig" else info["encoding"]
-    if cut and codec == "utf-16" and len(data) % 2:
+    if cut and codec in ("utf-16-le", "utf-16-be") and len(data) % 2:
         data = data[:-1]  # the read may have stopped inside a two-byte character
     try:
         return data.decode(codec), info
@@ -177,7 +182,7 @@ def _decode(data: bytes, cut: bool) -> tuple[str, dict[str, Any]]:
         return data.decode("latin-1"), info
 
 
-def _delimiter(lines: list[str], fixed: str | None) -> tuple[str, bool]:
+def _delimiter(lines: list[str], fixed: str | None) -> tuple[str | None, bool]:
     """The separator that most of the first lines share, and whether one was found at all.
 
     A mark qualifies when most lines hold it. Among those, the one the most lines
@@ -194,7 +199,7 @@ def _delimiter(lines: list[str], fixed: str | None) -> tuple[str, bool]:
         if common > 1 and present * 5 >= len(lines) * 3:
             scores.append(((agree, common, -order), mark))
     if not scores:
-        return "\0", False  # no separator: every line is one whole cell
+        return None, False  # no separator: every line is one whole cell
     return max(scores)[1], True
 
 
@@ -215,7 +220,10 @@ def _read(text: str, ext: str, max_rows: int) -> dict[str, Any]:
     lines = [line for line in islice(source, LOOKAHEAD) if line.strip()]
     delimiter, found = _delimiter(lines, "\t" if ext == "tsv" else None)
     source.seek(0)
-    rows = csv.reader(source, delimiter=delimiter)
+    if delimiter is None:
+        rows: Iterator[list[str]] = ([line.rstrip("\r\n")] for line in source)
+    else:
+        rows = csv.reader(source, delimiter=delimiter)
     head = [row for row in islice(rows, LOOKAHEAD) if any(cell.strip() for cell in row)]
     if not head:
         return {}
@@ -274,7 +282,6 @@ class _Column:
         self.low, self.high, self.total = math.inf, -math.inf, 0
 
 
-@lru_cache(maxsize=100_000)
 def _typed(cell: str) -> tuple[str, int | float | None]:
     """(kind, value) of a cell's text. Blank cells are sorted out before this is asked."""
     if _INT.fullmatch(cell):
@@ -313,7 +320,10 @@ def _summaries(names: list[str], columns: list[_Column]) -> dict[str, dict[str, 
         if column.nonfinite:
             entry["nonfinite"] = column.nonfinite
         if column.finite:
-            entry.update(min=column.low, max=column.high, mean=float(f"{column.total / column.finite:.6g}"))
+            entry.update(min=column.low, max=column.high)
+            mean_val = column.total / column.finite
+            if math.isfinite(mean_val):
+                entry["mean"] = float(f"{mean_val:.6g}")
         out[key] = entry
     return out
 
@@ -331,7 +341,7 @@ class Reading(NamedTuple):
 
 class ArrayConnector:
     id = "array"
-    version = "2"
+    version = "3"
     extensions = ("npy", "npz", "parquet", "h5", "hdf5", "mat")
     # The readers it reads through, by import name. The pipeline appends the ones it finds to the
     # version it records, so installing one later has these files read again by an ordinary scan.
@@ -396,19 +406,51 @@ def _title(rec, arrays: list[dict[str, Any]]) -> str:
 # ------------------------------------------------------------------ array summaries
 
 
-def _values_of(rec, reader: str):
-    """A function that reads one array's values, or None when this reader cannot.
+@contextmanager
+def _open_array_reader(rec, reader: str):
+    """Open the underlying array container once and yield a per-entry loader."""
+    np = library("numpy")
+    if np is None:
+        yield None
+        return
+    if reader == "numpy":
+        if rec.ext == "npy":
+            arr = np.load(rec.path, mmap_mode="r", allow_pickle=False)
+            yield lambda _entry: arr
+            return
+        with np.load(rec.path, allow_pickle=False) as archive:
+            yield lambda entry: archive[entry["name"]]
+        return
+    if reader == "h5py":
+        h5py = library("h5py")
+        if h5py is None:
+            yield None
+            return
+        with h5py.File(rec.path, "r") as handle:
+            yield lambda entry: handle[entry["name"]][()]
+        return
+    if reader == "scipy.io.whosmat":
+        scipy = library("scipy.io")
+        if scipy is None:
+            yield None
+            return
+        yield lambda entry: scipy.loadmat(rec.path, variable_names=[entry["name"]])[entry["name"]]
+        return
+    yield None
 
-    The size is checked before this is called; the reader here only opens what
-    the header described. Pickled arrays never reach it.
-    """
+
+def _values_of(rec, reader: str):
+    """Backward-compatible single-entry loader."""
     np = library("numpy")
     if np is None:
         return None
     if reader == "numpy":
         if rec.ext == "npy":
             return lambda entry: np.load(rec.path, mmap_mode="r", allow_pickle=False)
-        return lambda entry: np.load(rec.path, allow_pickle=False)[entry["name"]]
+        def read_npz(entry):
+            with np.load(rec.path, allow_pickle=False) as archive:
+                return archive[entry["name"]]
+        return read_npz
     if reader == "h5py":
         def read(entry):
             h5py = library("h5py")
@@ -451,7 +493,9 @@ def _summary(np, name: str, values) -> dict[str, Any] | None:
     if finite.size:
         out["min"] = _number(finite.min())
         out["max"] = _number(finite.max())
-        out["mean"] = float(f"{finite.mean():.6g}")
+        mean_val = float(finite.mean())
+        if math.isfinite(mean_val):
+            out["mean"] = float(f"{mean_val:.6g}")
     if any(hint in name.lower() for hint in _FREQ_HINTS):
         out["first"] = _number(flat[0])
         out["last"] = _number(flat[-1])
@@ -468,11 +512,11 @@ def _array_summaries(rec, arrays: list[dict[str, Any]], reader: str) -> dict[str
     Nothing larger than the budget is read; what was skipped is said, with why.
     """
     np = library("numpy")
-    load = _values_of(rec, reader)
-    if np is None or load is None or not arrays:
+    if np is None or not arrays:
         return None
     summaries: dict[str, Any] = {}
     skipped: dict[str, str] = {}
+    to_read: list[dict[str, Any]] = []
     budget = MAX_SUM_TOTAL
     for entry in arrays:
         name = entry["name"]
@@ -490,13 +534,20 @@ def _array_summaries(rec, arrays: list[dict[str, Any]], reader: str) -> dict[str
             skipped[name] = "the file's summary budget ran out"
             continue
         budget -= count
-        try:
-            summary = _summary(np, name, _as_array(np, load(entry)))
-        except Exception as exc:
-            skipped[name] = f"could not be read: {type(exc).__name__}: {str(exc)[:80]}"
-            continue
-        if summary:
-            summaries[name] = summary
+        to_read.append(entry)
+    if to_read:
+        with _open_array_reader(rec, reader) as load:
+            if load is None:
+                return None
+            for entry in to_read:
+                name = entry["name"]
+                try:
+                    summary = _summary(np, name, _as_array(np, load(entry)))
+                except Exception as exc:
+                    skipped[name] = f"could not be read: {type(exc).__name__}: {str(exc)[:80]}"
+                    continue
+                if summary:
+                    summaries[name] = summary
     out: dict[str, Any] = {
         "summaries_method": "count, min, max and mean of each array of a real integer or float "
                             "type within the value budget, its NaN count when there is one, and "
@@ -600,19 +651,33 @@ def _attributes(attrs) -> tuple[dict[str, Any], list[str]]:
     return kept, others
 
 
-def _objects(h5py, group, prefix: str, budget: list[int], skip: frozenset[str]) -> Iterator[tuple[str, Any]]:
-    """(path, object) below an HDF5 group, in reading order, for as long as the budget lasts."""
+def _objects(
+    h5py, group, prefix: str, budget: list[int], skip: frozenset[str], seen: set[Any] | None = None
+) -> Iterator[tuple[str, Any]]:
+    """(path, object) below an HDF5 group, safely skipping dangling links and cycles."""
+    if seen is None:
+        seen = set()
+    try:
+        g_info = h5py.h5o.get_info(group.id)
+        if g_info.addr in seen:
+            return
+        seen.add(g_info.addr)
+    except Exception:
+        pass
     for name in group:
         path = f"{prefix}/{name}" if prefix else name
         if path in skip:
             continue
-        obj = group[name]
+        try:
+            obj = group[name]
+        except (KeyError, OSError, ValueError):
+            continue  # dangling soft/external link
         if budget[0] <= 0:
             return
         budget[0] -= 1
         yield path, obj
         if isinstance(obj, h5py.Group):
-            yield from _objects(h5py, obj, path, budget, skip)
+            yield from _objects(h5py, obj, path, budget, skip, seen)
 
 
 def _tree(ctx: ExtractContext, h5py, *, matlab: bool = False) -> Reading:

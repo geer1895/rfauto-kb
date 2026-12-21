@@ -29,14 +29,19 @@ from .search import SearchQuery, hybrid_search
 from .service import prior_pack
 from .store import Store
 
-_FREQ = re.compile(r"(\d+(?:\.\d+)?)\s*(ghz|mhz|khz|hz|g)\b", re.IGNORECASE)
+_FREQ = re.compile(
+    r"(?:@\s*)?(\d+(?:\.\d+)?)\s*(ghz|mhz|khz|hz)\b"
+    r"|(?<=@)\s*(\d+(?:\.\d+)?)\s*(g)\b"
+    r"|\b(\d+\.\d+)\s*(g)\b",
+    re.IGNORECASE,
+)
 _TO_GHZ = {"ghz": 1.0, "g": 1.0, "mhz": 1e-3, "khz": 1e-6, "hz": 1e-9}
 _REAL = {"hfss", "openems", "ads", "comsol", "elmer", "cst", "mixed"}
 _SUBSTRATES = (
     ("fr4", r"\bfr[-_ ]?4\b"),
     ("ro4350b", r"\brogers\s*4350\s*b?\b|\bro4350b?\b|\b4350\s*b\b"),
     ("ro4003c", r"\brogers\s*4003\s*c?\b|\bro4003c?\b"),
-    ("rt5880", r"\b(?:rt[/ -]?duroid|duroid)\s*5880\b|\b5880\b"),
+    ("rt5880", r"\b(?:rt[/ -]?duroid|duroid)\s*5880\b|\brt[-_ ]?5880\b"),
     ("tlx", r"\btaconic\s*(?:tlx|tlm)[- ]?\d*\b|\btlx-\d+\b"),
 )
 # How families are named in libraries, and what people call them.
@@ -82,35 +87,57 @@ class Facets:
         return ", ".join(parts) or "no facet recognised"
 
 
+def _match_word(lowered: str, word: str) -> tuple[int, int] | None:
+    if not word:
+        return None
+    w = word.lower()
+    if w.isascii() and re.match(r"^[a-z0-9_.\-+ ]+$", w):
+        m = re.search(rf"(?<![a-z0-9_]){re.escape(w)}(?![a-z0-9_])", lowered)
+        return m.span() if m else None
+    found = lowered.find(w)
+    return (found, found + len(w)) if found >= 0 else None
+
+
 def parse_query(text: str, templates: list[str] | tuple[str, ...] = ()) -> Facets:
     """What a question names, out of the families the library knows and a few words."""
     lowered = text.lower()
     understood: list[tuple[int, int]] = []  # spans of the question that were read as a facet
 
     def take(word: str) -> None:
-        found = lowered.find(word.lower())
-        if found >= 0:
-            understood.append((found, found + len(word)))
+        span = _match_word(lowered, word)
+        if span is not None:
+            understood.append(span)
 
     best: tuple[int, str, list[str]] | None = None
     for family in sorted(set(templates)):
         tokens = {piece for piece in re.split(r"[^a-z0-9\u4e00-\u9fff]+", family.lower()) if len(piece) > 2}
         words = set(_ALIASES.get(family, ())) | tokens | {family.lower()}
-        hits = [word for word in words if word and word in lowered]
+        hits = [word for word in words if word and _match_word(lowered, word) is not None]
         if hits and (best is None or len(hits) > best[0]):
             best = (len(hits), family, hits)
     template = best[1] if best else None
     frequency = _FREQ.search(lowered)
     f0 = None
     if frequency:
-        f0 = float(frequency.group(1)) * _TO_GHZ[frequency.group(2).lower()]
+        num_str = frequency.group(1) or frequency.group(3) or frequency.group(5)
+        unit_str = frequency.group(2) or frequency.group(4) or frequency.group(6)
+        f0 = float(num_str) * _TO_GHZ[unit_str.lower()]
         understood.append(frequency.span())
     substrate = next((name for name, pattern in _SUBSTRATES if re.search(pattern, lowered)), None)
     if substrate:
         found = re.search(dict(_SUBSTRATES)[substrate], lowered)
-        understood.append(found.span())
-    real_words = [word for word in ("hfss", "openems", "实测", "全波", "real solver", "measured") if word in lowered]
-    fake_words = [word for word in ("fake", "替代通道", "stand-in") if word in lowered]
+        if found:
+            understood.append(found.span())
+    real_words = [
+        word
+        for word in ("hfss", "openems", "实测", "全波", "real solver", "measured")
+        if _match_word(lowered, word) is not None
+    ]
+    fake_words = [
+        word
+        for word in ("fake", "替代通道", "stand-in")
+        if _match_word(lowered, word) is not None
+    ]
     if best:
         for word in best[2]:
             take(word)
@@ -184,11 +211,24 @@ def context_pack(
         items.append(_run_item(store, run, 3.0 if facets.template else 2.0))
     for run in runs[3:6]:
         later.append(_run_item(store, run, 1.5))
+    if facets.real_only and facets.fake_only:
+        notes.append(
+            "conflicting solver filters: query asked for both real solver and stand-in (fake) channel; "
+            "no run can satisfy both"
+        )
     if facets.template:
         # The substrate is not passed on: its spelling here and in the records rarely agree, and the
         # pack would only say so. The runs above were already filtered by it.
-        pack = prior_pack(store, facets.template, f0_ghz=facets.f0_ghz, top_k=5,
-                          allow_fake=allow_fake or facets.fake_only)
+        if facets.real_only and facets.fake_only:
+            pack = {"points": [], "recorded_bounds": {}, "notes": []}
+        else:
+            pack = prior_pack(
+                store,
+                facets.template,
+                f0_ghz=facets.f0_ghz,
+                top_k=5,
+                allow_fake=(allow_fake or facets.fake_only) and not facets.real_only,
+            )
         if pack["points"]:
             items.extend(_point_items(store, pack["points"]))
         edge = _against_the_edge(pack)
@@ -199,16 +239,27 @@ def context_pack(
         notes.append("no template family in the question: runs were looked up by frequency and substrate only, "
                      "points not at all")
     if facets.real_only:
-        kept = [item for item in items if item["fields"].get("fidelity_tier") in _REAL
-                or "fidelity_tier" not in item["fields"]]
-        items[:] = kept
-        later[:] = [item for item in later if item in kept]
+        items[:] = [
+            item for item in items if item["fields"].get("fidelity_tier") in _REAL
+            or "fidelity_tier" not in item["fields"]
+        ]
+        later[:] = [
+            item for item in later if item["fields"].get("fidelity_tier") in _REAL
+            or "fidelity_tier" not in item["fields"]
+        ]
         notes.append("real solver only: points from the stand-in channel are left out")
     if facets.template and not runs and not any(item["kind"] == "point" for item in items):
         notes.append(f"no run and no point recorded for the template family {facets.template}")
     # What was recognised is not looked up as words: "wilkinson" would only find the family's own pages again.
-    for hit in _text_hits(store, facets.rest if facets.matched else query, encoder=encoder, reranker=reranker):
-        items.append(_text_item(store, hit))
+    # If all tokens were consumed into facets (empty rest), don't grab 24 unrelated assets.
+    search_text = facets.rest if facets.matched else query
+    if search_text.strip():
+        for hit in _text_hits(store, search_text, encoder=encoder, reranker=reranker):
+            items.append(_text_item(store, hit))
+    elif facets.template:
+        # When all query terms were consumed into facets, still pull matching rules/templates/
+        # sensitivity rankings for that family (never unrelated assets).
+        items.extend(_family_refs(store, facets.template))
     items.extend(later)
     # What was learned before and still stands, then what the relations lead to from all of the above.
     items.extend(design_note_items(store, facets=facets, query=query))
@@ -292,7 +343,7 @@ def _linked_items(
     applicable = {note["note_id"] for note in notes_for(store, template=template, limit=500)}
 
     ids = {item["source"]["asset_id"] for item in items}
-    seeds = [item["source"]["asset_id"] for item in items if item["kind"] in ("design_run", "rule", "sensitivity")][:5]
+    seeds = [item["source"]["asset_id"] for item in items if item["kind"] in ("design_run", "rule", "sensitivity_ranking")][:5]
     seeds += [item["source"]["asset_id"] for item in items if item["kind"] in _TEXT_KINDS][:3]
     if not seeds:
         return []
@@ -342,13 +393,20 @@ def _runs(store: Store, facets: Facets) -> list[dict[str, Any]]:
             if not (isinstance(band, list) and len(band) == 2 and min(band) <= facets.f0_ghz <= max(band)):
                 continue
         tier = str(run.get("fidelity_tier") or "")
+        if facets.real_only and facets.fake_only:
+            return []
         if facets.real_only and tier not in _REAL:
             continue
         if facets.fake_only and tier != "fake":
             continue
         run["promoted"] = run["asset_id"] in promotions
-        run["_order"] = (not run["promoted"], 0 if tier in _REAL else 1 if tier else 2,
-                         str(run.get("timestamp") or run.get("run_id") or "")[::-1])
+        ts = str(run.get("timestamp") or run.get("run_id") or "")
+        run["_order"] = (
+            not run["promoted"],
+            0 if tier in _REAL else 1 if tier else 2,
+            0 if ts else 1,
+            tuple(-ord(ch) for ch in ts),
+        )
         out.append(run)
     out.sort(key=lambda run: run["_order"])
     return out
@@ -397,6 +455,78 @@ def _against_the_edge(pack: dict[str, Any]) -> str:
             return (f"the best points of {name} all lie against a bound of the recorded range "
                     f"({low:g} to {high:g}): that range may cut off the optimum")
     return ""
+
+
+def _family_refs(store: Store, template: str, limit: int = 8) -> list[dict[str, Any]]:
+    """Pull rules, templates, and sensitivity rankings explicitly linked to ``template``."""
+    tpl_low = template.lower()
+    short_tok = tpl_low.split("_")[0]
+    found: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    # Direct rule matches via asset_edges from design_runs of this template
+    run_ids = [
+        r[0]
+        for r in store.conn.execute(
+            "SELECT asset_id FROM assets WHERE kind = 'design_run' "
+            "AND lower(COALESCE(json_extract(fields_json, '$.template_family'), '')) = ?",
+            (tpl_low,),
+        ).fetchall()
+    ]
+    if run_ids:
+        for edge in store.edges_from(run_ids, rel="triggered_rule"):
+            aid = edge["dst_id"]
+            if aid in seen_ids:
+                continue
+            asset = store.get_asset(aid)
+            if asset is not None:
+                seen_ids.add(aid)
+                found.append(_text_item(store, {
+                    "asset_id": asset["asset_id"],
+                    "kind": asset["kind"],
+                    "title": asset["title"],
+                    "locator": asset["locator"],
+                    "fields": asset["fields"],
+                    "files": asset.get("files", []),
+                    "score": 1.8,
+                    "coverage": None,
+                }))
+                if len(found) >= limit:
+                    return found
+    for kind in ("template", "sensitivity_ranking", "rule"):
+        if len(found) >= limit:
+            break
+        for row in store.conn.execute(
+            "SELECT asset_id FROM assets WHERE kind = ? LIMIT 100", (kind,)
+        ).fetchall():
+            aid = row[0]
+            if aid in seen_ids:
+                continue
+            asset = store.get_asset(aid)
+            if asset is None:
+                continue
+            f = asset["fields"]
+            label = str(f.get("template") or f.get("template_family") or "").lower()
+            models = [str(m).lower() for m in (f.get("applicable_models") or [])] if isinstance(f.get("applicable_models"), list) else []
+            matched = (
+                (label and (label == tpl_low or label == short_tok))
+                or any(m == tpl_low or (len(short_tok) >= 4 and short_tok in m) for m in models)
+            )
+            if not matched:
+                continue
+            seen_ids.add(aid)
+            found.append(_text_item(store, {
+                "asset_id": asset["asset_id"],
+                "kind": asset["kind"],
+                "title": asset["title"],
+                "locator": asset["locator"],
+                "fields": asset["fields"],
+                "files": asset.get("files", []),
+                "score": 1.6,
+                "coverage": None,
+            }))
+            if len(found) >= limit:
+                break
+    return found
 
 
 def _text_hits(store: Store, text: str, *, encoder: Any = None, reranker: Any = None) -> list[dict[str, Any]]:
@@ -479,7 +609,7 @@ def neighborhood(store: Store, asset_id: str, *, hops: int = 1) -> dict[str, Any
 
 def _file_id(store: Store, files: list[dict[str, Any]]) -> str:
     row = store.conn.execute(
-        "SELECT file_id FROM files WHERE root_id = ? AND rel_path = ?",
+        "SELECT f.file_id FROM files f JOIN roots r ON r.id = f.root_id WHERE r.name = ? AND f.rel_path = ?",
         (files[0]["root"], files[0]["rel_path"])).fetchone()
     return row["file_id"] if row else ""
 

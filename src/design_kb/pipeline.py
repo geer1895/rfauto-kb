@@ -15,13 +15,14 @@ Properties this module is responsible for, and tests pin down:
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import logging
 import os
 import sqlite3
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -40,7 +41,7 @@ from .contracts import (
 from .graph import build as build_graph
 from .graph import index_assets
 from .ids import sha256_file
-from .registry import ConnectorRegistry, plugin_accepts
+from .registry import ConnectorRegistry
 from .store import STATUS_OK, Store, file_id_for
 
 # Statuses that settle a file until it changes on disk or its connector changes.
@@ -306,7 +307,9 @@ class Ingestor:
                     report.failed += 1
                     self._note(report, rel, "failed", 0)
                     self._error(report, rel, f"{type(exc).__name__}: {exc}")
-                if limit is not None and report.ok + report.empty + report.failed >= limit:
+                if limit is not None and (
+                    report.ok + report.empty + report.failed + report.degraded + report.too_large
+                ) >= limit:
                     report.complete = False
                     break
         finally:
@@ -328,6 +331,98 @@ class Ingestor:
             self._rebuild_graph(report)
         report.finished = time.time()
         return report
+
+    def read_one(
+        self,
+        root: RootConfig,
+        rel_path: str,
+        *,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Ingest a single file inside ``root`` without walking the directory tree.
+
+        Reuses the normal pipeline routing, write guard, version stamping,
+        idempotency, degradation, and relation derivation.
+        """
+        raw_rel = str(rel_path).replace("\\", "/").strip()
+        if not raw_rel or raw_rel.startswith("/") or (len(raw_rel) >= 2 and raw_rel[1] == ":"):
+            raise ValueError(f"path must be relative to root: {rel_path!r}")
+        pure = PurePosixPath(raw_rel)
+        if pure.is_absolute() or ".." in pure.parts or str(pure) in (".", ""):
+            raise ValueError(f"path escapes or is invalid for root: {rel_path!r}")
+        norm_rel = pure.as_posix()
+        exclude_dirs = {d.lower() for d in self.settings.exclude_dirs}
+        if path_left_out(norm_rel, list(root.exclude), exclude_dirs):
+            raise ValueError(f"path is excluded by root rules: {norm_rel}")
+
+        root_path = Path(root.path).expanduser().resolve()
+        if not root_path.is_dir():
+            raise FileNotFoundError(f"root folder does not exist: {root_path}")
+        home = self.home.resolve()
+        if is_within(root_path, home):
+            raise ValueError("a root must not be the library folder or live inside it")
+
+        target = (root_path / norm_rel).resolve()
+        if not is_within(target, root_path) or target == root_path:
+            raise ValueError(f"path escapes root folder: {norm_rel}")
+        if is_within(target, home):
+            raise ValueError(f"path is inside the library folder: {norm_rel}")
+        if not target.is_file():
+            raise FileNotFoundError(f"file does not exist in root {root.name!r}: {norm_rel}")
+
+        if self.guard:
+            write_guard.install([str(root_path)], [str(home)])
+        self.store.upsert_root(root.name, root.name, str(root_path), root.nda,
+                               {"exclude": list(root.exclude)})
+        try:
+            siblings = tuple(
+                sorted(entry.name for entry in os.scandir(target.parent) if entry.is_file(follow_symlinks=False))
+            )
+        except OSError:
+            siblings = ()
+
+        report = ScanReport(root=root.name, path=str(root_path), guarded=self.guard)
+        seen: set[str] = set()
+        self._since_commit = 0
+        self._commits = 0
+        self._claims = {}
+        self._graph_ids, self._graph_linked, self._graph_hubs = [], set(), False
+        try:
+            self._process(root, root_path, target, norm_rel, None, 0, siblings, report, seen, False, force)
+            self._index_graph(report)
+            self.store.commit()
+            self._rebuild_graph(report)
+        finally:
+            self.store.commit()
+        report.finished = time.time()
+
+        file_info = self.store.get_file(root.name, norm_rel)
+        assets: list[dict[str, Any]] = []
+        if file_info is not None:
+            for row in self.store.conn.execute(
+                "SELECT a.asset_id, a.kind, a.title FROM file_assets fa "
+                "JOIN assets a ON a.asset_id = fa.asset_id WHERE fa.file_id = ? ORDER BY fa.ordinal",
+                (file_info["file_id"],),
+            ):
+                assets.append({"asset_id": row["asset_id"], "kind": row["kind"], "title": row["title"]})
+        cached = (
+            report.skipped > 0
+            and report.ok == 0
+            and report.empty == 0
+            and report.degraded == 0
+            and report.failed == 0
+            and report.too_large == 0
+        )
+        return {
+            "root": root.name,
+            "rel_path": norm_rel,
+            "status": file_info["status"] if file_info is not None else "unknown",
+            "level": int(file_info["level"]) if file_info is not None else 0,
+            "error": file_info["error"] if file_info is not None else None,
+            "cached": cached,
+            "assets": assets,
+            "report": report.to_dict(),
+        }
 
     def _forget_left_out(self, root: RootConfig) -> int:
         """Drop records that fell under an exclusion rule since they were indexed.
@@ -444,7 +539,7 @@ class Ingestor:
         )
 
     def _claims_changed(self, root_path: Path, row: Any) -> bool:
-        """True when a file the trigger file claimed changed since it was last read."""
+        """True when a claimed file changed, or a new sibling appeared in the trigger folder."""
         for claimed in self.store.claimed_rows(row["file_id"]):
             try:
                 stat = (root_path / claimed["rel_path"]).stat()
@@ -452,6 +547,23 @@ class Ingestor:
                 return True
             if stat.st_size != claimed["size"] or stat.st_mtime_ns != claimed["mtime_ns"]:
                 return True
+        if row["claims_json"]:
+            try:
+                payload = json.loads(row["claims_json"])
+            except (ValueError, TypeError):
+                return False
+            recorded_dir_files = payload.get("dir_files")
+            if isinstance(recorded_dir_files, list):
+                folder_rel = PurePosixPath(row["rel_path"]).parent
+                folder = root_path if str(folder_rel) in (".", "") else root_path / folder_rel
+                try:
+                    current_files = sorted(
+                        entry.name for entry in os.scandir(folder) if entry.is_file(follow_symlinks=False)
+                    )
+                except OSError:
+                    return True
+                if current_files != recorded_dir_files:
+                    return True
         return False
 
     def _load_claims(self, owner_file_id: str | None) -> None:
@@ -473,7 +585,7 @@ class Ingestor:
         settings it follows). A member the catalog took is stale when the catalog's stamp changed.
         """
         for row in self.store.contained(root_id, rel):
-            if row["status"] != STATUS_OK:
+            if row["status"] in ("claimed", "missing"):
                 continue
             recorded = row["connector_id"]
             if recorded == self.catalog.id:
@@ -496,7 +608,9 @@ class Ingestor:
         return version
 
     def _note(self, report: ScanReport, rel: str, status: str, level: int) -> None:
-        stat = report.per_ext.setdefault(PurePosixPath(rel).suffix.lstrip("."), ExtStat())
+        ext = PurePosixPath(rel).suffix.lstrip(".").lower()
+        stat = report.per_ext.setdefault(ext, ExtStat())
+        stat.count += 1
         stat.by_status[status] = stat.by_status.get(status, 0) + 1
         stat.max_level = max(stat.max_level, level)
 
@@ -529,22 +643,7 @@ class Ingestor:
             rec,
             work_dir=self.home / "tmp" / file_id,
             derived_dir=self.home / "derived" / rec.root_id / file_id,
-            settings={
-                "archive_max_members": self.settings.archive_max_members,
-                "archive_max_total_mb": self.settings.archive_max_total_mb,
-                "archive_max_hash_mb": self.settings.archive_max_hash_mb,
-                "table_max_mb": self.settings.table_max_mb,
-                "table_max_rows": self.settings.table_max_rows,
-                "ocr": self.settings.ocr,
-                "ocr_max_pages": self.settings.ocr_max_pages,
-                "ocr_max_pixels": self.settings.ocr_max_pixels,
-                "doc_budget_s": self.settings.doc_budget_s,
-                "office_converter": self.settings.office_converter,
-                "ansys_read": self.settings.ansys_read,
-                "ansys_version": self.settings.ansys_version,
-                "ansys_timeout_s": self.settings.ansys_timeout_s,
-                "ansys_copy_mb": self.settings.ansys_copy_mb,
-            },
+            settings=asdict(self.settings),
             logger=self.logger,
         )
 
@@ -613,10 +712,10 @@ class Ingestor:
         # A file owned by a folder-level connector is listed, never read on its own.
         existing = self.store.get_file(root.name, rel)
         claim, ignored = self._claim_for(root.name, rel)
-        if claim is None and existing is not None and existing["status"] == "claimed" and not force:
+        if claim is None and existing is not None and existing["status"] == "claimed":
             self._load_claims(existing["claimed_by"])  # owner skipped as unchanged
             claim, ignored = self._claim_for(root.name, rel)
-        if claim is not None and not force:
+        if claim is not None:
             if ignored:
                 # Solver output with thousands of files: not worth a row each.
                 if existing is not None and not dry_run:
@@ -654,9 +753,7 @@ class Ingestor:
             return content
 
         # A trigger file may hand its whole folder to one connector; else go by extension.
-        trigger = None if virtual else self.registry.trigger_for(record.name)
-        if trigger is not None and not plugin_accepts(trigger, record.path):
-            trigger = None
+        trigger = None if virtual else self.registry.trigger_for(record.name, record.path)
         expander = (
             None if trigger or virtual else self.registry.expander_for(record.ext)
         ) if record.depth < self.settings.archive_depth else None
@@ -683,6 +780,7 @@ class Ingestor:
                 try:
                     unchanged = existing["content_sha256"] == digest()
                 except PermissionError as exc:  # unreadable is degraded; a vanished file is a failure
+                    seen.add(existing["file_id"])
                     self._degrade(
                         record, existing["file_id"], self.catalog.id,
                         self._stamp(self.catalog, record.ext),
@@ -793,7 +891,10 @@ class Ingestor:
         except Exception as exc:  # a record that cannot be written must not stop the scan
             self._error(report, rec.rel_path, f"could not be recorded: {type(exc).__name__}: {exc}")
             try:
-                self.store.finish_file(file_id, status="failed", error="could not be recorded")
+                self.store.finish_file(
+                    file_id, status="failed", connector_id=connector_id,
+                    connector_version=connector_version, level=0, error="could not be recorded",
+                )
             except Exception:
                 pass
         counter = "too_large" if status == "too_large" else "degraded"
@@ -828,20 +929,43 @@ class Ingestor:
             self._note(report, rec.rel_path, "empty", 0)
             return
         try:
+            has_claims = bool(ctx.claims or ctx.ignore_dirs)
+            asset_sha = rec.content_sha256
+            claims: dict[str, Any] | None = None
+            if has_claims:
+                folder_path = rec.path.parent if rec.path is not None else None
+                dir_files: list[str] | None = None
+                if folder_path is not None:
+                    try:
+                        dir_files = sorted(
+                            entry.name for entry in os.scandir(folder_path)
+                            if entry.is_file(follow_symlinks=False)
+                        )
+                    except OSError:
+                        dir_files = None
+                claims = {
+                    "files": sorted(ctx.claims),
+                    "ignore": sorted(ctx.ignore_dirs),
+                }
+                if dir_files is not None:
+                    claims["dir_files"] = dir_files
+                if ctx.claims and folder_path is not None:
+                    # Fold folder relative path into synthetic asset hash so identical trigger
+                    # files in different folders never collide, while sibling updates inside the
+                    # same run folder keep the run's asset_id (and vectors/links/notes) stable.
+                    folder_rel = PurePosixPath(rec.rel_path).parent.as_posix()
+                    h = hashlib.sha256(rec.content_sha256.encode("utf-8"))
+                    h.update(f"\0folder\0{folder_rel}\0".encode("utf-8", "replace"))
+                    asset_sha = h.hexdigest()
             ids = self.store.replace_assets(
-                file_id, drafts, content_sha256=rec.content_sha256,
+                file_id, drafts, content_sha256=asset_sha,
                 connector_id=connector.id, connector_version=stamp,
             )
             level = max(int(draft.level) for draft in drafts)
-            has_claims = bool(ctx.claims or ctx.ignore_dirs)
-            claims = (
-                {"files": sorted(ctx.claims), "ignore": sorted(ctx.ignore_dirs)}
-                if has_claims else None
-            )
             self.store.finish_file(file_id, status=STATUS_OK, connector_id=connector.id,
                                    connector_version=stamp, level=level,
                                    n_assets=len(ids), claims=claims)
-            if has_claims:
+            if has_claims and claims is not None:
                 self._register_claims(self.store.get_file_by_id(file_id), claims)
         except ValueError as exc:  # the connector claimed a path outside its folder
             self._degrade(rec, file_id, connector.id, stamp, str(exc), report)
@@ -856,6 +980,24 @@ class Ingestor:
         self._graph_ids.extend(ids)
         self._graph_linked.update(linked)
         self._graph_hubs = self._graph_hubs or any(draft.kind in _GRAPH_HUBS for draft in drafts)
+        if rec.path is not None and rec.container is None:
+            for draft, asset_id in zip(drafts, ids, strict=True):
+                if draft.kind == "s_param":
+                    try:
+                        from .waveforms import (
+                            index_waveform_from_csv,
+                            index_waveform_from_touchstone,
+                        )
+
+                        if rec.ext in ("s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts"):
+                            index_waveform_from_touchstone(self.store, asset_id, rec.path)
+                        elif rec.ext == "csv":
+                            index_waveform_from_csv(self.store, asset_id, rec.path)
+                    except Exception as exc:  # best-effort derived index
+                        self.logger.warning(
+                            "waveform signature skipped for %s: %s: %s",
+                            rec.rel_path, type(exc).__name__, str(exc)[:160],
+                        )
         self._maybe_commit(report)
 
     def _expand(

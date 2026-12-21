@@ -53,10 +53,7 @@ DEFAULT_SYNONYM_GROUPS: tuple[SynonymGroup, ...] = (
     ("无源性", "passivity", "EnforcePassivity"),
     ("误差容限", "PassivityErrorTolerance"),
     ("插值扫频", "Interpolating"),
-    ("反向修改", "修改或污染", "零写入", "只读", "read-only"),
-    ("伴生知识库", "伴生先验引擎", "先验引擎", "rfauto"),
-    ("限制并发", "并发请求", "不限并发", "embedding_concurrent_requests"),
-    ("向量嵌入", "嵌入服务", "本地嵌入", "ollama"),
+    ("只读", "read-only"),
 )
 
 _ASCII_WORD = re.compile(r"^[a-z0-9_.\-+]+$", re.IGNORECASE)
@@ -166,7 +163,7 @@ def expand_terms(
     if not raw or max_added <= 0:
         return ExpandedQuery(original=raw, added_terms=(), expanded=raw, matched_groups=())
     lowered = raw.lower()
-    groups = (*base_groups, *extra_groups)
+    groups = (*extra_groups, *base_groups)
     added: list[str] = []
     seen_added: set[str] = set()
     matched_labels: list[str] = []

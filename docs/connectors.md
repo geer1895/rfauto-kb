@@ -39,13 +39,13 @@ script disagree.
 | `docx` | .docx | `docx` | -- | -- | L3 | Word documents: headings, paragraphs, tables (python-docx) |
 | `pptx` | .pptx | `pptx` | -- | -- | L3 | slide decks: slide text, tables, speaker notes (python-pptx) |
 | `xlsx` | .xlsx | `openpyxl` | -- | -- | L1 | workbooks: sheets read as tables with their cell ranges (openpyxl) |
-| `office_legacy` | .doc, .dot, .docm, .rtf, .odt, .wpd, .ppt, .pps, .odp, .xls, .xlsm, .ods, .wb2 | -- | `office_converter` | -- | L3 | old formats (DOC, PPT, XLS, RTF, OpenDocument) converted with LibreOffice, then read like the modern ones |
+| `office_legacy` | .doc, .dot, .docm, .rtf, .odt, .wpd, .ppt, .pps, .odp, .xls, .xlsm, .ods, .wb2 | `docx`, `pptx`, `openpyxl` | `office_converter` | -- | L3 | old formats (DOC, PPT, XLS, RTF, OpenDocument) converted with LibreOffice, then read like the modern ones |
 | `image` | .png, .jpg, .jpeg, .tif, .tiff, .bmp, .gif, .webp | `PIL`, `rapidocr_onnxruntime` | `ocr`, `ocr_max_pixels` | -- | L1-L3 | bitmap pictures; the text in them is read by the OCR engine when it is installed |
 | `svg` | .svg | -- | -- | -- | L1 | vector drawings, including the text they contain |
 | `cad` | .step, .stp, .iges, .igs, .stl, .obj, .ply, .3mf, .dxf, .dwg, .x_t, .x_b, .sat, .sab, .fcstd, .wrl | -- | -- | -- | L1 | CAD files: format, units, parts and quantities; no geometry is measured |
 | `gds` | .gds, .gds2, .oas | `gdstk` | -- | -- | L1 | GDSII walked record-by-record and OASIS through gdstk: cells, references, layers, unit, extent and drawn coverage per top layer (OASIS needs the gds extra) |
-| `ansys` | .aedt, .aedtz | `pyaedt`, `ansys.aedt.core` | `ansys_read`, `ansys_version` | -- | L2 | Ansys electronics projects, read through AEDT on a copy; only when ansys_read is on and PyAEDT is installed |
-| `sparam_file` | .s1p, .s2p, .s3p, .s4p, .s5p, .s6p, .s7p, .s8p, .snp, .ts, .cit, .cta, .cft, .mdf | -- | -- | -- | L1 | Touchstone (1.x and 2.0), CITIfile and MDIF files: format, ports, the extremes of every matrix entry, and, where the data allows, the -10 dB bandwidth, the reciprocity deviation and the largest singular value |
+| `ansys` | .aedt, .aedtz | `pyaedt`, `ansys.aedt.core` | `ansys_read`, `ansys_version` | -- | L1-L2 | Ansys electronics projects (.aedt/.aedtz): zero-AEDT static L1 text parsing by default, optional L2 PyAEDT read on a copy when ansys_read is on |
+| `sparam_file` | .s1p, .s2p, .s3p, .s4p, .s5p, .s6p, .s7p, .s8p, .snp, .ts, .cit, .cta, .cft, .mdf | -- | `contract_check` | -- | L1 | Touchstone (1.x and 2.0), CITIfile and MDIF files: format, ports, the extremes of every matrix entry, and, where the data allows, the -10 dB bandwidth, the reciprocity deviation and the largest singular value |
 | `netlist` | .sp, .spi, .cir, .ckt, .net, .spice, .mod, .lib, .scs, .cdl, .dspf, .va, .vams, .asc, .sub, .spf | -- | -- | -- | L1 | SPICE-family netlists: subcircuits and models; Verilog-A modules; Liberty cells |
 | `cst` | .cst, .mws, .par, .sig, .mod, .mcs | -- | -- | -- | L1 | CST Studio Suite files: text .par/.mcs/.mod parsed statically; binary .cst/.mws/.sig/.mod cataloged with folder hints |
 | `hdl` | .v, .sv, .vhd, .vhdl | -- | -- | -- | L1 | Verilog, SystemVerilog and VHDL sources: the module and its ports and parameters |
@@ -54,14 +54,15 @@ script disagree.
 | `table` | .csv, .tsv | -- | `table_max_mb`, `table_max_rows` | -- | L1 | CSV and TSV tables with their columns, types and row counts |
 | `array` | .npy, .npz, .parquet, .h5, .hdf5, .mat | `numpy`, `h5py`, `scipy.io`, `pyarrow.parquet`, `fastparquet`, `polars` | -- | -- | L1 | NPY, NPZ, HDF5, MAT and Parquet arrays: shapes and dtypes from the headers, and count, min, max and mean of numeric arrays within a value budget; NPY/NPZ need numpy even for the header |
 | `kicad` | .kicad_pcb, .kicad_sch, .kicad_sym, .kicad_mod, .kicad_wks | -- | -- | -- | L1 | KiCad boards, schematics, symbol and footprint libraries: title block, nets, footprints |
-| `eagle` | .schdoc, .pcbdoc, .prjpcb, .brd | -- | -- | -- | L1 | Eagle XML boards and schematics; a binary Altium document is registered with a note instead |
-| `gerber` | .gbr, .gtl, .gbl, .gts, .gbs | -- | -- | -- | L1 | Gerber layers: format, file function, apertures |
-| `excellon` | .drl, .x2 | -- | -- | -- | L1 | Excellon drill files: stated units, tools and hole counts |
+| `eagle` | .schdoc, .pcbdoc, .prjpcb, .brd, .sch | -- | -- | -- | L1 | Eagle XML boards and schematics; a binary Altium document is registered with a note instead |
+| `gerber` | .gbr, .gtl, .gbl, .gts, .gbs, .x2 | -- | -- | -- | L1 | Gerber layers: format, file function, apertures |
+| `excellon` | .drl | -- | -- | -- | L1 | Excellon drill files: stated units, tools and hole counts |
 | `ipc356` | .ipc356 | -- | -- | -- | L1 | IPC-D-356 netlists: parameters, references, nets |
 | `odb` | .odb | -- | -- | -- | L1 | ODB++ archives: job, units, steps and layers by name |
 | `text` | .md, .markdown, .txt, .text, .rst, .log, .adoc, .org | -- | -- | -- | L1/L3 | plain text files, and Markdown as documents with sections |
 | `structured` | .yaml, .yml, .json, .toml | -- | -- | -- | L1 | YAML, JSON and TOML files as records |
-| `zip` | .zip, .aedtz, .jar, .whl, .egg, .xpi, .vsix, .skprj | -- | -- | -- | L1 | ZIP-family archives: one entry each, members written to scratch and processed by their own connectors |
+| `zip` | .zip, .jar, .whl, .egg, .xpi, .vsix, .skprj | -- | -- | -- | L1 | ZIP-family archives: one entry each, members written to scratch and processed by their own connectors |
+| `tar` | .tar, .tgz, .gz, .bz2, .xz | -- | -- | -- | L1 | TAR-family archives (.tar, .tgz, .tar.gz, .tar.bz2, .tar.xz): safe extraction rejecting links and traversal paths |
 | `catalog` | *(anything; fallback)* | -- | -- | -- | L0 | anything no connector claimed: one catalog entry (name, folder, type, size, hash, neighbours) so the file stays findable |
 
 <!-- END GENERATED CONNECTOR TABLE -->

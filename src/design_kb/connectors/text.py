@@ -20,7 +20,7 @@ MAX_INDEXED_CHARS = 400_000  # per file: beyond this only the head and tail are 
 HEAD_TAIL = 200_000
 MAX_SECTIONS = 120  # per file; the rest is counted and reported, not indexed
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
-_SENTENCE_END = re.compile(r"(?<=[。！？；.!?;])\s+")
+_SENTENCE_END = re.compile(r"(?<=[。！？；])(?!$)\s*|(?<=[.!?;])\s+")
 
 
 def split_markdown(text: str) -> list[tuple[list[str], str, int, int]]:
@@ -102,38 +102,57 @@ def _split_long(paragraph: str, max_chars: int) -> list[str]:
 
 class TextConnector:
     id = "text"
-    version = "2"
+    version = "3"
     extensions = ("md", "markdown", "txt", "text", "rst", "log", "adoc", "org")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file
-        text = ctx.read_text().strip()
-        if not text:
-            return  # an empty extraction is not a success; the pipeline records it as such
         is_markdown = rec.ext in ("md", "markdown")
         level = Level.DOCUMENT if is_markdown else Level.PARSED
         base = catalog_fields(rec)
 
-        # A log of many megabytes would make tens of thousands of sections nobody
-        # reads. Past the limit only the head and the tail are indexed, which is
-        # where a log says what happened; the asset says that it was cut.
-        oversized = len(text) > MAX_INDEXED_CHARS
-        blocks: list[tuple[str, list[str], str]] = []
-        if oversized:
-            for marker, piece in (("head", text[:HEAD_TAIL]), ("tail", text[-HEAD_TAIL:])):
+        # For very large files (e.g. multi-hundred-MB logs), seek head and tail
+        # bytes directly instead of loading the entire file into memory.
+        byte_limit = 2 * HEAD_TAIL
+        if rec.size > byte_limit and rec.path is not None and rec.path.is_file():
+            with open(rec.path, "rb") as handle:
+                head_raw = handle.read(HEAD_TAIL)
+                handle.seek(max(HEAD_TAIL, rec.size - HEAD_TAIL))
+                tail_raw = handle.read(HEAD_TAIL)
+            head_text = head_raw.decode("utf-8", errors="replace").lstrip("\ufeff")
+            tail_text = tail_raw.decode("utf-8", errors="replace")
+            if not head_text.strip() and not tail_text.strip():
+                return
+            oversized = True
+            total_chars = rec.size
+            text_sample = head_text + "\n" + tail_text
+            blocks: list[tuple[str, list[str], str]] = []
+            for marker, piece in (("head", head_text[:HEAD_TAIL]), ("tail", tail_text[-HEAD_TAIL:])):
                 blocks.extend((marker, path, body) for path, body in _sections(piece, is_markdown))
         else:
-            blocks.extend(("", path, body) for path, body in _sections(text, is_markdown))
+            text = ctx.read_text().lstrip("\ufeff").strip()
+            if not text:
+                return  # an empty extraction is not a success; the pipeline records it as such
+            oversized = len(text) > MAX_INDEXED_CHARS
+            total_chars = len(text)
+            text_sample = text
+            blocks = []
+            if oversized:
+                for marker, piece in (("head", text[:HEAD_TAIL]), ("tail", text[-HEAD_TAIL:])):
+                    blocks.extend((marker, path, body) for path, body in _sections(piece, is_markdown))
+            else:
+                blocks.extend(("", path, body) for path, body in _sections(text, is_markdown))
+
         dropped = max(0, len(blocks) - MAX_SECTIONS)
         blocks = blocks[:MAX_SECTIONS]
 
-        outline = [path[-1] for marker, path, _body in blocks if path]
+        outline = [path[-1] for _marker, path, _body in blocks if path]
         fields: dict = {
             **base,
-            "n_chars": len(text),
+            "n_chars": total_chars,
             "n_sections": len(blocks),
             "truncated": oversized,
-            "indexed_chars": min(len(text), 2 * HEAD_TAIL) if oversized else len(text),
+            "indexed_chars": min(total_chars, 2 * HEAD_TAIL) if oversized else total_chars,
         }
         if dropped:
             fields["sections_dropped"] = dropped
@@ -143,26 +162,25 @@ class TextConnector:
             kind="document",
             title=_display_name(rec),
             locator="root",
-            text="\n".join(outline) if outline else text[:1500],
+            text="\n".join(outline) if outline else text_sample[:1500],
             fields=fields,
             tags=["document", rec.ext],
             level=level,
-            evidence={"text_sha256": text_hash(text)},
+            evidence={"text_sha256": text_hash(text_sample)},
         )
         for number, (marker, path, body) in enumerate(blocks, start=1):
-            title = " > ".join(path) if path else f"{_display_name(rec)} (part {number})"
+            base_title = " > ".join(path) if path else f"{_display_name(rec)} (part {number})"
             if marker:
-                title = f"[{marker}] {title}"
+                base_title = f"[{marker}] {base_title}"
             for part, chunk in enumerate(split_paragraphs(body), start=1):
-                if part > 1:
-                    title = f"{title} [{part}]"
+                chunk_title = f"{base_title} [{part}]" if part > 1 else base_title
                 yield AssetDraft(
                     kind="section",
-                    title=title,
+                    title=chunk_title,
                     locator=f"s{number}" + (f".{part}" if part > 1 else ""),
                     text=chunk,
                     fields={**base, "heading_path": path, "ordinal": number, "part_of": marker or None},
-                    tags=["section", rec.ext, *( [marker] if marker else [] )],
+                    tags=["section", rec.ext, *([marker] if marker else [])],
                     level=level,
                     evidence={"text_sha256": text_hash(chunk)},
                     parent="root",

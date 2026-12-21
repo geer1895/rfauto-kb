@@ -56,10 +56,14 @@ def _pick_quote(asset: dict[str, Any] | None, preferred: str | None = None) -> s
 def _template_matches_rule(resolved_template: str | None, applicable_models: Any) -> bool:
     if not resolved_template or not applicable_models:
         return True
-    if not isinstance(applicable_models, list):
+    if isinstance(applicable_models, str):
+        items = [part.strip() for part in re.split(r"[,;/]", applicable_models) if part.strip()]
+    elif isinstance(applicable_models, list):
+        items = [str(item).strip() for item in applicable_models if str(item).strip()]
+    else:
         return True
-    lowered = {str(item).strip().lower() for item in applicable_models if str(item).strip()}
-    if not lowered or "all" in lowered:
+    lowered = {item.lower() for item in items}
+    if not lowered or "all" in lowered or "*" in lowered or "any" in lowered:
         return True
     tpl = resolved_template.lower()
     short = tpl.split("_", 1)[0]
@@ -263,7 +267,9 @@ def diagnose_design(
     resolved_template = template_family or facets.template
     resolved_f0 = f0_ghz if f0_ghz is not None else facets.f0_ghz
     resolved_substrate = substrate or facets.substrate
-    resolved_fidelity = fidelity or ("hfss" if facets.real_only else "fake" if facets.fake_only else None)
+    # Never overwrite real_only to "hfss" (which silently drops openems/ads/cst/comsol/elmer/mixed).
+    resolved_fidelity = fidelity or ("fake" if facets.fake_only else None)
+    effective_allow_fake = bool(allow_fake or facets.fake_only) and not facets.real_only
     if resolved_fidelity and resolved_fidelity not in _REAL and resolved_fidelity != "fake":
         resolved_fidelity = fidelity
 
@@ -312,8 +318,16 @@ def diagnose_design(
             substrate=resolved_substrate,
             top_k=max(top_k, 25),
             fidelity=resolved_fidelity,
-            allow_fake=allow_fake,
+            allow_fake=effective_allow_fake,
         )
+        if facets.real_only and not fidelity and pack.get("points"):
+            pack = {
+                **pack,
+                "points": [
+                    pt for pt in pack["points"]
+                    if str(pt.get("fidelity_tier") or pt.get("channel") or "").lower() in _REAL
+                ],
+            }
         recorded_bounds = pack.get("recorded_bounds") or {}
         notes.extend(pack.get("notes") or [])
         if pack.get("points"):

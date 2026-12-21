@@ -121,3 +121,51 @@ def test_a_relative_name_behind_a_directory_descriptor_is_still_protected(tmp_pa
         os.close(fd)
     assert live.protects(str(source / "sub"))
     assert (source / "keep.txt").is_file() and (source / "sub/inner.txt").is_file()
+
+
+def test_install_reuses_single_guard_and_merges_paths(tmp_path: Path) -> None:
+    first_src = _fresh(tmp_path, "merge_a")
+    second_src = _fresh(tmp_path, "merge_b")
+    allow_a = tmp_path / "allow_a"
+    allow_a.mkdir()
+    allow_b = tmp_path / "allow_b"
+    allow_b.mkdir()
+
+    g1 = guard.install([str(first_src)], [str(allow_a)])
+    with pytest.raises(PermissionError, match="write guard"):
+        (first_src / "x.txt").write_text("no", encoding="utf-8")
+    assert len(g1.blocked) == 1
+
+    g2 = guard.install([str(second_src)], [str(allow_b)])
+    assert g1 is g2
+    assert g2.blocked == []
+    assert g2.protects(str(first_src / "keep.txt"))
+    assert g2.protects(str(second_src / "keep.txt"))
+    assert not g2.protects(str(allow_a / "ok.txt"))
+    assert not g2.protects(str(allow_b / "ok.txt"))
+
+
+def test_is_under_handles_root_and_sibling_prefixes() -> None:
+    if os.name == "nt":
+        assert guard._is_under("c:\\foo\\bar", "c:\\")
+        assert guard._is_under("c:\\foo", "c:\\foo")
+        assert not guard._is_under("c:\\foo_extra\\bar", "c:\\foo")
+        assert not guard._is_under("d:\\foo\\bar", "c:\\foo")
+    else:
+        assert guard._is_under("/tmp/bar", "/")
+        assert guard._is_under("/tmp/foo", "/tmp/foo")
+        assert not guard._is_under("/tmp/foo_extra/bar", "/tmp/foo")
+
+
+def test_realpath_stops_symlink_bypass(tmp_path: Path) -> None:
+    source = _fresh(tmp_path, "real_src")
+    link = tmp_path / "alias_src"
+    try:
+        os.symlink(source, link, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    live = guard.install([str(source)], [])
+    assert live.protects(str(link / "keep.txt"))
+    with pytest.raises(PermissionError, match="write guard"):
+        (link / "via_link.txt").write_text("no", encoding="utf-8")

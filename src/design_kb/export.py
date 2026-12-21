@@ -29,7 +29,7 @@ from typing import Any
 from . import __version__
 from .contracts import AssetDraft, FileRecord
 from .search import SearchQuery, run_search
-from .security import clean, patterns_run, scan
+from .security import clean_and_scan, patterns_run
 from .store import Store
 
 MAX_ASSETS = 200_000
@@ -72,13 +72,14 @@ def export(store: Store, out: Path, *, root: str | None = None, query: str | Non
         # The file list names folders; keep root names and paths inside them, never where the folders are.
         asset["files"] = [{"root": item["root"], "path": item["rel_path"]} for item in asset["files"]]
         asset.pop("text_sha256", None)
-    cleaned = clean(assets)
-    findings = scan(cleaned)
+    payload, findings = clean_and_scan({"title": title, "assets": assets})
+    clean_title = payload["title"]
+    cleaned = payload["assets"]
     kinds: dict[str, int] = {}
     for asset in cleaned:
         kinds[asset["kind"]] = kinds.get(asset["kind"], 0) + 1
     manifest = {
-        "title": title, "made_by": f"design-kb {__version__}", "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "title": clean_title, "made_by": f"design-kb {__version__}", "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "n_assets": len(cleaned), "kinds": dict(sorted(kinds.items())), "skipped": skipped,
         "selection": {"root": root, "query": query, "by_id": bool(asset_ids)},
         "check": {"patterns_run": patterns_run(), "findings": len(findings), "forced": bool(force) and bool(findings)},
@@ -89,39 +90,60 @@ def export(store: Store, out: Path, *, root: str | None = None, query: str | Non
     manifest["check"]["findings_listed"] = findings[:50] if force else []
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_suffix(out.suffix + ".part")
-    with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as pack:
-        pack.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-        pack.writestr("assets.json", json.dumps(cleaned, ensure_ascii=False, indent=1))
-        pack.writestr("assets.md", markdown(cleaned, manifest))
-        pack.writestr("library.sqlite3", _portable(cleaned))
-    temporary.replace(out)
+    try:
+        with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as pack:
+            pack.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+            pack.writestr("assets.json", json.dumps(cleaned, ensure_ascii=False, indent=1))
+            pack.writestr("assets.md", markdown(cleaned, manifest))
+            pack.writestr("library.sqlite3", _portable(cleaned))
+        temporary.replace(out)
+    except BaseException:
+        if temporary.exists():
+            temporary.unlink(missing_ok=True)
+        raise
     return manifest
 
 
 def _portable(assets: list[dict[str, Any]]) -> bytes:
-    """A library that holds only these assets, under one root named ``export``."""
+    """A library that holds only these assets, keeping their scrubbed (root, rel_path) provenance."""
     from tempfile import TemporaryDirectory
 
     with TemporaryDirectory() as scratch:
         path = Path(scratch) / "library.sqlite3"
         store = Store.open(path)
-        store.upsert_root("export", "export", "", False, {"portable": True})
-        drafts = []
+        grouped: dict[tuple[str, str], list[AssetDraft]] = {}
+        roots_seen: set[str] = set()
         for number, asset in enumerate(assets, start=1):
-            drafts.append(AssetDraft(
+            draft = AssetDraft(
                 kind=asset["kind"], title=asset["title"], locator=asset["locator"] or f"#{number}",
                 text=asset.get("text", ""), fields=asset.get("fields") or {}, tags=list(asset.get("tags") or []),
                 level=int(asset.get("level") or 0), method=asset.get("method") or "deterministic",
                 evidence=dict(asset.get("evidence") or {}), asset_id=asset["asset_id"],
+            )
+            file_entries = asset.get("files") or [{"root": "export", "path": "pack.json"}]
+            for item in file_entries:
+                root_name = str(item.get("root") or "export")
+                rel_path = str(item.get("path") or "pack.json")
+                roots_seen.add(root_name)
+                grouped.setdefault((root_name, rel_path), []).append(draft)
+        for root_name in sorted(roots_seen):
+            store.upsert_root(root_name, root_name, "", False, {"portable": True})
+        for (root_name, rel_path), drafts in sorted(grouped.items()):
+            name = rel_path.replace("\\", "/").rsplit("/", 1)[-1] or rel_path
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            file_id = store.upsert_file(FileRecord(
+                path=Path(rel_path), rel_path=rel_path, name=name, ext=ext,
+                size=0, mtime_ns=0, content_sha256="export", root_id=root_name,
+                root_path=Path(""),
             ))
-        record_path = Path(scratch) / "pack.json"
-        file_id = store.upsert_file(FileRecord(path=record_path, rel_path="pack.json", name="pack.json", ext="json",
-                                               size=0, mtime_ns=0, content_sha256="export", root_id="export",
-                                               root_path=Path(scratch)))
-        store.replace_assets(file_id, drafts, content_sha256="export", connector_id="export",
-                             connector_version=__version__)
-        store.conn.execute("UPDATE roots SET path = '' WHERE id = 'export'")
+            store.replace_assets(
+                file_id, drafts, content_sha256="export",
+                connector_id="export", connector_version=__version__,
+            )
+        store.conn.execute("UPDATE roots SET path = ''")
         store.commit()
+        store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        store.conn.execute("VACUUM")
         store.close()
         return path.read_bytes()
 

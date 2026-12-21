@@ -331,7 +331,10 @@ def test_scaling_band_change_on_same_substrate(tmp_path: Path) -> None:
     assert arm["suggested_range"]["low"] == pytest.approx(round(18.0 * factor, 6), abs=1e-6)
     assert arm["suggested_range"]["high"] == pytest.approx(round(19.0 * factor, 6), abs=1e-6)
     series = res["scaled_params"]["series_w_mm"]
-    assert series["scale_factor"]["median"] == pytest.approx(factor, rel=1e-6)
+    assert series["scaled"] is False
+    assert series["scaling_policy"] == "unchanged_first_order"
+    assert "series_w_mm" in res["unscaled_params"]
+    assert "unchanged_first_order" in res["unscaled_params"]["series_w_mm"]
     # Thickness and non-length parameters are named as unscaled, with the reason.
     assert "sub_h_mm" in res["unscaled_params"] and "thick" in res["unscaled_params"]["sub_h_mm"]
     assert "coupling_deg" in res["unscaled_params"] and "not a recorded length" in res["unscaled_params"]["coupling_deg"]
