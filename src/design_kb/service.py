@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import math
 import statistics
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from .search import SearchQuery, hybrid_search, related_hits, run_stats
@@ -184,6 +186,71 @@ _RUN_KEYS = (
 )
 
 
+def _has_design_facets(store: Store) -> bool:
+    """Return True when ``design_facets`` exists and contains at least one row."""
+    table = store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'design_facets'"
+    ).fetchone()
+    if table is None:
+        return False
+    return store.conn.execute("SELECT 1 FROM design_facets LIMIT 1").fetchone() is not None
+
+
+def _hydrate_assets(
+    store: Store,
+    asset_ids: list[str],
+    keys: tuple[str, ...],
+) -> dict[str, dict[str, Any]]:
+    """Batch-hydrate selected JSON fields from ``assets`` for known ``asset_id``s."""
+    out: dict[str, dict[str, Any]] = {}
+    if not asset_ids:
+        return out
+    unique_keys = tuple(dict.fromkeys(keys))
+    columns = ", ".join(
+        f"json_extract(a.fields_json, '$.{key}') AS \"{key}\"" for key in unique_keys
+    )
+    for start in range(0, len(asset_ids), 400):
+        chunk = asset_ids[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        rows = store.conn.execute(
+            f"SELECT a.asset_id, {columns} FROM assets a WHERE a.asset_id IN ({marks})",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            record: dict[str, Any] = {"asset_id": row["asset_id"]}
+            for key in unique_keys:
+                value = row[key]
+                if isinstance(value, str) and value[:1] in "[{":
+                    try:
+                        value = json.loads(value)
+                    except ValueError:
+                        pass
+                record[key] = value
+            out[str(row["asset_id"])] = record
+    return out
+
+
+def _hydrate_runs_by_id(store: Store, run_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Look up ``design_run`` records via the indexed ``design_facets.run_id`` column."""
+    if not run_ids:
+        return {}
+    run_aids: list[str] = []
+    for start in range(0, len(run_ids), 400):
+        chunk = run_ids[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        for row in store.conn.execute(
+            f"SELECT asset_id FROM design_facets WHERE kind = 'design_run' AND run_id IN ({marks})",
+            chunk,
+        ):
+            run_aids.append(str(row[0]))
+    hydrated = _hydrate_assets(store, run_aids, _RUN_KEYS)
+    return {
+        rec["run_id"]: rec
+        for rec in hydrated.values()
+        if rec.get("run_id") is not None
+    }
+
+
 def _select(store: Store, kind: str, keys: tuple[str, ...], extra_where: str = "") -> list[dict[str, Any]]:
     # Field names are quoted: one of them, "commit", is also an SQL keyword.
     columns = ", ".join(
@@ -259,7 +326,6 @@ def prior_pack(
     - Records with no recorded cost cannot be ranked and are not in ``points``;
       verified designs among them are listed separately.
     """
-    runs = {run["run_id"]: run for run in _select(store, "design_run", _RUN_KEYS)}
     request_span = _span(f0_ghz, band_ghz, None)
     excluded = {"other_fidelity": 0, "fake_channel": 0, "no_params": 0, "no_cost": 0, "duplicates": 0}
     candidates: list[dict[str, Any]] = []
@@ -298,15 +364,51 @@ def prior_pack(
         candidates.append({"reference": False, "params": numeric, "cost": cost,
                            "record": record, "run": run, "channel": channel, "tier": tier})
 
-    for point in _select(store, "eval_point", _POINT_KEYS):
-        if point.get("template_family") == template_family:
-            consider(point, runs.get(point.get("run_id")))
-    for run in _select(store, "design_run", (*_RUN_KEYS, "params", "cost", "verdict")):
-        if run.get("template_family") == template_family:
-            consider(run, run)
-    for design in _select(store, "verified_design", (*_POINT_KEYS, "template_family")):
-        if design.get("template_family") == template_family:
-            consider(design, None)
+    if _has_design_facets(store):
+        facet_rows = store.query_facets(
+            kinds=("eval_point", "design_run", "verified_design"),
+            template=template_family,
+            template_match="family",
+            limit=1_000_000,
+        )
+        ep_ids = [str(r["asset_id"]) for r in facet_rows if r.get("kind") == "eval_point"]
+        run_aids = [str(r["asset_id"]) for r in facet_rows if r.get("kind") == "design_run"]
+        vd_ids = [str(r["asset_id"]) for r in facet_rows if r.get("kind") == "verified_design"]
+
+        ep_records = _hydrate_assets(store, ep_ids, _POINT_KEYS)
+        needed_run_ids = sorted({
+            str(rec["run_id"])
+            for rec in ep_records.values()
+            if rec.get("template_family") == template_family and rec.get("run_id") is not None
+        })
+        runs = _hydrate_runs_by_id(store, needed_run_ids)
+        for aid in ep_ids:
+            point = ep_records.get(aid)
+            if point is not None and point.get("template_family") == template_family:
+                consider(point, runs.get(point.get("run_id")))
+
+        run_records = _hydrate_assets(store, run_aids, (*_RUN_KEYS, "params", "cost", "verdict"))
+        for aid in run_aids:
+            run = run_records.get(aid)
+            if run is not None and run.get("template_family") == template_family:
+                consider(run, run)
+
+        vd_records = _hydrate_assets(store, vd_ids, (*_POINT_KEYS, "template_family"))
+        for aid in vd_ids:
+            design = vd_records.get(aid)
+            if design is not None and design.get("template_family") == template_family:
+                consider(design, None)
+    else:
+        runs = {run["run_id"]: run for run in _select(store, "design_run", _RUN_KEYS)}
+        for point in _select(store, "eval_point", _POINT_KEYS):
+            if point.get("template_family") == template_family:
+                consider(point, runs.get(point.get("run_id")))
+        for run in _select(store, "design_run", (*_RUN_KEYS, "params", "cost", "verdict")):
+            if run.get("template_family") == template_family:
+                consider(run, run)
+        for design in _select(store, "verified_design", (*_POINT_KEYS, "template_family")):
+            if design.get("template_family") == template_family:
+                consider(design, None)
 
     # Rank, then keep one entry per distinct parameter vector. A design a person promoted comes
     # before everything else: that is a judgement the library was given, not one it made.
@@ -820,3 +922,80 @@ def read_single_file(
         allow_aedt=allow_aedt,
         guard=guard,
     )
+
+
+def waveform_features(store: Store, asset_id: str) -> dict[str, Any] | None:
+    """Return derived RF waveform features for ``asset_id``, or ``None`` if absent."""
+    from .waveform_features import get_waveform_features
+
+    return get_waveform_features(store, asset_id)
+
+
+def search_waveforms_by_features(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Search indexed S-parameter assets by derived RF waveform features."""
+    from .waveform_features import search_by_features
+
+    hits = search_by_features(store, **kwargs)
+    return {"mode": "features", "total": len(hits), "hits": hits}
+
+
+def compare_curves(
+    path_a: str | Path,
+    path_b: str | Path,
+    *,
+    band_ghz: list[float] | None = None,
+    store: Store | None = None,
+) -> dict[str, Any]:
+    """Compare two Touchstone or S-parameter CSV curves on their overlapping frequency grid."""
+    from .finder import compare_s_param_curves
+
+    return compare_s_param_curves(Path(path_a), Path(path_b), band_ghz=band_ghz, store=store)
+
+
+def empirical_jacobian(store: Store, template: str, **kwargs: Any) -> dict[str, Any]:
+    """Compute within-run empirical Jacobian & gradient estimates for ``template``."""
+    from .jacobian import build_empirical_jacobian
+
+    return build_empirical_jacobian(store, template, **kwargs)
+
+
+def candidate_ood_score(plan: Mapping[str, Any], params: Mapping[str, float]) -> dict[str, Any]:
+    """Score a candidate parameter vector for out-of-distribution drift against ``plan``."""
+    from .acceleration import score_candidate_ood
+
+    return score_candidate_ood(plan, params)
+
+
+def consolidate_template(store: Store, template: str, **kwargs: Any) -> dict[str, Any]:
+    """Deterministic offline consolidation report for one ``template`` family."""
+    from .consolidate import consolidate_template as _consolidate_template
+
+    return _consolidate_template(store, template, **kwargs)
+
+
+def consolidate_library(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Deterministic offline consolidation report across top templates in the library."""
+    from .consolidate import consolidate_library as _consolidate_library
+
+    return _consolidate_library(store, **kwargs)
+
+
+def explain_asset_path(store: Store, src_id: str, dst_id: str, **kwargs: Any) -> dict[str, Any]:
+    """Find and explain the shortest relation path between ``src_id`` and ``dst_id``."""
+    from .graph import explain_path
+
+    return explain_path(store, src_id, dst_id, **kwargs)
+
+
+def record_note_outcome(store: Store, note_id: str, **kwargs: Any) -> dict[str, Any]:
+    """Record a validation/contradiction outcome receipt against a design note."""
+    from .memory import record_note_outcome as _record_note_outcome
+
+    return _record_note_outcome(store, note_id, **kwargs)
+
+
+def supersede_note(store: Store, old_note_id: str, new_note_id: str, **kwargs: Any) -> dict[str, Any]:
+    """Mark ``old_note_id`` as superseded by ``new_note_id``."""
+    from .memory import supersede_note as _supersede_note
+
+    return _supersede_note(store, old_note_id, new_note_id, **kwargs)

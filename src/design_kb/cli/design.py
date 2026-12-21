@@ -550,3 +550,133 @@ def register(app: typer.Typer) -> None:
         finally:
             session.close()
         _emit(result, json_output)
+
+    @app.command()
+    def jacobian(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        band: Annotated[str | None, typer.Option("--band", help="Band string LO-HI in GHz, e.g. 2.3-2.5.")] = None,
+        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
+        real_only: Annotated[bool, typer.Option("--real-only", help="Only real EM solver records.")] = False,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the Jacobian report as JSON.")] = True,
+    ) -> None:
+        """Compute empirical within-run Jacobian and gradient estimates for a template family."""
+        from ..service import empirical_jacobian
+
+        session: Session = ctx.obj
+        try:
+            report = empirical_jacobian(
+                session.store(),
+                template,
+                band=band,
+                substrate=substrate,
+                real_solver_only=real_only,
+                allow_fake=allow_fake,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"{report.get('template')}: {report.get('n_eval_points', 0)} point(s) in "
+            f"{report.get('n_groups', 0)} group(s), {len(report.get('entries') or [])} entry/entries"
+        )
+        for entry in (report.get("entries") or [])[:20]:
+            typer.echo(
+                f"  {entry.get('metric')} / {entry.get('param')}: "
+                f"slope={entry.get('median_slope')}  elasticity={entry.get('median_elasticity')}  "
+                f"sign_consistency={entry.get('sign_consistency')}  n={entry.get('n_observations')}"
+            )
+
+    @app.command()
+    def consolidate(
+        ctx: typer.Context,
+        template: Annotated[str | None, typer.Argument(help="Template family; omit to summarize top templates.")] = None,
+        limit_templates: Annotated[
+            int, typer.Option("--limit-templates", help="Maximum templates to summarize when omitted.")
+        ] = 20,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the summary as JSON.")] = True,
+    ) -> None:
+        """Run deterministic offline consolidation over facets, notes, and outcome receipts."""
+        from ..service import consolidate_library, consolidate_template
+
+        session: Session = ctx.obj
+        try:
+            store = session.store()
+            report = (
+                consolidate_template(store, template)
+                if template
+                else consolidate_library(store, limit_templates=limit_templates)
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        if template:
+            typer.echo(
+                f"{report.get('template')}: {report.get('n_facets', 0)} facet(s) "
+                f"({report.get('n_runs', 0)} run(s), {report.get('n_eval_points', 0)} point(s), "
+                f"{report.get('n_s_params', 0)} s_param(s))"
+            )
+        else:
+            typer.echo(f"consolidated {report.get('n_templates', 0)} template(s)")
+            for item in report.get("templates") or []:
+                typer.echo(
+                    f"  {item.get('template')}: {item.get('n_facets', 0)} facet(s), "
+                    f"{item.get('n_runs', 0)} run(s), {item.get('n_eval_points', 0)} point(s)"
+                )
+
+    @app.command("compare-curves")
+    def compare_curves(
+        ctx: typer.Context,
+        file_a: Annotated[Path, typer.Argument(help="First Touchstone (.sNp/.ts) or S-parameter CSV file.")],
+        file_b: Annotated[Path, typer.Argument(help="Second Touchstone (.sNp/.ts) or S-parameter CSV file.")],
+        band: Annotated[
+            tuple[float, float] | None,
+            typer.Option("--band", help="Optional overlapping band in GHz, e.g. --band 2.3 2.5."),
+        ] = None,
+        suggest_rules: Annotated[
+            bool, typer.Option("--suggest-rules", help="Match detected deltas to troubleshooting rules in the library.")
+        ] = False,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the comparison as JSON.")] = True,
+    ) -> None:
+        """Compare two S-parameter curves on their overlapping frequency grid."""
+        from ..service import compare_curves as run_compare_curves
+
+        session: Session = ctx.obj
+        try:
+            store = session.store() if suggest_rules else None
+            report = run_compare_curves(
+                file_a,
+                file_b,
+                band_ghz=list(band) if band else None,
+                store=store,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"overlap={report.get('overlap_band_ghz')} GHz  grid={report.get('grid_points')}  "
+            f"s11_rmse={report.get('s11_db_rmse')} dB  s11_mae={report.get('s11_db_mae')} dB  "
+            f"corr={report.get('s11_db_corr')}"
+        )
+        symptoms = (report.get("delta") or {}).get("symptoms") or []
+        if symptoms:
+            typer.echo("symptoms: " + ", ".join(str(s) for s in symptoms))
+        rules = report.get("suggested_rules") or []
+        if rules:
+            typer.echo(f"suggested rules: {len(rules)}")

@@ -22,6 +22,7 @@ TOOLS = {
     "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations", "dkb_pareto_front",
     "dkb_transfer_prior", "dkb_record_note",
     "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
+    "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
 }
 COMPACT_TOOLS = {
     "dkb_search", "dkb_get", "dkb_case", "dkb_accelerate",
@@ -238,13 +239,13 @@ async def test_graph_tool_leads_from_an_asset_along_the_relations(library: Path)
     run = hits["hits"][0]["asset_id"]
     around = await call(server, "dkb_graph_neighbors", {"asset_ids": [run], "hops": 1})
     assert around["nodes"][0] == {"id": run, "kind": "design_run", "title": around["nodes"][0]["title"],
-                                  "hops": 0, "why": "seed"}
+                                  "hops": 0, "why": "seed", "path": []}
     reached = [node for node in around["nodes"] if node["hops"] == 1]
     assert reached and all(node["why"].startswith("via ") for node in reached)
     assert around["edges"] and all({"src", "dst", "rel", "weight", "source_method"} <= set(edge)
                                    for edge in around["edges"])
     assert await call(server, "dkb_graph_neighbors", {"asset_ids": ["no-such-asset"]}) == {
-        "nodes": [{"id": "no-such-asset", "kind": "unknown", "title": "", "hops": 0, "why": "seed"}],
+        "nodes": [{"id": "no-such-asset", "kind": "unknown", "title": "", "hops": 0, "why": "seed", "path": []}],
         "edges": [], "notes": []}
 
 

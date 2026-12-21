@@ -672,6 +672,35 @@ def register(app: typer.Typer) -> None:
             session.close()
         typer.echo(f"indexed {_n(count)} assets")
 
+    @app.command("wave-features")
+    def wave_features(
+        ctx: typer.Context,
+        asset_id: Annotated[str, typer.Argument(help="Asset id of an indexed S-parameter curve.")],
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the waveform features as JSON.")] = True,
+    ) -> None:
+        """Show derived RF waveform features stored for an S-parameter asset."""
+        from ..service import waveform_features as get_waveform_features
+
+        session: Session = ctx.obj
+        try:
+            feats = get_waveform_features(session.store(), asset_id)
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if feats is None:
+            typer.secho(f"no waveform features for asset: {asset_id}", err=True)
+            raise typer.Exit(code=1)
+        if json_output:
+            _emit(feats, True)
+            return
+        typer.echo(f"asset={asset_id}")
+        for key, value in feats.items():
+            if key == "asset_id":
+                continue
+            typer.echo(f"  {key}: {value}")
+
     @app.command("wave-search")
     def wave_search(
         ctx: typer.Context,
@@ -680,6 +709,15 @@ def register(app: typer.Typer) -> None:
         s11_max: Annotated[float | None, typer.Option("--s11-max", help="Max allowed S11 in dB.")] = None,
         s21_min: Annotated[float | None, typer.Option("--s21-min", help="Min allowed S21 in dB.")] = None,
         s21_max: Annotated[float | None, typer.Option("--s21-max", help="Max allowed S21 in dB.")] = None,
+        f_res_min: Annotated[float | None, typer.Option("--f-res-min", help="Min resonance frequency in GHz.")] = None,
+        f_res_max: Annotated[float | None, typer.Option("--f-res-max", help="Max resonance frequency in GHz.")] = None,
+        fbw_min: Annotated[float | None, typer.Option("--fbw-min", help="Min fractional bandwidth in percent.")] = None,
+        q_min: Annotated[float | None, typer.Option("--q-min", help="Min loaded Q factor.")] = None,
+        q_max: Annotated[float | None, typer.Option("--q-max", help="Max loaded Q factor.")] = None,
+        amp_imb_max: Annotated[float | None, typer.Option("--amp-imb-max", help="Max amplitude imbalance in dB.")] = None,
+        phase_diff: Annotated[float | None, typer.Option("--phase-diff", help="Target phase difference in degrees.")] = None,
+        isolation_max: Annotated[float | None, typer.Option("--isolation-max", help="Max isolation coupling in dB.")] = None,
+        gd_ripple_max: Annotated[float | None, typer.Option("--gd-ripple-max", help="Max group-delay ripple in ns.")] = None,
         curve_file: Annotated[
             Path | None,
             typer.Option("--curve-file", help="Touchstone (.sNp/.ts) or S-parameter CSV query curve."),
@@ -689,12 +727,33 @@ def register(app: typer.Typer) -> None:
         limit: Annotated[int, typer.Option("--limit", help="Maximum matches to return.")] = 20,
         json_output: JsonFlag = False,
     ) -> None:
-        """Search indexed S-parameter waveform signatures by mask or query curve."""
-        from ..service import waveform_search
+        """Search indexed S-parameter waveform signatures by mask, query curve, or derived features."""
+        from ..service import search_waveforms_by_features, waveform_search
+
+        feature_filters = {
+            "f_res_min_ghz": f_res_min,
+            "f_res_max_ghz": f_res_max,
+            "fbw_min_pct": fbw_min,
+            "q_min": q_min,
+            "q_max": q_max,
+            "amp_imbalance_max_db": amp_imb_max,
+            "phase_diff_target_deg": phase_diff,
+            "isolation_max_db": isolation_max,
+            "gd_ripple_max_ns": gd_ripple_max,
+        }
+        has_feature_flags = any(value is not None for value in feature_filters.values())
 
         session: Session = ctx.obj
         try:
-            if curve_file is not None:
+            if has_feature_flags and curve_file is not None:
+                raise ValueError("cannot combine --curve-file with derived waveform feature flags")
+            if has_feature_flags:
+                result = search_waveforms_by_features(
+                    session.store(),
+                    **feature_filters,
+                    limit=limit,
+                )
+            elif curve_file is not None:
                 freqs_hz, s11_db, s21_db, detected_ports = _load_curve_file(curve_file)
                 result = waveform_search(
                     session.store(),
@@ -718,7 +777,7 @@ def register(app: typer.Typer) -> None:
                 )
         except (ValueError, FileNotFoundError, OSError) as exc:
             typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
+            raise typer.Exit(code=1 if has_feature_flags else 2) from exc
         finally:
             session.close()
         if json_output:
@@ -730,6 +789,11 @@ def register(app: typer.Typer) -> None:
             if result.get("mode") == "curve":
                 score = hit.get("similarity", hit.get("rmse_db"))
                 typer.echo(f"{idx:2d}. {hit.get('asset_id')}  score={score}  ports={hit.get('n_ports')}")
+            elif result.get("mode") == "features":
+                typer.echo(
+                    f"{idx:2d}. {hit.get('asset_id')}  f_res_ghz={hit.get('f_res_ghz')}  "
+                    f"fbw_pct={hit.get('fbw_pct')}  loaded_q={hit.get('loaded_q')}"
+                )
             else:
                 typer.echo(
                     f"{idx:2d}. {hit.get('asset_id')}  violation_db={hit.get('violation_db')}  "

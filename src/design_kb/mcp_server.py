@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -39,7 +40,10 @@ INSTRUCTIONS_FULL = (
     "evaluations, dkb_compare compares recorded assets side by side, dkb_find_design filters by "
     "target specs, dkb_diagnose gathers troubleshooting rules and sensitivity rankings, "
     "dkb_graph_neighbors walks asset relations, dkb_pareto_front computes trade-offs (capped at "
-    "50 points by default), dkb_transfer_prior scales across bands/substrates, and dkb_record_note "
+    "50 points by default), dkb_transfer_prior scales across bands/substrates, dkb_jacobian computes "
+    "within-run empirical sensitivities, dkb_waveform_features reads derived RF waveform features, "
+    "dkb_consolidate_summary aggregates facets, notes and receipts, dkb_compare_curves compares two "
+    "S-parameter curves inside registered roots, and dkb_record_note "
     "proposes an evidence-checked note for human review. Use dkb_verify_citations to check verbatim "
     "quotes and parameter provenance before citing them. Clients invoking on-demand reads or large "
     "queries should set tool_timeout_sec >= 300. Every result names the file it came from; quote "
@@ -122,8 +126,12 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
     from .search import SearchQuery
     from .service import (
         acceleration_plan,
+        compare_curves,
         compare_design_assets,
+        consolidate_library,
+        consolidate_template,
         diagnose_design_issue,
+        empirical_jacobian,
         export_prior_spec,
         find_designs_by_spec,
         group_stats,
@@ -133,6 +141,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         read_single_file,
         search_assets,
         verify_answer_citations,
+        waveform_features,
         waveform_search,
         worked_case,
     )
@@ -911,6 +920,61 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                 store.commit()
                 return note
 
+        def _allowed_roots() -> list[Path]:
+            roots: list[Path] = []
+            seen: set[str] = set()
+            for raw_dir in (
+                *(r.path for r in config.roots),
+                *(r["path"] for r in store.list_roots()),
+            ):
+                resolved = Path(raw_dir).resolve()
+                key = os.path.normcase(str(resolved))
+                if key not in seen:
+                    seen.add(key)
+                    roots.append(resolved)
+            return roots
+
+        def _assert_under_roots(candidate: Path, allowed: list[Path]) -> Path:
+            resolved = candidate.resolve()
+            r_norm = os.path.normcase(str(resolved))
+            for root_dir in allowed:
+                root_norm = os.path.normcase(str(root_dir))
+                try:
+                    if os.path.commonpath([root_norm, r_norm]) == root_norm:
+                        return resolved
+                except ValueError:
+                    continue
+            raise ValueError(f"curve path is outside registered roots: {candidate}")
+
+        def _resolve_curve_file(asset_id: str | None, raw_path: str | None, allowed: list[Path]) -> Path:
+            if asset_id:
+                asset = store.get_asset(asset_id)
+                if asset is None:
+                    raise ValueError(f"no such asset: {asset_id}")
+                for item in asset.get("files") or []:
+                    rec = store.get_root(item["root"])
+                    if rec is None:
+                        continue
+                    candidate = Path(rec["path"]) / item["rel_path"]
+                    resolved = _assert_under_roots(candidate, allowed)
+                    if resolved.is_file():
+                        return resolved
+                raise ValueError(f"asset {asset_id!r} has no accessible curve file inside registered roots")
+            if raw_path:
+                supplied = Path(raw_path)
+                if supplied.is_absolute():
+                    resolved = _assert_under_roots(supplied, allowed)
+                    if not resolved.is_file():
+                        raise ValueError(f"curve file does not exist: {raw_path}")
+                    return resolved
+                for root_dir in allowed:
+                    candidate = root_dir / supplied
+                    resolved = _assert_under_roots(candidate, [root_dir])
+                    if resolved.is_file():
+                        return resolved
+                raise ValueError(f"curve file not found inside registered roots: {raw_path}")
+            raise ValueError("provide asset_id_a/asset_id_b or path_a/path_b")
+
         @server.tool()
         def dkb_nearest_eval(
             template: str,
@@ -935,6 +999,112 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         substrate=substrate,
                         k=k,
                         max_points=max_points,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_jacobian(
+            template: str,
+            band: str | None = None,
+            substrate: str | None = None,
+            real_solver_only: bool = False,
+            allow_fake: bool = False,
+            include_unverified: bool = False,
+            max_points: int = 5000,
+        ) -> dict[str, Any]:
+            """Compute empirical within-run Jacobian and gradient estimates for ``template``.
+
+            Strictly derived from recorded evaluation groups (single-parameter finite
+            differences and standardized local ridge regression). Always flagged
+            ``derived=True`` and ``not_a_solver_result=True``.
+            """
+            with lock:
+                try:
+                    res = empirical_jacobian(
+                        store,
+                        template,
+                        band=band,
+                        substrate=substrate,
+                        real_solver_only=real_solver_only,
+                        allow_fake=allow_fake,
+                        include_unverified=include_unverified,
+                        max_points=max_points,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "template": template}
+
+        @server.tool()
+        def dkb_waveform_features(asset_id: str) -> dict[str, Any]:
+            """Return derived RF waveform features stored for an S-parameter ``asset_id``.
+
+            Includes resonance frequency, fractional bandwidth, loaded Q, group delay,
+            imbalance, isolation, and TDR peaks when recorded. Derived from sweeps,
+            never a fresh solver run.
+            """
+            with lock:
+                try:
+                    feats = waveform_features(store, asset_id)
+                    if feats is None:
+                        return {
+                            "ok": False,
+                            "error": f"no waveform features for asset: {asset_id}",
+                            "asset_id": asset_id,
+                        }
+                    return {"ok": True, **feats}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "asset_id": asset_id}
+
+        @server.tool()
+        def dkb_consolidate_summary(
+            template: str | None = None,
+            limit_templates: int = 20,
+            max_points: int = 5000,
+        ) -> dict[str, Any]:
+            """Deterministic offline consolidation over facets, design notes, and receipts.
+
+            Pass ``template`` for a single family summary, or omit to aggregate the
+            top ``limit_templates`` families by facet count. Zero model/solver calls.
+            """
+            with lock:
+                try:
+                    res = (
+                        consolidate_template(store, template, max_points=max_points)
+                        if template
+                        else consolidate_library(store, limit_templates=limit_templates)
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "template": template}
+
+        @server.tool()
+        def dkb_compare_curves(
+            asset_id_a: str | None = None,
+            asset_id_b: str | None = None,
+            path_a: str | None = None,
+            path_b: str | None = None,
+            band_ghz: list[float] | None = None,
+            suggest_rules: bool = False,
+        ) -> dict[str, Any]:
+            """Compare two S-parameter curves on their overlapping frequency grid.
+
+            Accepts ``asset_id_a``/``asset_id_b`` or ``path_a``/``path_b``. All file
+            paths are resolved strictly inside registered library roots.
+            """
+            with lock:
+                try:
+                    allowed = _allowed_roots()
+                    if not allowed:
+                        raise ValueError("no registered roots available for curve comparison")
+                    resolved_a = _resolve_curve_file(asset_id_a, path_a, allowed)
+                    resolved_b = _resolve_curve_file(asset_id_b, path_b, allowed)
+                    res = compare_curves(
+                        resolved_a,
+                        resolved_b,
+                        band_ghz=band_ghz,
+                        store=(store if suggest_rules else None),
                     )
                     return {"ok": True, **res}
                 except (ValueError, RuntimeError, OSError) as exc:
@@ -981,7 +1151,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1", help="http only. Loopback by default.")
     parser.add_argument("--port", type=int, default=8765, help="http only.")
     parser.add_argument("--profile", choices=("compact", "full"), default="full",
-                        help="Tool profile: compact (7 core tools) or full (all 23 tools).")
+                        help="Tool profile: compact (7 core tools) or full (all 27 tools).")
     parser.add_argument("--print-config", action="store_true",
                         help="Print a client registration snippet and exit.")
     args = parser.parse_args(argv)

@@ -777,6 +777,33 @@ def register(
             session.close()
         _emit(data, json_output)
 
+    @graph_app.command("explain")
+    def graph_explain(
+        ctx: typer.Context,
+        src_id: Annotated[str, typer.Argument(help="Starting asset or note id.")],
+        dst_id: Annotated[str, typer.Argument(help="Target asset or note id.")],
+        max_hops: Annotated[int, typer.Option("--max-hops", help="Maximum hops to search.")] = 4,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print JSON.")] = True,
+    ) -> None:
+        """Find and explain the shortest relation path between two assets."""
+        from ..service import explain_asset_path
+
+        session: Session = ctx.obj
+        try:
+            data = explain_asset_path(session.store(), src_id, dst_id, max_hops=max(0, max_hops))
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(data, True)
+            return
+        if not data.get("found"):
+            typer.echo(f"no path found between {src_id} and {dst_id} within {max(0, max_hops)} hop(s)")
+            return
+        typer.echo(f"hops={data['hops']}  {data['summary']}")
+
     # ----------------------------------------------------------------- design notes
     @note_app.command("add")
     def note_add(

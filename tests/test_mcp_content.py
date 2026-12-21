@@ -20,10 +20,12 @@ TOOLS = {
     "dkb_graph", "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
     "dkb_pareto_front", "dkb_transfer_prior", "dkb_record_note",
     "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
+    "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
 }
 SCHEMAD_TOOLS = {
     "dkb_search", "dkb_get", "dkb_context", "dkb_prior_pack",
     "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
+    "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
 }
 
 
@@ -253,6 +255,10 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
         "dkb_accelerate": {"template": "wilkinson_power_divider"},
         "dkb_nearest_eval": {"template": "wilkinson_power_divider", "params": {"arm_len_mm": 21.0}},
         "dkb_wave_search": {"f_min_ghz": 2.0, "f_max_ghz": 3.0},
+        "dkb_jacobian": {"template": "wilkinson_power_divider"},
+        "dkb_waveform_features": {"asset_id": run_asset},
+        "dkb_consolidate_summary": {"template": "wilkinson_power_divider"},
+        "dkb_compare_curves": {"path_a": "missing_a.s2p", "path_b": "missing_b.s2p"},
     }
     assert set(arguments) == SCHEMAD_TOOLS
 

@@ -169,6 +169,48 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "hits": (_ARR_OBJ, list, True),
         "error": (_STR_NULL, str, False),
     },
+    "dkb_jacobian": {
+        "ok": (_BOOL, bool, True),
+        "schema": (_STR_NULL, str, False),
+        "template": (_STR_NULL, str, False),
+        "n_eval_points": (_INT_NULL, int, False),
+        "n_groups": (_INT_NULL, int, False),
+        "entries": (_ARR_NULL, list, False),
+        "by_metric": (_OBJ_NULL, dict, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_waveform_features": {
+        "ok": (_BOOL, bool, True),
+        "asset_id": (_STR_NULL, str, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_consolidate_summary": {
+        "ok": (_BOOL, bool, True),
+        "schema": (_STR_NULL, str, False),
+        "template": (_STR_NULL, str, False),
+        "n_templates": (_INT_NULL, int, False),
+        "templates": (_ARR_NULL, list, False),
+        "n_facets": (_INT_NULL, int, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_compare_curves": {
+        "ok": (_BOOL, bool, True),
+        "overlap_band_ghz": (_ARR_NULL, list, False),
+        "grid_points": (_INT_NULL, int, False),
+        "s11_db_rmse": ({"type": ["number", "null"]}, float, False),
+        "s11_db_mae": ({"type": ["number", "null"]}, float, False),
+        "s11_db_corr": ({"type": ["number", "null"]}, float, False),
+        "delta": (_OBJ_NULL, dict, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
 }
 
 _OUTPUT_MODELS: dict[str, Any] = {}
@@ -201,6 +243,7 @@ TOOL_META: dict[str, dict[str, Any]] = {
         "dkb_context", "dkb_graph", "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
         "dkb_pareto_front", "dkb_transfer_prior", "dkb_record_note",
         "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
+        "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
     )
 }
 TOOL_META["dkb_record_note"]["annotations"] = {**_WRITE, "idempotent_hint": False}
