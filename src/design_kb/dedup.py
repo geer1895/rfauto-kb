@@ -95,6 +95,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from .config import DedupSettings
@@ -353,6 +354,23 @@ class DedupReport:
         return sum(cluster.copies for cluster in self.clusters)
 
 
+@lru_cache(maxsize=4)
+def _densify_table(n: int) -> tuple[tuple[int, ...], ...]:
+    """Precompute deterministic ``(slot, attempt) -> donor`` probe indices for length ``n``."""
+    max_attempts = n * 4 + 1
+    return tuple(
+        tuple(
+            int.from_bytes(
+                hashlib.blake2b(f"{slot}:{attempt}".encode("ascii"), digest_size=4).digest(),
+                "little",
+            )
+            % n
+            for attempt in range(max_attempts)
+        )
+        for slot in range(n)
+    )
+
+
 def _densify_minima(minima: Sequence[int]) -> tuple[int, ...]:
     """Optimal densification for One-Permutation Hashing (empty slots borrow deterministically).
 
@@ -361,27 +379,24 @@ def _densify_minima(minima: Sequence[int]) -> tuple[int, ...]:
     n = len(minima)
     if not any(v != _NO_HASH for v in minima):
         return tuple(minima)
+    table = _densify_table(n)
     out = list(minima)
     for slot in range(n):
         if out[slot] != _NO_HASH:
             continue
-        # Deterministic probe sequence derived from slot index.
-        attempt = 0
-        while True:
-            digest = hashlib.blake2b(f"{slot}:{attempt}".encode("ascii"), digest_size=4).digest()
-            donor = int.from_bytes(digest, "little") % n
+        found = False
+        for donor in table[slot]:
             if minima[donor] != _NO_HASH:
                 out[slot] = minima[donor]
+                found = True
                 break
-            attempt += 1
-            if attempt > n * 4:
-                # Guaranteed fallback scan
-                for offset in range(1, n):
-                    cand = (slot + offset) % n
-                    if minima[cand] != _NO_HASH:
-                        out[slot] = minima[cand]
-                        break
-                break
+        if not found:
+            # Guaranteed fallback scan
+            for offset in range(1, n):
+                cand = (slot + offset) % n
+                if minima[cand] != _NO_HASH:
+                    out[slot] = minima[cand]
+                    break
     return tuple(out)
 
 

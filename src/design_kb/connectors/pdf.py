@@ -362,7 +362,8 @@ def _read_default(pdfium, ctx: ExtractContext, docling_note: str | None = None) 
         levels = heading_levels(pages, body_size(pages))
         _sections(builder, pages, levels)
         time_left = time.monotonic() < deadline
-        tables, figures, saved, ruled = _rich(ctx, builder, pages, rec.path, time_left)
+        hmap = _heading_map(pages, levels)
+        tables, figures, saved, ruled = _rich(ctx, builder, pages, rec.path, time_left, hmap)
 
         info = _metadata(pdf, rec.path)
     finally:
@@ -475,8 +476,49 @@ def _flush(builder: DocumentBuilder, page: Page, block: list[Line], stack: list[
     block.clear()
 
 
+def _heading_map(pages: list[Page], levels: dict[int, int]) -> dict[int, tuple[list[str], list[tuple[float, list[str]]]]]:
+    """Per page: ``(carry_over_heading_path, [(line_top_y, heading_path_after_line), ...])``."""
+    stack: list[tuple[int, str]] = []
+    out: dict[int, tuple[list[str], list[tuple[float, list[str]]]]] = {}
+    for page in pages:
+        carry = [title for _level, title in stack]
+        events: list[tuple[float, list[str]]] = []
+        for line in page.lines:
+            if line.running:
+                continue
+            level = levels.get(id(line))
+            if level is None:
+                continue
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, line.text))
+            events.append((line.box[3], [title for _level, title in stack]))
+        out[page.number] = (carry, events)
+    return out
+
+
+def _heading_at(
+    hmap: dict[int, tuple[list[str], list[tuple[float, list[str]]]]] | None,
+    page_number: int,
+    top_y: float,
+) -> list[str]:
+    if not hmap:
+        return []
+    entry = hmap.get(page_number)
+    if entry is None:
+        return []
+    carry, events = entry
+    current = carry
+    for line_top, path in events:
+        if line_top >= top_y - 2.0:
+            current = path
+    return list(current)
+
+
 def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path: Path,
-          ruled: bool) -> tuple[int, int, int, bool]:
+          ruled: bool,
+          hmap: dict[int, tuple[list[str], list[tuple[float, list[str]]]]] | None = None
+          ) -> tuple[int, int, int, bool]:
     """Tables, ruled and unruled, and figures. Returns the counts."""
     plumb = library("pdfplumber") if ruled else None
     plumb_ok = plumb is not None
@@ -510,7 +552,8 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
                         table_boxes.setdefault(page.number, []).append(box)
                         builder.add_table(f"p{page.number}:t{order}", rows, page=page.number,
                                           caption=_caption_near(page, box),
-                                          fields={"bbox": [round(value, 1) for value in box], "ruled": not unruled})
+                                          fields={"bbox": [round(value, 1) for value in box], "ruled": not unruled},
+                                          heading_path=_heading_at(hmap, page.number, box[3]))
                         tables += 1
         except Exception as exc:
             plumb_ok = False
@@ -534,6 +577,7 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
             builder.add_figure(
                 f"p{page.number}:f{order}", caption=_caption_near(page, box), page=page.number,
                 fields={"bbox": [round(value, 1) for value in box], "pixels": [width, height], "image": kept},
+                heading_path=_heading_at(hmap, page.number, box[3]),
             )
             figures += 1
     return tables, figures, saved, plumb_ok
@@ -829,14 +873,15 @@ def _docling_parts(builder: DocumentBuilder, info: dict[str, Any], doc: Any) -> 
             builder.add_table(locator, rows, page=page, caption=caption, fields={
                 "n_rows_stated": getattr(data, "num_rows", None),
                 "n_cols_stated": getattr(data, "num_cols", None),
-            })
+            }, heading_path=list(heading))
             caption = None
         elif label in ("PICTURE",):
             _flush_block(builder, block, block_page, sections, heading)
             block_page = None
             figures[page] += 1
             locator = (f"p{page}:f{figures[page]}" if page is not None else f"f{order}")
-            builder.add_figure(locator, caption=caption, page=page, fields={"image": None})
+            builder.add_figure(locator, caption=caption, page=page, fields={"image": None},
+                               heading_path=list(heading))
             caption = None
         elif label in ("CAPTION",):
             caption = clip(getattr(item, "text", "") or "", 300)

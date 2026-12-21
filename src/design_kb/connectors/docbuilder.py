@@ -18,6 +18,7 @@ one. What a format cannot say is left out, never guessed.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -34,6 +35,48 @@ MAX_TABLE_ROWS = 300
 MAX_TABLE_COLS = 60
 MAX_CELL_CHARS = 500
 MAX_OUTLINE = 400
+_SHORT_CONTEXT_CHARS = 400
+_PREAMBLE_MAX_CHARS = 240
+_RF_CONTEXT_TOKEN = re.compile(
+    r"(?:"
+    r"\b\d+(?:\.\d+)?\s*(?:ghz|mhz|khz|hz)\b"
+    r"|\b(?:branch[- ]?line|two[- ]?section|wilkinson|patch|coupler|divider|power\s+divider"
+    r"|filter|antenna|balun|hybrid|quadrature|microstrip|cpw|coplanar|waveguide|resonator"
+    r"|stub|lna|mixer|oscillator|amplifier|attenuator|phase\s+shifter|switch|substrate"
+    r"|ro\d+[a-z]?|fr-?4|rt/?duroid)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _context_preamble(doc_title: str, outline: list[str], heading_path: list[str], text: str) -> str:
+    """Compact deterministic context prefix for short sections and tables (zero LLM)."""
+    low_text = (text or "").lower()
+    pieces: list[str] = []
+    title_clean = clean_space(doc_title)
+    if title_clean and title_clean.lower() not in low_text:
+        pieces.append(title_clean)
+    heading_clean = " > ".join(clean_space(h) for h in heading_path if clean_space(h))
+    if heading_clean and heading_clean.lower() not in low_text:
+        if not pieces or heading_clean.lower() != pieces[0].lower():
+            pieces.append(heading_clean)
+    seen_tok: set[str] = set()
+    extra_tokens: list[str] = []
+    source = " ".join([title_clean, *outline[:16]])
+    for match in _RF_CONTEXT_TOKEN.finditer(source):
+        tok = clean_space(match.group(0))
+        low_tok = tok.lower()
+        if low_tok in seen_tok or low_tok in low_text:
+            continue
+        if any(low_tok in p.lower() for p in pieces):
+            continue
+        seen_tok.add(low_tok)
+        extra_tokens.append(tok)
+        if len(extra_tokens) >= 6:
+            break
+    if extra_tokens:
+        pieces.append(" ".join(extra_tokens))
+    return clip(" · ".join(pieces), _PREAMBLE_MAX_CHARS) if pieces else ""
 
 
 @dataclass
@@ -116,22 +159,26 @@ class DocumentBuilder:
 
     def add_table(self, locator: str, rows: Iterable[Iterable[Any]], *, caption: str | None = None,
                   page: int | None = None, anchor: str | None = None,
-                  fields: dict[str, Any] | None = None) -> None:
+                  fields: dict[str, Any] | None = None,
+                  heading_path: list[str] | None = None) -> None:
         """A table. ``fields`` holds what is specific to the format (its box on the page, say)."""
         if len(self.tables) >= MAX_TABLES:
             self.dropped_tables += 1
             return
-        self.tables.append(Part(locator, [], clip(caption) if caption else "", page, anchor,
+        clean_hp = [clean_space(item) for item in (heading_path or []) if clean_space(item)]
+        self.tables.append(Part(locator, clean_hp, clip(caption) if caption else "", page, anchor,
                                 {"rows": table_rows(rows), **(fields or {})}, caption=caption))
 
     def add_figure(self, locator: str, *, caption: str | None = None, alt: str | None = None,
                    page: int | None = None, anchor: str | None = None,
-                   fields: dict[str, Any] | None = None) -> None:
+                   fields: dict[str, Any] | None = None,
+                   heading_path: list[str] | None = None) -> None:
         """A picture, with the caption next to it when there is one and its alt text when there is one."""
         if len(self.figures) >= MAX_FIGURES:
             self.dropped_figures += 1
             return
-        self.figures.append(Part(locator, [], clip(caption or alt) if (caption or alt) else "", page, anchor,
+        clean_hp = [clean_space(item) for item in (heading_path or []) if clean_space(item)]
+        self.figures.append(Part(locator, clean_hp, clip(caption or alt) if (caption or alt) else "", page, anchor,
                                  {"alt": alt, **(fields or {})}, caption=caption))
 
     # ---------------------------------------------------------------- drafts
@@ -176,12 +223,19 @@ class DocumentBuilder:
             heading = " > ".join(part.heading_path)
             head = self.title if not heading else f"{self.title} > {heading}"
             for piece, chunk in enumerate(split_paragraphs(part.text, MAX_CHARS) or [""], start=1):
+                section_fields: dict[str, Any] = {
+                    **self.base, **where, **part.extra, "heading_path": part.heading_path, "ordinal": number,
+                }
+                if len(chunk) <= _SHORT_CONTEXT_CHARS:
+                    preamble = _context_preamble(self.title, outline, part.heading_path, chunk)
+                    if preamble:
+                        section_fields["context_preamble"] = preamble
                 yield AssetDraft(
                     kind="section",
                     title=clip(f"{head} · {_where(part, self.fmt)}", 300),
                     locator=part.locator + (f"#p{piece}" if piece > 1 else ""),
                     text=chunk,
-                    fields={**self.base, **where, **part.extra, "heading_path": part.heading_path, "ordinal": number},
+                    fields=section_fields,
                     tags=["section", self.fmt, *tags, *(["ocr"] if (part.method or method) == "ocr" else [])],
                     level=level,
                     method=part.method or method,
@@ -191,17 +245,29 @@ class DocumentBuilder:
         for part in self.tables:
             rows = part.extra["rows"]
             where = {key: value for key, value in (("page", part.page), ("anchor", part.anchor)) if value is not None}
+            heading = " > ".join(part.heading_path)
+            head = self.title if not heading else f"{self.title} > {heading}"
+            table_text = "\n".join(
+                [part.caption, *(" | ".join(row) for row in rows)] if part.caption
+                else [" | ".join(row) for row in rows]
+            )
+            table_fields: dict[str, Any] = {
+                **self.base, **where, **part.extra, "caption": part.caption or None,
+                "n_rows": len(rows), "n_cols": max((len(row) for row in rows), default=0),
+            }
+            if part.heading_path:
+                table_fields["heading_path"] = part.heading_path
+            if len(table_text) <= _SHORT_CONTEXT_CHARS:
+                preamble = _context_preamble(self.title, outline, part.heading_path, table_text)
+                if preamble:
+                    table_fields["context_preamble"] = preamble
             yield AssetDraft(
                 kind="table",
-                title=clip(f"{self.title} · table {_where(part, self.fmt)}"
+                title=clip(f"{head} · table {_where(part, self.fmt)}"
                            + (f" · {part.caption}" if part.caption else ""), 300),
                 locator=part.locator,
-                text="\n".join([part.caption, *(" | ".join(row) for row in rows)] if part.caption
-                               else [" | ".join(row) for row in rows]),
-                fields={
-                    **self.base, **where, **part.extra, "caption": part.caption or None,
-                    "n_rows": len(rows), "n_cols": max((len(row) for row in rows), default=0),
-                },
+                text=table_text,
+                fields=table_fields,
                 tags=["table", self.fmt, *tags],
                 level=level,
                 method="deterministic",
@@ -211,16 +277,21 @@ class DocumentBuilder:
         for part in self.figures:
             alt = part.extra.get("alt")
             where = {key: value for key, value in (("page", part.page), ("anchor", part.anchor)) if value is not None}
+            heading = " > ".join(part.heading_path)
+            head = self.title if not heading else f"{self.title} > {heading}"
+            figure_fields: dict[str, Any] = {
+                **self.base, **where, **part.extra,
+                "caption": part.caption or None, "alt": alt or None,
+            }
+            if part.heading_path:
+                figure_fields["heading_path"] = part.heading_path
             yield AssetDraft(
                 kind="figure",
-                title=clip(f"{self.title} · figure {_where(part, self.fmt)}"
+                title=clip(f"{head} · figure {_where(part, self.fmt)}"
                            + (f" · {part.caption or alt}" if (part.caption or alt) else ""), 300),
                 locator=part.locator,
                 text=part.caption or alt or "",
-                fields={
-                    **self.base, **where, **part.extra,
-                    "caption": part.caption or None, "alt": alt or None,
-                },
+                fields=figure_fields,
                 tags=["figure", self.fmt, *tags],
                 level=level,
                 method="deterministic",

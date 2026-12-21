@@ -72,12 +72,41 @@ def outcome_points_pack(
 
     points: list[dict[str, Any]] = []
     recorded_bounds: dict[str, dict[str, float]] = {}
-    rows = store.conn.execute(
-        "SELECT asset_id, fields_json FROM assets WHERE kind = 'design_run' AND json_extract(fields_json, '$.template_family') = ?",
-        (template_family,),
-    ).fetchall()
+    rows: list[Any] | None = None
+    try:
+        has_facet = store.conn.execute(
+            "SELECT 1 FROM design_facets WHERE kind = 'design_run' LIMIT 1"
+        ).fetchone()
+    except Exception:
+        has_facet = None
+    if has_facet is not None:
+        facet_rows = store.query_facets(
+            kinds=("design_run",),
+            template=template_family,
+            template_match="family",
+            exclude_unverified=not include_unverified,
+            limit=100_000,
+        )
+        facet_ids = [str(r["asset_id"]) for r in facet_rows]
+        rows = []
+        for start in range(0, len(facet_ids), 400):
+            chunk = facet_ids[start : start + 400]
+            marks = ",".join("?" * len(chunk))
+            rows.extend(
+                store.conn.execute(
+                    f"SELECT asset_id, fields_json FROM assets WHERE asset_id IN ({marks})",
+                    chunk,
+                ).fetchall()
+            )
+    else:
+        rows = store.conn.execute(
+            "SELECT asset_id, fields_json FROM assets WHERE kind = 'design_run' AND json_extract(fields_json, '$.template_family') = ?",
+            (template_family,),
+        ).fetchall()
     for row in rows:
         fields = json.loads(row["fields_json"] or "{}")
+        if fields.get("template_family") != template_family:
+            continue
         if not include_unverified and is_contract_verified(fields) is False:
             continue
         tier = str(fields.get("fidelity_tier") or fields.get("channel") or "")

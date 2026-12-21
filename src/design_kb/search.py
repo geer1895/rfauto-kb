@@ -10,9 +10,13 @@ query it covers. A caller who needs every word asks for ``min_coverage`` 1.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
+import sqlite3
+import statistics
+import struct
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -20,14 +24,14 @@ from typing import TYPE_CHECKING, Any
 from .graph import ppr_expand
 from .store import Store, embed_text
 from .synonyms import SynonymGroup, expand_terms
-from .textutil import make_snippet, match_terms
+from .textutil import make_snippet, match_terms, tokenize
 
 if TYPE_CHECKING:
     from .vectors import Encoder, Reranker
 
-# Column weights for bm25: asset_id is UNINDEXED (weight 0), title counts most,
-# then tags, then body.
-_RANK = "bm25(assets_fts, 0.0, 5.0, 1.0, 3.0)"
+# Column weights for bm25: asset_id is UNINDEXED (weight 0), title counts most (3.0),
+# then tags (2.0), then body (1.0).
+_RANK = "bm25(assets_fts, 0.0, 3.0, 1.0, 2.0)"
 _RANKED = f"ranked AS MATERIALIZED (SELECT asset_id, {_RANK} AS rank FROM assets_fts WHERE assets_fts MATCH ?)"
 _COVERED = "JOIN coverage cov ON cov.asset_id = a.asset_id"
 
@@ -41,10 +45,268 @@ _GRAPH_SEEDS = 8
 _GRAPH_WEIGHT = 0.3  # relative to the best hit's score
 _NOTE_PREFIX = "note:"
 _COPIES_SHOWN = 10  # how many copies of a hit are listed on it; ``copy_count`` says how many there are
-# When the best reranker score of a pool is below this, the next candidates in the fused order are
-# read too — at most this many pools more.
+# When the best reranker score of a pool is below this OR top-1 vs median spread is flat,
+# the next candidates in the fused order are read too — at most this many pools more.
 _DEEPEN_ABOVE = 0.12
+_DEEPEN_MIN_SPREAD = 0.05
 _DEEPEN_ROUNDS = 2
+_RERANK_WINDOW_CHARS = 900
+_SIBLING_MAX_CHARS = 500
+_SIBLING_TOP_CANDIDATES = 30
+
+_CJK_CHAR = re.compile(r"[\u4e00-\u9fff]")
+_EXACT_ID_PATTERNS = re.compile(
+    r"(?:"
+    r"\bS[1-9][1-9]\b"
+    r"|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b"
+    r"|\b0x[0-9a-fA-F]+\b"
+    r"|\b(?:err(?:or)?[_-]?\d+|code\s*\d+|[A-Z]{2,}-\d+)\b"
+    r"|\b\d+(?:\.\d+)?\s*(?:ghz|mhz|khz|db|mm|ohm|mil)\b"
+    r")",
+    re.IGNORECASE,
+)
+_CONCEPTUAL_CUE = re.compile(r"(?:如何|怎么|为什么|是什么|哪些|哪个|差异|区别|影响|原理|设计|优化|建议|排查)")
+_FREQ_OR_UNIT_TOK = re.compile(r"\b\d+(?:\.\d+)?\b")
+_STOP_SIBLING_TOKENS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "are", "was", "were", "what", "how", "why",
+    "into", "over", "under", "about", "where", "which", "when", "does", "can", "all", "its", "not",
+    "param", "params", "parameter", "parameters", "value", "values", "table", "section", "page",
+    "的参数", "什么", "如何", "怎么", "哪些", "是多少",
+})
+
+
+def _classify_query_weights(query_text: str) -> tuple[float, float, float, float]:
+    """Query-type adaptive RRF weights: ``(w_word, w_vec, w_alias_word, w_alias_vec)``.
+
+    Exact technical identifiers / numeric specs tilt toward lexical weight;
+    cross-lingual conceptual questions tilt toward dense weight.
+    """
+    text = (query_text or "").strip()
+    if not text:
+        return (1.4, 1.0, 0.9, 0.5)
+    exact_hits = len(_EXACT_ID_PATTERNS.findall(text))
+    has_cjk = bool(_CJK_CHAR.search(text))
+    has_concept = bool(_CONCEPTUAL_CUE.search(text))
+    if exact_hits >= 1 and not (has_cjk and has_concept and exact_hits == 1):
+        return (1.9, 0.75, 0.9, 0.35)
+    if has_cjk and (has_concept or len(_CJK_CHAR.findall(text)) >= 4) and exact_hits == 0:
+        return (1.1, 1.45, 0.85, 0.75)
+    return (1.4, 1.0, 0.9, 0.5)
+
+
+def _should_deepen(reranked: dict[str, float]) -> bool:
+    """Trigger pool deepening when top score is weak OR score distribution is flat."""
+    if not reranked:
+        return False
+    vals = sorted(reranked.values())
+    top = vals[-1]
+    if top < _DEEPEN_ABOVE:
+        return True
+    if len(vals) >= 4:
+        med = statistics.median(vals)
+        if (top - med) < _DEEPEN_MIN_SPREAD:
+            return True
+    return False
+
+
+def _query_centered_window(text: str, query_text: str | None, max_chars: int = _RERANK_WINDOW_CHARS) -> str:
+    """Extract a ``max_chars`` window centered on the best matching term cluster."""
+    body = text or ""
+    if len(body) <= max_chars or not query_text:
+        return body[:max_chars]
+    low_body = body.lower()
+    raw_tokens = [tok.lower() for tok in tokenize(query_text) if len(tok) >= 2]
+    # Include unsplit identifier/numeric fragments if useful
+    for m in _EXACT_ID_PATTERNS.finditer(query_text):
+        frag = m.group(0).lower().strip()
+        if len(frag) >= 2:
+            raw_tokens.append(frag)
+    tokens = list(dict.fromkeys(raw_tokens))
+    if not tokens:
+        return body[:max_chars]
+
+    # Collect match occurrences: (position, token_index)
+    hits: list[tuple[int, int]] = []
+    for tidx, tok in enumerate(tokens):
+        pos = 0
+        found_for_tok = 0
+        while found_for_tok < 32:
+            idx = low_body.find(tok, pos)
+            if idx < 0:
+                break
+            hits.append((idx, tidx))
+            pos = idx + max(len(tok), 1)
+            found_for_tok += 1
+    if not hits:
+        return body[:max_chars]
+    hits.sort()
+
+    # Two-pointer sweep for window with maximum distinct tokens, then total hits.
+    best_score = (-1, -1, 0)
+    best_span = (0, max_chars)
+    counts: dict[int, int] = {}
+    left = 0
+    for right, (r_pos, r_tok) in enumerate(hits):
+        counts[r_tok] = counts.get(r_tok, 0) + 1
+        while r_pos - hits[left][0] >= max_chars:
+            l_tok = hits[left][1]
+            c = counts[l_tok] - 1
+            if c <= 0:
+                del counts[l_tok]
+            else:
+                counts[l_tok] = c
+            left += 1
+        score = (len(counts), right - left + 1, -hits[left][0])
+        if score > best_score:
+            best_score = score
+            best_span = (hits[left][0], r_pos)
+
+    cluster_mid = (best_span[0] + best_span[1]) // 2
+    start = max(0, cluster_mid - max_chars // 2)
+    end = start + max_chars
+    if end > len(body):
+        end = len(body)
+        start = max(0, end - max_chars)
+    # Snap start/end gently to nearby whitespace so words aren't chopped mid-token.
+    if start > 0:
+        ws = body.find(" ", start, min(end, start + 30))
+        nl = body.find("\n", start, min(end, start + 30))
+        snap = min((p for p in (ws, nl) if p >= 0), default=-1)
+        if snap >= 0 and (end - (snap + 1)) >= int(max_chars * 0.6):
+            start = snap + 1
+    if end < len(body):
+        ws = body.rfind(" ", max(start, end - 30), end)
+        nl = body.rfind("\n", max(start, end - 30), end)
+        snap = max(ws, nl)
+        if snap > start and (snap - start) >= int(max_chars * 0.6):
+            end = snap
+    return body[start:end]
+
+
+def _rerank_with_cache(
+    store: Store, reranker: Reranker, query_text: str, passages: list[str]
+) -> list[float]:
+    """Score ``(query, passage)`` pairs using persistent ``inference_cache`` when available."""
+    if not passages:
+        return []
+    getter = getattr(store, "get_cached_inference", None)
+    setter = getattr(store, "set_cached_inference", None)
+    can_cache = callable(getter) and callable(setter)
+    if not can_cache:
+        return [float(v) for v in reranker.score(query_text, passages)]
+
+    q_hash = hashlib.sha256(query_text.encode("utf-8", errors="replace")).hexdigest()
+    results: list[float | None] = [None] * len(passages)
+    miss_indices: list[int] = []
+    miss_passages: list[str] = []
+    miss_keys: list[str] = []
+    for idx, passage in enumerate(passages):
+        p_hash = hashlib.sha256(passage.encode("utf-8", errors="replace")).hexdigest()
+        key = f"rr:{reranker.name}:{q_hash}:{p_hash}"
+        blob: bytes | None = None
+        try:
+            blob = getter(key)
+        except sqlite3.OperationalError:
+            can_cache = False
+            break
+        if blob is not None and len(blob) == 4:
+            results[idx] = float(struct.unpack("<f", blob)[0])
+        else:
+            miss_indices.append(idx)
+            miss_passages.append(passage)
+            miss_keys.append(key)
+
+    if not can_cache:
+        return [float(v) for v in reranker.score(query_text, passages)]
+
+    if miss_passages:
+        fresh = [float(v) for v in reranker.score(query_text, miss_passages)]
+        conn = getattr(store, "conn", None)
+        was_in_tx = bool(getattr(conn, "in_transaction", False))
+        try:
+            for idx, key, val in zip(miss_indices, miss_keys, fresh, strict=True):
+                results[idx] = val
+                setter(key, "rerank_score", reranker.name, struct.pack("<f", val))
+            if not was_in_tx:
+                store.commit()
+        except sqlite3.OperationalError:
+            for idx, val in zip(miss_indices, fresh, strict=True):
+                results[idx] = val
+    return [float(v if v is not None else 0.0) for v in results]
+
+
+def _sibling_context_boosts(
+    store: Store,
+    candidate_ids: Sequence[str],
+    texts_map: dict[str, tuple[str, str, str, str]],
+    query_text: str,
+    *,
+    extra_synonyms: tuple[SynonymGroup, ...] = (),
+    expand: bool = True,
+) -> dict[str, float]:
+    """Bounded structural bonus when a short section/table's same-file overview supplies missing query facets."""
+    if not candidate_ids or not query_text:
+        return {}
+    # Extract distinct informative query concepts: each concept is a tuple of acceptable lowercase forms
+    # (the original token plus optional synonym aliases so bilingual queries match English siblings).
+    q_tokens = [
+        tok.lower() for tok in tokenize(query_text)
+        if tok.lower() not in _STOP_SIBLING_TOKENS and (len(tok) >= 2 or _FREQ_OR_UNIT_TOK.match(tok))
+    ]
+    # Also preserve decimal frequency tokens like "2.4" that tokenize() may split into "2", "4".
+    for m in re.finditer(r"\b\d+\.\d+\b", query_text):
+        q_tokens.append(m.group(0))
+    q_tokens = list(dict.fromkeys(q_tokens))
+    alias_tokens: list[str] = []
+    if expand:
+        exp = expand_terms(query_text, extra_groups=extra_synonyms)
+        alias_tokens = [tok.lower() for tok in tokenize(" ".join(exp.added_terms)) if len(tok) >= 2]
+    all_probe_tokens = list(dict.fromkeys([*q_tokens, *alias_tokens]))
+    if not all_probe_tokens:
+        return {}
+
+    short_missing: dict[str, list[str]] = {}
+    for aid in list(dict.fromkeys(candidate_ids))[:_SIBLING_TOP_CANDIDATES]:
+        kind, title, text, _rel = texts_map.get(aid, ("", "", "", ""))
+        if kind not in ("section", "table") or len(text) > _SIBLING_MAX_CHARS:
+            continue
+        own_low = f"{title}\n{text}".lower()
+        # Require missing query tokens that are NOT already in the short asset itself.
+        missing = [tok for tok in all_probe_tokens if tok not in own_low]
+        if missing:
+            short_missing[aid] = missing
+    if not short_missing:
+        return {}
+
+    target_ids = list(short_missing)
+    sibling_texts: dict[str, list[str]] = {}
+    for start in range(0, len(target_ids), 200):
+        chunk = target_ids[start : start + 200]
+        marks = ",".join("?" * len(chunk))
+        rows = store.conn.execute(
+            f"SELECT fa_c.asset_id AS cand_id, a_s.title AS sib_title, a_s.text AS sib_text "
+            f"FROM file_assets fa_c "
+            f"JOIN file_assets fa_s ON fa_s.file_id = fa_c.file_id AND fa_s.asset_id != fa_c.asset_id "
+            f"JOIN assets a_s ON a_s.asset_id = fa_s.asset_id "
+            f"WHERE fa_c.asset_id IN ({marks}) "
+            f"  AND (a_s.kind = 'document' OR a_s.locator IN ('root', 's1', 's2', 'p1', 'slide-1') OR fa_s.ordinal <= 2)",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            cid = str(row["cand_id"])
+            sibling_texts.setdefault(cid, []).append(f"{row['sib_title'] or ''}\n{row['sib_text'] or ''}".lower())
+
+    boosts: dict[str, float] = {}
+    for aid, missing in short_missing.items():
+        sib_list = sibling_texts.get(aid)
+        if not sib_list:
+            continue
+        combined_sib = "\n".join(sib_list)
+        matched = sum(1 for tok in missing if tok in combined_sib)
+        if matched >= 1:
+            # Bounded structural co-occurrence bonus in [0.03, 0.06].
+            boosts[aid] = min(0.06, 0.03 + 0.01 * (matched - 1))
+    return boosts
 
 
 def parse_where(text: str) -> tuple[str, str, str]:
@@ -532,8 +794,9 @@ def _short_path(rel_path: str) -> str:
     return "/".join(norm.split("/")[-2:])
 
 
-def _rerank_passage(kind: str, title: str, text: str, rel_path: str) -> str:
-    body = embed_text(title, text)
+def _rerank_passage(kind: str, title: str, text: str, rel_path: str, query_text: str | None = None) -> str:
+    windowed = _query_centered_window(text, query_text, max_chars=_RERANK_WINDOW_CHARS)
+    body = embed_text(title, windowed)
     short = _short_path(rel_path)
     header = f"[{kind}] {short}".strip() if short else f"[{kind}]"
     return f"{header} | {body}" if body else header
@@ -709,21 +972,30 @@ def hybrid_search(
         for hit in awh_dedup
     }
     sim_by_id = dict(vec_dedup)
+    w_word, w_vec, w_alias_word, w_alias_vec = _classify_query_weights(query.text)
     votes: dict[str, float] = {}
     for pos, hit in enumerate(wh_dedup):
         aid = hit["asset_id"]
         cov = cov_by_id[aid]
-        votes[aid] = votes.get(aid, 0.0) + (1.4 * (cov ** 2)) / (60 + pos + 1)
+        votes[aid] = votes.get(aid, 0.0) + (w_word * (cov ** 2)) / (60 + pos + 1)
     for pos, (aid, _sim) in enumerate(vec_dedup):
-        votes[aid] = votes.get(aid, 0.0) + 1.0 / (60 + pos + 1)
+        votes[aid] = votes.get(aid, 0.0) + w_vec / (60 + pos + 1)
     for pos, hit in enumerate(awh_dedup):
         aid = hit["asset_id"]
         acov = alias_cov_by_id[aid]
-        votes[aid] = votes.get(aid, 0.0) + (0.9 * (acov ** 2)) / (60 + pos + 1)
+        votes[aid] = votes.get(aid, 0.0) + (w_alias_word * (acov ** 2)) / (60 + pos + 1)
     for pos, (aid, _sim) in enumerate(avec_dedup):
-        votes[aid] = votes.get(aid, 0.0) + 0.5 / (60 + pos + 1)
+        votes[aid] = votes.get(aid, 0.0) + w_alias_vec / (60 + pos + 1)
     fused_raw = sorted(votes.items(), key=lambda item: -item[1])
     fused = _dedupe_items(fused_raw, lambda item: item[0], texts_map, clusters)
+    sib_boosts = _sibling_context_boosts(
+        store,
+        [aid for aid, _score in fused[:_SIBLING_TOP_CANDIDATES]],
+        texts_map,
+        query.text,
+        extra_synonyms=extra_synonyms,
+        expand=expand,
+    )
 
     final_order: list[tuple[str, float, float | None]]
     if reranker is not None and fused and query.offset < max(need, 16):
@@ -787,19 +1059,16 @@ def hybrid_search(
             _add_pool(aid, allow_overflow_record=True)
 
         passages = [
-            _rerank_passage(*texts_map.get(aid, ("", "", "", "")))
+            _rerank_passage(*texts_map.get(aid, ("", "", "", "")), query_text=query.text)
             for aid in rerank_ids
         ]
-        rr_scores = reranker.score(query.text, passages)
+        rr_scores = _rerank_with_cache(store, reranker, query.text, passages)
         reranked: dict[str, float] = {aid: float(rr) for aid, rr in zip(rerank_ids, rr_scores, strict=True)}
-        # Nothing in the pool that the reranker finds relevant: the pool was too narrow, not the
-        # library too poor. The next candidates in the fused order are read too, a pool's worth at
-        # a time, until something relevant turns up or the rounds run out. Measured on a real
-        # library: a paraphrased question whose answer sat 38th of the fused candidates, was read
-        # by the reranker at 0.26 where the best of the first pool was 0.08 — and never reached it,
-        # because the pool was fixed at 24. Paid only where the first pool came back weak.
+        # Nothing in the pool that the reranker finds relevant (or flat score spread): the pool
+        # was too narrow, not the library too poor. Read the next candidates in fused order, capped
+        # at _DEEPEN_ROUNDS so latency stays bounded.
         for _round in range(_DEEPEN_ROUNDS):
-            if max(reranked.values(), default=0.0) >= _DEEPEN_ABOVE:
+            if not _should_deepen(reranked):
                 break
             more: list[str] = []
             for aid, _score in fused:
@@ -825,9 +1094,11 @@ def hybrid_search(
                         break
             if not more:
                 break
-            deeper = reranker.score(
+            deeper = _rerank_with_cache(
+                store,
+                reranker,
                 query.text,
-                [_rerank_passage(*texts_map.get(aid, ("", "", "", ""))) for aid in more],
+                [_rerank_passage(*texts_map.get(aid, ("", "", "", "")), query_text=query.text) for aid in more],
             )
             reranked.update(zip(more, (float(rr) for rr in deeper), strict=True))
         # The partial-coverage and alias bonuses are relative to how confident the
@@ -865,7 +1136,8 @@ def hybrid_search(
             # over a passage that answers the question.
             weak_penalty = 0.04 if (not query.kinds and (kind == "record" or (
                 kind in ("design_run", "eval_point") and tiers.get(aid) == "fake"))) else 0.0
-            rescored.append((aid, 0.85 * float(rr) + bonus - weak_penalty, float(rr)))
+            sib_bonus = sib_boosts.get(aid, 0.0)
+            rescored.append((aid, 0.85 * float(rr) + bonus + sib_bonus - weak_penalty, float(rr)))
         rescored.sort(key=lambda item: -item[1])
         reranked_ids = {aid for aid, _s, _r in rescored}
         final_order = list(rescored)
@@ -881,7 +1153,13 @@ def hybrid_search(
                     tail_s = (min_rescored - 1e-3) - (1.0 - ratio) * 0.1
                 final_order.append((aid, tail_s, None))
     else:
-        final_order = [(aid, rrf_score, None) for aid, rrf_score in fused]
+        if sib_boosts:
+            base_rrf = fused[0][1] if fused else 0.0
+            boosted = [(aid, rrf_score + sib_boosts.get(aid, 0.0) * base_rrf * 2.0, None) for aid, rrf_score in fused]
+            boosted.sort(key=lambda item: -item[1])
+            final_order = boosted
+        else:
+            final_order = [(aid, rrf_score, None) for aid, rrf_score in fused]
 
     n_terms = len(match_terms(query.text))
     combined: list[dict[str, Any]] = []

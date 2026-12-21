@@ -185,6 +185,32 @@ def _origin(store: Store, asset_id: str) -> dict[str, Any]:
     return {"root": row["root"], "path": row["rel_path"]} if row else {}
 
 
+def _known_templates_fast(store: Store) -> list[str]:
+    try:
+        has_facet = store.conn.execute(
+            "SELECT 1 FROM design_facets WHERE kind IN ('design_run', 'eval_point', 'template') LIMIT 1"
+        ).fetchone()
+    except Exception:
+        has_facet = None
+    if has_facet is not None:
+        return sorted({
+            str(row[0])
+            for row in store.conn.execute(
+                "SELECT DISTINCT template FROM design_facets "
+                "WHERE kind IN ('design_run', 'eval_point', 'template') AND template != ''"
+            )
+            if row[0]
+        })
+    return sorted({
+        row[0]
+        for row in store.conn.execute(
+            "SELECT DISTINCT json_extract(fields_json, '$.template_family') FROM assets "
+            "WHERE kind IN ('design_run', 'eval_point', 'template') "
+            "AND json_extract(fields_json, '$.template_family') IS NOT NULL"
+        )
+    })
+
+
 def context_pack(
     store: Store,
     query: str,
@@ -196,10 +222,7 @@ def context_pack(
     reranker: Any = None,
 ) -> dict[str, Any]:
     """The material for one question, ranked, each item with where it came from, within a budget."""
-    templates = sorted({row[0] for row in store.conn.execute(
-        "SELECT DISTINCT json_extract(fields_json, '$.template_family') FROM assets "
-        "WHERE kind IN ('design_run', 'eval_point', 'template') AND json_extract(fields_json, '$.template_family') IS NOT NULL"
-    )})
+    templates = _known_templates_fast(store)
     facets = parse_query(query, templates)
     notes: list[str] = []
     items: list[dict[str, Any]] = []
@@ -382,11 +405,61 @@ def _linked_items(
 
 
 def _runs(store: Store, facets: Facets) -> list[dict[str, Any]]:
+    if facets.real_only and facets.fake_only:
+        return []
     keys = ("run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "channel", "fidelity_tier",
             "cost", "verdict", "study", "commit", "campaign", "timestamp")
     promotions = store.promotions()
+    run_rows: list[dict[str, Any]]
+    try:
+        has_facet = store.conn.execute(
+            "SELECT 1 FROM design_facets WHERE kind = 'design_run' LIMIT 1"
+        ).fetchone()
+    except Exception:
+        has_facet = None
+    if has_facet is not None:
+        clauses = ["kind = 'design_run'"]
+        params: list[Any] = []
+        if facets.template:
+            clauses.append("template = ?")
+            params.append(facets.template)
+        if facets.substrate:
+            sub_norm = substrate_key(facets.substrate)
+            if sub_norm:
+                clauses.append("LOWER(REPLACE(REPLACE(REPLACE(substrate, '-', ''), '_', ''), ' ', '')) LIKE ?")
+                params.append(f"%{sub_norm}%")
+        if facets.f0_ghz is not None:
+            clauses.append("f_min_ghz IS NOT NULL AND f_max_ghz IS NOT NULL AND f_min_ghz <= ? AND f_max_ghz >= ?")
+            params.extend((facets.f0_ghz, facets.f0_ghz))
+        facet_ids = [
+            str(r[0])
+            for r in store.conn.execute(
+                f"SELECT asset_id FROM design_facets WHERE {' AND '.join(clauses)}", params
+            ).fetchall()
+        ]
+        columns = ", ".join(f"json_extract(a.fields_json, '$.{key}') AS \"{key}\"" for key in keys)
+        run_rows = []
+        for start in range(0, len(facet_ids), 400):
+            chunk = facet_ids[start : start + 400]
+            marks = ",".join("?" * len(chunk))
+            for row in store.conn.execute(
+                f"SELECT a.asset_id, a.title, a.text, {columns} FROM assets a WHERE a.asset_id IN ({marks})",
+                chunk,
+            ):
+                record: dict[str, Any] = {"asset_id": row["asset_id"], "title": row["title"], "text": row["text"]}
+                for key in keys:
+                    value = row[key]
+                    if isinstance(value, str) and value[:1] in "[{":
+                        try:
+                            value = json.loads(value)
+                        except ValueError:
+                            pass
+                    record[key] = value
+                run_rows.append(record)
+    else:
+        run_rows = _fields(store, "design_run", keys)
     out = []
-    for run in _fields(store, "design_run", keys):
+    for run in run_rows:
         if facets.template and run.get("template_family") != facets.template:
             continue
         if facets.substrate and substrate_key(facets.substrate) not in substrate_key(run.get("substrate")):
@@ -396,8 +469,6 @@ def _runs(store: Store, facets: Facets) -> list[dict[str, Any]]:
             if not (isinstance(band, list) and len(band) == 2 and min(band) <= facets.f0_ghz <= max(band)):
                 continue
         tier = str(run.get("fidelity_tier") or "")
-        if facets.real_only and facets.fake_only:
-            return []
         if facets.real_only and tier not in _REAL:
             continue
         if facets.fake_only and tier != "fake":

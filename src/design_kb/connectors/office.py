@@ -181,7 +181,8 @@ def read_docx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None
             flow.tables += 1
             rows = [[cell.text for cell in row.cells] for row in docx.table.Table(element, document).rows]
             builder.add_table(f"t{flow.tables}", rows, caption=_caption_after(body, index, docx, document),
-                              fields={"paragraph": paragraph_number})
+                              fields={"paragraph": paragraph_number},
+                              heading_path=[title for _level, title in flow.stack])
             continue
         paragraph_number += 1
         paragraph = docx.text.paragraph.Paragraph(element, document)
@@ -202,7 +203,8 @@ def read_docx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None
             saved += kept is not None
             alt = (element.xpath(".//wp:docPr/@descr") or [None])[0]
             builder.add_figure(f"f{flow.figures}", alt=alt, caption=_caption_after(body, index, docx, document),
-                               fields={"paragraph": paragraph_number, "image": kept})
+                               fields={"paragraph": paragraph_number, "image": kept},
+                               heading_path=[title for _level, title in flow.stack])
         level = _level(style)
         if not text:
             continue
@@ -298,7 +300,8 @@ def read_pptx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None
                 tables += 1
                 rows = [[cell.text for cell in row.cells] for row in shape.table.rows]
                 builder.add_table(f"slide-{number}:t{tables}", rows, caption=_near(slide, shape, below=False),
-                                  fields={"slide": number})
+                                  fields={"slide": number},
+                                  heading_path=[clip(title, 300)] if title else [])
             if shape._element.tag.rsplit("}", 1)[-1] == "pic":
                 figures += 1
                 kept = None
@@ -309,6 +312,7 @@ def read_pptx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None
                     f"slide-{number}:f{figures}", alt=shape._element.xpath("string(.//p:cNvPr/@descr)") or shape.name,
                     caption=_near(slide, shape, below=True),
                     fields={"slide": number, "name": shape.name, "image": kept},
+                    heading_path=[clip(title, 300)] if title else [],
                 )
         notes = ""
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
@@ -393,7 +397,7 @@ def read_xlsx(path: Path, builder: DocumentBuilder) -> None:
             if rf_sum is not None:
                 extra["rf_summary"] = rf_sum
                 rf_sheets.append(name)
-            builder.add_table(f"sheet:{name}", rows, fields=extra)
+            builder.add_table(f"sheet:{name}", rows, fields=extra, heading_path=[name])
     finally:
         workbook.close()
     if rf_sheets:

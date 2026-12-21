@@ -252,15 +252,31 @@ def _resolve_substrate(
 
     want = substrate_key(name)
     families: list[str] = []
-    for row in store.conn.execute(
-        "SELECT fields_json FROM assets WHERE kind = 'design_run' "
-        "AND json_extract(fields_json, '$.substrate') IS NOT NULL"
-    ).fetchall():
-        fields = json.loads(row["fields_json"] or "{}")
-        family = fields.get("template_family")
-        recorded = fields.get("substrate")
-        if family and recorded and want in substrate_key(recorded):
-            families.append(str(family))
+    try:
+        has_facet = store.conn.execute(
+            "SELECT 1 FROM design_facets WHERE kind = 'design_run' LIMIT 1"
+        ).fetchone()
+    except Exception:
+        has_facet = None
+    if has_facet is not None:
+        sub_rows = store.conn.execute(
+            "SELECT DISTINCT template, substrate FROM design_facets "
+            "WHERE kind = 'design_run' AND substrate != '' AND template != ''"
+        ).fetchall()
+        for row in sub_rows:
+            family, recorded = row[0], row[1]
+            if family and recorded and want in substrate_key(recorded):
+                families.append(str(family))
+    else:
+        for row in store.conn.execute(
+            "SELECT fields_json FROM assets WHERE kind = 'design_run' "
+            "AND json_extract(fields_json, '$.substrate') IS NOT NULL"
+        ).fetchall():
+            fields = json.loads(row["fields_json"] or "{}")
+            family = fields.get("template_family")
+            recorded = fields.get("substrate")
+            if family and recorded and want in substrate_key(recorded):
+                families.append(str(family))
     for family in sorted(set(families)):
         entry = tmap.get(family)
         if entry and (entry.get("er") is not None or entry.get("h_mm") is not None):
@@ -299,13 +315,79 @@ def _record_center_ghz(fields: dict[str, Any]) -> float | None:
     return None
 
 
-def _eval_points_by_run(store: Store) -> dict[str, list[dict[str, Any]]]:
-    """Every recorded ``eval_point`` grouped by its ``run_id`` (per-run capped)."""
+def _batch_asset_fields(store: Store, asset_ids: list[str]) -> list[Any]:
+    rows: list[Any] = []
+    for start in range(0, len(asset_ids), 400):
+        chunk = asset_ids[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        rows.extend(
+            store.conn.execute(
+                f"SELECT asset_id, fields_json FROM assets WHERE asset_id IN ({marks})",
+                chunk,
+            ).fetchall()
+        )
+    return rows
+
+
+def _eval_points_by_run(
+    store: Store,
+    *,
+    template: str | None = None,
+    run_ids: list[str] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Every recorded ``eval_point`` grouped by its ``run_id`` (per-run capped).
+
+    Uses indexed ``design_facets`` when populated, falling back to full ``assets``
+    scan only when ``design_facets`` is empty for ``eval_point``.
+    """
     by_run: dict[str, list[dict[str, Any]]] = {}
-    for row in store.conn.execute("SELECT asset_id, fields_json FROM assets WHERE kind = 'eval_point'").fetchall():
+    rows: list[Any]
+    try:
+        has_facet = store.conn.execute(
+            "SELECT 1 FROM design_facets WHERE kind = 'eval_point' LIMIT 1"
+        ).fetchone()
+    except Exception:
+        has_facet = None
+    if has_facet is not None:
+        if run_ids is not None:
+            unique_runs = list(dict.fromkeys(str(rid) for rid in run_ids if rid))
+            if not unique_runs:
+                return {}
+            facet_ids: list[str] = []
+            for start in range(0, len(unique_runs), 400):
+                chunk = unique_runs[start : start + 400]
+                marks = ",".join("?" * len(chunk))
+                facet_ids.extend(
+                    str(r[0])
+                    for r in store.conn.execute(
+                        f"SELECT asset_id FROM design_facets WHERE kind = 'eval_point' AND run_id IN ({marks})",
+                        chunk,
+                    ).fetchall()
+                )
+        elif template:
+            facet_rows = store.query_facets(
+                kinds=("eval_point",),
+                template=template,
+                template_match="family",
+                limit=100_000,
+            )
+            facet_ids = [str(r["asset_id"]) for r in facet_rows]
+        else:
+            facet_ids = [
+                str(r[0])
+                for r in store.conn.execute(
+                    "SELECT asset_id FROM design_facets WHERE kind = 'eval_point'"
+                ).fetchall()
+            ]
+        rows = _batch_asset_fields(store, facet_ids)
+    else:
+        rows = store.conn.execute("SELECT asset_id, fields_json FROM assets WHERE kind = 'eval_point'").fetchall()
+    for row in rows:
         fields = json.loads(row["fields_json"] or "{}")
         run_id = fields.get("run_id")
         if not run_id:
+            continue
+        if len(by_run.get(str(run_id), [])) >= _MAX_SOURCE_POINTS:
             continue
         metrics = fields.get("metrics") if isinstance(fields.get("metrics"), dict) else {}
         by_run.setdefault(str(run_id), []).append(
@@ -315,11 +397,8 @@ def _eval_points_by_run(store: Store) -> dict[str, list[dict[str, Any]]]:
                 "metrics": {str(k): v for k, v in metrics.items()},
                 "cost": fields.get("cost"),
                 "trial_number": fields.get("trial_number"),
-                **({} if len(by_run.get(str(run_id), [])) < _MAX_SOURCE_POINTS else {}),
             }
         )
-        if len(by_run[str(run_id)]) > _MAX_SOURCE_POINTS:
-            by_run[str(run_id)].pop()
     return by_run
 
 
@@ -351,10 +430,52 @@ def match_source_tasks(
     tmap = _template_substrate_map(store)
     target_sub = _resolve_substrate(store, substrate, tmap, substrates)
     f_target = _center_ghz(band_ghz)
-    points_by_run = _eval_points_by_run(store)
+
+    try:
+        has_run_facet = store.conn.execute(
+            "SELECT 1 FROM design_facets WHERE kind = 'design_run' LIMIT 1"
+        ).fetchone()
+    except Exception:
+        has_run_facet = None
+    if has_run_facet is not None:
+        primary_facets = store.query_facets(
+            kinds=("design_run",),
+            template=template if template else None,
+            template_match="family",
+            exclude_unverified=not include_unverified,
+            limit=100_000,
+        )
+        selected_ids = [str(r["asset_id"]) for r in primary_facets]
+        seen_ids = set(selected_ids)
+        surviving_same = sum(
+            1 for r in primary_facets if allow_fake or str(r.get("fidelity_tier") or "").lower() != "fake"
+        )
+        if template and surviving_same < max(top_k, 1):
+            extra_facets = store.query_facets(
+                kinds=("design_run",),
+                exclude_unverified=not include_unverified,
+                limit=100_000,
+            )
+            for r in extra_facets:
+                aid = str(r["asset_id"])
+                if aid not in seen_ids:
+                    seen_ids.add(aid)
+                    selected_ids.append(aid)
+        rows = _batch_asset_fields(store, selected_ids)
+        candidate_run_ids = [
+            str(r.get("run_id"))
+            for r in primary_facets
+            if r.get("run_id")
+        ]
+        if template and surviving_same < max(top_k, 1):
+            points_by_run = _eval_points_by_run(store)
+        else:
+            points_by_run = _eval_points_by_run(store, template=template, run_ids=candidate_run_ids)
+    else:
+        rows = store.conn.execute("SELECT asset_id, fields_json FROM assets WHERE kind = 'design_run'").fetchall()
+        points_by_run = _eval_points_by_run(store)
 
     candidates: list[dict[str, Any]] = []
-    rows = store.conn.execute("SELECT asset_id, fields_json FROM assets WHERE kind = 'design_run'").fetchall()
     for row in rows:
         fields = json.loads(row["fields_json"] or "{}")
         if not include_unverified and is_contract_verified(fields) is False:

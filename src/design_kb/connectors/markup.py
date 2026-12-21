@@ -149,7 +149,8 @@ class _Reading:
         if not caption:
             caption = _caption_before(tag)
         self.builder.add_table(f"{self.prefix}t{self.tables}", rows, caption=caption or None,
-                               anchor=tag.get("id") or None, fields=dict(self.where))
+                               anchor=tag.get("id") or None, fields=dict(self.where),
+                               heading_path=[title for _level, title in self.stack])
 
     def figure(self, tag: Any, load: Callable[[str], bytes | None] | None, ctx: ExtractContext) -> None:
         self.flush()
@@ -181,7 +182,8 @@ class _Reading:
         if kept:
             fields["image"] = kept
         self.builder.add_figure(f"{self.prefix}f{self.figures}", caption=caption or None, alt=alt or None,
-                                anchor=tag.get("id") or None, fields={**self.where, **fields})
+                                anchor=tag.get("id") or None, fields={**self.where, **fields},
+                                heading_path=[title for _level, title in self.stack])
 
 
 def read_markup(data: bytes, builder: DocumentBuilder, *, prefix: str = "", bs4: Any = None,

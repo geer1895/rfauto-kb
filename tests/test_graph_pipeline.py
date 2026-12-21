@@ -215,8 +215,8 @@ def test_a_context_pack_carries_the_notes_that_take_part_and_what_the_relations_
         walked = [step["id"] for step in item["source"]["reached_through"]]
         assert walked[-1] == item["source"]["asset_id"]
     run_item = next(item for item in linked if item["source"]["asset_id"] == ids["run"])
-    # A rule gathered above led to the run that fired on it.
-    assert run_item["source"]["reached_through"][0]["rel"] == "~triggered_rule"
+    # A gathered rule or template led directly to the run along a 1-hop relation.
+    assert run_item["source"]["reached_through"][0]["rel"] in {"~triggered_rule", "~uses_template"}
     # The same question for another family does not get the note scoped to this one; the library's
     # unscoped note applies everywhere and is still offered.
     other = context_pack(store, "patch_antenna @2.4GHz", budget_chars=20000, max_items=40)

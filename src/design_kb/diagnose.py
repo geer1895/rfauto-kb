@@ -14,6 +14,21 @@ from .synonyms import SynonymGroup
 
 
 def _known_templates(store: Store) -> list[str]:
+    try:
+        has_facet = store.conn.execute(
+            "SELECT 1 FROM design_facets WHERE kind IN ('design_run', 'sensitivity_ranking') LIMIT 1"
+        ).fetchone()
+    except Exception:
+        has_facet = None
+    if has_facet is not None:
+        return sorted({
+            str(row[0]).strip()
+            for row in store.conn.execute(
+                "SELECT DISTINCT template FROM design_facets "
+                "WHERE kind IN ('design_run', 'sensitivity_ranking') AND template != ''"
+            )
+            if row[0] and str(row[0]).strip()
+        })
     names: set[str] = set()
     for row in store.conn.execute(
         "SELECT fields_json FROM assets WHERE kind IN ('design_run', 'sensitivity_ranking')"

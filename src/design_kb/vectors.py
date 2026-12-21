@@ -29,7 +29,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
+import sqlite3
 from array import array
 from collections.abc import Iterable, Sequence
 from functools import lru_cache
@@ -97,6 +99,38 @@ class TokenHashingEncoder:
         return self.encode(texts)
 
 
+def _onnx_session_options(onnxruntime: Any) -> Any:
+    """Create tuned CPU SessionOptions with graph optimizations and bounded thread count."""
+    opts = onnxruntime.SessionOptions()
+    opts.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL
+    opts.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
+    return opts
+
+
+def _cache_get(store: Store, cache_key: str) -> bytes | None:
+    getter = getattr(store, "get_cached_inference", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter(cache_key)
+    except sqlite3.OperationalError:
+        return None
+
+
+def _cache_set(store: Store, cache_key: str, kind: str, model_id: str, value_blob: bytes) -> None:
+    setter = getattr(store, "set_cached_inference", None)
+    if not callable(setter):
+        return
+    conn = getattr(store, "conn", None)
+    was_in_tx = bool(getattr(conn, "in_transaction", False))
+    try:
+        setter(cache_key, kind, model_id, value_blob)
+        if not was_in_tx:
+            store.commit()
+    except sqlite3.OperationalError:
+        return
+
+
 def _find_first(folder: Path, candidates: tuple[str, ...]) -> Path | None:
     for rel in candidates:
         path = folder / rel
@@ -132,7 +166,9 @@ class OnnxEncoder:
         self._np = np
         self.tokenizer = tokenizers.Tokenizer.from_file(str(tokenizer_path))
         self.session = onnxruntime.InferenceSession(
-            str(model_path), providers=["CPUExecutionProvider"]
+            str(model_path),
+            sess_options=_onnx_session_options(onnxruntime),
+            providers=["CPUExecutionProvider"],
         )
         self.name = str(meta.get("name") or f"onnx:{folder.name}")
         self.max_length = int(meta.get("max_length") or 256)
@@ -275,7 +311,9 @@ class OnnxReranker:
         self.tokenizer = tokenizers.Tokenizer.from_file(str(tokenizer_path))
         self.tokenizer.enable_truncation(max_length=self.max_length)
         self.session = onnxruntime.InferenceSession(
-            str(model_path), providers=["CPUExecutionProvider"]
+            str(model_path),
+            sess_options=_onnx_session_options(onnxruntime),
+            providers=["CPUExecutionProvider"],
         )
         self._input_names = {given.name for given in self.session.get_inputs()}
         self._out_name = self.session.get_outputs()[0].name
@@ -599,7 +637,18 @@ def vector_rank(
     """
     if not text.strip():
         return []
-    probe = _encode_queries(encoder, [text])[0]
+    q_hash = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+    cache_key = f"qemb:{encoder.name}:{q_hash}"
+    probe: list[float] | None = None
+    cached_blob = _cache_get(store, cache_key)
+    if cached_blob is not None and len(cached_blob) == int(encoder.dim) * 4:
+        buf = array("f")
+        buf.frombytes(cached_blob)
+        probe = buf.tolist()
+    if probe is None:
+        probe = _encode_queries(encoder, [text])[0]
+        if len(probe) == int(encoder.dim):
+            _cache_set(store, cache_key, "query_embedding", encoder.name, array("f", probe).tobytes())
     total = store.vector_count(encoder.name)
     if total == 0:
         return []

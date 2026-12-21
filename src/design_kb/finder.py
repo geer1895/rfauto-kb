@@ -142,6 +142,81 @@ def _extract_s21_db(fields: dict[str, Any], *, target_band: tuple[float, float] 
     return None
 
 
+def _fetch_assets_by_ids(store: Store, asset_ids: list[str]) -> list[Any]:
+    rows: list[Any] = []
+    for start in range(0, len(asset_ids), 400):
+        chunk = asset_ids[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        rows.extend(
+            store.conn.execute(
+                f"SELECT asset_id, kind, title, locator, fields_json FROM assets WHERE asset_id IN ({marks})",
+                chunk,
+            ).fetchall()
+        )
+    return rows
+
+
+def _facet_candidate_ids(
+    store: Store,
+    *,
+    kept_kinds: list[str],
+    target_band: tuple[float, float] | None,
+    s11_max_db: float | None,
+    s21_min_db: float | None,
+    n_ports: int | None,
+    substrate: str | None,
+    template_family: str | None,
+    allow_fake: bool,
+    include_unverified: bool,
+) -> list[str] | None:
+    """Use indexed ``design_facets`` to narrow candidate ``asset_id``s.
+
+    Returns ``None`` when ``design_facets`` has no rows for ``kept_kinds`` while
+    ``assets`` does (caller falls back to legacy scan).
+    """
+    marks = ",".join("?" * len(kept_kinds))
+    try:
+        has_facet = store.conn.execute(
+            f"SELECT 1 FROM design_facets WHERE kind IN ({marks}) LIMIT 1",
+            kept_kinds,
+        ).fetchone()
+    except Exception:
+        return None
+    if has_facet is None:
+        return None
+
+    clauses = [f"kind IN ({marks})"]
+    params: list[Any] = list(kept_kinds)
+    if template_family:
+        clauses.append("template = ?")
+        params.append(template_family)
+    if not include_unverified:
+        clauses.append("(contract_verified IS NULL OR contract_verified != 0)")
+    if not allow_fake:
+        clauses.append("LOWER(fidelity_tier) != 'fake'")
+    if n_ports is not None:
+        clauses.append("n_ports = ?")
+        params.append(int(n_ports))
+    if substrate:
+        sub_norm = substrate_key(substrate)
+        if sub_norm:
+            clauses.append("LOWER(REPLACE(REPLACE(REPLACE(substrate, '-', ''), '_', ''), ' ', '')) LIKE ?")
+            params.append(f"%{sub_norm}%")
+    if target_band is not None:
+        clauses.append("f_min_ghz IS NOT NULL AND f_max_ghz IS NOT NULL AND f_min_ghz <= ? AND f_max_ghz >= ?")
+        params.extend((target_band[0] + 1e-6, target_band[1] - 1e-6))
+    # Only push scalar S11/S21 bounds into SQL when no multi-band target ambiguity exists.
+    if s11_max_db is not None and target_band is None:
+        clauses.append("s11_max_db IS NOT NULL AND s11_max_db <= ?")
+        params.append(float(s11_max_db))
+    if s21_min_db is not None and target_band is None:
+        clauses.append("(s21_min_db >= ? OR (s21_min_db IS NULL AND s21_max_db >= ?))")
+        params.extend((float(s21_min_db), float(s21_min_db)))
+    where = " AND ".join(clauses)
+    id_rows = store.conn.execute(f"SELECT asset_id FROM design_facets WHERE {where}", params).fetchall()
+    return [str(r[0]) for r in id_rows]
+
+
 def find_by_spec(
     store: Store,
     *,
@@ -166,11 +241,26 @@ def find_by_spec(
         target_band = (float(f0_ghz), float(f0_ghz))
 
     kept_kinds = list(kinds) if kinds else list(_DEFAULT_KINDS)
-    marks = ",".join("?" * len(kept_kinds))
-    rows = store.conn.execute(
-        f"SELECT asset_id, kind, title, locator, fields_json FROM assets WHERE kind IN ({marks})",
-        kept_kinds,
-    ).fetchall()
+    cand_ids = _facet_candidate_ids(
+        store,
+        kept_kinds=kept_kinds,
+        target_band=target_band,
+        s11_max_db=s11_max_db,
+        s21_min_db=s21_min_db,
+        n_ports=n_ports,
+        substrate=substrate,
+        template_family=template_family,
+        allow_fake=allow_fake,
+        include_unverified=include_unverified,
+    )
+    if cand_ids is not None:
+        rows = _fetch_assets_by_ids(store, cand_ids)
+    else:
+        marks = ",".join("?" * len(kept_kinds))
+        rows = store.conn.execute(
+            f"SELECT asset_id, kind, title, locator, fields_json FROM assets WHERE kind IN ({marks})",
+            kept_kinds,
+        ).fetchall()
 
     from .contract_bridge import is_contract_verified
 
