@@ -54,8 +54,35 @@ _DB_FROM = {
     "RI": "20*log10(|re+j*im|) of the recorded RI pair",
 }
 _TOUCHSTONE = ("s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp")
+_TOUCHSTONE_PATTERN = re.compile(r"^s\d+p$", re.IGNORECASE)
 _OTHER = {"ts": "Touchstone 2.0", "cit": "CITIfile", "cta": "CITIfile", "cft": "CITIfile", "mdf": "MDIF"}
+_NONLINEAR = {"xnp": "Keysight X-Parameters", "p2d": "P2D nonlinear RF"}
+_BINARY_CONTAINER_MAGICS = (
+    b"\x89HDF\r\n\x1a\n",
+    b"PK\x03\x04",
+    b"SQLite format 3\x00",
+)
+_XPARAM_COL = re.compile(
+    r"X(?:[0-9_]+)?(?:_[A-Za-z]+)?\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)",
+    re.IGNORECASE,
+)
+_VAR_DECL = re.compile(r"^VAR\s+([A-Za-z_][\w.]*)\s*(?:\([^)]*\))?\s*=\s*(.+)$", re.IGNORECASE)
+_KV_DECL = re.compile(
+    r"^(numports|num_ports|nports|n_ports|ports|nharmonics|n_harmonics|nharm|n_harm|numharmonics|num_harmonics|harmonics|maxharm|max_harm|fundamental|f_fund|fund|freq_fund|fundamental_hz|fundamental_ghz|z0|refz)\s*[:=]\s*(.+)$",
+    re.IGNORECASE,
+)
+_BIAS_NAME = re.compile(
+    r"^(?:[vi](?:dc|dd|ds|gs|ss|cc|ce|be|bias|[bcdgs])?\d*|bias(?:_\w+)?|temp(?:erature)?)$",
+    re.IGNORECASE,
+)
+_NUM_WITH_UNIT = re.compile(r"^\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?)\s*(GHZ|MHZ|KHZ|HZ)?\s*$", re.IGNORECASE)
 _UNITS = {"HZ", "KHZ", "MHZ", "GHZ"}
+
+
+def _is_touchstone_ext(ext: str) -> bool:
+    """Whether ``ext`` matches a Touchstone 1.x/2.0 ``.sNp`` extension (including ``.s12p``, ``.s100p``)."""
+    low = ext.lstrip(".").lower()
+    return low in _TOUCHSTONE or _TOUCHSTONE_PATTERN.match(low) is not None
 _ARRAY = re.compile(r"([SZY])\[(\d+)\s*,\s*(\d+)\]", re.IGNORECASE)
 _COLUMN = re.compile(r"n(\d+)_?(\d+)[xy]|s\[(\d+)\s*,\s*(\d+)\]", re.IGNORECASE)
 _N_COLUMN = re.compile(r"n(\d+)_?(\d+)([xy])", re.IGNORECASE)
@@ -954,10 +981,280 @@ def _mdif(text: str, np: Any) -> dict[str, Any] | None:
     return fields
 
 
+# --------------------------------------------------------------------- X-Parameters / P2D
+
+
+def _parse_numeric_with_freq_unit(raw: str) -> tuple[float | None, str | None]:
+    """Parse a scalar value with an optional frequency unit suffix (e.g. ``2.4GHz``)."""
+    cleaned = raw.strip().strip("\"'")
+    match = _NUM_WITH_UNIT.match(cleaned)
+    if not match:
+        return None, None
+    try:
+        value = _to_float(match.group(1))
+    except ValueError:
+        return None, None
+    if not math.isfinite(value):
+        return None, None
+    unit = match.group(2).upper() if match.group(2) else None
+    return value, unit
+
+
+def _check_nonlinear_binary(raw: bytes, ext: str, name: str) -> str | None:
+    """Inspect raw bytes of ``.xnp``/``.p2d``.
+
+    Returns a catalog note for known valid binary containers, ``None`` for valid
+    ASCII text, or raises ``ValueError`` for binary/corrupt content.
+    """
+    label = _NONLINEAR[ext]
+    if any(raw.startswith(magic) for magic in _BINARY_CONTAINER_MAGICS):
+        return f"binary container ({label}): registered, not parsed"
+    sample = raw[:4096]
+    if not sample:
+        return None
+    if b"\x00" in sample:
+        raise ValueError(f"binary or corrupt {label} file: {name}")
+    ctrl = sum(1 for byte in sample if byte < 32 and byte not in (9, 10, 13))
+    if ctrl / len(sample) > 0.05:
+        raise ValueError(f"binary or corrupt {label} file: {name}")
+    return None
+
+
+def _col_freq_unit(col: str) -> str | None:
+    low = col.strip().lower()
+    for token in ("ghz", "mhz", "khz", "hz"):
+        if re.search(rf"(?:_|\[|\()\s*{token}\s*(?:\]|\))?$", low):
+            return token.upper()
+    return None
+
+
+def _parse_nonlinear_rf(text: str, ext: str) -> dict[str, Any]:
+    """Deterministic pure-stdlib parser for Keysight X-Parameters (``.xnp``) and P2D (``.p2d``) ASCII files."""
+    file_format = "xparams" if ext == "xnp" else "p2d"
+    label = _NONLINEAR[ext]
+    comments: list[str] = []
+    variables: dict[str, str] = {}
+    kv_meta: dict[str, str] = {}
+    blocks: list[dict[str, Any]] = []
+    option: dict[str, Any] = {}
+    current: dict[str, Any] | None = None
+    unclosed_blocks = 0
+    saw_end = False
+    saw_format_line = False
+    saw_marker = False
+    garbage_lines = 0
+    max_port_seen = 0
+    max_harm_seen = 0
+    freq_unit: str | None = None
+    freq_col_idx: int | None = None
+    f_min: float | None = None
+    f_max: float | None = None
+    total_rows = 0
+
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        upper = stripped.upper()
+        if stripped.startswith("!") or stripped.startswith(";"):
+            body = stripped[1:].strip()
+            if body:
+                if len(comments) < MAX_COMMENTS:
+                    comments.append(body[:300])
+                if "X-PARAM" in body.upper() or "XPARAM" in body.upper() or "P2D" in body.upper():
+                    saw_marker = True
+            continue
+        if upper.startswith("REM ") or upper == "REM":
+            body = stripped[3:].strip()
+            if body and len(comments) < MAX_COMMENTS:
+                comments.append(body[:300])
+            continue
+        if stripped.startswith("#"):
+            opt = parse_option_line(stripped)
+            if opt is not None:
+                option = opt
+                if opt.get("freq_unit"):
+                    freq_unit = str(opt["freq_unit"]).upper()
+            continue
+        if upper.startswith("VAR "):
+            m_var = _VAR_DECL.match(stripped)
+            if m_var:
+                key, val = m_var.group(1), m_var.group(2).strip().strip("\"'")
+                variables[key] = val
+                if current is not None:
+                    current["variables"][key] = val
+                continue
+        if upper.startswith("BEGIN"):
+            words = stripped.split()
+            kind = words[1].upper().rstrip("<>") if len(words) > 1 else ("XPARAMS" if ext == "xnp" else "P2D")
+            if kind in ("XPARAMS", "XPARAM", "X_PARAMS", "XNPDATA", "P2D", "P2DDATA", "P2D_DATA", "P2D_BLOCK"):
+                saw_marker = True
+            current = {"kind": kind, "variables": {}, "columns": [], "row_count": 0}
+            blocks.append(current)
+            freq_col_idx = None
+            unclosed_blocks += 1
+            continue
+        if upper == "END" or upper.startswith("END ") or upper.startswith("END\t"):
+            if current is not None:
+                unclosed_blocks = max(0, unclosed_blocks - 1)
+                current = None
+                saw_end = True
+            continue
+        if stripped.startswith("%"):
+            saw_format_line = True
+            cols = stripped[1:].split()
+            if current is not None:
+                current["columns"] = cols[:128]
+            freq_col_idx = None
+            for idx, col in enumerate(cols):
+                col_base = col.split("(")[0].split("[")[0].strip().lower()
+                if freq_col_idx is None and col_base in ("f", "freq", "frequency", "freq_hz", "freq_ghz", "freq_mhz", "freq_khz"):
+                    freq_col_idx = idx
+                    u = _col_freq_unit(col)
+                    if u and freq_unit is None:
+                        freq_unit = u
+                for m_x in _XPARAM_COL.finditer(col):
+                    p1, h1, p2, h2 = (int(g) for g in m_x.groups())
+                    max_port_seen = max(max_port_seen, p1, p2)
+                    max_harm_seen = max(max_harm_seen, h1, h2)
+                    saw_marker = True
+                m_arr = _ARRAY.search(col)
+                if m_arr:
+                    max_port_seen = max(max_port_seen, int(m_arr.group(2)), int(m_arr.group(3)))
+                else:
+                    m_sc = re.match(r"^s(\d)(\d)(?:$|\(|\[)", col, re.IGNORECASE)
+                    if m_sc:
+                        max_port_seen = max(max_port_seen, int(m_sc.group(1)), int(m_sc.group(2)))
+            continue
+        m_kv = _KV_DECL.match(stripped)
+        if m_kv:
+            kv_meta[m_kv.group(1).lower()] = m_kv.group(2).strip().strip("\"'")
+            continue
+        if current is not None or saw_format_line:
+            nums = _numbers(stripped)
+            if nums:
+                total_rows += 1
+                if current is not None:
+                    current["row_count"] += 1
+                f_idx = freq_col_idx if freq_col_idx is not None else 0
+                if f_idx < len(nums) and math.isfinite(nums[f_idx]):
+                    f_val = nums[f_idx]
+                    f_min = f_val if f_min is None else min(f_min, f_val)
+                    f_max = f_val if f_max is None else max(f_max, f_val)
+            else:
+                garbage_lines += 1
+        else:
+            garbage_lines += 1
+
+    has_structure = bool(blocks) or (bool(variables) and saw_format_line) or (saw_marker and (variables or total_rows))
+    if not has_structure:
+        raise ValueError(f"not a recognised {label} ASCII file")
+    if unclosed_blocks > 0 and total_rows == 0 and not variables and not saw_format_line:
+        raise ValueError(f"corrupt {label} file: unclosed BEGIN block with no valid data")
+
+    # Resolve port count, fundamental frequency, harmonics count, and bias conditions.
+    combined_vars: dict[str, str] = {**kv_meta, **variables}
+    n_ports: int | None = None
+    n_harmonics: int | None = None
+    fundamental_hz: float | None = None
+    bias: dict[str, float | str] = {}
+
+    for key, val in combined_vars.items():
+        kl = key.lower()
+        num, unit = _parse_numeric_with_freq_unit(val)
+        if kl in ("nports", "n_ports", "numports", "num_ports", "ports"):
+            if num is not None and num >= 1 and float(int(num)) == num:
+                n_ports = int(num)
+            continue
+        if kl in (
+            "nharm", "n_harm", "nharmonics", "n_harmonics",
+            "numharmonics", "num_harmonics", "harmonics", "maxharm", "max_harm", "harmonic_order",
+        ):
+            if num is not None and num >= 1 and float(int(num)) == num:
+                n_harmonics = int(num)
+            continue
+        if kl in ("f_fund", "fund", "fundamental", "freq_fund", "f0", "f1", "fund_freq", "fundamental_hz", "fundamental_ghz", "fundamental_mhz"):
+            if num is not None and num > 0:
+                if unit in _FREQ_MULTIPLIER:
+                    fundamental_hz = num * _FREQ_MULTIPLIER[unit]
+                elif kl.endswith("_ghz"):
+                    fundamental_hz = num * 1e9
+                elif kl.endswith("_mhz"):
+                    fundamental_hz = num * 1e6
+                elif kl.endswith("_khz"):
+                    fundamental_hz = num * 1e3
+                elif kl.endswith("_hz") or num >= 1e6:
+                    fundamental_hz = num
+                elif freq_unit in _FREQ_MULTIPLIER:
+                    fundamental_hz = num * _FREQ_MULTIPLIER[freq_unit]
+                else:
+                    fundamental_hz = num
+            continue
+        if _BIAS_NAME.match(key):
+            bias[key] = num if num is not None else val
+
+    if n_ports is None and max_port_seen > 0:
+        n_ports = max_port_seen
+    if n_harmonics is None and max_harm_seen > 0:
+        n_harmonics = max_harm_seen
+
+    freq_range_recorded: dict[str, Any] | None = None
+    f_min_hz: float | None = None
+    f_max_hz: float | None = None
+    if f_min is not None and f_max is not None:
+        freq_range_recorded = {"min": f_min, "max": f_max, "unit": freq_unit}
+        if freq_unit in _FREQ_MULTIPLIER:
+            mult = _FREQ_MULTIPLIER[freq_unit]
+            f_min_hz = f_min * mult
+            f_max_hz = f_max * mult
+        elif abs(f_max) >= 1e6:
+            f_min_hz = f_min
+            f_max_hz = f_max
+
+    issues: list[str] = []
+    if unclosed_blocks > 0:
+        issues.append("unclosed BEGIN block without matching END")
+    if garbage_lines > 0 and not saw_end and total_rows == 0:
+        issues.append(f"{garbage_lines} unparseable line(s) encountered")
+
+    derived_method = (
+        f"parsed {label} ASCII metadata, VAR declarations, BEGIN/END blocks, "
+        "bias hints, harmonics hints, and frequency sweep bounds"
+    )
+    if freq_unit is None and f_min_hz is not None:
+        derived_method += "; frequency assumed Hz because max value >= 1e6"
+
+    fields: dict[str, Any] = {
+        "file_format": file_format,
+        "comments": comments[:MAX_COMMENTS],
+        "variables": variables,
+        "blocks": blocks[:MAX_BLOCKS],
+        "n_ports": n_ports,
+        "fundamental_hz": fundamental_hz,
+        "n_harmonics": n_harmonics,
+        "bias": bias,
+        "freq_unit": freq_unit,
+        "f_min_hz": f_min_hz,
+        "f_max_hz": f_max_hz,
+        "freq_range_recorded": freq_range_recorded,
+        "n_points": total_rows,
+        "derived_method": derived_method,
+    }
+    if option:
+        if option.get("reference_impedance_comment") is not None:
+            fields["reference_impedance_comment"] = option["reference_impedance_comment"]
+        if option.get("format") is not None:
+            fields["format"] = option["format"]
+    if issues:
+        fields["issues"] = issues
+    return fields
+
+
 class SParamFileConnector:
     id = "sparam_file"
-    version = "3"
-    extensions = (*_TOUCHSTONE, *_OTHER)
+    version = "4"
+    extensions = (*_TOUCHSTONE, *_OTHER, *_NONLINEAR)
+    ext_patterns = (_TOUCHSTONE_PATTERN,)
     settings = ("contract_check",)
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
@@ -967,13 +1264,50 @@ class SParamFileConnector:
             draft.fields["note"] = f"larger than {MAX_MB} MB: registered, not parsed"
             yield draft
             return
+        ext = rec.ext.lstrip(".").lower()
+        if ext in _NONLINEAR:
+            if rec.path is not None and rec.path.is_file():
+                raw_bytes = rec.path.read_bytes()
+                note = _check_nonlinear_binary(raw_bytes, ext, rec.name)
+                if note is not None:
+                    draft = catalog_draft(rec)
+                    draft.fields["note"] = note
+                    yield draft
+                    return
+                text = raw_bytes.decode("utf-8", errors="replace")
+            else:
+                text = ctx.read_text(encoding="utf-8", errors="replace")
+                note = _check_nonlinear_binary(text.encode("latin-1", errors="replace"), ext, rec.name)
+                if note is not None:
+                    draft = catalog_draft(rec)
+                    draft.fields["note"] = note
+                    yield draft
+                    return
+            if text.startswith("\ufeff"):
+                text = text[1:]
+            if not text.strip():
+                return
+            parsed_nl = _parse_nonlinear_rf(text, ext)
+            search_text = _searchable(rec.name, parsed_nl)
+            yield AssetDraft(
+                kind="nonlinear_rf",
+                title=rec.name,
+                locator="root",
+                text=search_text,
+                fields={**catalog_fields(rec), **parsed_nl},
+                tags=["nonlinear_rf", parsed_nl["file_format"], ext],
+                level=Level.PARSED,
+                method="deterministic",
+                evidence={"text_sha256": text_hash(search_text), "derived": parsed_nl["derived_method"]},
+            )
+            return
         text = ctx.read_text(encoding="utf-8", errors="replace")
         if text.startswith("\ufeff"):
             text = text[1:]
         if not text.strip():
             return
         np = _numpy()
-        if rec.ext in _TOUCHSTONE:
+        if _is_touchstone_ext(ext):
             draft = _touchstone(ctx, text, np)
             if ctx.settings.get("contract_check") and rec.path is not None:
                 from ..contract_bridge import audit_touchstone
@@ -981,14 +1315,14 @@ class SParamFileConnector:
                 draft.fields["contract_audit"] = audit_touchstone(rec.path)
             yield draft
             return
-        parsed = {"ts": _touchstone_two, "mdf": _mdif}.get(rec.ext, _citifile)(text, np)
+        parsed = {"ts": _touchstone_two, "mdf": _mdif}.get(ext, _citifile)(text, np)
         if parsed is None:
             draft = catalog_draft(rec)
-            draft.fields["note"] = f"not recognised as {_OTHER[rec.ext]}: registered, not parsed"
+            draft.fields["note"] = f"not recognised as {_OTHER[ext]}: registered, not parsed"
             yield draft
             return
         draft = _asset(ctx, parsed)
-        if ctx.settings.get("contract_check") and rec.ext == "ts" and rec.path is not None:
+        if ctx.settings.get("contract_check") and ext == "ts" and rec.path is not None:
             from ..contract_bridge import audit_touchstone
 
             draft.fields["contract_audit"] = audit_touchstone(rec.path)
@@ -1097,7 +1431,7 @@ def read_curve(path: Path, *, max_points: int = 500) -> dict[str, Any]:
     """The recorded points of a located S-parameter file, for drawing."""
     path = Path(path)
     suffix = path.suffix.lower().lstrip(".")
-    if suffix in _TOUCHSTONE:
+    if _is_touchstone_ext(suffix):
         return _curve_touchstone(path, max_points)
     if suffix == "ts":
         text = path.read_text(encoding="utf-8-sig", errors="replace")

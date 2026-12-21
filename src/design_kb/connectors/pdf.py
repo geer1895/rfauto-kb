@@ -82,6 +82,61 @@ _NUMBERED = re.compile(
 _CODEY = re.compile(r'''[={}\[\]|\\;<>]|://|"{2,}|["“”'].+["“”']|\b(?:def|class|import|from|return|function|const|var|let)\s''')
 _MONOSPACE = re.compile(r"mono|courier|consol|typewriter|code", re.IGNORECASE)
 _DATE = re.compile(r"D?:?(\d{4})(\d{2})(\d{2})")
+_RF_FREQ_RE = re.compile(
+    r"\b\d+(?:\.\d+)?(?:\s*(?:[-–—]|to)\s*\d+(?:\.\d+)?)?\s*(?:GHz|MHz|kHz)\b",
+    re.IGNORECASE,
+)
+_RF_SPARAM_RE = re.compile(r"\bS(?:[1-9][1-9]|\s*[\[\(]\s*\d+\s*,\s*\d+\s*[\]\)])")
+_RF_DB_RE = re.compile(r"(?<![A-Za-z0-9])[-+]?\d+(?:\.\d+)?\s*(?:dBm|dBi|dBc|dB)\b", re.IGNORECASE)
+_RF_VSWR_RE = re.compile(r"\bVSWR\s*(?:[:=<>≤≥]|of|is)?\s*(\d+(?:\.\d+)?(?:\s*:\s*1)?)", re.IGNORECASE)
+_RF_GAIN_RE = re.compile(
+    r"\bgain\s*(?:[:=<>≤≥]|of|is)?\s*([-+]?\d+(?:\.\d+)?\s*(?:dBi|dB))\b",
+    re.IGNORECASE,
+)
+
+
+def _dedupe_matches(values: Iterable[str], limit: int = 30) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        item = " ".join(raw.split())
+        key = item.lower()
+        if item and key not in seen:
+            seen.add(key)
+            out.append(item[:80])
+            if len(out) >= limit:
+                break
+    return out
+
+
+def _extract_rf_figure_hints(caption_and_context: str | None) -> dict[str, Any] | None:
+    """Deterministically extract explicitly stated RF cues from figure captions/context."""
+    text = (caption_and_context or "").strip()
+    if not text:
+        return None
+    frequencies = _dedupe_matches(m.group(0) for m in _RF_FREQ_RE.finditer(text))
+    s_parameters = _dedupe_matches(re.sub(r"\s+", "", m.group(0)) for m in _RF_SPARAM_RE.finditer(text))
+    db_values = _dedupe_matches(m.group(0) for m in _RF_DB_RE.finditer(text))
+    vswr_values = _dedupe_matches(m.group(1) for m in _RF_VSWR_RE.finditer(text))
+    gain_values = _dedupe_matches(m.group(1) for m in _RF_GAIN_RE.finditer(text))
+
+    if not (frequencies or s_parameters or db_values or vswr_values or gain_values):
+        return None
+    hints: dict[str, Any] = {
+        "derived": True,
+        "not_a_solver_result": True,
+    }
+    if frequencies:
+        hints["frequencies"] = frequencies
+    if s_parameters:
+        hints["s_parameters"] = s_parameters
+    if db_values:
+        hints["db_values"] = db_values
+    if vswr_values:
+        hints["vswr_values"] = vswr_values
+    if gain_values:
+        hints["gain_values"] = gain_values
+    return hints
 
 
 def library(name: str):
@@ -574,10 +629,16 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
             if saved < MAX_SAVED_FIGURES and 0 < width * height <= MAX_IMAGE_PIXELS:
                 kept = _save_picture(ctx, page.number, order, picture)
                 saved += kept is not None
+            caption = _caption_near(page, box)
+            hpath = _heading_at(hmap, page.number, box[3])
+            fig_fields: dict[str, Any] = {"bbox": [round(value, 1) for value in box], "pixels": [width, height], "image": kept}
+            hints = _extract_rf_figure_hints(" ".join(piece for piece in (caption, *hpath) if piece))
+            if hints is not None:
+                fig_fields["rf_figure_hints"] = hints
             builder.add_figure(
-                f"p{page.number}:f{order}", caption=_caption_near(page, box), page=page.number,
-                fields={"bbox": [round(value, 1) for value in box], "pixels": [width, height], "image": kept},
-                heading_path=_heading_at(hmap, page.number, box[3]),
+                f"p{page.number}:f{order}", caption=caption, page=page.number,
+                fields=fig_fields,
+                heading_path=hpath,
             )
             figures += 1
     return tables, figures, saved, plumb_ok
@@ -880,7 +941,11 @@ def _docling_parts(builder: DocumentBuilder, info: dict[str, Any], doc: Any) -> 
             block_page = None
             figures[page] += 1
             locator = (f"p{page}:f{figures[page]}" if page is not None else f"f{order}")
-            builder.add_figure(locator, caption=caption, page=page, fields={"image": None},
+            fig_fields = {"image": None}
+            hints = _extract_rf_figure_hints(" ".join(piece for piece in (caption, *heading) if piece))
+            if hints is not None:
+                fig_fields["rf_figure_hints"] = hints
+            builder.add_figure(locator, caption=caption, page=page, fields=fig_fields,
                                heading_path=list(heading))
             caption = None
         elif label in ("CAPTION",):

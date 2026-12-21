@@ -51,6 +51,77 @@ _HREF = ("{http://www.w3.org/1999/xlink}href", "href")
 _SHAPES = ("path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "tspan", "image", "use",
            "g", "defs", "style", "script", "foreignObject", "filter", "linearGradient", "radialGradient", "clipPath",
            "mask", "pattern", "marker", "symbol")
+_RF_PLOT_LABEL_RE = re.compile(
+    r"\b(?:GHz|MHz|dBm?|dBi|S[1-9][1-9]|S\s*[\[\(]\s*\d+\s*,\s*\d+\s*[\]\)]|VSWR|Gain|Phase|Smith)\b",
+    re.IGNORECASE,
+)
+_PLOT_TICK_RE = re.compile(r"^[-+]?(?:\d+\.?\d*|\.\d+)$")
+
+
+def _extract_rf_plot_hints(svg_text: str) -> dict[str, Any] | None:
+    """Detect scientific/RF plot SVGs and extract lightweight deterministic hints.
+
+    Returns ``None`` when no RF plot axis/label cue is present. Any extracted
+    numbers are stated text tick labels, never solver outputs.
+    """
+    if not svg_text or re.search(r"<!ENTITY", svg_text, re.IGNORECASE):
+        return None
+    try:
+        root = ElementTree.fromstring(svg_text)
+    except ElementTree.ParseError:
+        return None
+
+    n_polylines = 0
+    n_paths = 0
+    text_pieces: list[str] = []
+    for elem in root.iter():
+        tag = elem.tag.rsplit("}", 1)[-1] if isinstance(elem.tag, str) else ""
+        if tag == "polyline":
+            n_polylines += 1
+        elif tag == "path":
+            n_paths += 1
+        elif tag in ("text", "tspan", "title", "desc"):
+            txt = " ".join((elem.text or "").split())
+            if txt:
+                text_pieces.append(txt)
+
+    if not text_pieces:
+        return None
+
+    labels: list[str] = []
+    seen_labels: set[str] = set()
+    ticks: list[float] = []
+    for piece in text_pieces:
+        for match in _RF_PLOT_LABEL_RE.findall(piece):
+            norm = re.sub(r"\s+", "", match)
+            key = norm.lower()
+            if key not in seen_labels:
+                seen_labels.add(key)
+                labels.append(norm)
+        if _PLOT_TICK_RE.match(piece):
+            try:
+                val = float(piece)
+            except ValueError:
+                continue
+            if len(ticks) < 500:
+                ticks.append(val)
+
+    if not labels:
+        return None
+
+    hints: dict[str, Any] = {
+        "derived": True,
+        "not_a_solver_result": True,
+        "n_polylines": n_polylines,
+        "n_paths": n_paths,
+        "n_traces": n_polylines + n_paths,
+        "labels": labels[:40],
+    }
+    if len(ticks) >= 2:
+        hints["tick_min"] = min(ticks)
+        hints["tick_max"] = max(ticks)
+        hints["n_ticks"] = len(ticks)
+    return hints
 
 
 def library(name: str):
@@ -250,6 +321,9 @@ class SvgConnector:
             fields["title"] = title[:300]
         if description:
             fields["description"] = description[:500]
+        plot_hints = _extract_rf_plot_hints(data.decode("utf-8", errors="replace"))
+        if plot_hints is not None:
+            fields["derived"] = {"plot_hints": plot_hints}
         shown = ""
         if isinstance(fields.get("width"), list) and isinstance(fields.get("height"), list):
             shown = f" ({fields['width'][0]:g} x {fields['height'][0]:g} {fields['height'][1]})"

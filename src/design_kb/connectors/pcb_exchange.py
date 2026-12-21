@@ -243,7 +243,11 @@ class _Gerber:
 class GerberConnector:
     id = "gerber"
     version = "2"
-    extensions = ("gbr", "gtl", "gbl", "gts", "gbs", "x2")
+    extensions = (
+        "gbr", "gtl", "gbl", "gts", "gbs", "gto", "gbo", "gtp", "gbp",
+        "gko", "gm1", "gm2", "gm3", "g1", "g2", "g3", "g4", "g5", "g6",
+        "x2", "pho", "art",
+    )
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file
@@ -377,7 +381,7 @@ def _excellon(body: str) -> dict[str, Any]:
 class ExcellonConnector:
     id = "excellon"
     version = "2"
-    extensions = ("drl",)
+    extensions = ("drl", "xln", "exc", "ncd")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file

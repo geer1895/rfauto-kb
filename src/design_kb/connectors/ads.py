@@ -1,0 +1,517 @@
+"""Keysight ADS project files: workspace (``.wrk``), schematic (``.dsn``), dataset (``.ds``).
+
+Pure-stdlib deterministic readers requiring no ADS runtime or license:
+
+- ``.wrk``: parses XML or plain-text workspace definitions for workspace name,
+  library references, cell names, substrate references, and comments/notes.
+- ``.dsn``: parses text schematics containing ADS tokens (``Component``,
+  ``VAR``, ``PORT``, ``Substrate``, ``MSUB``, ``Term``) at Level 1. Binary
+  files (such as OrCAD/Capture OLE compound schematics) are registered honestly
+  at Level 0 with a clear note.
+- ``.ds``: probes up to the first 64 KB for ASCII header/variable tokens
+  (``Freq``, ``S[1,1]``, ``Indep``, ``Dep``, ADS version strings). Returns
+  Level 1 when header tokens are found, else honest Level 0 with
+  ``runtime_required=True``.
+"""
+
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ElementTree
+from collections.abc import Iterable
+from typing import Any
+
+from ..contracts import AssetDraft, ExtractContext, Level
+from ..textutil import text_hash
+from .catalog import catalog_fields
+from .rfauto_common import redact
+
+MAX_TEXT_MB = 32
+MAX_DS_PROBE_BYTES = 65_536
+MAX_ITEMS = 500
+OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+_ENTITY_RE = re.compile(rb"<!ENTITY", re.IGNORECASE)
+_ADS_DSN_TOKEN_RE = re.compile(r"\b(?:Component|VAR|PORT|Substrate|MSUB|Term)\b")
+_ADS_VERSION_RE = re.compile(r"\b(?:Keysight\s+)?ADS[\s_\-]*v?(\d{4}(?:\.\d+)?(?:\s+Update\s+\d+)?|\d+\.\d+)", re.IGNORECASE)
+_DS_SPARAM_RE = re.compile(r"\bS\s*[\[\(]\s*\d+\s*,\s*\d+\s*[\]\)]")
+_DS_INDEP_RE = re.compile(r"\bIndep\b[\s:=]+([A-Za-z_][\w\[\],().-]*)", re.IGNORECASE)
+_DS_DEP_RE = re.compile(r"\bDep\b[\s:=]+([A-Za-z_][\w\[\],().-]*)", re.IGNORECASE)
+_DS_FREQ_RE = re.compile(r"\bFreq(?:uency)?\b", re.IGNORECASE)
+_DS_TOKEN_RE = re.compile(r"\b(?:Indep|Dep|Freq|Frequency|ADS|DataSet|Dataset|BEGIN|END|S\s*[\[\(]\s*\d+\s*,\s*\d+\s*[\]\)])\b")
+_SUBST_FILE_RE = re.compile(r"[\w.\-/\\]+\.subst\b", re.IGNORECASE)
+
+# Text schematic parsers
+_DSN_COMP_RE = re.compile(r"^\s*Component\b\s+(.+)$", re.IGNORECASE)
+_DSN_VAR_RE = re.compile(r"^\s*VAR\b[\s(:]+([A-Za-z_$][\w$]*)\s*(?:=|,)\s*(.+?)\s*\)?\s*$", re.IGNORECASE)
+_DSN_PORT_RE = re.compile(r"^\s*PORT\b\s+(.+)$", re.IGNORECASE)
+_DSN_TERM_RE = re.compile(r"^\s*Term\b\s+(.+)$", re.IGNORECASE)
+_DSN_SUBSTRATE_RE = re.compile(r"^\s*(?:Substrate|MSUB)\b\s+(.+)$", re.IGNORECASE)
+
+# Plain-text workspace parsers
+_WRK_NAME_RE = re.compile(r"^\s*(?:WORKSPACE|NAME)\s*[=:]?\s*(.+?)\s*$", re.IGNORECASE)
+_WRK_LIB_RE = re.compile(r"^\s*(?:DEFINE|LIBRARY|LIB)\s+([A-Za-z0-9_.\-]+)(?:\s+(.+?))?\s*$", re.IGNORECASE)
+_WRK_CELL_RE = re.compile(r"^\s*CELL\s+(.+?)\s*$", re.IGNORECASE)
+_WRK_SUBST_RE = re.compile(r"^\s*SUBSTRATE\s+(.+?)\s*$", re.IGNORECASE)
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _dedupe_append(target: list[str], seen: set[str], value: str, *, limit: int = MAX_ITEMS) -> None:
+    cleaned = value.strip()
+    if cleaned and cleaned not in seen and len(target) < limit:
+        seen.add(cleaned)
+        target.append(cleaned[:200])
+
+
+def _clean_note(value: str) -> str:
+    return redact(" ".join(value.split()))[:300]
+
+
+def _is_binary(data: bytes) -> bool:
+    if data.startswith(OLE_MAGIC) or b"\x00" in data[:8192]:
+        return True
+    sample = data[:4096]
+    if not sample:
+        return False
+    # High proportion of non-printable control bytes indicates binary content.
+    ctrl = sum(1 for b in sample if b < 9 or (13 < b < 32))
+    return ctrl / len(sample) > 0.1
+
+
+def _parse_wrk_xml(data: bytes, fallback_name: str) -> dict[str, Any]:
+    root = ElementTree.fromstring(data)
+    workspace_name = (
+        root.attrib.get("name")
+        or root.attrib.get("workspaceName")
+        or root.attrib.get("Name")
+        or ""
+    ).strip()
+    libraries: list[str] = []
+    lib_seen: set[str] = set()
+    cells: list[str] = []
+    cell_seen: set[str] = set()
+    substrates: list[str] = []
+    subst_seen: set[str] = set()
+    comments: list[str] = []
+    comment_seen: set[str] = set()
+
+    for elem in root.iter():
+        tag = _local(elem.tag).lower()
+        attrs = {k.lower(): v.strip() for k, v in elem.attrib.items() if v and v.strip()}
+        elem_text = (elem.text or "").strip()
+
+        if tag in ("workspace", "workspacename") and not workspace_name:
+            workspace_name = attrs.get("name") or attrs.get("workspacename") or elem_text
+        elif tag in ("library", "lib", "libraryref"):
+            name = attrs.get("name") or attrs.get("libname") or attrs.get("ref") or elem_text
+            _dedupe_append(libraries, lib_seen, name)
+        elif tag in ("cell", "cellref", "design"):
+            name = attrs.get("name") or attrs.get("cellname") or elem_text
+            _dedupe_append(cells, cell_seen, name)
+        elif tag in ("substrate", "subst", "substrateref"):
+            name = attrs.get("name") or attrs.get("file") or attrs.get("ref") or elem_text
+            _dedupe_append(substrates, subst_seen, name)
+        elif tag in ("comment", "note", "description"):
+            note = attrs.get("text") or elem_text
+            if note:
+                _dedupe_append(comments, comment_seen, _clean_note(note), limit=100)
+
+        for val in attrs.values():
+            for match in _SUBST_FILE_RE.findall(val):
+                _dedupe_append(substrates, subst_seen, match)
+        if elem_text:
+            for match in _SUBST_FILE_RE.findall(elem_text):
+                _dedupe_append(substrates, subst_seen, match)
+
+    return {
+        "format": "ADS workspace (XML)",
+        "workspace_name": workspace_name or fallback_name,
+        "libraries": libraries,
+        "cells": cells,
+        "substrates": substrates,
+        "comments": comments,
+    }
+
+
+def _parse_wrk_text(text: str, fallback_name: str) -> dict[str, Any]:
+    workspace_name = ""
+    libraries: list[str] = []
+    lib_seen: set[str] = set()
+    cells: list[str] = []
+    cell_seen: set[str] = set()
+    substrates: list[str] = []
+    subst_seen: set[str] = set()
+    comments: list[str] = []
+    comment_seen: set[str] = set()
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith(("#", "!", ";", "//")):
+            note = _clean_note(line.lstrip("#!;/ "))
+            if note:
+                _dedupe_append(comments, comment_seen, note, limit=100)
+            continue
+        if (m := _WRK_NAME_RE.match(line)) and not workspace_name:
+            workspace_name = m.group(1).strip().strip('"')
+        elif m := _WRK_LIB_RE.match(line):
+            _dedupe_append(libraries, lib_seen, m.group(1).strip('"'))
+        elif m := _WRK_CELL_RE.match(line):
+            _dedupe_append(cells, cell_seen, m.group(1).strip('"'))
+        elif m := _WRK_SUBST_RE.match(line):
+            _dedupe_append(substrates, subst_seen, m.group(1).strip('"'))
+        for match in _SUBST_FILE_RE.findall(line):
+            _dedupe_append(substrates, subst_seen, match)
+
+    return {
+        "format": "ADS workspace (text)",
+        "workspace_name": workspace_name or fallback_name,
+        "libraries": libraries,
+        "cells": cells,
+        "substrates": substrates,
+        "comments": comments,
+    }
+
+
+def _parse_dsn_text(text: str) -> dict[str, Any] | None:
+    if not _ADS_DSN_TOKEN_RE.search(text):
+        return None
+    components: list[str] = []
+    comp_seen: set[str] = set()
+    variables: dict[str, str] = {}
+    ports: list[str] = []
+    port_seen: set[str] = set()
+    substrates: list[str] = []
+    subst_seen: set[str] = set()
+    tokens_found: set[str] = set()
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "!", ";", "//")):
+            continue
+        for tok in _ADS_DSN_TOKEN_RE.findall(line):
+            tokens_found.add(tok)
+        if m := _DSN_COMP_RE.match(line):
+            _dedupe_append(components, comp_seen, m.group(1).strip())
+        elif m := _DSN_VAR_RE.match(line):
+            vname = m.group(1).strip()
+            vval = m.group(2).strip().strip('"')[:200]
+            if len(variables) < MAX_ITEMS:
+                variables[vname] = vval
+        elif m := _DSN_PORT_RE.match(line):
+            _dedupe_append(ports, port_seen, m.group(1).strip())
+        elif m := _DSN_TERM_RE.match(line):
+            _dedupe_append(ports, port_seen, f"Term {m.group(1).strip()}")
+        elif m := _DSN_SUBSTRATE_RE.match(line):
+            _dedupe_append(substrates, subst_seen, m.group(1).strip())
+
+    return {
+        "format": "ADS schematic (text)",
+        "components": components,
+        "variables": variables,
+        "ports": ports,
+        "substrates": substrates,
+        "tokens": sorted(tokens_found),
+    }
+
+
+def _probe_ds_header(raw: bytes) -> dict[str, Any] | None:
+    """Safely inspect up to the first 64 KB of an ADS ``.ds`` dataset for ASCII tokens."""
+    probe = raw[:MAX_DS_PROBE_BYTES]
+    text = probe.decode("latin-1", errors="ignore")
+    # Restrict search to readable ASCII runs to avoid binary noise matches.
+    ascii_runs = re.findall(r"[\x20-\x7e]{3,}", text)
+    joined = "\n".join(ascii_runs)
+
+    ads_version = None
+    if vm := _ADS_VERSION_RE.search(joined):
+        ads_version = vm.group(0).strip()[:80]
+
+    indep: list[str] = []
+    indep_seen: set[str] = set()
+    for m in _DS_INDEP_RE.finditer(joined):
+        _dedupe_append(indep, indep_seen, m.group(1), limit=100)
+
+    dep: list[str] = []
+    dep_seen: set[str] = set()
+    for m in _DS_DEP_RE.finditer(joined):
+        _dedupe_append(dep, dep_seen, m.group(1), limit=200)
+
+    s_params: list[str] = []
+    s_seen: set[str] = set()
+    for m in _DS_SPARAM_RE.finditer(joined):
+        norm = re.sub(r"\s+", "", m.group(0))
+        _dedupe_append(s_params, s_seen, norm, limit=100)
+
+    has_freq = bool(_DS_FREQ_RE.search(joined))
+    tokens: list[str] = []
+    tok_seen: set[str] = set()
+    for m in _DS_TOKEN_RE.finditer(joined):
+        _dedupe_append(tokens, tok_seen, re.sub(r"\s+", "", m.group(0)), limit=100)
+
+    if not (ads_version or indep or dep or s_params or has_freq):
+        return None
+
+    variables: list[str] = []
+    var_seen: set[str] = set()
+    for name in (*indep, *dep, *s_params):
+        _dedupe_append(variables, var_seen, name, limit=200)
+    if has_freq and not any(v.lower().startswith("freq") for v in variables):
+        _dedupe_append(variables, var_seen, "Freq", limit=200)
+
+    return {
+        "format": "ADS dataset (header probe)",
+        "ads_version": ads_version,
+        "indep": indep,
+        "dep": dep,
+        "s_params": s_params,
+        "variables": variables,
+        "has_freq": has_freq,
+        "tokens": tokens,
+        "probe_bytes": len(probe),
+        "runtime_required": True,
+    }
+
+
+def _compact(data: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in data.items() if v not in (None, "", [], {})}
+
+
+class AdsConnector:
+    id = "ads"
+    version = "1"
+    extensions = ("wrk", "dsn", "ds")
+
+    def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
+        rec = ctx.file
+        ext = rec.ext.lower()
+        if rec.size == 0:
+            raise ValueError(f"ADS file could not be read: {rec.name} is empty")
+        try:
+            if ext == "ds":
+                data = ctx.read_bytes(limit=MAX_DS_PROBE_BYTES)
+            elif rec.size > MAX_TEXT_MB << 20:
+                fields = _compact({
+                    **catalog_fields(rec),
+                    "note": f"larger than {MAX_TEXT_MB} MB: registered, not parsed",
+                })
+                yield AssetDraft(
+                    kind="ads_project",
+                    title=rec.name,
+                    locator="root",
+                    text=" ".join([rec.name, *rec.siblings]),
+                    fields=fields,
+                    tags=["ads", ext],
+                    level=Level.CATALOG,
+                )
+                return
+            else:
+                data = ctx.read_bytes()
+        except OSError as exc:
+            raise ValueError(f"ADS file could not be read: {type(exc).__name__}: {str(exc)[:160]}") from exc
+
+        if not data:
+            raise ValueError(f"ADS file could not be read: {rec.name} is empty")
+
+        if ext == "wrk":
+            yield from self._extract_wrk(ctx, data)
+        elif ext == "dsn":
+            yield from self._extract_dsn(ctx, data)
+        elif ext == "ds":
+            yield from self._extract_ds(ctx, data)
+        else:
+            raise ValueError(f"ADS file could not be read: unsupported extension .{ext}")
+
+    def _extract_wrk(self, ctx: ExtractContext, data: bytes) -> Iterable[AssetDraft]:
+        rec = ctx.file
+        if _is_binary(data):
+            fields = _compact({
+                **catalog_fields(rec),
+                "format": "ADS workspace (binary)",
+                "note": "binary ADS workspace file: registered, not parsed",
+            })
+            yield AssetDraft(
+                kind="em_project",
+                title=rec.name,
+                locator="root",
+                text=" ".join([rec.name, *rec.siblings]),
+                fields=fields,
+                tags=["ads", "wrk", "binary"],
+                level=Level.CATALOG,
+            )
+            return
+
+        if _ENTITY_RE.search(data):
+            fields = _compact({
+                **catalog_fields(rec),
+                "note": "declares XML entities: registered, not parsed",
+            })
+            yield AssetDraft(
+                kind="ads_project",
+                title=rec.name,
+                locator="root",
+                text=" ".join([rec.name, *rec.siblings]),
+                fields=fields,
+                tags=["ads", "wrk"],
+                level=Level.CATALOG,
+            )
+            return
+
+        stripped = data.lstrip(b"\xef\xbb\xbf").lstrip()
+        parsed: dict[str, Any]
+        if stripped.startswith(b"<"):
+            try:
+                parsed = _parse_wrk_xml(data.lstrip(b"\xef\xbb\xbf"), rec.name.rsplit(".", 1)[0])
+            except ElementTree.ParseError as exc:
+                raise ValueError(f"ADS workspace XML could not be parsed: {str(exc)[:160]}") from exc
+        else:
+            text = data.lstrip(b"\xef\xbb\xbf").decode("utf-8", errors="replace")
+            if not text.strip():
+                raise ValueError(f"ADS file could not be read: {rec.name} is empty")
+            parsed = _parse_wrk_text(text, rec.name.rsplit(".", 1)[0])
+
+        fields = _compact({**catalog_fields(rec), **parsed})
+        searchable = " ".join(
+            [
+                rec.name,
+                parsed.get("workspace_name", ""),
+                *parsed.get("libraries", []),
+                *parsed.get("cells", []),
+                *parsed.get("substrates", []),
+                *parsed.get("comments", []),
+            ]
+        )
+        ws_title = parsed.get("workspace_name")
+        yield AssetDraft(
+            kind="ads_project",
+            title=f"{rec.name} ({ws_title})" if ws_title else rec.name,
+            locator="root",
+            text=searchable,
+            fields=fields,
+            tags=["ads", "wrk", "workspace"],
+            level=Level.PARSED,
+            method="deterministic",
+            evidence={"text_sha256": text_hash(searchable), "parser": "ads_wrk"},
+        )
+
+    def _extract_dsn(self, ctx: ExtractContext, data: bytes) -> Iterable[AssetDraft]:
+        rec = ctx.file
+        if _is_binary(data):
+            is_ole = data.startswith(OLE_MAGIC)
+            note = (
+                "binary schematic (OLE compound file, e.g. OrCAD/Capture): registered, not parsed"
+                if is_ole
+                else "binary schematic file: registered, not parsed"
+            )
+            fields = _compact({
+                **catalog_fields(rec),
+                "format": "OLE compound schematic" if is_ole else "binary schematic",
+                "binary": True,
+                "note": note,
+            })
+            yield AssetDraft(
+                kind="em_project",
+                title=rec.name,
+                locator="root",
+                text=" ".join([rec.name, *rec.siblings]),
+                fields=fields,
+                tags=["ads", "dsn", "binary"],
+                level=Level.CATALOG,
+            )
+            return
+
+        text = data.lstrip(b"\xef\xbb\xbf").decode("utf-8", errors="replace")
+        if not text.strip():
+            raise ValueError(f"ADS file could not be read: {rec.name} is empty")
+        parsed = _parse_dsn_text(text)
+        if parsed is None:
+            fields = _compact({
+                **catalog_fields(rec),
+                "format": "schematic (text)",
+                "note": "no ADS schematic tokens found (Component, VAR, PORT, Substrate, MSUB, Term): registered, not parsed",
+            })
+            yield AssetDraft(
+                kind="ads_project",
+                title=rec.name,
+                locator="root",
+                text=" ".join([rec.name, *rec.siblings]),
+                fields=fields,
+                tags=["ads", "dsn"],
+                level=Level.CATALOG,
+            )
+            return
+
+        fields = _compact({**catalog_fields(rec), **parsed})
+        searchable = " ".join(
+            [
+                rec.name,
+                *parsed.get("components", []),
+                *(f"{k} = {v}" for k, v in parsed.get("variables", {}).items()),
+                *parsed.get("ports", []),
+                *parsed.get("substrates", []),
+            ]
+        )
+        yield AssetDraft(
+            kind="ads_project",
+            title=rec.name,
+            locator="root",
+            text=searchable,
+            fields=fields,
+            tags=["ads", "dsn", "schematic"],
+            level=Level.PARSED,
+            method="deterministic",
+            evidence={"text_sha256": text_hash(searchable), "parser": "ads_dsn"},
+        )
+
+    def _extract_ds(self, ctx: ExtractContext, data: bytes) -> Iterable[AssetDraft]:
+        rec = ctx.file
+        probed = _probe_ds_header(data)
+        if probed is None:
+            fields = _compact({
+                **catalog_fields(rec),
+                "format": "ADS dataset (binary)",
+                "runtime_required": True,
+                "probe_bytes": len(data),
+                "note": "opaque ADS dataset; no readable ASCII header tokens in first 64 KB (ADS runtime required)",
+            })
+            yield AssetDraft(
+                kind="ads_project",
+                title=rec.name,
+                locator="root",
+                text=" ".join([rec.name, *rec.siblings]),
+                fields=fields,
+                tags=["ads", "ds", "dataset"],
+                level=Level.CATALOG,
+            )
+            return
+
+        fields = _compact({
+            **catalog_fields(rec),
+            **probed,
+            "note": "header tokens probed statically from first 64 KB without ADS runtime",
+        })
+        searchable = " ".join(
+            [
+                rec.name,
+                probed.get("ads_version") or "",
+                *probed.get("indep", []),
+                *probed.get("dep", []),
+                *probed.get("s_params", []),
+                *probed.get("variables", []),
+            ]
+        )
+        yield AssetDraft(
+            kind="ads_project",
+            title=rec.name,
+            locator="root",
+            text=searchable,
+            fields=fields,
+            tags=["ads", "ds", "dataset"],
+            level=Level.PARSED,
+            method="deterministic",
+            evidence={"text_sha256": text_hash(searchable), "parser": "ads_ds_probe", "probe_bytes": len(data)},
+        )

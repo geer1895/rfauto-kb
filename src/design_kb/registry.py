@@ -49,6 +49,13 @@ def optional_parts(plugin: object) -> frozenset[str]:
     return frozenset(name for name in getattr(plugin, "optional", ()) if has_library(name))
 
 
+def _matches_ext(plugin: object, ext: str) -> bool:
+    """Whether ``plugin`` matches ``ext`` via exact ``extensions`` or optional ``ext_patterns``."""
+    if ext in getattr(plugin, "extensions", ()):
+        return True
+    return any(pattern.match(ext) for pattern in getattr(plugin, "ext_patterns", ()))
+
+
 class ConnectorRegistry:
     """Resolves a file, by trigger name or by extension, to its connector."""
 
@@ -73,22 +80,28 @@ class ConnectorRegistry:
     def resolve(self, ext: str, path: Path | None = None) -> Connector | None:
         """The connector for this extension; with ``path``, the first one that accepts it.
 
+        Exact ``extensions`` matches are tried before dynamic ``ext_patterns`` matches.
         Connectors share extensions (every YAML file, say). One that only wants a
         particular shape implements ``accepts`` to say which files are really its
         own; the others fall through to the next connector, and finally to the
         catalog.
         """
         ext = ext.lstrip(".").lower()
-        for connector in self._connectors:
-            if ext in connector.extensions:
-                if path is None or not hasattr(connector, "accepts") or plugin_accepts(connector, path):
-                    return connector
+        for connector in self.listing(ext):
+            if path is None or not hasattr(connector, "accepts") or plugin_accepts(connector, path):
+                return connector
         return None
 
     def listing(self, ext: str) -> list[Connector]:
-        """The connectors that list this extension, in the order they are tried."""
+        """The connectors that match this extension, exact matches first then ``ext_patterns``."""
         ext = ext.lstrip(".").lower()
-        return [connector for connector in self._connectors if ext in connector.extensions]
+        exact = [connector for connector in self._connectors if ext in connector.extensions]
+        patterned = [
+            connector
+            for connector in self._connectors
+            if ext not in connector.extensions and _matches_ext(connector, ext)
+        ]
+        return exact + patterned
 
     def stamp(self, plugin: object, ext: str, *, fallback: bool = False) -> str:
         """The version to record for ``plugin`` having read a file with this extension.

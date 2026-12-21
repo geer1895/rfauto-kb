@@ -493,7 +493,7 @@ def _stop(process: subprocess.Popen) -> None:
 class AnsysConnector:
     id = "ansys"
     version = "3"
-    extensions = ("aedt", "aedtz")
+    extensions = ("aedt", "aedtz", "hfss")
     optional = ("pyaedt", "ansys.aedt.core")  # the ansys extra
     settings = ("ansys_read", "ansys_version")
 

@@ -16,7 +16,7 @@ FAMILIES: dict[str, tuple[str, ...]] = {
     ),
     "image": ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "gif", "webp", "svg", "heic"),
     "s_param": ("s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts",
-                "cit", "cta", "cft", "mdf"),
+                "cit", "cta", "cft", "mdf", "xnp", "p2d"),
     "netlist": (
         "sp", "spi", "cir", "ckt", "net", "spice", "mod", "lib", "scs", "cdl", "dspf",
         "va", "vams", "asc", "sub", "spf",
@@ -27,19 +27,25 @@ FAMILIES: dict[str, tuple[str, ...]] = {
     ),
     "pcb": (
         "kicad_sch", "kicad_pcb", "kicad_pro", "kicad_sym", "kicad_mod", "kicad_wks",
-        "schdoc", "pcbdoc", "prjpcb", "brd", "sch", "pcb", "gbr", "gtl", "gbl", "gts", "gbs", "drl",
-        "x2", "ipc356", "odb",
+        "schdoc", "pcbdoc", "prjpcb", "brd", "sch", "pcb", "gbr", "gtl", "gbl", "gts", "gbs",
+        "gto", "gbo", "gtp", "gbp", "gko", "gm1", "gm2", "gm3",
+        "g1", "g2", "g3", "g4", "g5", "g6", "pho", "art",
+        "drl", "xln", "exc", "ncd",
+        "x2", "ipc356", "cvg", "odb", "ibs",
     ),
     "script": ("py", "ipynb", "m", "vbs", "ael", "il", "skl", "tcl", "js", "ps1", "sh",
                "bat"),
     "config": ("yaml", "yml", "toml", "json", "jsonl", "ini", "cfg", "xml"),
-    "em_project": ("aedt", "aedtz", "aedb", "cst", "mws", "par", "sig", "mod", "mcs", "mph", "son", "wrk"),
+    "em_project": (
+        "aedt", "aedtz", "aedb", "hfss", "cst", "mws", "par", "sig", "mod", "mcs", "mph",
+        "son", "wrk", "dsn", "ds", "ffd", "ffe", "msi", "pln", "pat",
+    ),
     "cad": (
         "step", "stp", "iges", "igs", "stl", "obj", "ply", "3mf", "dxf", "dwg", "x_t",
         "x_b", "sat", "sab", "fcstd", "wrl",
     ),
-    "data": ("csv", "tsv", "parquet", "h5", "hdf5", "mat", "tdms", "npy", "npz"),
-    "archive": ("zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "jar", "whl", "egg", "xpi", "vsix", "skprj"),
+    "data": ("csv", "tsv", "parquet", "h5", "hdf5", "mat", "tdms", "npy", "npz", "isf", "trc", "wfm", "spa"),
+    "archive": ("zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "jar", "whl", "egg", "xpi", "vsix", "skprj", "zap"),
 }
 
 _BY_EXT: dict[str, str] = {

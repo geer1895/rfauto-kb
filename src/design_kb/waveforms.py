@@ -11,7 +11,6 @@ sweep and marked with ``derived=True``.
 
 from __future__ import annotations
 
-import csv
 import json
 import math
 import os
@@ -25,7 +24,15 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from .readers.sparams_csv import _infer_port_hint, _infer_single_col, parse_port_column
+from .readers.sparams_csv import (
+    _infer_port_hint,
+    _infer_single_col,
+    detect_vna_csv_dialect_from_stream,
+    is_vna_end_marker,
+    parse_freq_column,
+    parse_vna_column,
+    split_vna_row,
+)
 from .readers.touchstone import (
     _FREQ_MULTIPLIER,
     _MAX_BYTES,
@@ -54,7 +61,6 @@ _DEFAULT_OPTION = {
 }
 _TS_EXTS = frozenset({"s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts"})
 
-_HEADER_COMMA = re.compile(r",(?![^(]*\))")
 _SUFFIX_COL = re.compile(
     r"^s(\d+)_?(\d+)_(db|re|im|mag|ang|deg|phase|ph)$",
     re.IGNORECASE,
@@ -784,16 +790,10 @@ def _classify_csv_port_col(
     if not cleaned:
         return None
 
-    # 1. Canonical openEMS prefix forms via readers.sparams_csv (re_S11, im_S10_1, db_S21, ...)
-    parsed = parse_port_column(cleaned, n_ports_hint=n_ports_hint, single_col=single_col)
+    # 1. openEMS, Keysight PNA/ENA, and R&S ZVA/ZNB headers via readers.sparams_csv
+    parsed = parse_vna_column(cleaned, n_ports_hint=n_ports_hint, single_col=single_col)
     if parsed is not None:
-        prefix, i, j = parsed
-        if prefix in ("re", "im", "db", "mag"):
-            return prefix, i, j
-        if prefix in ("ang", "deg", "angdeg", "phasedeg"):
-            return "ang_deg", i, j
-        if prefix in ("phase", "ph", "rad", "angrad", "phaserad"):
-            return "ang_rad", i, j
+        return parsed
 
     # 2. Suffix forms (s11_db, s11_re, s21_im, s10_1_db, ...)
     for pat in (_SUFFIX_COL_SEP, _SUFFIX_COL):
@@ -838,15 +838,9 @@ def _classify_csv_port_col(
 def _detect_csv_freq_col(headers: list[str]) -> tuple[int, float | None]:
     """Return ``(col_index, scale_to_hz_or_None_if_bare)`` for a CSV frequency column."""
     for idx, col in enumerate(headers):
-        low = col.strip().lower()
-        if low in ("freq_hz", "frequency_hz", "f_hz", "freq [hz]", "frequency [hz]"):
-            return idx, 1.0
-        if low in ("freq_ghz", "frequency_ghz", "f_ghz", "freq [ghz]", "frequency [ghz]"):
-            return idx, 1e9
-        if low in ("freq_mhz", "frequency_mhz", "f_mhz", "freq [mhz]", "frequency [mhz]"):
-            return idx, 1e6
-        if low in ("freq_khz", "frequency_khz", "f_khz", "freq [khz]", "frequency [khz]"):
-            return idx, 1e3
+        parsed = parse_freq_column(col)
+        if parsed is not None:
+            return idx, parsed[1]
     for idx, col in enumerate(headers):
         low = col.strip().lower()
         if low in ("freq", "frequency", "f"):
@@ -855,9 +849,9 @@ def _detect_csv_freq_col(headers: list[str]) -> tuple[int, float | None]:
 
 
 def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
-    """Load S-parameter curves from CSV (prefix, suffix, partial-port, or array headers).
+    """Load S-parameter curves from openEMS, Keysight PNA/ENA, R&S ZVA/ZNB, or HFSS CSV.
 
-    Reuses ``readers.sparams_csv.parse_port_column`` and ``_infer_port_hint``.
+    Reuses ``readers.sparams_csv`` dialect detection and column parsing.
     Handles partial-port CSVs such as ``freq_hz,re_S12,im_S12``.
     Raises ``ValueError`` if unreadable or not a valid S-parameter CSV.
     """
@@ -866,17 +860,10 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
         raise ValueError(f"CSV file not found: {file_path}")
     try:
         with open(file_path, encoding="utf-8-sig", errors="replace", newline="") as handle:
-            raw_header = handle.readline()
-            if not raw_header:
+            dialect = detect_vna_csv_dialect_from_stream(handle)
+            if dialect is None:
                 raise ValueError(f"empty CSV file: {file_path.name}")
-            # Split header on commas outside parentheses so unquoted HFSS headers
-            # like "dB(S(1,1))" remain intact as a single column name.
-            raw_hdr_stripped = raw_header.rstrip("\r\n")
-            if '"' in raw_hdr_stripped:
-                headers = [cell.strip() for cell in next(csv.reader([raw_hdr_stripped]))]
-            else:
-                headers = [cell.strip() for cell in _HEADER_COMMA.split(raw_hdr_stripped)]
-            reader = csv.reader(handle)
+            headers = dialect.headers
             freq_idx, freq_scale_opt = _detect_csv_freq_col(headers)
             if freq_idx < 0:
                 raise ValueError(f"no frequency column found in {file_path.name}")
@@ -979,14 +966,23 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
                         return db, math.nan, True, False
                 return math.nan, math.nan, False, False
 
-            for row_idx, cells in enumerate(reader):
-                if row_idx >= 200_000:
+            delim = dialect.delimiter
+            rows_parsed = 0
+            for raw_line in handle:
+                if rows_parsed >= 200_000:
                     break
+                if is_vna_end_marker(raw_line):
+                    break
+                stripped_line = raw_line.strip()
+                if not stripped_line or stripped_line.startswith("!"):
+                    continue
+                cells = split_vna_row(raw_line, delim)
                 if len(cells) <= freq_idx:
                     continue
                 f_val = _to_finite_float(cells[freq_idx])
                 if f_val is None:
                     continue
+                rows_parsed += 1
                 raw_freqs.append(f_val)
                 if has_11:
                     db11, ph11, ok11, ok_ph = _read_channel(cells, src11)

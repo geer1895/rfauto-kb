@@ -91,7 +91,11 @@ DETAILS: dict[str, dict[str, str]] = {
     },
     "ansys": {
         "level": "L1-L2",
-        "about": "Ansys electronics projects (.aedt/.aedtz): zero-AEDT static L1 text parsing by default, optional L2 PyAEDT read on a copy when ansys_read is on",
+        "about": "Ansys electronics projects (.aedt/.aedtz/.hfss): zero-AEDT static L1 text parsing by default, optional L2 PyAEDT read on a copy when ansys_read is on",
+    },
+    "ads": {
+        "level": "L1",
+        "about": "Keysight ADS workspaces (.wrk), text schematics (.dsn), and static dataset headers (.ds) without an ADS runtime",
     },
     "text": {
         "level": "L1/L3",
@@ -137,8 +141,19 @@ DETAILS: dict[str, dict[str, str]] = {
     },
     "sparam_file": {
         "level": "L1",
-        "about": "Touchstone (1.x and 2.0), CITIfile and MDIF files: format, ports, the extremes of every matrix entry, "
-                 "and, where the data allows, the -10 dB bandwidth, the reciprocity deviation and the largest singular value",
+        "about": "Touchstone (1.x/2.0, arbitrary .sNp via pattern), CITIfile, MDIF, and Keysight X-parameters/P2D (.xnp/.p2d): format, ports, extremes, bandwidth, reciprocity, and singular value",
+    },
+    "antenna": {
+        "level": "L1",
+        "about": "Antenna far-field patterns (.ffd, .ffe, .msi, .pln, .pat): peak gain, main lobe, HPBW, front-to-back, SLL, XPD, and compact E/H-plane polar cuts",
+    },
+    "ibis": {
+        "level": "L1",
+        "about": "IBIS SI/package models (.ibs): version, component, package RLC, pins, diff pins, and buffer/fixture models",
+    },
+    "instrument_trace": {
+        "level": "L1",
+        "about": "Lab instrument traces: Tektronix .isf, LeCroy/R&S .trc, Tektronix/Rigol .wfm, and spectrum analyzer ASCII .spa",
     },
     "table": {
         "level": "L1",
@@ -172,6 +187,10 @@ DETAILS: dict[str, dict[str, str]] = {
     "ipc356": {
         "level": "L1",
         "about": "IPC-D-356 netlists: parameters, references, nets",
+    },
+    "ipc2581": {
+        "level": "L1",
+        "about": "IPC-2581 PCB exchange files (.cvg/.xml): board revision, dielectric stackup (thickness/Dk/Df), impedance constraints, components, and nets",
     },
     "odb": {
         "level": "L1",

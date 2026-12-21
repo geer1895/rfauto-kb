@@ -43,9 +43,13 @@ script disagree.
 | `svg` | .svg | -- | -- | -- | L1 | vector drawings, including the text they contain |
 | `cad` | .step, .stp, .iges, .igs, .stl, .obj, .ply, .3mf, .dxf, .dwg, .x_t, .x_b, .sat, .sab, .fcstd, .wrl | -- | -- | -- | L1 | CAD files: format, units, parts and quantities; no geometry is measured |
 | `gds` | .gds, .gds2, .oas | `gdstk` | -- | -- | L1 | GDSII walked record-by-record and OASIS through gdstk: cells, references, layers, unit, extent and drawn coverage per top layer (OASIS needs the gds extra) |
-| `ansys` | .aedt, .aedtz | `pyaedt`, `ansys.aedt.core` | `ansys_read`, `ansys_version` | -- | L1-L2 | Ansys electronics projects (.aedt/.aedtz): zero-AEDT static L1 text parsing by default, optional L2 PyAEDT read on a copy when ansys_read is on |
+| `ansys` | .aedt, .aedtz, .hfss | `pyaedt`, `ansys.aedt.core` | `ansys_read`, `ansys_version` | -- | L1-L2 | Ansys electronics projects (.aedt/.aedtz/.hfss): zero-AEDT static L1 text parsing by default, optional L2 PyAEDT read on a copy when ansys_read is on |
+| `ads` | .wrk, .dsn, .ds | -- | -- | -- | L1 | Keysight ADS workspaces (.wrk), text schematics (.dsn), and static dataset headers (.ds) without an ADS runtime |
 | `sonnet` | .son | -- | -- | -- | L1 | Sonnet EM text project files (.son): box size, dielectric stackup, metal layers, ports, and frequency sweeps without a vendor license |
-| `sparam_file` | .s1p, .s2p, .s3p, .s4p, .s5p, .s6p, .s7p, .s8p, .snp, .ts, .cit, .cta, .cft, .mdf | -- | `contract_check` | -- | L1 | Touchstone (1.x and 2.0), CITIfile and MDIF files: format, ports, the extremes of every matrix entry, and, where the data allows, the -10 dB bandwidth, the reciprocity deviation and the largest singular value |
+| `sparam_file` | .s1p, .s2p, .s3p, .s4p, .s5p, .s6p, .s7p, .s8p, .snp, .ts, .cit, .cta, .cft, .mdf, .xnp, .p2d | -- | `contract_check` | -- | L1 | Touchstone (1.x/2.0, arbitrary .sNp via pattern), CITIfile, MDIF, and Keysight X-parameters/P2D (.xnp/.p2d): format, ports, extremes, bandwidth, reciprocity, and singular value |
+| `antenna` | .ffd, .ffe, .msi, .pln, .pat | -- | -- | -- | L1 | Antenna far-field patterns (.ffd, .ffe, .msi, .pln, .pat): peak gain, main lobe, HPBW, front-to-back, SLL, XPD, and compact E/H-plane polar cuts |
+| `ibis` | .ibs | -- | -- | -- | L1 | IBIS SI/package models (.ibs): version, component, package RLC, pins, diff pins, and buffer/fixture models |
+| `instrument_trace` | .isf, .trc, .wfm, .spa | -- | -- | -- | L1 | Lab instrument traces: Tektronix .isf, LeCroy/R&S .trc, Tektronix/Rigol .wfm, and spectrum analyzer ASCII .spa |
 | `netlist` | .sp, .spi, .cir, .ckt, .net, .spice, .mod, .lib, .scs, .cdl, .dspf, .va, .vams, .asc, .sub, .spf | -- | -- | -- | L1 | SPICE-family netlists: subcircuits and models; Verilog-A modules; Liberty cells |
 | `cst` | .cst, .mws, .par, .sig, .mod, .mcs | -- | -- | -- | L1 | CST Studio Suite files: text .par/.mcs/.mod parsed statically; binary .cst/.mws/.sig/.mod cataloged with folder hints |
 | `hdl` | .v, .sv, .vhd, .vhdl | -- | -- | -- | L1 | Verilog, SystemVerilog and VHDL sources: the module and its ports and parameters |
@@ -55,13 +59,14 @@ script disagree.
 | `array` | .npy, .npz, .parquet, .h5, .hdf5, .mat | `numpy`, `h5py`, `scipy.io`, `pyarrow.parquet`, `fastparquet`, `polars` | -- | -- | L1 | NPY, NPZ, HDF5, MAT and Parquet arrays: shapes and dtypes from the headers, and count, min, max and mean of numeric arrays within a value budget; NPY/NPZ need numpy even for the header |
 | `kicad` | .kicad_pcb, .kicad_sch, .kicad_sym, .kicad_mod, .kicad_wks | -- | -- | -- | L1 | KiCad boards, schematics, symbol and footprint libraries: title block, nets, footprints |
 | `eagle` | .schdoc, .pcbdoc, .prjpcb, .brd, .sch | -- | -- | -- | L1 | Eagle XML boards and schematics; a binary Altium document is registered with a note instead |
-| `gerber` | .gbr, .gtl, .gbl, .gts, .gbs, .x2 | -- | -- | -- | L1 | Gerber layers: format, file function, apertures |
-| `excellon` | .drl | -- | -- | -- | L1 | Excellon drill files: stated units, tools and hole counts |
+| `gerber` | .gbr, .gtl, .gbl, .gts, .gbs, .gto, .gbo, .gtp, .gbp, .gko, .gm1, .gm2, .gm3, .g1, .g2, .g3, .g4, .g5, .g6, .x2, .pho, .art | -- | -- | -- | L1 | Gerber layers: format, file function, apertures |
+| `excellon` | .drl, .xln, .exc, .ncd | -- | -- | -- | L1 | Excellon drill files: stated units, tools and hole counts |
 | `ipc356` | .ipc356 | -- | -- | -- | L1 | IPC-D-356 netlists: parameters, references, nets |
+| `ipc2581` | .cvg, .xml | -- | -- | -- | L1 | IPC-2581 PCB exchange files (.cvg/.xml): board revision, dielectric stackup (thickness/Dk/Df), impedance constraints, components, and nets |
 | `odb` | .odb | -- | -- | -- | L1 | ODB++ archives: job, units, steps and layers by name |
 | `text` | .md, .markdown, .txt, .text, .rst, .log, .adoc, .org | -- | -- | -- | L1/L3 | plain text files, and Markdown as documents with sections |
 | `structured` | .yaml, .yml, .json, .toml | -- | -- | -- | L1 | YAML, JSON and TOML files as records |
-| `zip` | .zip, .jar, .whl, .egg, .xpi, .vsix, .skprj | -- | -- | -- | L1 | ZIP-family archives: one entry each, members written to scratch and processed by their own connectors |
+| `zip` | .zip, .jar, .whl, .egg, .xpi, .vsix, .skprj, .zap | -- | -- | -- | L1 | ZIP-family archives: one entry each, members written to scratch and processed by their own connectors |
 | `tar` | .tar, .tgz, .gz, .bz2, .xz | -- | -- | -- | L1 | TAR-family archives (.tar, .tgz, .tar.gz, .tar.bz2, .tar.xz): safe extraction rejecting links and traversal paths |
 | `catalog` | *(anything; fallback)* | -- | -- | -- | L0 | anything no connector claimed: one catalog entry (name, folder, type, size, hash, neighbours) so the file stays findable |
 <!-- END GENERATED CONNECTOR TABLE -->

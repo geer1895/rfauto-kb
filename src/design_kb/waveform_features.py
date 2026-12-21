@@ -17,7 +17,6 @@ automatically when installed.
 from __future__ import annotations
 
 import cmath
-import csv
 import json
 import math
 import re
@@ -26,7 +25,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from .readers.sparams_csv import _infer_port_hint, _infer_single_col
+from .readers.sparams_csv import (
+    _infer_port_hint,
+    _infer_single_col,
+    detect_vna_csv_dialect_from_stream,
+    is_vna_end_marker,
+    split_vna_row,
+)
 from .readers.touchstone import (
     _FREQ_MULTIPLIER,
     _MAX_BYTES,
@@ -1007,18 +1012,14 @@ def _load_multiport_touchstone(file_path: Path) -> dict[str, Any]:
 
 
 def _load_multiport_csv(file_path: Path) -> dict[str, Any]:
-    from .waveforms import _HEADER_COMMA, _classify_csv_port_col, _detect_csv_freq_col
+    from .waveforms import _classify_csv_port_col, _detect_csv_freq_col
 
     try:
         with open(file_path, encoding="utf-8-sig", errors="replace", newline="") as handle:
-            raw_header = handle.readline()
-            if not raw_header:
+            dialect = detect_vna_csv_dialect_from_stream(handle)
+            if dialect is None:
                 raise ValueError(f"empty CSV file: {file_path.name}")
-            raw_hdr = raw_header.rstrip("\r\n")
-            if '"' in raw_hdr:
-                headers = [cell.strip() for cell in next(csv.reader([raw_hdr]))]
-            else:
-                headers = [cell.strip() for cell in _HEADER_COMMA.split(raw_hdr)]
+            headers = dialect.headers
             freq_idx, freq_scale_opt = _detect_csv_freq_col(headers)
             if freq_idx < 0:
                 raise ValueError(f"no frequency column found in {file_path.name}")
@@ -1077,15 +1078,23 @@ def _load_multiport_csv(file_path: Path) -> dict[str, Any]:
             s_complex: dict[str, list[tuple[float, float] | None]] = {k: [] for k in complex_keys}
             s_db: dict[str, list[float | None]] = {k: [] for k in db_only_keys}
 
-            reader = csv.reader(handle)
-            for row_idx, cells in enumerate(reader):
-                if row_idx >= 200_000:
+            delim = dialect.delimiter
+            rows_parsed = 0
+            for raw_line in handle:
+                if rows_parsed >= 200_000:
                     break
+                if is_vna_end_marker(raw_line):
+                    break
+                stripped_line = raw_line.strip()
+                if not stripped_line or stripped_line.startswith("!"):
+                    continue
+                cells = split_vna_row(raw_line, delim)
                 if len(cells) <= freq_idx:
                     continue
                 fv = _to_finite_float(cells[freq_idx])
                 if fv is None:
                     continue
+                rows_parsed += 1
                 raw_freqs.append(fv)
 
                 for key, src in complex_keys.items():

@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from ..registry import ConnectorRegistry, build_registry
+from .ads import AdsConnector
 from .ansys import AnsysConnector
+from .antenna import AntennaPatternConnector
 from .archive import TarExpander, ZipExpander
 from .cad import CadConnector
 from .catalog import CatalogConnector
@@ -13,7 +15,10 @@ from .cst import CstConnector
 from .docbuilder import DocumentBuilder  # re-exported for third-party connectors
 from .gds import GdsConnector
 from .hdl import ConstraintConnector, HdlConnector
+from .ibis import IbisConnector
 from .images import ImageConnector, SvgConnector
+from .instrument import InstrumentTraceConnector
+from .ipc2581 import Ipc2581Connector
 from .markup import EpubConnector, HtmlConnector
 from .netlist import NetlistConnector
 from .office import DocxConnector, LegacyOfficeConnector, PptxConnector, XlsxConnector
@@ -57,8 +62,12 @@ BUILTIN = (
     CadConnector(),
     GdsConnector(),
     AnsysConnector(),
+    AdsConnector(),
     SonnetConnector(),
     SParamFileConnector(),
+    AntennaPatternConnector(),
+    IbisConnector(),
+    InstrumentTraceConnector(),
     NetlistConnector(),
     CstConnector(),
     HdlConnector(),
@@ -71,6 +80,7 @@ BUILTIN = (
     GerberConnector(),
     ExcellonConnector(),
     Ipc356Connector(),
+    Ipc2581Connector(),
     OdbConnector(),
     TextConnector(),
     StructuredDataConnector(),
@@ -88,6 +98,8 @@ def default_registry(disabled: Iterable[str] = ()) -> ConnectorRegistry:
 
 
 __all__ = [
+    "AdsConnector",
+    "AntennaPatternConnector",
     "ArrayConnector",
     "BUILTIN",
     "CadConnector",
@@ -103,6 +115,9 @@ __all__ = [
     "GerberConnector",
     "HdlConnector",
     "HtmlConnector",
+    "IbisConnector",
+    "InstrumentTraceConnector",
+    "Ipc2581Connector",
     "Ipc356Connector",
     "ImageConnector",
     "KicadConnector",

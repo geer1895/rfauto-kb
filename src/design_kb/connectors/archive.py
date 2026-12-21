@@ -44,7 +44,7 @@ class ZipExpander:
 
     id = "zip"
     version = "5"
-    extensions = ("zip", "jar", "whl", "egg", "xpi", "vsix", "skprj")
+    extensions = ("zip", "jar", "whl", "egg", "xpi", "vsix", "skprj", "zap")
 
     def expand(self, ctx: ExtractContext) -> Iterable[tuple[Path, str] | ArchiveMember]:
         max_members = int(ctx.settings.get("archive_max_members", 5000))
