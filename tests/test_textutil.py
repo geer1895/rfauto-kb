@@ -49,3 +49,29 @@ def test_snippet_centres_on_the_match_and_marks_cuts() -> None:
 
 def test_token_string_round_trips_through_whitespace_split() -> None:
     assert token_string("S11 滤波").split() == ["s", "11", "s11", "滤", "波", "滤波"]
+
+
+def test_negative_db_token_is_fts5_safe(tmp_path) -> None:
+    from design_kb.contracts import AssetDraft
+    from design_kb.search import SearchQuery, run_search
+    from design_kb.store import Store
+
+    assert "neg_15_db" in tokenize("S11 below -15 dB")
+    assert "neg_15_db" not in tokenize("gain 15 dB")
+    assert '"neg_15_db"' in match_terms("S11 -15 dB")
+
+    store = Store.open(tmp_path / "neg.sqlite3")
+    store.replace_assets(
+        "f1",
+        [
+            AssetDraft(kind="section", title="neg", locator="s1", text="Return loss -15 dB"),
+            AssetDraft(kind="section", title="pos", locator="s2", text="Amplifier gain 15 dB"),
+        ],
+        content_sha256="h",
+        connector_id="t",
+        connector_version="1",
+    )
+    store.commit()
+    hits, total = run_search(store, SearchQuery(text="-15 dB", min_coverage=1.0))
+    assert total == 1 and hits[0]["title"] == "neg"
+    store.close()

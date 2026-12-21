@@ -218,6 +218,28 @@ def _multifidelity_delta(all_rows: list[Mapping[str, Any]]) -> dict[str, Any]:
     return {"tiers": summary, "n_tiers": len(summary)}
 
 
+def _filter_rows(
+    rows: list[Mapping[str, Any]],
+    *,
+    allow_fake: bool,
+    real_solver_only: bool,
+    include_unverified: bool,
+) -> list[dict[str, Any]]:
+    """Defensively enforce contract-audit and fidelity filters over facet rows."""
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not include_unverified and row.get("contract_verified") == 0:
+            continue
+        tier = str(row.get("fidelity_tier") or "").strip().lower()
+        if real_solver_only:
+            if row.get("real_solver") != 1:
+                continue
+        elif not allow_fake and tier == "fake":
+            continue
+        out.append(dict(row))
+    return out
+
+
 def build_acceleration_plan(
     store: Store,
     template: str,
@@ -225,6 +247,8 @@ def build_acceleration_plan(
     band: str | None = None,
     substrate: str | None = None,
     real_solver_only: bool = False,
+    allow_fake: bool = False,
+    include_unverified: bool = False,
     max_points: int = 5000,
     max_basins: int = 5,
 ) -> dict[str, Any]:
@@ -233,14 +257,20 @@ def build_acceleration_plan(
     if not tpl:
         raise ValueError("template must not be empty")
 
-    all_rows = store.query_facets(
+    raw_rows = store.query_facets(
         kinds=("design_run", "eval_point", "design_point", "verified_design"),
         template=tpl,
         band=band or None,
         substrate=substrate or None,
-        exclude_unverified=True,
+        exclude_unverified=not include_unverified,
         real_solver_only=real_solver_only,
         limit=max_points,
+    )
+    all_rows = _filter_rows(
+        raw_rows,
+        allow_fake=allow_fake,
+        real_solver_only=real_solver_only,
+        include_unverified=include_unverified,
     )
     good_rows = [r for r in all_rows if r.get("feasible") == 1]
     if not good_rows:
@@ -266,6 +296,8 @@ def build_acceleration_plan(
         "band": band or "",
         "substrate": substrate or "",
         "real_solver_only": real_solver_only,
+        "allow_fake": allow_fake,
+        "include_unverified": include_unverified,
         "n_total_facets": len(all_rows),
         "n_good_facets": len(good_rows),
         "n_bad_facets": len(bad_rows),
@@ -289,6 +321,9 @@ def nearest_eval_lookup(
     *,
     band: str | None = None,
     substrate: str | None = None,
+    real_solver_only: bool = False,
+    allow_fake: bool = False,
+    include_unverified: bool = False,
     k: int = 5,
     max_points: int = 5000,
 ) -> dict[str, Any]:
@@ -304,13 +339,20 @@ def nearest_eval_lookup(
     if not query:
         raise ValueError("params must contain at least one finite numeric value")
 
-    rows = store.query_facets(
+    raw_rows = store.query_facets(
         kinds=("eval_point", "design_run", "design_point", "verified_design"),
         template=tpl,
         band=band or None,
         substrate=substrate or None,
-        exclude_unverified=True,
+        exclude_unverified=not include_unverified,
+        real_solver_only=real_solver_only,
         limit=max_points,
+    )
+    rows = _filter_rows(
+        raw_rows,
+        allow_fake=allow_fake,
+        real_solver_only=real_solver_only,
+        include_unverified=include_unverified,
     )
     stats = _param_stats(rows)
     dims = [d for d in sorted(query) if d in stats]
@@ -364,22 +406,30 @@ def nearest_eval_lookup(
         })
 
     # Inverse-distance weighted empirical estimate (explicitly flagged non-solver).
+    # dB quantities are averaged in linear power domain (10**(dB/10)) then converted back to dB.
     estimate: dict[str, float] = {}
     for metric in ("cost", "s11_max_db", "s21_min_db"):
         pairs = [
             (1.0 / (n["distance"] + 1e-6), float(n[metric]))
             for n in neighbors
-            if n.get(metric) is not None
+            if n.get(metric) is not None and math.isfinite(float(n[metric]))
         ]
         if pairs:
             w_sum = sum(w for w, _ in pairs)
-            estimate[metric] = sum(w * v for w, v in pairs) / w_sum
+            if metric in ("s11_max_db", "s21_min_db"):
+                mean_pwr = sum(w * (10.0 ** (v / 10.0)) for w, v in pairs) / w_sum
+                estimate[metric] = 10.0 * math.log10(max(mean_pwr, 1e-24))
+            else:
+                estimate[metric] = sum(w * v for w, v in pairs) / w_sum
 
     return {
         "schema": "dkb.nearest_eval.v1",
         "template": tpl,
         "band": band or "",
         "substrate": substrate or "",
+        "real_solver_only": real_solver_only,
+        "allow_fake": allow_fake,
+        "include_unverified": include_unverified,
         "query": query,
         "shared_dims": dims,
         "n_candidates": len(scored),

@@ -564,3 +564,93 @@ def test_curve_smith_and_pareto_views(tmp_path: Path, home: Path, data: Path) ->
         server.shutdown()
         server.server_close()
         srv_store.close()
+
+
+def test_wave8c_web_and_demo_fixes(home: Path, data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from design_kb.memory import add_note
+    from design_kb.web import demo_fallback
+    from design_kb.web import server as web_server
+
+    # 1. demo_pareto has no dangling IDs; demo_worked_case citations verify verbatim.
+    pa = demo_fallback.demo_pareto("wilkinson_power_divider", [("s11_db", "min"), ("il_db", "max")])
+    for pt in pa["plot_points"]:
+        assert demo_fallback.demo_get_asset(pt["asset_id"]) is not None
+    case = demo_fallback.demo_worked_case()
+    ver = demo_fallback.demo_verify(case["citations"])
+    assert ver["failed"] == 0 and ver["verified"] == len(case["citations"])
+
+    # 2. _curve_payload keeps valid channels when another channel has [None, None].
+    store, _ingestor = make_ingestor(home)
+    store.upsert_root("docs", "docs", str(data), False, {})
+    _seed(
+        store,
+        data,
+        "runs/partial/p.s2p",
+        [AssetDraft(kind="s_param", title="partial", locator="root", text="partial", fields={"format": "RI"})],
+    )
+    sp_id = store.conn.execute("SELECT asset_id FROM assets WHERE kind = 's_param'").fetchone()[0]
+    (data / "runs" / "partial" / "p.s2p").write_text("# GHZ S RI R 50\n2.4 0.1 0.0 0.7 0.0\n", encoding="utf-8")
+    _seed(
+        store,
+        data,
+        "runs/doc/d.md",
+        [AssetDraft(kind="section", title="doc", locator="s1", text="arm_len_mm is 19.8 mm")],
+    )
+    sec_id = store.conn.execute("SELECT asset_id FROM assets WHERE kind = 'section'").fetchone()[0]
+    note = add_note(store, "Keep arm_len_mm at 19.8 mm.", [{"asset_id": sec_id, "quote": "arm_len_mm is 19.8 mm"}])
+    store.commit()
+    store.close()
+    cfg = LibraryConfig(home=home, roots=[RootConfig(name="docs", path=data)])
+    cfg.save()
+
+    monkeypatch.setattr(
+        web_server,
+        "read_curve",
+        lambda *_a, **_kw: {
+            "format": "RI",
+            "n_points_file": 2,
+            "freq_hz": [1e9, 2e9],
+            "s": {"11": [[0.1, 0.0], [None, None]], "21": [[0.7, 0.0], [0.5, 0.0]]},
+        },
+    )
+    lock = threading.RLock()
+    from design_kb.store import Store
+
+    st = Store.open(home / "dkb.sqlite3", threaded=True)
+    try:
+        code, payload = web_server._curve_payload(st, lock, cfg, sp_id)
+        assert code == 200
+        assert payload["freq_hz"] == [1e9, 2e9]
+        assert payload["db"]["S11"][1] is None
+        assert payload["db"]["S21"][1] == pytest.approx(20.0 * math.log10(0.5))
+        assert payload["s11"] == [[0.1, 0.0], None]
+    finally:
+        st.close()
+
+    # 3. /api/asset/note:<id> returns 200 and strict band validation returns 400.
+    server, srv_store = build_app(home, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        code, _, raw = _get(f"{base}/api/asset/note:{note['note_id']}")
+        assert code == 200 and json.loads(raw)["kind"] == "design_note"
+
+        for ep in (
+            "/api/prior?template=t&band=nan,2.5",
+            "/api/prior?template=t&band=2.3,inf",
+            "/api/prior?template=t&band=2.3",
+            "/api/prior-spec?template=t&band=2.3,2.4,2.5",
+            "/api/find?band=nan,inf",
+            "/api/diagnose?q=test&band=2.3",
+        ):
+            code, _, _ = _get(f"{base}{ep}")
+            assert code == 400, ep
+
+        code, _, raw = _get(f"{base}/api/diagnose?q=test&band=2.3,2.5&fidelity=openems")
+        assert code == 200 and "facets" in json.loads(raw)
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_store.close()

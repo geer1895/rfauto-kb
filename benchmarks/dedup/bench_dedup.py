@@ -99,17 +99,13 @@ def build_store(store: Store, texts_path: Path, paths_path: Path, progress_every
 
     started = time.monotonic()
 
-    def asset_rows() -> list[tuple]:
-        rows: list[tuple] = []
+    def asset_rows():
         with open(texts_path, encoding="utf-8") as handle:
             for count, line in enumerate(handle, 1):
                 row = json.loads(line)
-                rows.append(
-                    (str(row["asset_id"]), str(row["kind"]), str(row.get("text") or ""))
-                )
+                yield (str(row["asset_id"]), str(row["kind"]), str(row.get("text") or ""))
                 if count % progress_every == 0:
                     print(f"  texts: {count:,}", file=sys.stderr, flush=True)
-        return rows
 
     conn.executemany(
         "INSERT OR IGNORE INTO assets (asset_id, kind, title, text, fields_json, tags_json, "

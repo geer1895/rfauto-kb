@@ -135,11 +135,12 @@ class ConnectorRegistry:
     def trigger_names(self) -> frozenset[str]:
         return frozenset(self._triggers)
 
-    def expander_for(self, ext: str) -> ContainerExpander | None:
+    def expander_for(self, ext: str, path: Path | None = None) -> ContainerExpander | None:
         ext = ext.lstrip(".").lower()
         for expander in self._expanders:
             if ext in expander.extensions:
-                return expander
+                if path is None or not hasattr(expander, "accepts") or plugin_accepts(expander, path):
+                    return expander
         return None
 
     def all(self) -> list[Connector | ContainerExpander]:

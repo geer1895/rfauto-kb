@@ -59,7 +59,10 @@ export function initSearchView({ openAsset }) {
 
   async function doContext() {
     const q = qEl.value.trim();
-    if (!q) return;
+    if (!q) {
+      metaEl.textContent = t('search.metaNeedQuery');
+      return;
+    }
     metaEl.textContent = t('common.loading');
     const t0 = performance.now();
     const { data } = await api.context(q);

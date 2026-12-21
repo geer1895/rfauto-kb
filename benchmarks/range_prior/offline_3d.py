@@ -280,9 +280,33 @@ def run_offline_replay(
             # Out-of-sample per-fold retention / feasibility / hit-rate evaluation.
             fold_bounds: list[dict[str, dict[str, dict[str, float]]]] = []
             for _fname, train_pts, _test_pts in folds:
+                # Recompute recorded_bounds strictly from train_pts to avoid fold leakage.
+                train_recorded_bounds: dict[str, dict[str, float]] = {}
+                for pt in train_pts:
+                    pt_bounds = pt.get("bounds")
+                    if isinstance(pt_bounds, dict):
+                        for k, span in pt_bounds.items():
+                            if isinstance(span, dict) and _is_finite_num(span.get("low")) and _is_finite_num(span.get("high")):
+                                lo, hi = float(span["low"]), float(span["high"])
+                                cur = train_recorded_bounds.get(str(k))
+                                train_recorded_bounds[str(k)] = (
+                                    {"low": min(cur["low"], lo), "high": max(cur["high"], hi)}
+                                    if cur
+                                    else {"low": lo, "high": hi}
+                                )
+                    else:
+                        for k, v in (pt.get("params") or {}).items():
+                            if _is_finite_num(v):
+                                fv = float(v)
+                                cur = train_recorded_bounds.get(str(k))
+                                train_recorded_bounds[str(k)] = (
+                                    {"low": min(cur["low"], fv), "high": max(cur["high"], fv)}
+                                    if cur
+                                    else {"low": fv, "high": fv}
+                                )
                 train_pack = {
                     "template_family": tpl,
-                    "recorded_bounds": pack.get("recorded_bounds") or {},
+                    "recorded_bounds": train_recorded_bounds,
                     "points": train_pts,
                 }
                 fb: dict[str, dict[str, dict[str, float]]] = {"cold_wide": cold_dict}
@@ -306,7 +330,8 @@ def run_offline_replay(
                     target_in_box_total = 0
                     test_points_total = 0
                     test_targets_total = 0
-                    hit_rates: list[float] = []
+                    weighted_hit_sum = 0.0
+                    weighted_hit_den = 0
                     hits_sum = 0
                     seeds_sum = 0
                     exhaustive_folds = 0
@@ -340,7 +365,9 @@ def run_offline_replay(
                         target_in_box_total += st["target_count_in_pool"]
                         test_points_total += len(valid_test)
                         test_targets_total += t_targets
-                        hit_rates.append(st["hit_rate"])
+                        if valid_test:
+                            weighted_hit_sum += st["hit_rate"] * len(valid_test)
+                            weighted_hit_den += len(valid_test)
                         hits_sum += st["hits"]
                         seeds_sum += st["seeds"]
                         if st["is_exhaustive"]:
@@ -368,7 +395,7 @@ def run_offline_replay(
                         "exhaustive_folds": exhaustive_folds,
                         "total_folds": len(folds),
                         "is_exhaustive": exhaustive_folds > 0,
-                        "hit_rate": round(statistics.mean(hit_rates), 4) if hit_rates else 0.0,
+                        "hit_rate": round(weighted_hit_sum / weighted_hit_den, 4) if weighted_hit_den > 0 else 0.0,
                         "hits": hits_sum,
                         "seeds": seeds_sum,
                         "best_s11_median": round(statistics.median(best_medians), 4) if best_medians else None,

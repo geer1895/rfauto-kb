@@ -34,7 +34,7 @@ def tokenize(text: str) -> list[str]:
 
     Preserves base tokens (so ``"S11"`` yields ``"s"``, ``"11"``) and also
     emits dual-indexed RF composite symbols (``"s11"``, ``"f0"``, ``"z0"``,
-    and negative dB values like ``"-15"`` in ``"-15 dB"``).
+    and FTS5-safe negative dB tokens like ``"neg_15_db"`` in ``"-15 dB"``).
     """
     tokens: list[str] = []
     pos = 0
@@ -58,11 +58,11 @@ def tokenize(text: str) -> list[str]:
                 combined = prev.group(0) + piece
                 if _RF_COMPOSITE.fullmatch(combined):
                     tokens.append(combined.lower())
-        # Dual-index negative dB values (e.g. "-15 dB" -> ..., -15, db).
+        # Dual-index negative dB values as FTS5-safe tokens (e.g. "-15 dB" -> ..., neg_15_db, db).
         start = match.start()
         if start > 0 and text[start - 1] == "-" and piece[:1].isdigit():
             if _NEG_DB.match(text, start - 1):
-                tokens.append("-" + low)
+                tokens.append(f"neg_{low}_db")
         pos = match.end()
         _ = pos
         i += 1

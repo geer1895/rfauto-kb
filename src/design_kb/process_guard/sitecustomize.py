@@ -24,6 +24,7 @@ _ALLOWED = []
 _LOG = os.environ.get("DKB_GUARD_LOG") or None
 _STOPPED = []
 _HOOK_INSTALLED = False
+_IN_LOG = False
 
 
 def _split(name):
@@ -87,14 +88,18 @@ def _resolve_fd(path, dir_fd):
 
 
 def _refuse(what, path):
+    global _IN_LOG
     shown = path if isinstance(path, str) else repr(path)
     _STOPPED.append(f"{what} {shown}")
-    if _LOG:
+    if _LOG and not _IN_LOG and not _protects(_LOG):
+        _IN_LOG = True
         try:
             with open(_LOG, "a", encoding="utf-8") as handle:
                 handle.write(f"{os.getpid()} {what} {shown}\n")
-        except OSError:
+        except (OSError, PermissionError):
             pass
+        finally:
+            _IN_LOG = False
     raise PermissionError(
         errno.EPERM,
         f"write guard: refusing {what} on {shown}: that folder is only being read",

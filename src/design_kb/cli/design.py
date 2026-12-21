@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -68,7 +69,7 @@ def register(app: typer.Typer) -> None:
         allow_fake: Annotated[
             bool, typer.Option("--allow-fake", help="Include stand-in channel points (smoke tests only).")
         ] = False,
-        json_output: Annotated[bool, typer.Option("--json", help="Print the pack as JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the pack as JSON.")] = True,
     ) -> None:
         """Historical design points of one template family, ranked, with provenance.
 
@@ -111,7 +112,7 @@ def register(app: typer.Typer) -> None:
         ] = True,
         fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | fake | mixed | unknown")] = None,
         allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        json_output: Annotated[bool, typer.Option("--json", help="Print the prior spec as JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the prior spec as JSON.")] = True,
     ) -> None:
         """Export PiBO/Optuna prior search space, drift guard, and diverse warm-start seeds."""
         from ..prior_export import parse_bound_flag
@@ -144,7 +145,7 @@ def register(app: typer.Typer) -> None:
     def compare(
         ctx: typer.Context,
         asset_ids: Annotated[list[str], typer.Argument(help="Two to ten asset_id values to compare.")],
-        json_output: Annotated[bool, typer.Option("--json", help="Print the comparison as JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the comparison as JSON.")] = True,
     ) -> None:
         """Compare parameters, recorded metrics, and empirical trends across recorded assets."""
         from ..service import compare_design_assets
@@ -172,7 +173,7 @@ def register(app: typer.Typer) -> None:
         fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | fake | mixed | unknown")] = None,
         allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
         limit: Annotated[int, typer.Option("--limit", help="Maximum matches to return.")] = 20,
-        json_output: Annotated[bool, typer.Option("--json", help="Print results as JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print results as JSON.")] = True,
     ) -> None:
         """Find historical designs, trials, and S-parameter records matching target RF specs."""
         from ..service import find_designs_by_spec
@@ -371,7 +372,7 @@ def register(app: typer.Typer) -> None:
             ),
         ] = None,
         top_k: Annotated[int, typer.Option("--top", help="How many source tasks.")] = 5,
-        json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print JSON.")] = True,
     ) -> None:
         """For a target with no exact match in the library: the nearest recorded tasks and a first-order scaling.
 
@@ -392,7 +393,19 @@ def register(app: typer.Typer) -> None:
                         'write the substrate as a name or "er=3.66,h=0.508"',
                         param_hint="--substrate",
                     )
-                wanted["h_mm" if key.strip() in ("h", "h_mm") else "er"] = float(value)
+                try:
+                    num = float(value.strip())
+                except ValueError as exc:
+                    raise typer.BadParameter(
+                        f"substrate value for {key.strip()!r} must be a finite number, got {value!r}",
+                        param_hint="--substrate",
+                    ) from exc
+                if not math.isfinite(num) or num <= 0:
+                    raise typer.BadParameter(
+                        f"substrate value for {key.strip()!r} must be finite and > 0, got {value!r}",
+                        param_hint="--substrate",
+                    )
+                wanted["h_mm" if key.strip() in ("h", "h_mm") else "er"] = num
         try:
             store = session.store()
             cfg = session.config()
@@ -457,7 +470,7 @@ def register(app: typer.Typer) -> None:
         substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
         real_only: Annotated[bool, typer.Option("--real-only", help="Only real EM solver records.")] = False,
         max_chars: Annotated[int, typer.Option("--max-chars", help="Character budget for the card.")] = 12000,
-        json_output: Annotated[bool, typer.Option("--json", help="Print the Worked-Case Card as JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the Worked-Case Card as JSON.")] = True,
     ) -> None:
         """Build a token-budgeted, cited Worked-Case Card for a template family."""
         from ..service import worked_case
@@ -486,7 +499,7 @@ def register(app: typer.Typer) -> None:
         band: Annotated[str | None, typer.Option("--band", help="Band string LO-HI in GHz, e.g. 2.3-2.5.")] = None,
         substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
         real_only: Annotated[bool, typer.Option("--real-only", help="Only real EM solver records.")] = False,
-        json_output: Annotated[bool, typer.Option("--json", help="Print the plan as JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the plan as JSON.")] = True,
     ) -> None:
         """Build an empirical optimization acceleration plan for a template family."""
         from ..service import acceleration_plan
@@ -515,7 +528,7 @@ def register(app: typer.Typer) -> None:
         band: Annotated[str | None, typer.Option("--band", help="Band string LO-HI in GHz, e.g. 2.3-2.5.")] = None,
         substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
         k: Annotated[int, typer.Option("-k", "--k", help="Number of nearest evaluations to return.")] = 5,
-        json_output: Annotated[bool, typer.Option("--json", help="Print results as JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print results as JSON.")] = True,
     ) -> None:
         """Normalized Euclidean k-NN lookup over historical evaluations."""
         from ..service import nearest_eval as run_nearest_eval

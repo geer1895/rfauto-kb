@@ -11,8 +11,11 @@ sweep and marked with ``derived=True``.
 
 from __future__ import annotations
 
+import csv
 import json
 import math
+import os
+import re
 import sqlite3
 import sys
 from array import array
@@ -21,6 +24,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from .readers.sparams_csv import _infer_port_hint, parse_port_column
 from .readers.touchstone import (
     _FREQ_MULTIPLIER,
     _MAX_BYTES,
@@ -39,12 +43,33 @@ _DERIVED_METHOD = "linear_resample_float32"
 _SIMILARITY_SCALE_DB = 5.0
 _NOTE_PREFIX = "note:"
 _HINT_KINDS = frozenset({"design_run", "design_note", "rule", "em_project"})
+_DB_FLOOR = 1e-12
+_PWR_FLOOR = 1e-24
 _DEFAULT_OPTION = {
     "freq_unit": "GHZ",
     "parameter": "S",
     "format": "MA",
     "reference_impedance_comment": "50",
 }
+_TS_EXTS = frozenset({"s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts"})
+
+_HEADER_COMMA = re.compile(r",(?![^(]*\))")
+_SUFFIX_COL = re.compile(
+    r"^s(\d+)_?(\d+)_(db|re|im|mag|ang|deg|phase|ph)$",
+    re.IGNORECASE,
+)
+_SUFFIX_COL_SEP = re.compile(
+    r"^s(\d+)_(\d+)_(db|re|im|mag|ang|deg|phase|ph)$",
+    re.IGNORECASE,
+)
+_FUNC_COL = re.compile(
+    r"^(db|re|im|mag|ang|ang_deg|ang_rad|phase|ph)\s*\(\s*s\s*\(?\s*(\d+)\s*[,_]?\s*(\d+)\s*\)?\s*\)",
+    re.IGNORECASE,
+)
+_BRACKET_COL = re.compile(
+    r"^s\s*\(?\s*(\d+)\s*[,_]?\s*(\d+)\s*\)?\s*\[\s*(db|re|im|mag|deg|rad|ang|phase)\s*\]$",
+    re.IGNORECASE,
+)
 
 
 def _get_numpy() -> Any | None:
@@ -93,6 +118,39 @@ def _to_finite_float(value: Any) -> float | None:
     return num if math.isfinite(num) else None
 
 
+def unwrap_phase(phases_rad: Sequence[float]) -> list[float]:
+    """Unwrap phase angles (radians) by removing 2*pi discontinuities (pure Python).
+
+    Non-finite entries are preserved in place without corrupting subsequent
+    finite samples.
+    """
+    if not phases_rad:
+        return []
+    two_pi = 2.0 * math.pi
+    out: list[float] = []
+    prev_raw: float | None = None
+    prev_unwrapped: float | None = None
+    for raw in phases_rad:
+        cur = float(raw)
+        if not math.isfinite(cur):
+            out.append(cur)
+            continue
+        if prev_raw is None or prev_unwrapped is None:
+            out.append(cur)
+            prev_raw = cur
+            prev_unwrapped = cur
+            continue
+        delta = cur - prev_raw
+        wrapped = ((delta + math.pi) % two_pi) - math.pi
+        if wrapped == -math.pi and delta > 0.0:
+            wrapped = math.pi
+        cur_u = prev_unwrapped + wrapped
+        out.append(cur_u)
+        prev_raw = cur
+        prev_unwrapped = cur_u
+    return out
+
+
 def _clean_series(
     freqs_hz: Sequence[float],
     values: Sequence[float],
@@ -131,6 +189,143 @@ def _clean_series(
     return xs, ys
 
 
+def _clean_power_series(
+    freqs_hz: Sequence[float],
+    db_values: Sequence[float],
+) -> tuple[list[float], list[float], list[float]] | None:
+    """Clean a dB magnitude trace, deduplicating duplicates in linear power domain.
+
+    Returns ``(freqs_hz, db_values, power_values)``.
+    """
+    if len(freqs_hz) != len(db_values):
+        return None
+    pairs: list[tuple[float, float]] = []
+    for f_raw, db_raw in zip(freqs_hz, db_values, strict=True):
+        f = _to_finite_float(f_raw)
+        db = _to_finite_float(db_raw)
+        if f is not None and db is not None:
+            pairs.append((f, db))
+    if len(pairs) < 2:
+        return None
+    pairs.sort(key=lambda item: item[0])
+
+    xs: list[float] = []
+    db_ys: list[float] = []
+    pwr_ys: list[float] = []
+    idx = 0
+    total = len(pairs)
+    while idx < total:
+        freq = pairs[idx][0]
+        pwr_acc = 10.0 ** (pairs[idx][1] / 10.0)
+        count = 1
+        idx += 1
+        while idx < total and pairs[idx][0] == freq:
+            pwr_acc += 10.0 ** (pairs[idx][1] / 10.0)
+            count += 1
+            idx += 1
+        mean_pwr = pwr_acc / count
+        xs.append(freq)
+        pwr_ys.append(mean_pwr)
+        db_ys.append(10.0 * math.log10(max(mean_pwr, _PWR_FLOOR)))
+
+    if len(xs) < 2 or xs[-1] <= xs[0]:
+        return None
+    return xs, db_ys, pwr_ys
+
+
+def _clean_complex_series(
+    freqs_hz: Sequence[float],
+    db_values: Sequence[float],
+    phase_rad: Sequence[float],
+) -> tuple[list[float], list[float], list[float], list[float], list[float]] | None:
+    """Clean a complex trace, deduplicating repeated frequencies in linear (re, im) domain.
+
+    Returns ``(freqs_hz, re_vals, im_vals, db_vals, unwrapped_phase_rad)``.
+    """
+    if len(freqs_hz) != len(db_values) or len(freqs_hz) != len(phase_rad):
+        return None
+    triples: list[tuple[float, float, float]] = []
+    for f_raw, db_raw, ph_raw in zip(freqs_hz, db_values, phase_rad, strict=True):
+        f = _to_finite_float(f_raw)
+        db = _to_finite_float(db_raw)
+        ph = _to_finite_float(ph_raw)
+        if f is not None and db is not None and ph is not None:
+            mag = 10.0 ** (db / 20.0)
+            triples.append((f, mag * math.cos(ph), mag * math.sin(ph)))
+    if len(triples) < 2:
+        return None
+    triples.sort(key=lambda item: item[0])
+
+    xs: list[float] = []
+    res: list[float] = []
+    ims: list[float] = []
+    dbs: list[float] = []
+    phs: list[float] = []
+    idx = 0
+    total = len(triples)
+    while idx < total:
+        freq = triples[idx][0]
+        re_acc = triples[idx][1]
+        im_acc = triples[idx][2]
+        count = 1
+        idx += 1
+        while idx < total and triples[idx][0] == freq:
+            re_acc += triples[idx][1]
+            im_acc += triples[idx][2]
+            count += 1
+            idx += 1
+        re_avg = re_acc / count
+        im_avg = im_acc / count
+        mag = math.hypot(re_avg, im_avg)
+        xs.append(freq)
+        res.append(re_avg)
+        ims.append(im_avg)
+        dbs.append(20.0 * math.log10(max(mag, _DB_FLOOR)))
+        phs.append(math.atan2(im_avg, re_avg))
+
+    if len(xs) < 2 or xs[-1] <= xs[0]:
+        return None
+    return xs, res, ims, dbs, unwrap_phase(phs)
+
+
+def _clean_phase_only_series(
+    freqs_hz: Sequence[float],
+    phase_rad: Sequence[float],
+) -> tuple[list[float], list[float]] | None:
+    """Clean a phase-only trace using circular mean on duplicates, then unwrap."""
+    if len(freqs_hz) != len(phase_rad):
+        return None
+    pairs: list[tuple[float, float]] = []
+    for f_raw, ph_raw in zip(freqs_hz, phase_rad, strict=True):
+        f = _to_finite_float(f_raw)
+        ph = _to_finite_float(ph_raw)
+        if f is not None and ph is not None:
+            pairs.append((f, ph))
+    if len(pairs) < 2:
+        return None
+    pairs.sort(key=lambda item: item[0])
+
+    xs: list[float] = []
+    phs: list[float] = []
+    idx = 0
+    total = len(pairs)
+    while idx < total:
+        freq = pairs[idx][0]
+        c_acc = math.cos(pairs[idx][1])
+        s_acc = math.sin(pairs[idx][1])
+        idx += 1
+        while idx < total and pairs[idx][0] == freq:
+            c_acc += math.cos(pairs[idx][1])
+            s_acc += math.sin(pairs[idx][1])
+            idx += 1
+        xs.append(freq)
+        phs.append(math.atan2(s_acc, c_acc))
+
+    if len(xs) < 2 or xs[-1] <= xs[0]:
+        return None
+    return xs, unwrap_phase(phs)
+
+
 def _linspace(lo: float, hi: float, n: int) -> list[float]:
     if n <= 1:
         return [lo]
@@ -145,17 +340,41 @@ def _linear_resample(
     ys: list[float],
     target_xs: list[float],
     np: Any | None = None,
+    *,
+    left: float = math.nan,
+    right: float = math.nan,
 ) -> list[float]:
+    """Linearly interpolate ``(xs, ys)`` at ``target_xs`` without extrapolating out of range.
+
+    Values outside ``[xs[0], xs[-1]]`` return ``left``/``right`` (default ``NaN``).
+    """
+    if not xs or not ys:
+        return [math.nan for _ in target_xs]
+    x_lo, x_hi = xs[0], xs[-1]
+    tol = max(1e-12 * max(abs(x_lo), abs(x_hi), 1.0), 1e-12)
     if np is not None:
-        return [float(v) for v in np.interp(target_xs, xs, ys).tolist()]
+        arr = np.interp(target_xs, xs, ys, left=left, right=right)
+        out_np: list[float] = [float(v) for v in arr.tolist()]
+        for i, tx in enumerate(target_xs):
+            if tx < x_lo and tx >= x_lo - tol:
+                out_np[i] = float(ys[0])
+            elif tx > x_hi and tx <= x_hi + tol:
+                out_np[i] = float(ys[-1])
+        return out_np
     out: list[float] = []
     n = len(xs)
     j = 0
     for tx in target_xs:
-        if tx <= xs[0]:
+        if tx < x_lo - tol:
+            out.append(left)
+            continue
+        if tx <= x_lo:
             out.append(ys[0])
             continue
-        if tx >= xs[-1]:
+        if tx > x_hi + tol:
+            out.append(right)
+            continue
+        if tx >= x_hi:
             out.append(ys[-1])
             continue
         while j < n - 2 and xs[j + 1] < tx:
@@ -168,6 +387,27 @@ def _linear_resample(
             t = (tx - x0) / (x1 - x0)
             out.append(y0 + t * (y1 - y0))
     return out
+
+
+def _finite_segments(
+    xs: list[float],
+    vals: list[float],
+) -> list[tuple[list[float], list[float]]]:
+    """Split a series into contiguous finite segments so interpolation never crosses NaN gaps."""
+    segs: list[tuple[list[float], list[float]]] = []
+    cur_x: list[float] = []
+    cur_y: list[float] = []
+    for x, y in zip(xs, vals, strict=True):
+        if math.isfinite(x) and math.isfinite(y):
+            cur_x.append(x)
+            cur_y.append(y)
+        else:
+            if cur_x:
+                segs.append((cur_x, cur_y))
+                cur_x, cur_y = [], []
+    if cur_x:
+        segs.append((cur_x, cur_y))
+    return segs
 
 
 def _bandwidth_below_db(
@@ -185,7 +425,7 @@ def _bandwidth_below_db(
     for i in range(len(freqs_ghz) - 1):
         f0, f1 = freqs_ghz[i], freqs_ghz[i + 1]
         y0, y1 = values_db[i], values_db[i + 1]
-        if f1 <= f0:
+        if f1 <= f0 or not (math.isfinite(y0) and math.isfinite(y1)):
             continue
         b0 = y0 <= threshold_db
         b1 = y1 <= threshold_db
@@ -211,10 +451,11 @@ def extract_waveform_signature(
 ) -> dict[str, Any] | None:
     """Build a compact resampled waveform signature dict from frequency-domain arrays.
 
-    Validates finite values, sorts unsorted frequencies, averages duplicate
-    frequency points, requires at least 2 distinct finite frequency points, and
-    linearly resamples each available trace onto ``n_bins`` evenly spaced bins.
-    Returns ``None`` if no valid signature can be constructed.
+    - Deduplicates repeated frequencies in **linear complex domain** ``(re, im)``
+      when phase is paired with dB, or **linear power domain** ``10**(dB/10)``
+      when only magnitude (dB) is present — never arithmetic dB averaging.
+    - Unwraps phase (2*pi) before resampling.
+    - Leaves non-overlapping out-of-range bins as ``NaN`` rather than clamping edges.
     """
     if isinstance(n_bins, bool) or not isinstance(n_bins, int) or n_bins < 2:
         return None
@@ -226,62 +467,109 @@ def extract_waveform_signature(
     freqs_list = list(freqs_hz)
     if len(freqs_list) < 2:
         return None
-
-    series_raw: dict[str, Sequence[float] | None] = {
-        "s11_db": s11_db,
-        "s21_db": s21_db,
-        "s11_phase_rad": s11_phase_rad,
-    }
-    cleaned: dict[str, tuple[list[float], list[float]]] = {}
-    for key, vals in series_raw.items():
-        if vals is None:
-            continue
-        vals_list = list(vals)
-        if len(vals_list) != len(freqs_list):
+    for seq in (s11_db, s21_db, s11_phase_rad):
+        if seq is not None and len(seq) != len(freqs_list):
             return None
-        pair = _clean_series(freqs_list, vals_list)
-        if pair is not None:
-            cleaned[key] = pair
 
-    if not cleaned:
+    s11_complex = (
+        _clean_complex_series(freqs_list, list(s11_db), list(s11_phase_rad))
+        if (s11_db is not None and s11_phase_rad is not None)
+        else None
+    )
+    s11_power = (
+        None
+        if s11_complex is not None
+        else (_clean_power_series(freqs_list, list(s11_db)) if s11_db is not None else None)
+    )
+    s21_power = _clean_power_series(freqs_list, list(s21_db)) if s21_db is not None else None
+    s11_phase_only = (
+        None
+        if s11_complex is not None
+        else (_clean_phase_only_series(freqs_list, list(s11_phase_rad)) if s11_phase_rad is not None else None)
+    )
+
+    span_lists: list[list[float]] = []
+    if s11_complex is not None:
+        span_lists.append(s11_complex[0])
+    elif s11_power is not None:
+        span_lists.append(s11_power[0])
+    if s21_power is not None:
+        span_lists.append(s21_power[0])
+    if s11_phase_only is not None:
+        span_lists.append(s11_phase_only[0])
+
+    if not span_lists:
         return None
 
-    f_min_hz = min(xs[0] for xs, _ in cleaned.values())
-    f_max_hz = max(xs[-1] for xs, _ in cleaned.values())
+    f_min_hz = min(xs[0] for xs in span_lists)
+    f_max_hz = max(xs[-1] for xs in span_lists)
     if not (math.isfinite(f_min_hz) and math.isfinite(f_max_hz)) or f_max_hz <= f_min_hz:
         return None
 
     np = _get_numpy()
     target_hz = _linspace(f_min_hz, f_max_hz, n_bins)
 
-    resampled: dict[str, list[float] | None] = {
-        "s11_db": None,
-        "s21_db": None,
-        "s11_phase_rad": None,
-    }
-    for key, (xs, ys) in cleaned.items():
-        resampled[key] = _linear_resample(xs, ys, target_hz, np=np)
+    resampled_s11: list[float] | None = None
+    resampled_s21: list[float] | None = None
+    resampled_ph: list[float] | None = None
 
-    n_points = max(len(xs) for xs, _ in cleaned.values())
+    if s11_complex is not None:
+        xs11, re11, im11, ys11_db, ph11_u = s11_complex
+        re_rs = _linear_resample(xs11, re11, target_hz, np=np)
+        im_rs = _linear_resample(xs11, im11, target_hz, np=np)
+        resampled_s11 = [
+            20.0 * math.log10(max(math.hypot(r, im), _DB_FLOOR))
+            if (math.isfinite(r) and math.isfinite(im))
+            else math.nan
+            for r, im in zip(re_rs, im_rs, strict=True)
+        ]
+        resampled_ph = _linear_resample(xs11, ph11_u, target_hz, np=np)
+    else:
+        if s11_power is not None:
+            xs11, ys11_db, p11 = s11_power
+            p_rs = _linear_resample(xs11, p11, target_hz, np=np)
+            resampled_s11 = [
+                10.0 * math.log10(max(p, _PWR_FLOOR)) if math.isfinite(p) else math.nan
+                for p in p_rs
+            ]
+        if s11_phase_only is not None:
+            xph, ph_u = s11_phase_only
+            resampled_ph = _linear_resample(xph, ph_u, target_hz, np=np)
+
+    if s21_power is not None:
+        xs21, ys21_db, p21 = s21_power
+        p_rs = _linear_resample(xs21, p21, target_hz, np=np)
+        resampled_s21 = [
+            10.0 * math.log10(max(p, _PWR_FLOOR)) if math.isfinite(p) else math.nan
+            for p in p_rs
+        ]
+
+    n_points = max(len(xs) for xs in span_lists)
     f_min_ghz = f_min_hz / 1e9
     f_max_ghz = f_max_hz / 1e9
 
     s11_min_db: float | None = None
     s11_min_freq_ghz: float | None = None
     s11_bw_10db_ghz: float | None = None
-    if "s11_db" in cleaned:
-        xs11, ys11 = cleaned["s11_db"]
-        min_idx = min(range(len(ys11)), key=lambda i: ys11[i])
-        s11_min_db = round(ys11[min_idx], 4)
-        s11_min_freq_ghz = round(xs11[min_idx] / 1e9, 6)
-        s11_bw_10db_ghz = _bandwidth_below_db([x / 1e9 for x in xs11], ys11, -10.0)
+    if s11_complex is not None:
+        xs11_m, _, _, ys11_m, _ = s11_complex
+        min_idx = min(range(len(ys11_m)), key=lambda i: ys11_m[i])
+        s11_min_db = round(ys11_m[min_idx], 4)
+        s11_min_freq_ghz = round(xs11_m[min_idx] / 1e9, 6)
+        s11_bw_10db_ghz = _bandwidth_below_db([x / 1e9 for x in xs11_m], ys11_m, -10.0)
+    elif s11_power is not None:
+        xs11_m, ys11_m, _ = s11_power
+        min_idx = min(range(len(ys11_m)), key=lambda i: ys11_m[i])
+        s11_min_db = round(ys11_m[min_idx], 4)
+        s11_min_freq_ghz = round(xs11_m[min_idx] / 1e9, 6)
+        s11_bw_10db_ghz = _bandwidth_below_db([x / 1e9 for x in xs11_m], ys11_m, -10.0)
 
     s21_max_db: float | None = None
     s21_min_db: float | None = None
-    if "s21_db" in cleaned:
-        _, ys21 = cleaned["s21_db"]
-        s21_max_db = round(max(ys21), 4)
-        s21_min_db = round(min(ys21), 4)
+    if s21_power is not None:
+        _, ys21_m, _ = s21_power
+        s21_max_db = round(max(ys21_m), 4)
+        s21_min_db = round(min(ys21_m), 4)
 
     meta: dict[str, Any] = {
         "s11_min_db": s11_min_db,
@@ -299,9 +587,9 @@ def extract_waveform_signature(
         "f_max_ghz": float(f_max_ghz),
         "n_points": int(n_points),
         "n_bins": int(n_bins),
-        "s11_db": resampled["s11_db"],
-        "s21_db": resampled["s21_db"],
-        "s11_phase_rad": resampled["s11_phase_rad"],
+        "s11_db": resampled_s11,
+        "s21_db": resampled_s21,
+        "s11_phase_rad": resampled_ph,
         "meta": meta,
     }
 
@@ -372,24 +660,20 @@ def _pair_to_db_phase(first: float, second: float, data_format: str) -> tuple[fl
     return math.nan, math.nan
 
 
-def index_waveform_from_touchstone(
-    store: Store,
-    asset_id: str,
-    path: str | Path,
-    *,
-    kind: str = "s_param",
-    n_bins: int = DEFAULT_BINS,
-) -> bool:
-    """Parse a Touchstone 1.0/2.0 file via ``readers.touchstone`` and store its signature.
+def load_touchstone_curves(path: str | Path) -> dict[str, Any]:
+    """Load S11/S21 (and S11 phase) from Touchstone 1.0/2.0 via ``readers.touchstone``.
 
-    Returns ``True`` when a signature was extracted and stored, ``False`` otherwise.
+    Raises ``ValueError`` for non-S parameter files (Y/Z/G/H), missing files,
+    or unreadable/malformed Touchstone content.
     """
     file_path = Path(path)
+    if not file_path.is_file():
+        raise ValueError(f"Touchstone file not found: {file_path}")
     try:
         with open(file_path, "rb") as handle:
             raw = handle.read(_MAX_BYTES)
-    except OSError:
-        return False
+    except OSError as exc:
+        raise ValueError(f"cannot read Touchstone file {file_path.name}: {exc}") from exc
 
     if raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
@@ -402,22 +686,28 @@ def index_waveform_from_touchstone(
     data_format = str(option.get("format") or "MA").upper()
     freq_unit = str(option.get("freq_unit") or "GHZ").upper()
 
-    if parameter != "S" or data_format not in ("DB", "MA", "RI"):
-        return False
+    if parameter != "S":
+        raise ValueError(
+            f"unsupported Touchstone parameter type {parameter!r} in {file_path.name} (expected 'S')"
+        )
+    if data_format not in ("DB", "MA", "RI"):
+        raise ValueError(
+            f"unsupported Touchstone data format {data_format!r} in {file_path.name}"
+        )
     freq_mult = _FREQ_MULTIPLIER.get(freq_unit, 1.0)
 
     if parsed.get("version_2"):
         point_iter, meta2 = iter_points_2x(parsed)
         if not meta2.get("assembled") or not meta2.get("n_ports"):
-            return False
+            raise ValueError(f"cannot assemble Touchstone 2.0 matrix in {file_path.name}")
         n_ports = int(meta2["n_ports"])
     else:
         rows = parsed.get("network_rows") or []
         if not rows:
-            return False
+            raise ValueError(f"no network data rows in {file_path.name}")
         n_ports_opt, _lines, _guessed, filler_rows, _noise = _detect_1x_layout(rows, hint)
         if n_ports_opt is None:
-            return False
+            raise ValueError(f"cannot infer port count from Touchstone file {file_path.name}")
         n_ports = int(n_ports_opt)
         info = TouchstoneInfo(
             n_ports=n_ports,
@@ -439,8 +729,8 @@ def index_waveform_from_touchstone(
     saw_s11 = False
     saw_s21 = False
 
-    s11_keys = {"s11", "s1_1"}
-    s21_keys = {"s21", "s2_1"}
+    s11_keys = ("s11", "s1_1")
+    s21_keys = ("s21", "s2_1")
 
     for freq_hz, names, pairs in point_iter:
         if not math.isfinite(freq_hz):
@@ -466,20 +756,300 @@ def index_waveform_from_touchstone(
         else:
             s21_db.append(math.nan)
 
-    if len(freqs_hz) < 2:
+    if len(freqs_hz) < 2 or not (saw_s11 or saw_s21):
+        raise ValueError(f"insufficient S-parameter points in {file_path.name}")
+
+    return {
+        "n_ports": n_ports,
+        "freqs_hz": freqs_hz,
+        "s11_db": s11_db if saw_s11 else None,
+        "s11_phase_rad": s11_phase_rad if saw_s11 else None,
+        "s21_db": s21_db if saw_s21 else None,
+    }
+
+
+def _classify_csv_port_col(
+    name: str,
+    *,
+    n_ports_hint: int | None = None,
+) -> tuple[str, int, int] | None:
+    """Parse any supported S-parameter CSV column name via ``readers.sparams_csv`` plus suffix/array forms.
+
+    Returns ``(kind, i, j)`` where ``kind`` is one of ``re``, ``im``, ``db``,
+    ``mag``, ``ang_deg``, ``ang_rad``.
+    """
+    cleaned = name.strip()
+    if not cleaned:
+        return None
+
+    # 1. Canonical openEMS prefix forms via readers.sparams_csv (re_S11, im_S10_1, db_S21, ...)
+    parsed = parse_port_column(cleaned, n_ports_hint=n_ports_hint)
+    if parsed is not None:
+        prefix, i, j = parsed
+        if prefix in ("re", "im", "db", "mag"):
+            return prefix, i, j
+        if prefix in ("ang", "deg", "angdeg", "phasedeg"):
+            return "ang_deg", i, j
+        if prefix in ("phase", "ph", "rad", "angrad", "phaserad"):
+            return "ang_rad", i, j
+
+    # 2. Suffix forms (s11_db, s11_re, s21_im, s10_1_db, ...)
+    for pat in (_SUFFIX_COL_SEP, _SUFFIX_COL):
+        m = pat.match(cleaned)
+        if m:
+            i, j, kind = int(m.group(1)), int(m.group(2)), m.group(3).lower()
+            if i < 1 or j < 1:
+                return None
+            if kind in ("re", "im", "db", "mag"):
+                return kind, i, j
+            if kind in ("ang", "deg"):
+                return "ang_deg", i, j
+            return "ang_rad", i, j
+
+    # 3. Function-style array / HFSS forms (dB(S(1,1)), re(S11), ang_deg(S(2,1)), ...)
+    m_fn = _FUNC_COL.match(cleaned)
+    if m_fn:
+        fn, i, j = m_fn.group(1).lower(), int(m_fn.group(2)), int(m_fn.group(3))
+        if i < 1 or j < 1:
+            return None
+        if fn in ("re", "im", "db", "mag"):
+            return fn, i, j
+        if fn in ("ang", "ang_deg"):
+            return "ang_deg", i, j
+        return "ang_rad", i, j
+
+    # 4. Bracket-style array forms (S11 [dB], S(2,1) [mag], ...)
+    m_br = _BRACKET_COL.match(cleaned)
+    if m_br:
+        i, j, unit = int(m_br.group(1)), int(m_br.group(2)), m_br.group(3).lower()
+        if i < 1 or j < 1:
+            return None
+        if unit in ("re", "im", "db", "mag"):
+            return unit, i, j
+        if unit in ("deg", "ang"):
+            return "ang_deg", i, j
+        return "ang_rad", i, j
+
+    return None
+
+
+def _detect_csv_freq_col(headers: list[str]) -> tuple[int, float | None]:
+    """Return ``(col_index, scale_to_hz_or_None_if_bare)`` for a CSV frequency column."""
+    for idx, col in enumerate(headers):
+        low = col.strip().lower()
+        if low in ("freq_hz", "frequency_hz", "f_hz", "freq [hz]", "frequency [hz]"):
+            return idx, 1.0
+        if low in ("freq_ghz", "frequency_ghz", "f_ghz", "freq [ghz]", "frequency [ghz]"):
+            return idx, 1e9
+        if low in ("freq_mhz", "frequency_mhz", "f_mhz", "freq [mhz]", "frequency [mhz]"):
+            return idx, 1e6
+        if low in ("freq_khz", "frequency_khz", "f_khz", "freq [khz]", "frequency [khz]"):
+            return idx, 1e3
+    for idx, col in enumerate(headers):
+        low = col.strip().lower()
+        if low in ("freq", "frequency", "f"):
+            return idx, None
+    return -1, None
+
+
+def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
+    """Load S-parameter curves from CSV (prefix, suffix, partial-port, or array headers).
+
+    Reuses ``readers.sparams_csv.parse_port_column`` and ``_infer_port_hint``.
+    Handles partial-port CSVs such as ``freq_hz,re_S12,im_S12``.
+    Raises ``ValueError`` if unreadable or not a valid S-parameter CSV.
+    """
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise ValueError(f"CSV file not found: {file_path}")
+    try:
+        with open(file_path, encoding="utf-8-sig", errors="replace", newline="") as handle:
+            raw_header = handle.readline()
+            if not raw_header:
+                raise ValueError(f"empty CSV file: {file_path.name}")
+            # Split header on commas outside parentheses so unquoted HFSS headers
+            # like "dB(S(1,1))" remain intact as a single column name.
+            raw_hdr_stripped = raw_header.rstrip("\r\n")
+            if '"' in raw_hdr_stripped:
+                headers = [cell.strip() for cell in next(csv.reader([raw_hdr_stripped]))]
+            else:
+                headers = [cell.strip() for cell in _HEADER_COMMA.split(raw_hdr_stripped)]
+            reader = csv.reader(handle)
+            freq_idx, freq_scale_opt = _detect_csv_freq_col(headers)
+            if freq_idx < 0:
+                raise ValueError(f"no frequency column found in {file_path.name}")
+
+            hint = _infer_port_hint([c for i, c in enumerate(headers) if i != freq_idx])
+            cols_by_kind: dict[str, dict[tuple[int, int], int]] = {
+                "re": {},
+                "im": {},
+                "db": {},
+                "mag": {},
+                "ang_deg": {},
+                "ang_rad": {},
+            }
+            max_port = 0
+            for idx, col in enumerate(headers):
+                if idx == freq_idx:
+                    continue
+                parsed = _classify_csv_port_col(col, n_ports_hint=hint)
+                if parsed is None:
+                    continue
+                kind, i, j = parsed
+                max_port = max(max_port, i, j)
+                cols_by_kind[kind][(i, j)] = idx
+
+            if max_port == 0:
+                raise ValueError(f"no S-parameter columns found in {file_path.name}")
+
+            def _port_sources(pair: tuple[int, int]) -> dict[str, Any]:
+                return {
+                    "ri": (cols_by_kind["re"].get(pair), cols_by_kind["im"].get(pair)),
+                    "has_ri": pair in cols_by_kind["re"] and pair in cols_by_kind["im"],
+                    "db": cols_by_kind["db"].get(pair),
+                    "mag": cols_by_kind["mag"].get(pair),
+                    "ang_deg": cols_by_kind["ang_deg"].get(pair),
+                    "ang_rad": cols_by_kind["ang_rad"].get(pair),
+                }
+
+            src11 = _port_sources((1, 1))
+            src21 = _port_sources((2, 1))
+            # Support partial-port CSVs such as freq_hz,re_S12,im_S12 cleanly.
+            src21_pair = (2, 1)
+            has_11 = bool(src11["has_ri"] or src11["db"] is not None or src11["mag"] is not None)
+            has_21 = bool(src21["has_ri"] or src21["db"] is not None or src21["mag"] is not None)
+            if not has_21:
+                src12 = _port_sources((1, 2))
+                if src12["has_ri"] or src12["db"] is not None or src12["mag"] is not None:
+                    src21 = src12
+                    src21_pair = (1, 2)
+                    has_21 = True
+            if not (has_11 or has_21):
+                raise ValueError(f"no S11/S21/S12 columns found in {file_path.name}")
+
+            raw_freqs: list[float] = []
+            s11_db: list[float] = []
+            s11_phase: list[float] = []
+            s21_db: list[float] = []
+            saw_s11 = False
+            saw_s11_phase = False
+            saw_s21 = False
+
+            def _read_channel(
+                cells: list[str], src: dict[str, Any]
+            ) -> tuple[float, float, bool, bool]:
+                if src["has_ri"]:
+                    re_i, im_i = src["ri"]
+                    if len(cells) > max(re_i, im_i):
+                        rv = _to_finite_float(cells[re_i])
+                        iv = _to_finite_float(cells[im_i])
+                        if rv is not None and iv is not None:
+                            db, ph = _pair_to_db_phase(rv, iv, "RI")
+                            return db, ph, True, True
+                    return math.nan, math.nan, False, False
+                if src["db"] is not None and len(cells) > src["db"]:
+                    dv = _to_finite_float(cells[src["db"]])
+                    if dv is None:
+                        return math.nan, math.nan, False, False
+                    if src["ang_deg"] is not None and len(cells) > src["ang_deg"]:
+                        av = _to_finite_float(cells[src["ang_deg"]])
+                        if av is not None:
+                            return dv, math.radians(av), True, True
+                    if src["ang_rad"] is not None and len(cells) > src["ang_rad"]:
+                        av = _to_finite_float(cells[src["ang_rad"]])
+                        if av is not None:
+                            return dv, av, True, True
+                    return dv, math.nan, True, False
+                if src["mag"] is not None and len(cells) > src["mag"]:
+                    mv = _to_finite_float(cells[src["mag"]])
+                    if mv is not None and mv >= 0.0:
+                        db = 20.0 * math.log10(mv) if mv > 0.0 else -math.inf
+                        if src["ang_deg"] is not None and len(cells) > src["ang_deg"]:
+                            av = _to_finite_float(cells[src["ang_deg"]])
+                            if av is not None:
+                                return db, math.radians(av), True, True
+                        if src["ang_rad"] is not None and len(cells) > src["ang_rad"]:
+                            av = _to_finite_float(cells[src["ang_rad"]])
+                            if av is not None:
+                                return db, av, True, True
+                        return db, math.nan, True, False
+                return math.nan, math.nan, False, False
+
+            for row_idx, cells in enumerate(reader):
+                if row_idx >= 200_000:
+                    break
+                if len(cells) <= freq_idx:
+                    continue
+                f_val = _to_finite_float(cells[freq_idx])
+                if f_val is None:
+                    continue
+                raw_freqs.append(f_val)
+                if has_11:
+                    db11, ph11, ok11, ok_ph = _read_channel(cells, src11)
+                    s11_db.append(db11)
+                    s11_phase.append(ph11)
+                    saw_s11 = saw_s11 or ok11
+                    saw_s11_phase = saw_s11_phase or ok_ph
+                if has_21:
+                    db21, _ph21, ok21, _ = _read_channel(cells, src21)
+                    s21_db.append(db21)
+                    saw_s21 = saw_s21 or ok21
+    except OSError as exc:
+        raise ValueError(f"cannot read CSV file {file_path.name}: {exc}") from exc
+
+    if len(raw_freqs) < 2 or not (saw_s11 or saw_s21):
+        raise ValueError(f"insufficient S-parameter rows in {file_path.name}")
+
+    if freq_scale_opt is None:
+        # Bare 'freq'/'frequency': infer unit safely by order of magnitude.
+        max_f = max(abs(f) for f in raw_freqs)
+        if max_f >= 1e6:
+            freq_scale = 1.0
+        elif max_f >= 1e3:
+            freq_scale = 1e6
+        else:
+            freq_scale = 1e9
+    else:
+        freq_scale = freq_scale_opt
+
+    freqs_hz = [f * freq_scale for f in raw_freqs]
+    return {
+        "n_ports": max_port,
+        "freqs_hz": freqs_hz,
+        "s11_db": s11_db if saw_s11 else None,
+        "s11_phase_rad": s11_phase if (saw_s11 and saw_s11_phase) else None,
+        "s21_db": s21_db if saw_s21 else None,
+        "s21_source_pair": src21_pair if saw_s21 else None,
+    }
+
+
+def index_waveform_from_touchstone(
+    store: Store,
+    asset_id: str,
+    path: str | Path,
+    *,
+    kind: str = "s_param",
+    n_bins: int = DEFAULT_BINS,
+) -> bool:
+    """Parse a Touchstone 1.0/2.0 file via ``readers.touchstone`` and store its signature.
+
+    Returns ``True`` when a signature was extracted and stored, ``False`` otherwise.
+    """
+    try:
+        curves = load_touchstone_curves(path)
+    except (ValueError, OSError):
         return False
 
     sig = extract_waveform_signature(
-        freqs_hz,
-        s11_db=s11_db if saw_s11 else None,
-        s21_db=s21_db if saw_s21 else None,
-        s11_phase_rad=s11_phase_rad if saw_s11 else None,
-        n_ports=n_ports,
+        curves["freqs_hz"],
+        s11_db=curves["s11_db"],
+        s21_db=curves["s21_db"],
+        s11_phase_rad=curves["s11_phase_rad"],
+        n_ports=curves["n_ports"],
         n_bins=n_bins,
     )
     if sig is None:
         return False
-
     store_signature(store, asset_id, sig, kind=kind)
     return True
 
@@ -492,155 +1062,18 @@ def index_waveform_from_csv(
     kind: str = "s_param",
     n_bins: int = DEFAULT_BINS,
 ) -> bool:
-    """Parse an S-parameter CSV (``freq_hz,re_S11,im_S11,...``) and store its signature."""
-    from .readers.sparams_csv import parse_port_column
-
-    file_path = Path(path)
+    """Parse an S-parameter CSV via ``load_csv_sparams_curves`` and store its signature."""
     try:
-        with open(file_path, encoding="utf-8-sig", errors="replace") as handle:
-            header_line = handle.readline()
-            if not header_line:
-                return False
-            headers = [cell.strip() for cell in header_line.split(",")]
-            if not headers:
-                return False
-            freq_idx = 0
-            freq_scale = 1.0
-            for idx, col in enumerate(headers):
-                low = col.lower()
-                if low in ("freq_hz", "frequency_hz", "f_hz"):
-                    freq_idx, freq_scale = idx, 1.0
-                    break
-                if low in ("freq_ghz", "frequency_ghz", "f_ghz"):
-                    freq_idx, freq_scale = idx, 1e9
-                    break
-                if low in ("freq_mhz", "frequency_mhz", "f_mhz"):
-                    freq_idx, freq_scale = idx, 1e6
-                    break
-                if low in ("freq_khz", "frequency_khz", "f_khz"):
-                    freq_idx, freq_scale = idx, 1e3
-                    break
-                if low in ("freq", "frequency"):
-                    freq_idx, freq_scale = idx, 1.0
-                    break
-
-            re_cols: dict[tuple[int, int], int] = {}
-            im_cols: dict[tuple[int, int], int] = {}
-            mag_cols: dict[tuple[int, int], int] = {}
-            db_cols: dict[tuple[int, int], int] = {}
-            max_port = 0
-            for idx, col in enumerate(headers):
-                parsed = parse_port_column(col)
-                if parsed is None:
-                    continue
-                prefix, i, j = parsed
-                max_port = max(max_port, i, j)
-                if prefix == "re":
-                    re_cols[(i, j)] = idx
-                elif prefix == "im":
-                    im_cols[(i, j)] = idx
-                elif prefix == "mag":
-                    mag_cols[(i, j)] = idx
-                elif prefix == "db":
-                    db_cols[(i, j)] = idx
-
-            if max_port == 0:
-                return False
-            has_s11_ri = (1, 1) in re_cols and (1, 1) in im_cols
-            has_s11_db = (1, 1) in db_cols
-            has_s11_mag = (1, 1) in mag_cols
-            has_s21_ri = (2, 1) in re_cols and (2, 1) in im_cols
-            has_s21_db = (2, 1) in db_cols
-            has_s21_mag = (2, 1) in mag_cols
-            if not (has_s11_ri or has_s11_db or has_s11_mag or has_s21_ri or has_s21_db or has_s21_mag):
-                return False
-
-            freqs_hz: list[float] = []
-            s11_db: list[float] = []
-            s11_phase: list[float] = []
-            s21_db: list[float] = []
-            saw_s11 = False
-            saw_s21 = False
-
-            for row_idx, raw in enumerate(handle):
-                if row_idx >= 200_000:
-                    break
-                cells = raw.split(",")
-                if len(cells) <= freq_idx:
-                    continue
-                f_val = _to_finite_float(cells[freq_idx])
-                if f_val is None:
-                    continue
-                freqs_hz.append(f_val * freq_scale)
-
-                if has_s11_ri:
-                    re_i, im_i = re_cols[(1, 1)], im_cols[(1, 1)]
-                    if len(cells) > max(re_i, im_i):
-                        rv, iv = _to_finite_float(cells[re_i]), _to_finite_float(cells[im_i])
-                        if rv is not None and iv is not None:
-                            db, ph = _pair_to_db_phase(rv, iv, "RI")
-                            s11_db.append(db)
-                            s11_phase.append(ph)
-                            saw_s11 = True
-                        else:
-                            s11_db.append(math.nan)
-                            s11_phase.append(math.nan)
-                    else:
-                        s11_db.append(math.nan)
-                        s11_phase.append(math.nan)
-                elif has_s11_db and len(cells) > db_cols[(1, 1)]:
-                    dv = _to_finite_float(cells[db_cols[(1, 1)]])
-                    s11_db.append(dv if dv is not None else math.nan)
-                    s11_phase.append(math.nan)
-                    saw_s11 = saw_s11 or (dv is not None)
-                elif has_s11_mag and len(cells) > mag_cols[(1, 1)]:
-                    mv = _to_finite_float(cells[mag_cols[(1, 1)]])
-                    if mv is not None and mv > 0:
-                        s11_db.append(20.0 * math.log10(mv))
-                        saw_s11 = True
-                    else:
-                        s11_db.append(math.nan)
-                    s11_phase.append(math.nan)
-                else:
-                    s11_db.append(math.nan)
-                    s11_phase.append(math.nan)
-
-                if has_s21_ri:
-                    re_i, im_i = re_cols[(2, 1)], im_cols[(2, 1)]
-                    if len(cells) > max(re_i, im_i):
-                        rv, iv = _to_finite_float(cells[re_i]), _to_finite_float(cells[im_i])
-                        if rv is not None and iv is not None:
-                            db, _ = _pair_to_db_phase(rv, iv, "RI")
-                            s21_db.append(db)
-                            saw_s21 = True
-                        else:
-                            s21_db.append(math.nan)
-                    else:
-                        s21_db.append(math.nan)
-                elif has_s21_db and len(cells) > db_cols[(2, 1)]:
-                    dv = _to_finite_float(cells[db_cols[(2, 1)]])
-                    s21_db.append(dv if dv is not None else math.nan)
-                    saw_s21 = saw_s21 or (dv is not None)
-                elif has_s21_mag and len(cells) > mag_cols[(2, 1)]:
-                    mv = _to_finite_float(cells[mag_cols[(2, 1)]])
-                    if mv is not None and mv > 0:
-                        s21_db.append(20.0 * math.log10(mv))
-                        saw_s21 = True
-                    else:
-                        s21_db.append(math.nan)
-                else:
-                    s21_db.append(math.nan)
-    except OSError:
+        curves = load_csv_sparams_curves(path)
+    except (ValueError, OSError):
         return False
 
-    if len(freqs_hz) < 2 or not (saw_s11 or saw_s21):
-        return False
     sig = extract_waveform_signature(
-        freqs_hz,
-        s11_db=s11_db if saw_s11 else None,
-        s21_db=s21_db if saw_s21 else None,
-        s11_phase_rad=s11_phase if saw_s11 and has_s11_ri else None,
-        n_ports=max_port,
+        curves["freqs_hz"],
+        s11_db=curves["s11_db"],
+        s21_db=curves["s21_db"],
+        s11_phase_rad=curves["s11_phase_rad"],
+        n_ports=curves["n_ports"],
         n_bins=n_bins,
     )
     if sig is None:
@@ -649,7 +1082,58 @@ def index_waveform_from_csv(
     return True
 
 
-_TS_EXTS = frozenset({"s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts"})
+def _resolve_sparam_target(row: sqlite3.Row) -> tuple[Path | None, str]:
+    """Resolve an ``s_param`` asset row to a concrete on-disk curve path inside its root.
+
+    Supports both direct Touchstone/CSV files and ``rfauto_run`` ``meta.json``
+    assets whose curve path lives in ``fields['file']``, ``fields['source_file']``,
+    or ``locator='s_param:<relpath>'``.
+    """
+    root_path = Path(str(row["root_path"]))
+    rel_path = str(row["rel_path"])
+    ext = str(row["ext"] or "").lstrip(".").lower()
+    file_path = root_path / rel_path
+    if ext in _TS_EXTS or ext == "csv":
+        return (file_path, ext) if file_path.is_file() else (None, ext)
+
+    if ext != "json":
+        return None, ext
+
+    fields: dict[str, Any] = {}
+    raw_fields = row["fields_json"] if "fields_json" in row.keys() else None
+    if raw_fields:
+        try:
+            parsed = json.loads(raw_fields)
+            if isinstance(parsed, dict):
+                fields = parsed
+        except (TypeError, ValueError):
+            fields = {}
+
+    locator = str(row["locator"] if "locator" in row.keys() else "")
+    ref = str(
+        fields.get("file")
+        or fields.get("source_file")
+        or (locator[len("s_param:") :] if locator.startswith("s_param:") else "")
+        or ""
+    ).strip()
+    if not ref:
+        return None, ext
+
+    ref_path = Path(ref)
+    if ref_path.is_absolute():
+        return None, ext
+
+    try:
+        root_resolved = root_path.resolve(strict=False)
+        target_resolved = (file_path.parent / ref_path).resolve(strict=False)
+        if os.path.commonpath([str(root_resolved), str(target_resolved)]) != str(root_resolved):
+            return None, ext
+    except (OSError, ValueError):
+        return None, ext
+
+    if not target_resolved.is_file():
+        return None, ext
+    return target_resolved, target_resolved.suffix.lstrip(".").lower()
 
 
 def rebuild_waveform_signatures(
@@ -658,9 +1142,9 @@ def rebuild_waveform_signatures(
     n_bins: int = DEFAULT_BINS,
     limit: int | None = None,
 ) -> dict[str, int]:
-    """Scan all on-disk ``s_param`` assets and populate ``waveform_signatures``."""
+    """Scan all on-disk ``s_param`` assets (incl. run-bundled ``meta.json``) and populate ``waveform_signatures``."""
     sql = (
-        "SELECT a.asset_id, r.path AS root_path, f.rel_path, f.ext "
+        "SELECT a.asset_id, a.locator, a.fields_json, r.path AS root_path, f.rel_path, f.ext "
         "FROM assets a "
         "JOIN file_assets fa ON fa.asset_id = a.asset_id "
         "JOIN files f ON f.file_id = fa.file_id "
@@ -675,9 +1159,8 @@ def rebuild_waveform_signatures(
     skipped = 0
     failed = 0
     for row in rows:
-        ext = str(row["ext"] or "").lstrip(".").lower()
-        target = Path(str(row["root_path"])) / str(row["rel_path"])
-        if not target.is_file():
+        target, ext = _resolve_sparam_target(row)
+        if target is None:
             skipped += 1
             continue
         try:
@@ -709,6 +1192,19 @@ def _load_meta(raw: Any) -> dict[str, Any]:
         return {}
 
 
+def _channel_finite_span(
+    f_lo: float,
+    f_hi: float,
+    vals: list[float],
+) -> tuple[float, float] | None:
+    """Return ``(first_finite_f, last_finite_f)`` for a uniformly spaced signature array."""
+    xs = _linspace(f_lo, f_hi, len(vals))
+    finite_xs = [x for x, v in zip(xs, vals, strict=True) if math.isfinite(v)]
+    if not finite_xs:
+        return None
+    return finite_xs[0], finite_xs[-1]
+
+
 def _uniform_sample_window(
     f_lo: float,
     f_hi: float,
@@ -716,17 +1212,69 @@ def _uniform_sample_window(
     win_lo: float,
     win_hi: float,
     np: Any | None = None,
+    *,
+    min_samples: int = 9,
 ) -> list[float]:
-    """Evaluate a uniformly sampled curve over ``[win_lo, win_hi]`` (inclusive)."""
+    """Evaluate finite segments of a uniformly sampled curve over ``[win_lo, win_hi]``.
+
+    Never interpolates across ``NaN`` gaps and densifies narrow bands with at
+    least ``min_samples`` evaluation points.
+    """
     xs = _linspace(f_lo, f_hi, len(vals))
-    inner = [(x, y) for x, y in zip(xs, vals, strict=True) if win_lo <= x <= win_hi]
-    targets = [win_lo]
-    for x, _ in inner:
-        if win_lo < x < win_hi:
-            targets.append(x)
-    if win_hi > win_lo:
-        targets.append(win_hi)
-    return _linear_resample(xs, vals, targets, np=np)
+    segs = _finite_segments(xs, vals)
+    if not segs:
+        return []
+    dense = _linspace(win_lo, win_hi, min_samples) if win_hi > win_lo else [win_lo]
+    out: list[float] = []
+    for seg_x, seg_y in segs:
+        s_lo, s_hi = seg_x[0], seg_x[-1]
+        if len(seg_x) == 1:
+            if win_lo <= s_lo <= win_hi:
+                out.append(seg_y[0])
+            continue
+        ov_lo = max(win_lo, s_lo)
+        ov_hi = min(win_hi, s_hi)
+        if ov_hi < ov_lo:
+            continue
+        targets: list[float] = [ov_lo]
+        for tx in dense:
+            if ov_lo < tx < ov_hi:
+                targets.append(tx)
+        for bx in seg_x:
+            if ov_lo < bx < ov_hi:
+                targets.append(bx)
+        if ov_hi > ov_lo:
+            targets.append(ov_hi)
+        targets.sort()
+        sampled = _linear_resample(seg_x, seg_y, targets, np=np)
+        out.extend(v for v in sampled if math.isfinite(v))
+    return out
+
+
+def _channel_coverage(
+    f_lo: float,
+    f_hi: float,
+    vals: list[float],
+    req_lo: float,
+    req_hi: float,
+) -> float:
+    """Fraction of ``[req_lo, req_hi]`` covered by finite segments of ``vals``."""
+    xs = _linspace(f_lo, f_hi, len(vals))
+    segs = _finite_segments(xs, vals)
+    if not segs:
+        return 0.0
+    if req_hi <= req_lo:
+        for seg_x, _ in segs:
+            if seg_x[0] <= req_lo <= seg_x[-1]:
+                return 1.0
+        return 0.0
+    covered = 0.0
+    for seg_x, _ in segs:
+        ov_lo = max(req_lo, seg_x[0])
+        ov_hi = min(req_hi, seg_x[-1])
+        if ov_hi > ov_lo:
+            covered += ov_hi - ov_lo
+    return max(0.0, min(1.0, covered / (req_hi - req_lo)))
 
 
 def _query_candidates(
@@ -761,13 +1309,15 @@ def search_by_mask(
     s21_min_db: float | None = None,
     s21_max_db: float | None = None,
     n_ports: int | None = None,
+    min_coverage: float = 0.8,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Rank stored waveforms against an S-parameter specification mask.
 
-    Filters overlapping frequency ranges through ``waveform_sig_freq`` first,
-    then evaluates every bin (and window endpoints) in the overlapping band.
-    Sorts by ``violation_db ASC, margin_db DESC``.
+    Filters overlapping frequency ranges first, skips ``NaN`` gaps without
+    extrapolating, evaluates dense points in narrow bands, computes
+    ``coverage_ratio`` across ``[f_min_ghz, f_max_ghz]``, and requires
+    ``coverage_ratio >= min_coverage`` for ``satisfied=True``.
     """
     if limit <= 0:
         return []
@@ -781,6 +1331,7 @@ def search_by_mask(
     s21_ub = _to_finite_float(s21_max_db)
     need_s11 = s11_ub is not None
     need_s21 = s21_lb is not None or s21_ub is not None
+    cov_req = max(0.0, min(1.0, float(min_coverage)))
 
     np = _get_numpy()
     rows = _query_candidates(store, lo, hi, n_ports)
@@ -803,8 +1354,10 @@ def search_by_mask(
 
         margins: list[float] = []
         violations: list[float] = []
+        cov_ratios: list[float] = []
 
         if need_s11 and s11_vals is not None and s11_ub is not None:
+            cov_ratios.append(_channel_coverage(row_lo, row_hi, s11_vals, lo, hi))
             sampled = _uniform_sample_window(row_lo, row_hi, s11_vals, win_lo, win_hi, np=np)
             for val in sampled:
                 margin = s11_ub - val
@@ -812,6 +1365,7 @@ def search_by_mask(
                 violations.append(max(0.0, -margin))
 
         if need_s21 and s21_vals is not None:
+            cov_ratios.append(_channel_coverage(row_lo, row_hi, s21_vals, lo, hi))
             sampled = _uniform_sample_window(row_lo, row_hi, s21_vals, win_lo, win_hi, np=np)
             if s21_lb is not None:
                 for val in sampled:
@@ -824,12 +1378,19 @@ def search_by_mask(
                     margins.append(margin)
                     violations.append(max(0.0, -margin))
 
-        if margins:
-            margin_db = min(margins)
-            violation_db = max(violations)
-        else:
+        if not need_s11 and not need_s21:
+            span = hi - lo
+            coverage_ratio = 1.0 if span <= 0.0 else max(0.0, min(1.0, (win_hi - win_lo) / span))
             margin_db = 0.0
             violation_db = 0.0
+            satisfied = coverage_ratio >= cov_req
+        else:
+            if not margins:
+                continue
+            coverage_ratio = min(cov_ratios) if cov_ratios else 0.0
+            margin_db = min(margins)
+            violation_db = max(violations)
+            satisfied = violation_db == 0.0 and coverage_ratio >= cov_req
 
         results.append(
             {
@@ -838,7 +1399,8 @@ def search_by_mask(
                 "n_ports": int(row["n_ports"]),
                 "f_min_ghz": row_lo,
                 "f_max_ghz": row_hi,
-                "satisfied": violation_db == 0.0,
+                "satisfied": satisfied,
+                "coverage_ratio": round(coverage_ratio, 4),
                 "violation_db": round(violation_db, 4),
                 "margin_db": round(margin_db, 4),
                 "meta": _load_meta(row["meta_json"]),
@@ -846,7 +1408,15 @@ def search_by_mask(
             }
         )
 
-    results.sort(key=lambda item: (item["violation_db"], -item["margin_db"], item["asset_id"]))
+    results.sort(
+        key=lambda item: (
+            0 if item["satisfied"] else 1,
+            item["violation_db"],
+            -item["coverage_ratio"],
+            -item["margin_db"],
+            item["asset_id"],
+        )
+    )
     return results[: int(limit)]
 
 
@@ -958,13 +1528,7 @@ def search_by_curve(
     n_ports: int | None = None,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    """Search stored waveforms by L2/RMSE similarity to a query curve.
-
-    - ``kind="similar"`` returns the closest waveforms over their overlapping band.
-    - ``kind="diagnose"`` additionally attaches ``related_hints`` found by walking
-      ``asset_edges`` to nearby ``design_run``, ``design_note``, ``rule``, and
-      ``em_project`` nodes.
-    """
+    """Search stored waveforms by L2/RMSE similarity to a query curve."""
     if kind not in ("similar", "diagnose"):
         raise ValueError(f"unsupported search kind: {kind!r} (expected 'similar' or 'diagnose')")
     if limit <= 0:
@@ -974,20 +1538,20 @@ def search_by_curve(
     if len(freqs_list) < 2:
         return []
 
-    query_channels: dict[str, tuple[list[float], list[float]]] = {}
+    query_channels: dict[str, tuple[list[float], list[float], list[float]]] = {}
     for ch_name, raw_vals in (("s11_db", s11_db), ("s21_db", s21_db)):
         if raw_vals is None:
             continue
-        cleaned = _clean_series(freqs_list, list(raw_vals))
+        cleaned = _clean_power_series(freqs_list, list(raw_vals))
         if cleaned is not None:
-            xs_hz, ys = cleaned
-            query_channels[ch_name] = ([x / 1e9 for x in xs_hz], ys)
+            xs_hz, ys_db, ys_pwr = cleaned
+            query_channels[ch_name] = ([x / 1e9 for x in xs_hz], ys_db, ys_pwr)
 
     if not query_channels:
         return []
 
-    q_min_ghz = min(xs[0] for xs, _ in query_channels.values())
-    q_max_ghz = max(xs[-1] for xs, _ in query_channels.values())
+    q_min_ghz = min(xs[0] for xs, _, _ in query_channels.values())
+    q_max_ghz = max(xs[-1] for xs, _, _ in query_channels.values())
     if q_max_ghz <= q_min_ghz:
         return []
 
@@ -1007,27 +1571,40 @@ def search_by_curve(
         ov_lo_best: float | None = None
         ov_hi_best: float | None = None
 
-        for ch_name, (q_xs, q_ys) in query_channels.items():
+        for ch_name, (q_xs, _q_ys, q_pwr) in query_channels.items():
             blob = row[ch_name]
             if blob is None:
                 continue
             cand_vals = decode_f32(blob)
             if not cand_vals or len(cand_vals) < 2:
                 continue
-            ov_lo = max(q_xs[0], cand_lo)
-            ov_hi = min(q_xs[-1], cand_hi)
-            if ov_hi <= ov_lo:
-                continue
-            n_eval = max(16, min(DEFAULT_BINS, max(int(row["n_bins"]), len(q_xs))))
-            grid = _linspace(ov_lo, ov_hi, n_eval)
             cand_xs = _linspace(cand_lo, cand_hi, len(cand_vals))
-            q_sample = _linear_resample(q_xs, q_ys, grid, np=np)
-            c_sample = _linear_resample(cand_xs, cand_vals, grid, np=np)
-            eval_a.extend(q_sample)
-            eval_b.extend(c_sample)
-            compared.append(ch_name)
-            ov_lo_best = ov_lo if ov_lo_best is None else min(ov_lo_best, ov_lo)
-            ov_hi_best = ov_hi if ov_hi_best is None else max(ov_hi_best, ov_hi)
+            segs = _finite_segments(cand_xs, cand_vals)
+            if not segs:
+                continue
+            ch_hit = False
+            for seg_x, seg_y in segs:
+                if len(seg_x) < 2:
+                    continue
+                ov_lo = max(q_xs[0], seg_x[0])
+                ov_hi = min(q_xs[-1], seg_x[-1])
+                if ov_hi <= ov_lo:
+                    continue
+                n_eval = max(16, min(DEFAULT_BINS, max(int(row["n_bins"]), len(q_xs))))
+                grid = _linspace(ov_lo, ov_hi, n_eval)
+                seg_pwr = [10.0 ** (v / 10.0) for v in seg_y]
+                q_sample_p = _linear_resample(q_xs, q_pwr, grid, np=np)
+                c_sample_p = _linear_resample(seg_x, seg_pwr, grid, np=np)
+                for qa_p, cb_p in zip(q_sample_p, c_sample_p, strict=True):
+                    if math.isfinite(qa_p) and math.isfinite(cb_p):
+                        eval_a.append(10.0 * math.log10(max(qa_p, _PWR_FLOOR)))
+                        eval_b.append(10.0 * math.log10(max(cb_p, _PWR_FLOOR)))
+                        ch_hit = True
+                if ch_hit:
+                    ov_lo_best = ov_lo if ov_lo_best is None else min(ov_lo_best, ov_lo)
+                    ov_hi_best = ov_hi if ov_hi_best is None else max(ov_hi_best, ov_hi)
+            if ch_hit:
+                compared.append(ch_name)
 
         if not compared or ov_lo_best is None or ov_hi_best is None:
             continue

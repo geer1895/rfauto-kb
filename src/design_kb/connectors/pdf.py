@@ -294,7 +294,7 @@ class PdfConnector:
     optional = ("pypdfium2", "pdfplumber", "pypdf", "rapidocr_onnxruntime", "docling")
     # The backend and its artifacts folder are read per file and recorded with it, so switching
     # the backend (or pointing it at a folder that now exists) has the PDFs read again.
-    settings = ("ocr", "ocr_max_pages", "ocr_max_pixels", "pdf_backend", "docling_artifacts_dir")
+    settings = ("ocr", "ocr_max_pages", "ocr_max_pixels", "pdf_backend", "docling_artifacts_dir", "doc_budget_s")
 
     def accepts(self, path: Path) -> bool:
         return library("pypdfium2") is not None
@@ -479,37 +479,42 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
           ruled: bool) -> tuple[int, int, int, bool]:
     """Tables, ruled and unruled, and figures. Returns the counts."""
     plumb = library("pdfplumber") if ruled else None
+    plumb_ok = plumb is not None
     tables = figures = saved = 0
     table_boxes: dict[int, list[tuple[float, float, float, float]]] = {}
     if plumb is not None:
-        with plumb.open(str(path)) as document:
-            for page in pages:
-                if page.error or page.method != "deterministic" or page.number > len(document.pages):
-                    continue
-                try:
-                    sheet = document.pages[page.number - 1]
-                    found = [(table, False) for table in sheet.find_tables()]
-                    if sum(line.gaps for line in page.lines) >= MIN_TABULAR_GAPS:
-                        # Columns set with nothing drawn around them: found where the words line up.
-                        found += [(table, True) for table in sheet.find_tables(table_settings=_UNRULED)]
-                except Exception as exc:
-                    builder.note(f"tables on page {page.number} could not be read: {type(exc).__name__}")
-                    continue
-                order = 0
-                for table, unruled in found:
-                    rows = [[cell for cell in row] for row in (table.extract() or []) if any(cell for cell in row)]
-                    if not _is_table(rows, unruled):
+        try:
+            with plumb.open(str(path)) as document:
+                for page in pages:
+                    if page.error or page.method != "deterministic" or page.number > len(document.pages):
                         continue
-                    x0, top, x1, bottom = table.bbox
-                    box = (x0, page.height - bottom, x1, page.height - top)
-                    if any(_overlap(box, known) > 0.5 for known in table_boxes.get(page.number, [])):
-                        continue  # the same table, found again another way
-                    order += 1
-                    table_boxes.setdefault(page.number, []).append(box)
-                    builder.add_table(f"p{page.number}:t{order}", rows, page=page.number,
-                                      caption=_caption_near(page, box),
-                                      fields={"bbox": [round(value, 1) for value in box], "ruled": not unruled})
-                    tables += 1
+                    try:
+                        sheet = document.pages[page.number - 1]
+                        found = [(table, False) for table in sheet.find_tables()]
+                        if sum(line.gaps for line in page.lines) >= MIN_TABULAR_GAPS:
+                            # Columns set with nothing drawn around them: found where the words line up.
+                            found += [(table, True) for table in sheet.find_tables(table_settings=_UNRULED)]
+                    except Exception as exc:
+                        builder.note(f"tables on page {page.number} could not be read: {type(exc).__name__}")
+                        continue
+                    order = 0
+                    for table, unruled in found:
+                        rows = [[cell for cell in row] for row in (table.extract() or []) if any(cell for cell in row)]
+                        if not _is_table(rows, unruled):
+                            continue
+                        x0, top, x1, bottom = table.bbox
+                        box = (x0, page.height - bottom, x1, page.height - top)
+                        if any(_overlap(box, known) > 0.5 for known in table_boxes.get(page.number, [])):
+                            continue  # the same table, found again another way
+                        order += 1
+                        table_boxes.setdefault(page.number, []).append(box)
+                        builder.add_table(f"p{page.number}:t{order}", rows, page=page.number,
+                                          caption=_caption_near(page, box),
+                                          fields={"bbox": [round(value, 1) for value in box], "ruled": not unruled})
+                        tables += 1
+        except Exception as exc:
+            plumb_ok = False
+            builder.note(f"tables could not be read (pdfplumber failed to open file): {type(exc).__name__}")
 
     figures = saved = 0
     for page in pages:
@@ -531,7 +536,7 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
                 fields={"bbox": [round(value, 1) for value in box], "pixels": [width, height], "image": kept},
             )
             figures += 1
-    return tables, figures, saved, plumb is not None
+    return tables, figures, saved, plumb_ok
 
 
 def _is_table(rows: list[list[Any]], unruled: bool) -> bool:
@@ -668,6 +673,7 @@ def _docling_blockers(ctx: ExtractContext) -> list[str]:
 
 
 _DOCLING_CACHE: dict[tuple[str, bool, float], Any] = {}
+_DOCLING_CACHE_MAX = 4
 _DOCLING_LOCK = threading.Lock()
 
 
@@ -694,6 +700,8 @@ def _get_docling_converter(converter_mod, options_mod, base_mod, artifacts_dir: 
         converter = converter_mod.DocumentConverter(format_options={
             base_mod.InputFormat.PDF: converter_mod.PdfFormatOption(pipeline_options=options),
         })
+        while len(_DOCLING_CACHE) >= _DOCLING_CACHE_MAX:
+            _DOCLING_CACHE.pop(next(iter(_DOCLING_CACHE)))
         _DOCLING_CACHE[key] = converter
         return converter
 

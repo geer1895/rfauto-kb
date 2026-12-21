@@ -110,21 +110,28 @@ def _gather_rows(
             if real_only and tier == "fake":
                 excluded["fake_channel"] += 1
                 continue
+            raw_params = fields.get("params")
+            raw_metrics = fields.get(measured)
+            if not isinstance(raw_params, dict) or not isinstance(raw_metrics, dict):
+                excluded["incomplete"] += 1
+                continue
             params = {
                 str(name): float(value)
-                for name, value in (fields.get("params") or {}).items()
+                for name, value in raw_params.items()
                 if _is_num(value)
             }
             metrics = {
                 str(name): float(value)
-                for name, value in (fields.get(measured) or {}).items()
+                for name, value in raw_metrics.items()
                 if _is_num(value)
             }
             if not params or not metrics:
                 excluded["incomplete"] += 1
                 continue
-            run_id = fields.get("run_id")
-            study = fields.get("study")
+            run_id_raw = fields.get("run_id")
+            study_raw = fields.get("study")
+            run_id = str(run_id_raw).strip() if run_id_raw is not None and str(run_id_raw).strip() else None
+            study = str(study_raw).strip() if study_raw is not None and str(study_raw).strip() else None
             group = run_id if split_by == "run" else study
             if group is None:
                 group = study if split_by == "run" else run_id

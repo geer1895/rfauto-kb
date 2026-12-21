@@ -39,7 +39,7 @@ def _percentile(sorted_samples: list[float], fraction: float) -> float:
     """Nearest-rank percentile over pre-sorted samples (seconds)."""
     if not sorted_samples:
         return float("nan")
-    rank = min(len(sorted_samples) - 1, max(0, round(fraction * len(sorted_samples))))
+    rank = min(len(sorted_samples) - 1, max(0, round(fraction * (len(sorted_samples) - 1))))
     return sorted_samples[rank]
 
 

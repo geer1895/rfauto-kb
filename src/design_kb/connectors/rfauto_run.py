@@ -198,6 +198,7 @@ class RfautoRunConnector:
         common = {
             "run_id": run_id, "campaign": campaign, "study": fields["study"],
             "template_family": model, "channel": adapter, "fidelity_tier": tier,
+            "real_solver": fields["real_solver"],
         }
         for curve in curves:
             if curve.get("kind") == "limit":

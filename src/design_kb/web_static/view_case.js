@@ -257,9 +257,12 @@ export function initCaseView({ openAsset, verifyCitations }) {
       const neighbors = data.neighbors || [];
       if (neighbors.length) {
         const tbl = makeEl('table');
-        const thead = makeEl('tr');
-        ['asset_id', 'dist', 'cost', 'S11', 'S21', 'tier'].forEach((h) => thead.appendChild(makeEl('th', '', h)));
+        const thead = makeEl('thead');
+        const hr = makeEl('tr');
+        ['asset_id', 'dist', 'cost', 'S11', 'S21', 'tier'].forEach((h) => hr.appendChild(makeEl('th', '', h)));
+        thead.appendChild(hr);
         tbl.appendChild(thead);
+        const tbody = makeEl('tbody');
         for (const n of neighbors) {
           const tr = makeEl('tr');
           tr.appendChild(makeEl('td', '', n.asset_id));
@@ -269,8 +272,9 @@ export function initCaseView({ openAsset, verifyCitations }) {
           tr.appendChild(makeEl('td', 'num', fmtNum(n.s21_min_db, 2)));
           tr.appendChild(makeEl('td', '', n.fidelity_tier || '-'));
           tr.addEventListener('click', () => openAsset(n.asset_id));
-          tbl.appendChild(tr);
+          tbody.appendChild(tr);
         }
+        tbl.appendChild(tbody);
         knnOut.appendChild(tbl);
       }
     });
@@ -328,10 +332,12 @@ export function initCaseView({ openAsset, verifyCitations }) {
     state.lastCaseCitations = (caseRes.data.citations || []).map((c) => ({
       claim: c.label || c.role,
       asset_id: c.asset_id,
-      quote: c.label || '',
+      quote: typeof c.quote === 'string' && c.quote.trim() ? c.quote : '',
     }));
+    const missingQuotes = state.lastCaseCitations.filter((c) => !c.quote).length;
     verifyBtn.classList.toggle('hidden', state.lastCaseCitations.length === 0);
-    metaEl.textContent = `${tpl} · ${t('common.derived')} · ${accelRes.data.good_basis || ''}`;
+    const quoteNote = missingQuotes > 0 ? t('case.missingQuotes', { n: missingQuotes }) : '';
+    metaEl.textContent = `${tpl} · ${t('common.derived')} · ${accelRes.data.good_basis || ''}${quoteNote}`;
     renderAll(caseRes.data, accelRes.data);
   }
 

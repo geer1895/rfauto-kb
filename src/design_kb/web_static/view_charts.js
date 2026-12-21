@@ -184,8 +184,18 @@ export function initChartsView({ openAsset }) {
   const paD1 = document.getElementById('paD1');
   const paD2 = document.getElementById('paD2');
   const paD3 = document.getElementById('paD3');
+  const paFake = document.getElementById('paFake');
   const paMeta = document.getElementById('paMeta');
   const paBody = document.getElementById('paBody');
+
+  function clearPaMetrics() {
+    for (const sel of [paM1, paM2, paM3]) {
+      clearEl(sel);
+      const placeholder = makeEl('option', '', sel === paM3 ? '-' : '...');
+      placeholder.value = '';
+      sel.appendChild(placeholder);
+    }
+  }
 
   function drawPareto(data) {
     clearEl(paBody);
@@ -210,9 +220,17 @@ export function initChartsView({ openAsset }) {
 
   async function loadPaMetrics() {
     const tpl = paTpl.value.trim();
-    if (!tpl) return;
-    const { data } = await api.paretoMetrics(tpl);
-    if (data.error) return;
+    if (!tpl) {
+      clearPaMetrics();
+      return;
+    }
+    const allowFake = Boolean(paFake && paFake.checked);
+    const { ok, data } = await api.paretoMetrics(tpl, allowFake);
+    if (!ok || !data || data.error) {
+      clearPaMetrics();
+      paMeta.textContent = t('common.error', { msg: (data && data.error) || 'failed to load metrics' });
+      return;
+    }
     const metrics = data.metrics || [];
     for (const sel of [paM1, paM2, paM3]) {
       clearEl(sel);
@@ -236,6 +254,7 @@ export function initChartsView({ openAsset }) {
       return;
     }
     const qs = new URLSearchParams({ template: tpl });
+    if (paFake && paFake.checked) qs.append('allow_fake', '1');
     qs.append('objective', `${paM1.value}:${paD1.value}`);
     qs.append('objective', `${paM2.value}:${paD2.value}`);
     if (paM3.value && paM3.value !== paM1.value && paM3.value !== paM2.value) {
@@ -253,6 +272,7 @@ export function initChartsView({ openAsset }) {
   }
 
   paTpl.addEventListener('change', loadPaMetrics);
+  if (paFake) paFake.addEventListener('change', loadPaMetrics);
   document.getElementById('btnPareto').addEventListener('click', doPareto);
 
   return {

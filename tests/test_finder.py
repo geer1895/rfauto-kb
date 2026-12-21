@@ -118,3 +118,28 @@ def test_compare_s_param_curves_handles_touchstone_and_csv(tmp_path: Path) -> No
     assert rep["s11_db_corr"] > 0.99
     assert rep["s11_db_rmse"] < 1.0
     assert rep["s21_db_mae"] == pytest.approx(0.05)
+
+
+def test_compare_s_param_curves_rejects_non_s_and_works_without_numpy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    z2p = tmp_path / "imp.s2p"
+    z2p.write_text(
+        "# GHZ Z RI R 50\n1.0 50 0 0 0 0 0 50 0\n2.0 50 0 0 0 0 0 50 0\n",
+        encoding="utf-8",
+    )
+    s2p = tmp_path / "ok.s2p"
+    s2p.write_text(
+        "# GHZ S DB R 50\n1.0 -10 0 -1 0 -1 0 -10 0\n2.0 -20 0 -0.5 0 -0.5 0 -20 0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unsupported Touchstone parameter type 'Z'"):
+        compare_s_param_curves(z2p, s2p)
+
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    rep = compare_s_param_curves(s2p, s2p)
+    assert rep["derived"] is True
+    assert rep["s11_db_rmse"] == 0.0
+    assert rep["s11_db_corr"] == pytest.approx(1.0)

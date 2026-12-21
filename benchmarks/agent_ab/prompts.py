@@ -90,7 +90,8 @@ def _build_raw_context(task: ABTask, store: Store | None, budget: int) -> tuple[
             aid = str(hit.get("asset_id") or "")
             title = str(hit.get("title") or "")
             snippet = str(hit.get("snippet") or "")
-            body = f"[{hit.get('kind', 'doc')}] {title}\n{snippet}".strip()
+            head = f"[{hit.get('kind', 'doc')}] {title} (asset_id: {aid})" if aid else f"[{hit.get('kind', 'doc')}] {title}"
+            body = f"{head}\n{snippet}".strip()
             if aid:
                 sources.append(aid)
             chunks.append(body)
@@ -178,7 +179,7 @@ def _build_compact_context(task: ABTask, store: Store | None, budget: int) -> tu
         task.template,
         band=task.band or None,
         substrate=task.substrate or None,
-        max_chars=max(budget, 500),
+        max_chars=max(budget, 12_000),
     )
     plan = acceleration_plan(
         store,
@@ -188,7 +189,23 @@ def _build_compact_context(task: ABTask, store: Store | None, budget: int) -> tu
     )
     compact = _compact_case_payload(card, plan)
     text = json.dumps(compact, ensure_ascii=False, indent=1)
-    clipped, truncated = _truncate(text, budget)
+    # Trim body fields progressively before ever truncating citations.
+    trimmed_body = False
+    if len(text) > budget:
+        for key in ("caution_zones", "sensitivities", "best_examples", "rules", "dimension_hints"):
+            while compact.get(key) and len(text) > budget:
+                compact[key].pop()
+                trimmed_body = True
+                text = json.dumps(compact, ensure_ascii=False, indent=1)
+        if len(text) > budget and isinstance(compact.get("parameter_ranges"), dict):
+            for pname in list(compact["parameter_ranges"].keys())[::-1]:
+                if len(text) <= budget:
+                    break
+                compact["parameter_ranges"].pop(pname, None)
+                trimmed_body = True
+                text = json.dumps(compact, ensure_ascii=False, indent=1)
+    clipped, hard_truncated = _truncate(text, budget)
+    truncated = trimmed_body or hard_truncated
     cited_ids = sorted({
         str(c["asset_id"])
         for c in compact["citations"]

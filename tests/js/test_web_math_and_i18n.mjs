@@ -8,6 +8,7 @@ import {
   downsamplePoints,
   gammaToImpedance,
   gammaToVswr,
+  niceTicks,
   s11Db,
   s11PhaseDeg,
   smithToScreen,
@@ -92,4 +93,12 @@ test('i18n: zh and en have identical non-empty key sets with zero bare keys', ()
     }
   }
   setLang('zh');
+});
+
+test('niceTicks handles constant lo === hi and non-finite inputs', () => {
+  assert.deepEqual(niceTicks(2.4, 2.4), [2.4]);
+  assert.deepEqual(niceTicks(0, 0), [0]);
+  assert.deepEqual(niceTicks(NaN, 1), []);
+  const ticks = niceTicks(0, 10, 5);
+  assert.ok(ticks.length >= 2);
 });

@@ -134,3 +134,35 @@ def test_new_service_tools_pass_on_demo_library(tmp_path: Path) -> None:
         assert len(missing["checks_failed"]) == 2
     finally:
         store.close()
+
+
+def test_wave8b_echo_strip_and_anchored_collect() -> None:
+    # specs / facets / top-level template_family are stripped when echoing inputs.
+    echoed = {
+        "specs": {"template_family": "ghost_tpl"},
+        "facets": {"template_family": "ghost_tpl"},
+        "template_family": "ghost_tpl",
+        "hits": [],
+    }
+    failures = _failed_checks(
+        echoed,
+        {"template_family": "ghost_tpl"},
+        inputs={"template_family": "ghost_tpl"},
+    )
+    assert failures
+
+    # Anchored _collect prevents anti_patterns/caution_zones/excluded from satisfying positive sections.
+    card = {
+        "best_examples": [],
+        "anti_patterns": [{"params": {"arm_len_mm": 18.0}, "cost": 9.9}],
+        "caution_zones": [{"bounds": {"arm_len_mm": {"min": 10.0, "max": 20.0}}}],
+        "excluded": [{"params": {"arm_len_mm": 18.0}}],
+    }
+    f_card = _failed_checks(
+        card,
+        {
+            "fields_present": ["best_examples.params.arm_len_mm", "params.arm_len_mm"],
+            "numeric_bounds": {"best_examples.params.arm_len_mm": [17.0, 19.0]},
+        },
+    )
+    assert len(f_card) == 3

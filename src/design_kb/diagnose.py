@@ -310,23 +310,27 @@ def diagnose_design(
     bounds_meta: dict[str, Any] = {"method": bounds_method, "fallback": True, "stats": {}}
 
     if resolved_template:
+        # Fetch a wider pool when filtering to real solvers without a specific fidelity
+        # so real-solver points beyond rank 25 are not truncated away before filtering.
+        fetch_k = max(top_k, 500) if (facets.real_only and not fidelity) else max(top_k, 25)
         pack = prior_pack(
             store,
             resolved_template,
             band_ghz=band_ghz,
             f0_ghz=resolved_f0,
             substrate=resolved_substrate,
-            top_k=max(top_k, 25),
+            top_k=fetch_k,
             fidelity=resolved_fidelity,
             allow_fake=effective_allow_fake,
         )
         if facets.real_only and not fidelity and pack.get("points"):
+            filtered_pts = [
+                pt for pt in pack["points"]
+                if str(pt.get("fidelity_tier") or pt.get("channel") or "").lower() in _REAL
+            ]
             pack = {
                 **pack,
-                "points": [
-                    pt for pt in pack["points"]
-                    if str(pt.get("fidelity_tier") or pt.get("channel") or "").lower() in _REAL
-                ],
+                "points": filtered_pts[: max(top_k, 25)],
             }
         recorded_bounds = pack.get("recorded_bounds") or {}
         notes.extend(pack.get("notes") or [])

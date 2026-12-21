@@ -57,7 +57,29 @@ _PAIR = re.compile(r"([A-Za-z_][\w.]*)\s*=\s*(\{[^}]*\}|'[^']*'|\"[^\"]*\"|[^\s,
 _REFERENCE = re.compile(r"\s*(\"[^\"]*\"|'[^']*'|\S+)\s*(.*)")
 _INLINE = re.compile(r"\s[$;]")
 _LTSPICE = re.compile(r"(?m)^\s*(?:SHEET|SYMATTR)\b")
-_LIBERTY = re.compile(r"\s*(?:/\*.*?\*/\s*)*library\s*\(", re.S | re.IGNORECASE)
+_LIBERTY = re.compile(r"^\s*library\s*\(", re.IGNORECASE)
+
+
+def _strip_leading_block_comments(text: str) -> str:
+    """Strip leading whitespace and ``/* ... */`` / ``// ...`` comments before Liberty detection."""
+    pos = 0
+    n = len(text)
+    while pos < n:
+        while pos < n and text[pos].isspace():
+            pos += 1
+        if text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end < 0:
+                return ""
+            pos = end + 2
+        elif text.startswith("//", pos):
+            end = text.find("\n", pos + 2)
+            if end < 0:
+                return ""
+            pos = end + 1
+        else:
+            break
+    return text[pos:]
 _LIBERTY_TOKEN = re.compile(r'\s*("(?:\\.|[^"\\])*"|[{}()%;:]|[^\s{}()";:]+)')
 
 
@@ -427,9 +449,13 @@ def _verilog_a(ctx: ExtractContext, text: str) -> Iterable[AssetDraft]:
               "analog": bool(re.search(r"\banalog\b", clean)),  # the keyword is there or it is not
               "derived": {"n_modules": len(modules)}, "derived_method": "modules counted in this file"}
     yield _file_asset(ctx, "netlist", "verilog-a", found)
+    seen_mod: Counter[str] = Counter()
     for module in modules[:MAX_ITEMS]:
+        base_loc = f"module:{module['name']}"
+        seen_mod[base_loc] += 1
+        loc = base_loc if seen_mod[base_loc] == 1 else f"{base_loc}#{seen_mod[base_loc]}"
         yield AssetDraft(
-            kind="module", title=f"{module['name']} (verilog-a)", locator=f"module:{module['name']}",
+            kind="module", title=f"{module['name']} (verilog-a)", locator=loc,
             text=_search_module(module),
             fields={**catalog_fields(rec), "language": "verilog-a",
                     **{key: value for key, value in module.items() if key != "n_instances"},
@@ -451,9 +477,13 @@ def _liberty_library(ctx: ExtractContext, text: str) -> Iterable[AssetDraft]:
                     "items_dropped": max(0, len(cells) - MAX_ITEMS)},
         "derived_method": how,
     })
+    seen_cell: Counter[str] = Counter()
     for cell in cells[:MAX_ITEMS]:
+        base_loc = f"cell:{cell['name']}"
+        seen_cell[base_loc] += 1
+        loc = base_loc if seen_cell[base_loc] == 1 else f"{base_loc}#{seen_cell[base_loc]}"
         yield AssetDraft(
-            kind="cell", title=cell["name"], locator=f"cell:{cell['name']}",
+            kind="cell", title=cell["name"], locator=loc,
             text=_searchable(cell["name"], {"attributes": cell["attributes"], "pins": cell["pins"]}),
             fields={**catalog_fields(rec), "library": parsed["library"]["name"], "language": "liberty",
                     **{key: value for key, value in cell.items() if key != "line"},
@@ -512,7 +542,7 @@ class NetlistConnector:
         text = _source(ctx, "Netlist")
         if rec.ext in ("va", "vams"):
             yield from _verilog_a(ctx, text)
-        elif _LIBERTY.match(text[:4096]):
+        elif _LIBERTY.match(_strip_leading_block_comments(text)):
             yield from _liberty_library(ctx, text)
         elif rec.ext == "asc" and _LTSPICE.search(text[:4096]):
             if text.strip():

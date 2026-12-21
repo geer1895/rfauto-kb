@@ -23,7 +23,11 @@ export const api = {
   find: (params) => requestJson('/api/find?' + new URLSearchParams(params).toString()),
   compare: (ids) => requestJson('/api/compare?' + new URLSearchParams({ ids: ids.join(',') }).toString()),
   curve: (id) => requestJson('/api/curve?' + new URLSearchParams({ id }).toString()),
-  paretoMetrics: (template) => requestJson('/api/pareto-metrics?' + new URLSearchParams({ template }).toString()),
+  paretoMetrics: (template, allowFake = false) => {
+    const qs = new URLSearchParams({ template });
+    if (allowFake) qs.set('allow_fake', '1');
+    return requestJson('/api/pareto-metrics?' + qs.toString());
+  },
   pareto: (qs) => requestJson('/api/pareto?' + qs.toString()),
   workedCase: (params) => requestJson('/api/case?' + new URLSearchParams(params).toString()),
   accelerate: (params) => requestJson('/api/accelerate?' + new URLSearchParams(params).toString()),

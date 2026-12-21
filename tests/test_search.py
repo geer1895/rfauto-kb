@@ -304,3 +304,46 @@ def test_a_weak_pool_is_deepened_until_the_reranker_finds_something(tmp_path: Pa
     deep, _total = hybrid_search(library, query, encoder=encoder, reranker=_Needle(), extra_synonyms=aliases)
     assert deep[0]["asset_id"] == answer and deep[0]["rerank_score"] == 0.9
     library.close()
+
+
+def test_wave8b_search_pagination_escape_and_ne_symmetry(tmp_path: Path) -> None:
+    from design_kb.contracts import AssetDraft
+    from design_kb.search import SearchQuery, hybrid_search, run_search
+    from design_kb.store import Store
+
+    store = Store.open(tmp_path / "s8b.sqlite3")
+    store.replace_assets(
+        "f1",
+        [
+            AssetDraft(kind="section", title="a", locator="s1", text="filter loss item 1", fields={"tag": "100%_match", "num": "5"}),
+            AssetDraft(kind="section", title="b", locator="s2", text="filter loss item 2", fields={"tag": "100xmatch", "num": 5}),
+            AssetDraft(kind="section", title="c", locator="s3", text="filter loss item 3", fields={"tag": "other", "num": 7}),
+            AssetDraft(kind="section", title="d", locator="s4", text="filter loss item 4", fields={"tag": "plain"}),
+        ],
+        content_sha256="h",
+        connector_id="t",
+        connector_version="1",
+    )
+    store.commit()
+
+    # _word_page() must NOT double-apply offset.
+    page0, tot0 = hybrid_search(store, SearchQuery(text="filter loss", limit=2, offset=0), mode="word")
+    page1, tot1 = hybrid_search(store, SearchQuery(text="filter loss", limit=2, offset=2), mode="word")
+    assert tot0 == tot1 == 4
+    assert len(page0) == 2 and len(page1) == 2
+    assert {h["title"] for h in page0} | {h["title"] for h in page1} == {"a", "b", "c", "d"}
+
+    # Out-of-range offset still returns exact total.
+    empty_page, tot_oob = run_search(store, SearchQuery(text="filter loss", limit=2, offset=10))
+    assert empty_page == [] and tot_oob == 4
+
+    # contains escapes % and _ literally.
+    esc_hits, esc_tot = run_search(store, SearchQuery(where=[("tag", "contains", "100%_")]))
+    assert esc_tot == 1 and esc_hits[0]["title"] == "a"
+
+    # ne is strictly symmetric with eq on numeric-as-text fields.
+    eq_hits, _ = run_search(store, SearchQuery(where=[("num", "eq", "5")]))
+    ne_hits, _ = run_search(store, SearchQuery(where=[("num", "ne", "5")]))
+    assert {h["title"] for h in eq_hits} == {"a", "b"}
+    assert {h["title"] for h in ne_hits} == {"c", "d"}
+    store.close()

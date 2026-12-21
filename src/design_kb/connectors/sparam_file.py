@@ -27,14 +27,14 @@ from ..readers.sparams_csv import parse_port_column, read_sparams_csv
 from ..readers.touchstone import (
     _FREQ_MULTIPLIER,
     TouchstoneInfo,
-    _detect_1x_layout,
     _to_float,
+    info_from_parsed,
     iter_points_1x,
     iter_points_2x,
     param_name,
     parse_option_line,
     parse_touchstone_stream,
-    read_touchstone,
+    ports_from_name,
 )
 from ..textutil import text_hash
 from .catalog import catalog_draft, catalog_fields
@@ -313,6 +313,38 @@ class _Quality:
         return "; ".join(parts) + "; nothing is interpolated"
 
 
+def _update_peak(
+    peak: dict[str, dict[str, Any]],
+    at_hz: float,
+    names: list[str],
+    pairs: list[tuple[float, float]],
+    data_format: str,
+    ports: int | None,
+) -> None:
+    """Update per-parameter extrema (diagonal min_db, off-diagonal max_db)."""
+    for name, (first, second) in zip(names, pairs, strict=False):
+        ij = _parse_s_name(name, n_ports_hint=ports)
+        diagonal = ij is not None and ij[0] == ij[1]
+        magnitude = _db(first, second, data_format)
+        if magnitude != magnitude:
+            continue
+        if diagonal:
+            entry = peak.setdefault(name, {"min_db": None, "f_at_min_hz": None})
+            if entry["min_db"] is None or magnitude < entry["min_db"]:
+                entry["min_db"], entry["f_at_min_hz"] = magnitude, at_hz
+        else:
+            entry = peak.setdefault(name, {"max_db": None, "f_at_max_hz": None})
+            if entry["max_db"] is None or magnitude > entry["max_db"]:
+                entry["max_db"], entry["f_at_max_hz"] = magnitude, at_hz
+
+
+def _finalize_peak(peak: dict[str, dict[str, Any]]) -> None:
+    for entry in peak.values():
+        for key in ("min_db", "max_db"):
+            if key in entry and entry[key] is not None:
+                entry[key] = _finite(entry[key])
+
+
 def _second_pass_stream(parsed: dict[str, Any], info: TouchstoneInfo, np: Any) -> dict[str, Any]:
     """Compute extrema, frequency axis, comments and quality over a parsed Touchstone 1.x stream."""
     ports = info.n_ports
@@ -324,7 +356,7 @@ def _second_pass_stream(parsed: dict[str, Any], info: TouchstoneInfo, np: Any) -
         why = f"there are more than {math.isqrt(MAX_ENTRIES)} ports"
 
     quality = _Quality(info.data_format, info.parameter, np)
-    peak: dict[str, dict[str, float | None]] = {}
+    peak: dict[str, dict[str, Any]] = {}
     low = high = None
 
     point_iter, noise_rows = iter_points_1x(parsed, info)
@@ -334,25 +366,9 @@ def _second_pass_stream(parsed: dict[str, Any], info: TouchstoneInfo, np: Any) -
         high = freq_recorded if high is None else max(high, freq_recorded)
         if not why:
             quality.add(at_hz, names, pairs)
-            for name, (first, second) in zip(names, pairs, strict=True):
-                ij = _parse_s_name(name, n_ports_hint=ports)
-                diagonal = ij is not None and ij[0] == ij[1]
-                magnitude = _db(first, second, info.data_format)  # type: ignore[arg-type]
-                if magnitude != magnitude:
-                    continue
-                if diagonal:
-                    entry = peak.setdefault(name, {"min_db": None, "f_at_min_hz": None})
-                    if entry["min_db"] is None or magnitude < entry["min_db"]:
-                        entry["min_db"], entry["f_at_min_hz"] = magnitude, at_hz
-                else:
-                    entry = peak.setdefault(name, {"max_db": None, "f_at_max_hz": None})
-                    if entry["max_db"] is None or magnitude > entry["max_db"]:
-                        entry["max_db"], entry["f_at_max_hz"] = magnitude, at_hz
+            _update_peak(peak, at_hz, names, pairs, info.data_format, ports)  # type: ignore[arg-type]
 
-    for entry in peak.values():
-        for key in ("min_db", "max_db"):
-            if key in entry:
-                entry[key] = _finite(entry[key])  # type: ignore[arg-type]
+    _finalize_peak(peak)
     derived: dict[str, Any] = {"has_noise_data": noise_rows > 0, "noise_rows": noise_rows, **peak}
     if not why:
         numbers, method, omitted = quality.result()
@@ -414,7 +430,10 @@ def _touchstone_two(text: str, np: Any) -> dict[str, Any] | None:
 
     if meta["assembled"] and not sparse:
         multiplier = meta["multiplier"]
+        data_format = str(option.get("format") or "").upper()
         quality = _Quality(option.get("format"), option.get("parameter"), np)
+        peak: dict[str, dict[str, Any]] = {}
+        collect_peak = data_format in _DB_FROM and bool(ports) and (ports * ports <= MAX_ENTRIES)
         low = high = None
         points = 0
         for frequency, names, pairs in point_iter:
@@ -422,7 +441,12 @@ def _touchstone_two(text: str, np: Any) -> dict[str, Any] | None:
             low = frequency if low is None else min(low, frequency)
             high = frequency if high is None else max(high, frequency)
             quality.add(frequency, names, pairs)
+            if collect_peak:
+                _update_peak(peak, frequency, names, pairs, data_format, ports)
         if points:
+            if collect_peak and peak:
+                _finalize_peak(peak)
+                derived.update(peak)
             fields["n_points_recorded"] = points
             fields["f_min_hz"] = low
             fields["f_max_hz"] = high
@@ -576,7 +600,7 @@ def _iter_citi_points(
         per_seg_widths = [2 if fmt else 1 for fmt in formats]
         widths_ok = all(
             seg and all(len(row) == w for row in seg)
-            for seg, w in zip(segments, per_seg_widths, strict=True)
+            for seg, w in zip(segments, per_seg_widths, strict=False)
         )
         lengths = {len(seg) for seg in segments}
         if widths_ok and len(lengths) == 1:
@@ -597,8 +621,8 @@ def _iter_citi_points(
                 for pt_idx, at in enumerate(var_list):
                     out_names: list[str] = []
                     out_pairs: list[tuple[float, float]] = []
-                    for (name, fmt), seg in zip(zip(names, formats, strict=True), segments, strict=True):
-                        if not name or not fmt:
+                    for (name, fmt), seg in zip(zip(names, formats, strict=False), segments, strict=False):
+                        if not name or not fmt or pt_idx >= len(seg) or len(seg[pt_idx]) < 2:
                             continue
                         row = seg[pt_idx]
                         out_names.append(name)
@@ -712,7 +736,9 @@ def _parse_mdif(text: str, *, max_rows: int = 5000) -> dict[str, Any] | None:
             current = None
         elif keyword == "VAR" and current is None:
             name, _, value = " ".join(rest).partition("=")
-            variables[name.split("(")[0].strip()] = value.strip().strip("\"'")
+            key = name.split("(")[0].strip()
+            if key:
+                variables[key] = value.strip().strip("\"'")
         elif current is None:
             continue
         elif words[0].startswith("%"):
@@ -724,7 +750,7 @@ def _parse_mdif(text: str, *, max_rows: int = 5000) -> dict[str, Any] | None:
                     option = opt
         elif words[0][0] != "!":
             nums = _numbers(raw)
-            if nums:
+            if nums and counted:
                 counted[-1] += 1
                 if len(rows_per_sweep[-1]) < max_rows:
                     rows_per_sweep[-1].append(nums)
@@ -970,16 +996,14 @@ class SParamFileConnector:
 
 
 def _touchstone(ctx: ExtractContext, text: str, np: Any) -> AssetDraft:
-    info = read_touchstone(ctx.file.path)
+    hint = ports_from_name(ctx.file.name)
+    parsed = parse_touchstone_stream(text, n_ports_hint=hint)
+    info = info_from_parsed(parsed, name=ctx.file.name)
     if info.n_ports is None:
         two = _touchstone_two(text, np) if info.version_2 else None
         if two is None:
             raise ValueError(f"Touchstone file could not be read: {'; '.join(info.issues) or 'no data'}")
         return _asset(ctx, two)
-    parsed = parse_touchstone_stream(text, n_ports_hint=info.n_ports_from_name)
-    # Determine whether wrapped rows carry filler frequency tokens
-    _, _, _, filler_rows, _ = _detect_1x_layout(parsed["network_rows"], info.n_ports_from_name)
-    parsed["_filler_rows"] = filler_rows
     return _asset(ctx, {**info.to_fields(), "file_format": "touchstone", **_second_pass_stream(parsed, info, np)})
 
 
@@ -1088,17 +1112,16 @@ def read_curve(path: Path, *, max_points: int = 500) -> dict[str, Any]:
 
 
 def _curve_touchstone(path: Path, max_points: int) -> dict[str, Any]:
-    info = read_touchstone(path)
     text = path.read_text(encoding="utf-8-sig", errors="replace")
+    hint = ports_from_name(path.name)
+    parsed = parse_touchstone_stream(text, n_ports_hint=hint)
+    info = info_from_parsed(parsed, name=path.name)
     if info.n_ports is None:
         if info.version_2:
             return _curve_touchstone_two(text, max_points)
         raise ValueError(f"the sweep could not be laid out: {'; '.join(info.issues) or 'no data rows'}")
     if info.data_format not in _DB_FROM:
         raise ValueError("the option line records no data format (DB, MA or RI)")
-    parsed = parse_touchstone_stream(text, n_ports_hint=info.n_ports_from_name)
-    _, _, _, filler_rows, _ = _detect_1x_layout(parsed["network_rows"], info.n_ports_from_name)
-    parsed["_filler_rows"] = filler_rows
     point_iter, _ = iter_points_1x(parsed, info)
     return _collect_curve(point_iter, info.data_format, max_points)
 

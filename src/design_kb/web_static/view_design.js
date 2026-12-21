@@ -56,9 +56,12 @@ export function initDesignView({ openAsset, verifyCitations }) {
     const entries = Object.entries(data.recommended_bounds || {});
     if (entries.length) {
       const tbl = makeEl('table');
+      const thead = makeEl('thead');
       const hr = makeEl('tr');
       ['Parameter', 'Low', 'High'].forEach((h) => hr.appendChild(makeEl('th', '', h)));
-      tbl.appendChild(hr);
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = makeEl('tbody');
       for (const [k, v] of entries) {
         const tr = makeEl('tr');
         const tdK = makeEl('td');
@@ -66,8 +69,9 @@ export function initDesignView({ openAsset, verifyCitations }) {
         tr.appendChild(tdK);
         tr.appendChild(makeEl('td', 'num', fmtNum(v.low, 4)));
         tr.appendChild(makeEl('td', 'num', fmtNum(v.high, 4)));
-        tbl.appendChild(tr);
+        tbody.appendChild(tr);
       }
+      tbl.appendChild(tbody);
       bCard.appendChild(tbl);
     } else {
       bCard.appendChild(makeEl('div', 'src', t('prior.empty')));
@@ -101,7 +105,8 @@ export function initDesignView({ openAsset, verifyCitations }) {
       pMeta.textContent = t('common.error', { msg: data.error });
       return;
     }
-    const card = makeEl('div', 'rf-card');
+    pBody.querySelectorAll('.prior-spec-card').forEach((n) => n.remove());
+    const card = makeEl('div', 'rf-card prior-spec-card');
     card.appendChild(makeEl('h4', '', t('prior.specTitle')));
     const pre = makeEl('pre', '', JSON.stringify(data, null, 2));
     card.appendChild(pre);
@@ -121,7 +126,10 @@ export function initDesignView({ openAsset, verifyCitations }) {
   async function doDiagnose() {
     const q = dq.value.trim();
     const tpl = dTpl.value.trim();
-    if (!q && !tpl) return;
+    if (!q && !tpl) {
+      dMeta.textContent = t('diag.metaNeedInput');
+      return;
+    }
     const p = {};
     if (q) p.q = q;
     if (tpl) p.template = tpl;
@@ -178,6 +186,69 @@ export function initDesignView({ openAsset, verifyCitations }) {
       el.appendChild(makeEl('div', 'src', `id=${rl.asset_id}`));
       el.addEventListener('click', () => openAsset(rl.asset_id));
       dBody.appendChild(el);
+    }
+
+    const passages = data.passages || [];
+    if (passages.length) {
+      const pCard = makeEl('div', 'rf-card');
+      pCard.appendChild(makeEl('h4', '', t('diag.passagesTitle')));
+      for (const ps of passages) {
+        const box = makeEl('div', 'hit');
+        const src = ps.source || {};
+        const aid = ps.asset_id || src.asset_id || '';
+        box.appendChild(makeEl('div', 'title', ps.title || aid || 'passage'));
+        if (src.root || src.path) {
+          box.appendChild(makeEl('div', 'src', `${src.root || '?'}:${src.path || '?'}  id=${aid}`));
+        } else if (aid) {
+          box.appendChild(makeEl('div', 'src', `id=${aid}`));
+        }
+        box.appendChild(makeEl('div', 'snip', ps.text || ps.snippet || ''));
+        if (aid) box.addEventListener('click', () => openAsset(aid));
+        pCard.appendChild(box);
+      }
+      dBody.appendChild(pCard);
+    }
+
+    const designNotes = data.design_notes || [];
+    if (designNotes.length) {
+      const dnCard = makeEl('div', 'rf-card');
+      dnCard.appendChild(makeEl('h4', '', t('diag.notesTitle')));
+      for (const dn of designNotes) {
+        const box = makeEl('div', 'hit');
+        const noteAid = dn.asset_id || (dn.note_id ? `note:${dn.note_id}` : '');
+        box.appendChild(makeEl('div', 'src', `${noteAid} · ${dn.scope_band || '-'}`));
+        box.appendChild(makeEl('div', 'snip', dn.claim || dn.text || ''));
+        if (noteAid) box.addEventListener('click', () => openAsset(noteAid));
+        dnCard.appendChild(box);
+      }
+      dBody.appendChild(dnCard);
+    }
+
+    const related = data.related || [];
+    if (related.length) {
+      const rCard = makeEl('div', 'rf-card');
+      rCard.appendChild(makeEl('h4', '', t('diag.relatedTitle')));
+      for (const rel of related) {
+        const box = makeEl('div', 'hit');
+        const aid = rel.asset_id || rel.id || '';
+        box.appendChild(makeEl('div', 'title', `[${rel.kind || 'asset'}] ${rel.title || aid}`));
+        if (rel.why || aid) {
+          box.appendChild(makeEl('div', 'src', `${rel.why || ''}  id=${aid}`.trim()));
+        }
+        if (aid) box.addEventListener('click', () => openAsset(aid));
+        rCard.appendChild(box);
+      }
+      dBody.appendChild(rCard);
+    }
+
+    const sysNotes = data.notes || [];
+    if (sysNotes.length) {
+      const nCard = makeEl('div', 'rf-card');
+      nCard.appendChild(makeEl('h4', '', t('diag.sysNotesTitle')));
+      for (const noteText of sysNotes) {
+        nCard.appendChild(makeEl('div', 'src', String(noteText)));
+      }
+      dBody.appendChild(nCard);
     }
   }
 
@@ -253,21 +324,26 @@ export function initDesignView({ openAsset, verifyCitations }) {
       fMeta.textContent = t('common.error', { msg: data.error });
       return;
     }
-    const card = makeEl('div', 'rf-card');
+    fBody.querySelectorAll('.compare-result-card').forEach((n) => n.remove());
+    const card = makeEl('div', 'rf-card compare-result-card');
     card.appendChild(makeEl('h4', '', t('find.cmpTitle', { n: data.n_assets, tpl: data.shared_template_family || 'mixed' })));
     const vp = Object.entries(data.varying_params || {});
     if (vp.length) {
       const tbl = makeEl('table');
+      const thead = makeEl('thead');
       const hr = makeEl('tr');
       ['Param', 'Values', 'Delta'].forEach((h) => hr.appendChild(makeEl('th', '', h)));
-      tbl.appendChild(hr);
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = makeEl('tbody');
       for (const [k, v] of vp) {
         const tr = makeEl('tr');
         tr.appendChild(makeEl('td', '', k));
         tr.appendChild(makeEl('td', 'num', (v.values || []).join(', ')));
         tr.appendChild(makeEl('td', 'num', fmtNum(v.delta, 4)));
-        tbl.appendChild(tr);
+        tbody.appendChild(tr);
       }
+      tbl.appendChild(tbody);
       card.appendChild(tbl);
     }
     const trends = data.empirical_deltas || [];

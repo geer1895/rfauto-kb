@@ -271,8 +271,11 @@ def context_pack(
         if len(chosen) >= max_items or left <= 0:
             break
         room = min(_ITEM_CHARS, left)
-        item["text"] = item["text"][:room]
-        item["truncated"] = len(item["text"]) < len(item.pop("full_text", ""))
+        orig_text = item.pop("full_text", None)
+        if not orig_text:
+            orig_text = item["text"]
+        item["text"] = orig_text[:room]
+        item["truncated"] = len(item["text"]) < len(orig_text)
         left -= len(item["text"]) + len(item["title"])
         chosen.append(item)
     return {
@@ -418,9 +421,10 @@ def _run_item(store: Store, run: dict[str, Any], score: float) -> dict[str, Any]
              f"{band[0]:g}-{band[1]:g} GHz" if isinstance(band, list) and len(band) == 2 else "",
              str(run.get("substrate") or ""), f"cost {run['cost']}" if run.get("cost") is not None else "",
              f"verdict {run['verdict']}" if run.get("verdict") else ""]
+    text = " · ".join(part for part in parts if part)
     return {
-        "kind": "design_run", "title": run["title"], "text": " · ".join(part for part in parts if part),
-        "full_text": "", "source": {"asset_id": run["asset_id"], "locator": "run", **_origin(store, run["asset_id"])},
+        "kind": "design_run", "title": run["title"], "text": text,
+        "full_text": text, "source": {"asset_id": run["asset_id"], "locator": "run", **_origin(store, run["asset_id"])},
         "score": score, "fields": {key: run.get(key) for key in (
             "template_family", "fidelity_tier", "band_ghz", "substrate", "cost", "verdict", "study", "run_id",
             "promoted")},
@@ -431,10 +435,11 @@ def _point_items(store: Store, points: list[dict[str, Any]]) -> list[dict[str, A
     out = []
     for order, point in enumerate(points):
         where = point.get("band_ghz") or ""
+        text = f"{json.dumps(point.get('params'))} · band {where} · substrate {point.get('substrate')}"
         out.append({
             "kind": "point", "title": f"{point.get('fidelity_tier')} point, cost {point.get('cost')}",
-            "text": f"{json.dumps(point.get('params'))} · band {where} · substrate {point.get('substrate')}",
-            "full_text": "", "score": 2.6 - 0.05 * order,
+            "text": text,
+            "full_text": text, "score": 2.6 - 0.05 * order,
             "source": {"asset_id": point.get("asset_id"), "locator": f"trial {point.get('trial_number')}",
                        **_origin(store, point.get("asset_id"))},
             "fields": {key: point.get(key) for key in ("params", "cost", "fidelity_tier", "band_ghz", "substrate",
@@ -587,17 +592,23 @@ def neighborhood(store: Store, asset_id: str, *, hops: int = 1) -> dict[str, Any
     if kind == "eval_point" and fields.get("run_id"):
         for run in _fields(store, "design_run", ("run_id", "template_family", "fidelity_tier", "cost", "verdict")):
             if run.get("run_id") == fields["run_id"]:
-                add(store.get_asset(run["asset_id"]), "point_of", forward=False)
+                other = store.get_asset(run["asset_id"])
+                if other is not None:
+                    add(other, "point_of", forward=False)
     if kind == "design_run" and fields.get("run_id"):
         for point in _fields(store, "eval_point", ("run_id", "cost", "trial_number", "params")):
             if point.get("run_id") == fields["run_id"]:
-                add(store.get_asset(point["asset_id"]), "has_point")
+                other = store.get_asset(point["asset_id"])
+                if other is not None:
+                    add(other, "has_point")
     if hops >= 2 and kind in ("design_run", "eval_point", "template") and family:
         shown = 0
-        for other in _fields(store, "design_run", ("run_id", "template_family", "fidelity_tier", "cost")):
-            if other.get("template_family") == family and other["asset_id"] != asset_id and shown < 12:
-                add(store.get_asset(other["asset_id"]), "same_family")
-                shown += 1
+        for other_row in _fields(store, "design_run", ("run_id", "template_family", "fidelity_tier", "cost")):
+            if other_row.get("template_family") == family and other_row["asset_id"] != asset_id and shown < 12:
+                other = store.get_asset(other_row["asset_id"])
+                if other is not None:
+                    add(other, "same_family")
+                    shown += 1
     return {
         "center": {**_node(center), "fields": {key: fields[key] for key in _SHOW_FIELDS if key in fields}},
         "nodes": list(nodes.values()),

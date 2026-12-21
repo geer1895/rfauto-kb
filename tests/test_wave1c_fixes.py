@@ -337,6 +337,42 @@ def test_transfer_physical_roles_no_leakage_and_substrate_guard(tmp_path: Path) 
     assert res["excluded_sources"] and "no shared numeric parameters" in res["excluded_sources"][0]["reason"]
 
 
+def test_transfer_validates_positive_freq_and_er_and_contract_filter(tmp_path: Path) -> None:
+    from design_kb.transfer import match_source_tasks
+
+    store = Store.open(tmp_path / "trv.sqlite3")
+    store.upsert_root("r", "r", str(tmp_path), False, {})
+    _put(store, "r", "tr.json", [
+        AssetDraft(kind="template", title="tpl", locator="tpl", fields={
+            "template": "f_bad", "substrate": {"name": "badsub", "er": -2.0, "h_mm": 1.6},
+        }),
+        AssetDraft(kind="design_run", title="good", locator="r1", fields={
+            "run_id": "r1", "template_family": "f_bad", "fidelity_tier": "openems",
+            "band_ghz": [2.0, 2.0], "substrate": "badsub",
+            "params": {"arm_len_mm": 20.0}, "outcome": {"s11_db_max_in_band": -15.0},
+        }),
+        AssetDraft(kind="design_run", title="bad_contract", locator="r2", fields={
+            "run_id": "r2", "template_family": "f_bad", "fidelity_tier": "openems",
+            "band_ghz": [2.0, 2.0], "substrate": "badsub",
+            "contract_audit": {"physics_verified": False},
+            "params": {"arm_len_mm": 15.0}, "outcome": {"s11_db_max_in_band": -25.0},
+        }),
+    ])
+    store.commit()
+    with pytest.raises(ValueError, match="positive frequency"):
+        suggest_scaled_bounds(store, "f_bad", target_band_ghz=0.0)
+    with pytest.raises(ValueError, match="positive frequency"):
+        suggest_scaled_bounds(store, "f_bad", target_band_ghz=-2.4)
+    with pytest.raises(ValueError, match="er must be > 0"):
+        suggest_scaled_bounds(store, "f_bad", target_band_ghz=4.0, target_substrate={"name": "x", "er": 0.0, "h_mm": 1.0})
+    with pytest.raises(ValueError, match="er must be > 0"):
+        suggest_scaled_bounds(store, "f_bad", target_band_ghz=4.0, target_substrate={"name": "x", "er": 4.0, "h_mm": 1.0})
+
+    matched = match_source_tasks(store, template="f_bad", band_ghz=2.0)
+    assert [m["run_id"] for m in matched] == ["r1"]
+    store.close()
+
+
 # ------------------------------------------------------------------ search.py
 def test_search_injection_types_stats_related_and_tail_scale(tmp_path: Path) -> None:
     store = Store.open(tmp_path / "s.sqlite3")
@@ -416,7 +452,7 @@ def test_textutil_rf_dual_index_cjk_bigrams_snippet_and_trailing_stop() -> None:
     assert "s11" in tokenize("S11")
     assert "f0" in tokenize("f0")
     assert "z0" in tokenize("Z0")
-    assert "-15" in tokenize("return loss -15 dB")
+    assert "neg_15_db" in tokenize("return loss -15 dB")
     assert "不匹" in meaningful(tokenize("阻抗不匹配"))
     assert "有源" in meaningful(tokenize("有源电路"))
     assert "一阶" in meaningful(tokenize("一阶缩放"))
@@ -486,6 +522,99 @@ def test_vectors_embed_cache_cap_no_keyerror_and_e5_boundary(tmp_path: Path, mon
     scores = rr.score("q", ["p1", "p2"])
     assert list(seen_feeds[0]["token_type_ids"][0]) == [0, 1, 1]
     assert scores[0] > 0.9 and scores[1] < 0.05
+
+
+def test_wave8b_vectors_attention_mask_and_pure_python_rank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from design_kb.vectors import OnnxEncoder, TokenHashingEncoder, _rank_exactly, embed
+
+    # OnnxEncoder / OnnxReranker honor item.attention_mask when present.
+    enc = object.__new__(OnnxEncoder)
+    enc._np = np
+    enc.max_length = 16
+    enc._pad_id = 0
+    enc.pooling = "mean"
+    enc._input_names = {"input_ids", "attention_mask"}
+    enc._out_name = "last_hidden"
+    captured: list[dict] = []
+
+    class _MaskTok:
+        def encode_batch(self, texts):
+            return [SimpleNamespace(ids=[1, 2, 3, 0], attention_mask=[1, 1, 0, 0]) for _ in texts]
+
+    class _MaskSess:
+        def run(self, _names, feeds):
+            captured.append(feeds)
+            return [np.ones((len(feeds["input_ids"]), 4, 2), dtype=np.float32)]
+
+    enc.tokenizer = _MaskTok()
+    enc.session = _MaskSess()
+    enc._encode_raw(["hello"])
+    assert list(captured[0]["attention_mask"][0]) == [1, 1, 0, 0]
+
+    # _rank_exactly works when numpy is unavailable, even with a cached matrix.
+    store = Store.open(tmp_path / "py_vec.sqlite3")
+    store.upsert_root("r", "r", str(tmp_path), False, {})
+    _put(store, "r", "v.md", [
+        AssetDraft(kind="section", title="wilkinson", locator="s1", text="wilkinson divider"),
+        AssetDraft(kind="section", title="other", locator="s2", text="coaxial connector"),
+    ])
+    store.commit()
+    h_enc = TokenHashingEncoder()
+    embed(store, h_enc, ["section"])
+    probe = h_enc.encode_queries(["wilkinson"])[0]
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    ranked = _rank_exactly(store, h_enc.name, probe, 5, None)
+    assert ranked and ranked[0][1] > 0.0
+    store.close()
+
+
+def test_wave8b_usearch_empty_rebuild_clears_stale_file(tmp_path: Path) -> None:
+    pytest.importorskip("usearch")
+    from design_kb.vector_index import USearchHnswBackend
+
+    backend = USearchHnswBackend(encoder_name="enc-empty", dim=4, home=tmp_path, store=None)
+    backend.rebuild(["a"], [[1.0, 0.0, 0.0, 0.0]])
+    assert backend._index_path.is_file()
+    backend.rebuild([], [])
+    assert not backend._index_path.exists()
+    assert backend.health_check()["count"] == 0
+    backend.close()
+
+
+def test_wave8b_pareto_tiebreak_and_contract_filter(tmp_path: Path) -> None:
+    # Identical points tie-break deterministically regardless of input order.
+    pts_a = [
+        {"asset_id": "b", "metrics": {"m1": 1.0, "m2": 2.0}},
+        {"asset_id": "a", "metrics": {"m1": 1.0, "m2": 2.0}},
+        {"asset_id": "c", "metrics": {"m1": 3.0, "m2": 1.0}},
+    ]
+    pts_b = list(reversed(pts_a))
+    objs = [{"metric": "m1", "direction": "min"}, {"metric": "m2", "direction": "min"}]
+    assert pareto_front_summary(pts_a, objs)["tradeoffs"][0]["extreme_points"] == (
+        pareto_front_summary(pts_b, objs)["tradeoffs"][0]["extreme_points"]
+    )
+
+    store = Store.open(tmp_path / "pc.sqlite3")
+    store.upsert_root("r", "r", str(tmp_path), False, {})
+    _put(store, "r", "r.json", [
+        AssetDraft(kind="design_run", title="ok", locator="r1", fields={
+            "run_id": "r1", "template_family": "t", "fidelity_tier": "openems", "cost": 1.0,
+            "params": {"l_mm": 1.0}, "outcome": {"s11_db_max_in_band": -18.0},
+        }),
+        AssetDraft(kind="design_run", title="bad", locator="r2", fields={
+            "run_id": "r2", "template_family": "t", "fidelity_tier": "openems", "cost": 0.1,
+            "contract_audit": {"physics_verified": False},
+            "params": {"l_mm": 2.0}, "outcome": {"s11_db_max_in_band": -40.0},
+        }),
+    ])
+    store.commit()
+    front = compute_pareto_front(store, "t", [{"metric": "cost", "direction": "min"}, {"metric": "s11_db_max_in_band", "direction": "min"}])
+    assert [p["run_id"] for p in front["front"]] == ["r1"]
+    store.close()
 
 
 def test_sqlite_vec_rejects_zero_norm_and_handles_empty_sidecar(tmp_path: Path) -> None:
@@ -627,6 +756,29 @@ def test_diagnose_real_only_keeps_openems_and_string_models(tmp_path: Path) -> N
     ])
     store.commit()
     rep = diagnose_design(store, query="pifa real solver")
+    assert rep["top_points"] and rep["top_points"][0]["fidelity_tier"] == "openems"
+    store.close()
+
+
+def test_diagnose_filters_real_only_before_top_k_truncation(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "diag2.sqlite3")
+    store.upsert_root("r", "r", str(tmp_path), False, {})
+    drafts = [
+        AssetDraft(kind="eval_point", title=f"unk {i}", locator=f"u{i}", text="pifa", fields={
+            "run_id": "ru", "template_family": "pifa", "fidelity_tier": "unknown", "channel": "unknown",
+            "cost": 0.01 * i, "params": {"l_mm": 12.0 + i * 0.01},
+        })
+        for i in range(30)
+    ]
+    drafts.append(
+        AssetDraft(kind="eval_point", title="real_deep", locator="rr", text="pifa", fields={
+            "run_id": "rr", "template_family": "pifa", "fidelity_tier": "openems", "channel": "openems",
+            "cost": 9.9, "params": {"l_mm": 15.0},
+        })
+    )
+    _put(store, "r", "r.json", drafts)
+    store.commit()
+    rep = diagnose_design(store, query="real solver", template_family="pifa")
     assert rep["top_points"] and rep["top_points"][0]["fidelity_tier"] == "openems"
     store.close()
 

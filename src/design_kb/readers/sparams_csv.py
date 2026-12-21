@@ -20,13 +20,18 @@ _PORT_COLUMN_COMPACT = re.compile(r"^([a-z]+)_s(\d+)$", re.IGNORECASE)
 _MAX_ROWS = 1_000_000
 
 
-def parse_port_column(name: str, *, n_ports_hint: int | None = None) -> tuple[str, int, int] | None:
-    """Parse a column name like ``re_S11``, ``im_S10_1``, ``re_S1010``.
+def parse_port_column(
+    name: str,
+    *,
+    n_ports_hint: int | None = None,
+    single_col: int | None = None,
+) -> tuple[str, int, int] | None:
+    """Parse a column name like ``re_S11``, ``im_S10_1``, ``re_S1010``, ``re_S1501``.
 
     Returns ``(prefix_lower, i, j)`` (1-based) or ``None``.
-    For ambiguous 3-digit compact strings like ``S101``, uses ``n_ports_hint`` if
-    provided; otherwise splits as ``(10, 1)`` if the second digit is ``0``, else
-    leaves it unambiguous only when ``hint`` identifies which port is >= 10.
+    For ambiguous 3-digit compact strings like ``S101`` or ``S111``, uses
+    ``single_col`` (detected when a phased-array CSV records only a single
+    excitation column such as ``S11..S1501``) or ``n_ports_hint`` if provided.
     """
     cleaned = name.strip()
     match = _PORT_COLUMN_SEP.match(cleaned)
@@ -41,6 +46,11 @@ def parse_port_column(name: str, *, n_ports_hint: int | None = None) -> tuple[st
         i, j = int(digits[0]), int(digits[1])
         return (prefix, i, j) if i >= 1 and j >= 1 else None
     if length == 4:
+        if single_col is not None and single_col < 10 and digits[-1] == str(single_col):
+            # Phased-array single-column excitation like S1011 / S1501 -> (101, 1) / (150, 1).
+            i = int(digits[:-1])
+            if i >= 1:
+                return prefix, i, single_col
         i, j = int(digits[:2]), int(digits[2:])
         return (prefix, i, j) if i >= 1 and j >= 1 else None
     if length == 3:
@@ -49,6 +59,11 @@ def parse_port_column(name: str, *, n_ports_hint: int | None = None) -> tuple[st
         c2 = (int(digits[0]), int(digits[1:]))
         valid1 = c1[0] >= 1 and c1[1] >= 1
         valid2 = c2[0] >= 1 and c2[1] >= 1
+        if single_col is not None:
+            if valid1 and c1[1] == single_col and not (valid2 and c2[1] == single_col):
+                return prefix, c1[0], c1[1]
+            if valid2 and c2[1] == single_col and not (valid1 and c1[1] == single_col):
+                return prefix, c2[0], c2[1]
         if n_ports_hint is not None:
             fit1 = valid1 and c1[0] <= n_ports_hint and c1[1] <= n_ports_hint
             fit2 = valid2 and c2[0] <= n_ports_hint and c2[1] <= n_ports_hint
@@ -64,10 +79,17 @@ def parse_port_column(name: str, *, n_ports_hint: int | None = None) -> tuple[st
         if digits[1] == "0":
             return prefix, c1[0], c1[1]
         return prefix, c2[0], c2[1]
-    if length > 4 and length % 2 == 0:
-        half = length // 2
-        i, j = int(digits[:half]), int(digits[half:])
-        return (prefix, i, j) if i >= 1 and j >= 1 else None
+    if length > 4:
+        if single_col is not None:
+            col_str = str(single_col)
+            if digits.endswith(col_str) and len(digits) > len(col_str):
+                i = int(digits[: -len(col_str)])
+                if i >= 1:
+                    return prefix, i, single_col
+        if length % 2 == 0:
+            half = length // 2
+            i, j = int(digits[:half]), int(digits[half:])
+            return (prefix, i, j) if i >= 1 and j >= 1 else None
     return None
 
 
@@ -99,6 +121,53 @@ class SParamsCsvInfo:
         if self.issues:
             data["issues"] = self.issues
         return data
+
+
+def _infer_single_col(names: list[str]) -> int | None:
+    """Detect phased-array single-column excitation headers like ``re_S11..re_S1501``.
+
+    Returns the shared single-digit excitation column ``j`` (e.g. ``1``) when
+    every compact column shares the same trailing digit and any underscore
+    column agrees on ``j``, with at least two distinct ``i`` indices. If all
+    4-digit columns are zero-padded ``..01`` (e.g. ``S0101..S1501``), returns
+    ``None`` so 4-digit strings keep their ``(2, 2)`` split.
+    """
+    sep_j: set[int] = set()
+    sep_i: set[int] = set()
+    compact_digits: list[str] = []
+    for name in names:
+        cleaned = name.strip()
+        m_sep = _PORT_COLUMN_SEP.match(cleaned)
+        if m_sep:
+            sep_i.add(int(m_sep.group(2)))
+            sep_j.add(int(m_sep.group(3)))
+            continue
+        m_cmp = _PORT_COLUMN_COMPACT.match(cleaned)
+        if m_cmp and len(m_cmp.group(2)) >= 2:
+            compact_digits.append(m_cmp.group(2))
+    if not compact_digits:
+        return None
+    # Distinguish zero-padded 4-digit S0101..S1501 (all ending in "01" with length 4)
+    # from unpadded phased-array S11..S101..S1501 (has length 2/3 or non-"01" endings).
+    four_digit = [d for d in compact_digits if len(d) == 4]
+    has_len2_or_3 = any(len(d) in (2, 3) for d in compact_digits)
+    if four_digit and not has_len2_or_3 and all(d[2:] == "01" for d in four_digit):
+        return None
+    trailing = {d[-1] for d in compact_digits}
+    if len(trailing) != 1:
+        return None
+    col_digit = next(iter(trailing))
+    if col_digit == "0":
+        return None
+    col_j = int(col_digit)
+    if sep_j and sep_j != {col_j}:
+        return None
+    if four_digit and all(d[2] == "0" for d in four_digit) and not any(len(d) == 3 for d in compact_digits):
+        return None
+    distinct_i = {int(d[:-1]) for d in compact_digits if d[:-1]} | sep_i
+    if len(distinct_i) >= 2 and all(i >= 1 for i in distinct_i):
+        return col_j
+    return None
 
 
 def _infer_port_hint(names: list[str]) -> int | None:
@@ -135,9 +204,10 @@ def read_sparams_csv(path: str | Path) -> SParamsCsvInfo | None:
         names = [name.strip() for name in header.strip().split(",")]
         if not is_sparams_header(names):
             return None
+        single_col = _infer_single_col(names[1:])
         hint = _infer_port_hint(names[1:])
         for name in names[1:]:
-            parsed = parse_port_column(name, n_ports_hint=hint)
+            parsed = parse_port_column(name, n_ports_hint=hint, single_col=single_col)
             if parsed is not None:
                 ports.update((parsed[1], parsed[2]))
         count = 0
@@ -195,19 +265,20 @@ def _json_db(mag_sq: float) -> float | str:
 def summarize_sparams_csv(path: str | Path) -> dict[str, Any] | None:
     """Compute a lightweight derived quality summary for an S-parameter CSV.
 
-    Returns ``s11`` (min/max dB, ``bw_10db`` span) and ``s21`` (min/max dB) when
-    ``re_S11/im_S11`` or ``re_S21/im_S21`` columns are present.
+    Returns ``s11``/``s21`` (and any other complete ``re_Sij/im_Sij`` pairs present
+    in partial-port CSVs) with min/max dB and ``bw_10db`` span on diagonal terms.
     """
     with open(path, encoding="utf-8-sig", errors="replace", newline="") as handle:
         header = handle.readline()
         names = [name.strip() for name in header.strip().split(",")]
         if not is_sparams_header(names):
             return None
+        single_col = _infer_single_col(names[1:])
         hint = _infer_port_hint(names[1:])
         re_cols: dict[tuple[int, int], int] = {}
         im_cols: dict[tuple[int, int], int] = {}
         for idx, name in enumerate(names):
-            parsed = parse_port_column(name, n_ports_hint=hint)
+            parsed = parse_port_column(name, n_ports_hint=hint, single_col=single_col)
             if parsed is None:
                 continue
             prefix, i, j = parsed
@@ -216,21 +287,17 @@ def summarize_sparams_csv(path: str | Path) -> dict[str, Any] | None:
             elif prefix == "im":
                 im_cols[(i, j)] = idx
 
-        s11_pair = (re_cols.get((1, 1)), im_cols.get((1, 1)))
-        s21_pair = (re_cols.get((2, 1)), im_cols.get((2, 1)))
-        has_s11 = s11_pair[0] is not None and s11_pair[1] is not None
-        has_s21 = s21_pair[0] is not None and s21_pair[1] is not None
-        if not (has_s11 or has_s21):
+        pairs: dict[tuple[int, int], tuple[int, int]] = {
+            ij: (re_cols[ij], im_cols[ij])
+            for ij in sorted(set(re_cols) & set(im_cols))
+        }
+        if not pairs:
             return None
 
-        max_idx = max(
-            idx for pair in (s11_pair, s21_pair) for idx in pair if idx is not None
-        )
-        s11_min: tuple[float, float] | None = None
-        s11_max: tuple[float, float] | None = None
-        s11_bw: list[float] | None = None
-        s21_min: tuple[float, float] | None = None
-        s21_max: tuple[float, float] | None = None
+        max_idx = max(idx for pair in pairs.values() for idx in pair)
+        mins: dict[tuple[int, int], tuple[float, float]] = {}
+        maxs: dict[tuple[int, int], tuple[float, float]] = {}
+        bws: dict[tuple[int, int], list[float]] = {}
 
         rows_seen = 0
         for raw in handle:
@@ -246,61 +313,48 @@ def summarize_sparams_csv(path: str | Path) -> dict[str, Any] | None:
             if not math.isfinite(freq):
                 continue
             rows_seen += 1
-            if has_s11:
+            for ij, (re_idx, im_idx) in pairs.items():
                 try:
-                    re_v = float(cells[s11_pair[0]])  # type: ignore[index]
-                    im_v = float(cells[s11_pair[1]])  # type: ignore[index]
+                    re_v = float(cells[re_idx])
+                    im_v = float(cells[im_idx])
                 except ValueError:
-                    pass
-                else:
-                    if math.isfinite(re_v) and math.isfinite(im_v):
-                        sq = re_v * re_v + im_v * im_v
-                        if s11_min is None or sq < s11_min[0]:
-                            s11_min = (sq, freq)
-                        if s11_max is None or sq > s11_max[0]:
-                            s11_max = (sq, freq)
-                        if sq <= 0.1:  # <= -10 dB
-                            if s11_bw is None:
-                                s11_bw = [freq, freq]
-                            else:
-                                s11_bw[0] = min(s11_bw[0], freq)
-                                s11_bw[1] = max(s11_bw[1], freq)
-            if has_s21:
-                try:
-                    re_v = float(cells[s21_pair[0]])  # type: ignore[index]
-                    im_v = float(cells[s21_pair[1]])  # type: ignore[index]
-                except ValueError:
-                    pass
-                else:
-                    if math.isfinite(re_v) and math.isfinite(im_v):
-                        sq = re_v * re_v + im_v * im_v
-                        if s21_min is None or sq < s21_min[0]:
-                            s21_min = (sq, freq)
-                        if s21_max is None or sq > s21_max[0]:
-                            s21_max = (sq, freq)
+                    continue
+                if not (math.isfinite(re_v) and math.isfinite(im_v)):
+                    continue
+                sq = re_v * re_v + im_v * im_v
+                cur_min = mins.get(ij)
+                if cur_min is None or sq < cur_min[0]:
+                    mins[ij] = (sq, freq)
+                cur_max = maxs.get(ij)
+                if cur_max is None or sq > cur_max[0]:
+                    maxs[ij] = (sq, freq)
+                if ij[0] == ij[1] and sq <= 0.1:  # <= -10 dB
+                    cur_bw = bws.get(ij)
+                    if cur_bw is None:
+                        bws[ij] = [freq, freq]
+                    else:
+                        cur_bw[0] = min(cur_bw[0], freq)
+                        cur_bw[1] = max(cur_bw[1], freq)
 
+    n_ports = max(max(i, j) for i, j in pairs)
     out: dict[str, Any] = {}
-    if s11_min is not None and s11_max is not None:
-        s11_info: dict[str, Any] = {
-            "min_db": _json_db(s11_min[0]),
-            "f_at_min_hz": s11_min[1],
-            "max_db": _json_db(s11_max[0]),
-            "f_at_max_hz": s11_max[1],
+    for ij in sorted(mins):
+        i, j = ij
+        key = f"s{i}_{j}" if n_ports >= 10 else f"s{i}{j}"
+        info: dict[str, Any] = {
+            "min_db": _json_db(mins[ij][0]),
+            "f_at_min_hz": mins[ij][1],
+            "max_db": _json_db(maxs[ij][0]),
+            "f_at_max_hz": maxs[ij][1],
         }
-        if s11_bw is not None:
-            s11_info["bw_10db"] = {
-                "low_hz": s11_bw[0],
-                "high_hz": s11_bw[1],
-                "span_hz": round(s11_bw[1] - s11_bw[0], 6),
+        bw = bws.get(ij)
+        if bw is not None:
+            info["bw_10db"] = {
+                "low_hz": bw[0],
+                "high_hz": bw[1],
+                "span_hz": round(bw[1] - bw[0], 6),
             }
-        out["s11"] = s11_info
-    if s21_min is not None and s21_max is not None:
-        out["s21"] = {
-            "min_db": _json_db(s21_min[0]),
-            "f_at_min_hz": s21_min[1],
-            "max_db": _json_db(s21_max[0]),
-            "f_at_max_hz": s21_max[1],
-        }
+        out[key] = info
     return out or None
 
 

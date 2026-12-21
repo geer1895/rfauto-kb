@@ -122,7 +122,7 @@ def _load_curve_file(path: Path) -> tuple[list[float], list[float] | None, list[
                 raise ValueError("CSV curve file is empty")
             headers = [c.strip() for c in headers]
             freq_idx = 0
-            freq_scale = 1.0
+            freq_scale: float | None = 1.0
             for idx, col in enumerate(headers):
                 low = col.lower()
                 if low in ("freq_hz", "frequency_hz", "f_hz"):
@@ -138,7 +138,7 @@ def _load_curve_file(path: Path) -> tuple[list[float], list[float] | None, list[
                     freq_idx, freq_scale = idx, 1e3
                     break
                 if low in ("freq", "frequency"):
-                    freq_idx, freq_scale = idx, 1.0
+                    freq_idx, freq_scale = idx, None
                     break
             re_cols: dict[tuple[int, int], int] = {}
             im_cols: dict[tuple[int, int], int] = {}
@@ -178,7 +178,7 @@ def _load_curve_file(path: Path) -> tuple[list[float], list[float] | None, list[
                 f_val = _to_finite_float(row[freq_idx])
                 if f_val is None:
                     continue
-                freqs_hz.append(f_val * freq_scale)
+                freqs_hz.append(f_val)
                 if has_s11_ri and len(row) > max(re_cols[(1, 1)], im_cols[(1, 1)]):
                     rv = _to_finite_float(row[re_cols[(1, 1)]])
                     iv = _to_finite_float(row[im_cols[(1, 1)]])
@@ -225,6 +225,18 @@ def _load_curve_file(path: Path) -> tuple[list[float], list[float] | None, list[
                     s21_db.append(math.nan)
         if len(freqs_hz) < 2 or not (saw_s11 or saw_s21):
             raise ValueError("CSV curve file does not contain at least 2 S11/S21 frequency points")
+        if freq_scale is None:
+            # Bare 'freq'/'frequency': infer unit by order of magnitude (matching finder._load_csv_sparams).
+            max_f = max(abs(f) for f in freqs_hz)
+            if max_f >= 1e6:
+                inferred_scale = 1.0
+            elif max_f >= 1e3:
+                inferred_scale = 1e6
+            else:
+                inferred_scale = 1e9
+        else:
+            inferred_scale = freq_scale
+        freqs_hz = [f * inferred_scale for f in freqs_hz]
         return freqs_hz, (s11_db if saw_s11 else None), (s21_db if saw_s21 else None), (max_port or None)
 
     raise ValueError(f"unsupported curve file format '.{ext}' (expected Touchstone .sNp/.ts or .csv)")
@@ -527,7 +539,7 @@ def register(app: typer.Typer) -> None:
         budget: Annotated[int, typer.Option("--budget", help="Characters of material to gather.")] = 6000,
         items: Annotated[int, typer.Option("--items", help="At most this many items.")] = 14,
         allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        json_output: Annotated[bool, typer.Option("--json", help="Print the pack as JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the pack as JSON.")] = True,
     ) -> None:
         """Gather the material for one question: runs, recorded points and passages, each with its origin.
 
@@ -633,7 +645,7 @@ def register(app: typer.Typer) -> None:
             str | None,
             typer.Option("--encoder", help='"hashing", or a folder holding a model.'),
         ] = None,
-        json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print JSON.")] = True,
     ) -> None:
         """The assets nearest to a text by vector. Needs `dkb embed` first; never downloads a model."""
         from ..vectors import encoder_from

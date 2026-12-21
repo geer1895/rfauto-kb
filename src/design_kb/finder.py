@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import json
 import math
 import re
@@ -13,9 +12,14 @@ from .context import _REAL, substrate_key
 from .diagnose import _pick_quote
 from .priors import _is_num
 from .store import Store
+from .waveforms import (
+    _linear_resample,
+    _linspace,
+    load_csv_sparams_curves,
+    load_touchstone_curves,
+)
 
 _DEFAULT_KINDS = ("design_run", "eval_point", "verified_design", "template", "s_param")
-_FREQ_SCALE = {"hz": 1e-9, "khz": 1e-6, "mhz": 1e-3, "ghz": 1.0}
 _BAND_SUFFIX = re.compile(r"@(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)$")
 
 
@@ -289,141 +293,69 @@ def find_by_spec(
     }
 
 
-def _to_db(a: float, b: float, fmt: str) -> float:
-    if fmt == "db":
-        return float(a)
-    if fmt == "ma":
-        mag = max(float(a), 1e-12)
-    else:  # ri
-        mag = max(math.hypot(float(a), float(b)), 1e-12)
-    return 20.0 * math.log10(mag)
+def _load_touchstone(path: Path) -> tuple[list[float], list[float], list[float] | None]:
+    curves = load_touchstone_curves(path)
+    freqs = [f * 1e-9 for f in curves["freqs_hz"]]
+    s11 = curves["s11_db"]
+    if s11 is None:
+        raise ValueError(f"no S11 data found in {path.name}")
+    return freqs, list(s11), list(curves["s21_db"]) if curves["s21_db"] is not None else None
 
 
-def _load_touchstone(path: Path) -> tuple[Any, Any, Any | None]:
-    import numpy as np
-
-    suffix = path.suffix.lower()
-    if len(suffix) < 4 or not suffix.startswith(".s") or not suffix.endswith("p"):
-        raise ValueError(f"unsupported Touchstone extension: {path.suffix}")
-    n_ports = int(suffix[2:-1])
-    unit_scale = 1.0
-    fmt = "ma"
-    tokens: list[float] = []
-
-    for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw_line.split("!", 1)[0].strip()
-        if not line:
-            continue
-        if line.startswith("#"):
-            parts = line[1:].lower().split()
-            for tok in parts:
-                if tok in _FREQ_SCALE:
-                    unit_scale = _FREQ_SCALE[tok]
-                elif tok in ("db", "ma", "ri"):
-                    fmt = tok
-            continue
-        tokens.extend(float(x) for x in line.split())
-
-    stride = 1 + 2 * n_ports * n_ports
-    if len(tokens) < stride:
-        raise ValueError(f"Touchstone file has insufficient numeric tokens: {path.name}")
-    n_freq = len(tokens) // stride
-    freqs: list[float] = []
-    s11: list[float] = []
-    s21: list[float] = []
-    for i in range(n_freq):
-        row = tokens[i * stride : (i + 1) * stride]
-        freqs.append(row[0] * unit_scale)
-        s11.append(_to_db(row[1], row[2], fmt))
-        if n_ports >= 2:
-            # 2-port Touchstone orders: S11, S21, S12, S22; >=3-port: S11, S12, ... (index n_ports for S21)
-            idx21 = 3 if n_ports == 2 else (1 + 2 * n_ports)
-            s21.append(_to_db(row[idx21], row[idx21 + 1], fmt))
-    return (
-        np.asarray(freqs, dtype=float),
-        np.asarray(s11, dtype=float),
-        np.asarray(s21, dtype=float) if s21 else None,
-    )
-
-
-def _load_csv_sparams(path: Path) -> tuple[Any, Any, Any | None]:
-    import numpy as np
-
-    with path.open("r", encoding="utf-8", errors="replace", newline="") as handle:
-        reader = csv.DictReader(handle)
-        if not reader.fieldnames:
-            raise ValueError(f"empty CSV file: {path.name}")
-        cols = {name.strip().lower(): name for name in reader.fieldnames}
-        f_col = next(
-            (
-                cols[k]
-                for k in (
-                    "freq_ghz",
-                    "f_ghz",
-                    "freq_mhz",
-                    "f_mhz",
-                    "freq_khz",
-                    "f_khz",
-                    "freq_hz",
-                    "f_hz",
-                    "freq",
-                    "frequency",
-                )
-                if k in cols
-            ),
-            None,
-        )
-        if f_col is None:
-            raise ValueError(f"no frequency column found in {path.name}")
-        rows = list(reader)
-    if not rows:
-        raise ValueError(f"no data rows in {path.name}")
-
-    raw_freqs = np.asarray([float(r[f_col]) for r in rows], dtype=float)
-    f_low = f_col.lower()
-    if "ghz" in f_low:
-        scale = 1.0
-    elif "mhz" in f_low:
-        scale = 1e-3
-    elif "khz" in f_low:
-        scale = 1e-6
-    elif "hz" in f_low:
-        scale = 1e-9
-    else:
-        # Bare 'freq'/'frequency': infer unit safely by order of magnitude.
-        max_f = float(np.max(np.abs(raw_freqs))) if raw_freqs.size else 0.0
-        if max_f >= 1e6:
-            scale = 1e-9
-        elif max_f >= 1e3:
-            scale = 1e-3
-        else:
-            scale = 1.0
-    freqs = raw_freqs * scale
-    if "s11_db" in cols:
-        s11 = np.asarray([float(r[cols["s11_db"]]) for r in rows], dtype=float)
-    elif "s11_re" in cols and "s11_im" in cols:
-        s11 = np.asarray([_to_db(float(r[cols["s11_re"]]), float(r[cols["s11_im"]]), "ri") for r in rows], dtype=float)
-    elif "s11_mag" in cols:
-        s11 = np.asarray([_to_db(float(r[cols["s11_mag"]]), 0.0, "ma") for r in rows], dtype=float)
-    else:
+def _load_csv_sparams(path: Path) -> tuple[list[float], list[float], list[float] | None]:
+    curves = load_csv_sparams_curves(path)
+    freqs = [f * 1e-9 for f in curves["freqs_hz"]]
+    s11 = curves["s11_db"]
+    if s11 is None:
         raise ValueError(f"no S11 column found in {path.name}")
-
-    s21: Any | None = None
-    if "s21_db" in cols:
-        s21 = np.asarray([float(r[cols["s21_db"]]) for r in rows], dtype=float)
-    elif "s21_re" in cols and "s21_im" in cols:
-        s21 = np.asarray([_to_db(float(r[cols["s21_re"]]), float(r[cols["s21_im"]]), "ri") for r in rows], dtype=float)
-    elif "s21_mag" in cols:
-        s21 = np.asarray([_to_db(float(r[cols["s21_mag"]]), 0.0, "ma") for r in rows], dtype=float)
-    return freqs, s11, s21
+    return freqs, list(s11), list(curves["s21_db"]) if curves["s21_db"] is not None else None
 
 
-def _load_curve(path: Path) -> tuple[Any, Any, Any | None]:
+def _load_curve(path: Path) -> tuple[list[float], list[float], list[float] | None]:
     if not path.is_file():
         raise ValueError(f"curve file not found: {path}")
     if path.suffix.lower() == ".csv":
         return _load_csv_sparams(path)
     return _load_touchstone(path)
+
+
+def _sort_curve(
+    freqs: list[float],
+    s11: list[float],
+    s21: list[float] | None,
+) -> tuple[list[float], list[float], list[float] | None]:
+    order = sorted(range(len(freqs)), key=lambda i: freqs[i])
+    fa = [freqs[i] for i in order]
+    s11_s = [s11[i] for i in order]
+    s21_s = [s21[i] for i in order] if s21 is not None else None
+    return fa, s11_s, s21_s
+
+
+def _pearson(xs: list[float], ys: list[float]) -> float | None:
+    n = len(xs)
+    if n < 2:
+        return None
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    vx = sum((x - mx) ** 2 for x in xs)
+    vy = sum((y - my) ** 2 for y in ys)
+    if vx <= 1e-18 or vy <= 1e-18:
+        return None
+    cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True))
+    return cov / math.sqrt(vx * vy)
+
+
+def _curve_error_metrics(
+    a: list[float],
+    b: list[float],
+) -> tuple[float, float]:
+    pairs = [(x, y) for x, y in zip(a, b, strict=True) if math.isfinite(x) and math.isfinite(y)]
+    if not pairs:
+        raise ValueError("no finite overlapping S-parameter values to compare")
+    diffs = [x - y for x, y in pairs]
+    rmse = math.sqrt(sum(d * d for d in diffs) / len(diffs))
+    mae = sum(abs(d) for d in diffs) / len(diffs)
+    return rmse, mae
 
 
 def compare_s_param_curves(
@@ -432,41 +364,32 @@ def compare_s_param_curves(
     *,
     band_ghz: list[float] | None = None,
 ) -> dict[str, Any]:
-    """Compare two Touchstone (.sNp) or S-parameter CSV curves on their overlapping frequency grid."""
-    import numpy as np
+    """Compare two Touchstone (.sNp) or S-parameter CSV curves on their overlapping frequency grid (pure Python)."""
+    fa, s11_a, s21_a = _sort_curve(*_load_curve(Path(path_a)))
+    fb, s11_b, s21_b = _sort_curve(*_load_curve(Path(path_b)))
 
-    fa, s11_a, s21_a = _load_curve(Path(path_a))
-    fb, s11_b, s21_b = _load_curve(Path(path_b))
-
-    order_a, order_b = np.argsort(fa), np.argsort(fb)
-    fa, s11_a = fa[order_a], s11_a[order_a]
-    fb, s11_b = fb[order_b], s11_b[order_b]
-    if s21_a is not None:
-        s21_a = s21_a[order_a]
-    if s21_b is not None:
-        s21_b = s21_b[order_b]
-
-    lo = max(float(fa[0]), float(fb[0]))
-    hi = min(float(fa[-1]), float(fb[-1]))
+    lo = max(fa[0], fb[0])
+    hi = min(fa[-1], fb[-1])
     if band_ghz and len(band_ghz) == 2:
         lo = max(lo, min(float(band_ghz[0]), float(band_ghz[1])))
         hi = min(hi, max(float(band_ghz[0]), float(band_ghz[1])))
     if hi <= lo:
         raise ValueError("no overlapping frequency band between the two S-parameter curves")
 
-    n_a = int(np.sum((fa >= lo) & (fa <= hi)))
-    n_b = int(np.sum((fb >= lo) & (fb <= hi)))
+    n_a = sum(1 for f in fa if lo <= f <= hi)
+    n_b = sum(1 for f in fb if lo <= f <= hi)
     n_grid = max(2, min(max(n_a, n_b, 2), 201))
-    grid = np.linspace(lo, hi, n_grid)
+    grid = _linspace(lo, hi, n_grid)
 
-    ia = np.interp(grid, fa, s11_a)
-    ib = np.interp(grid, fb, s11_b)
-    diff = ia - ib
-    rmse = float(np.sqrt(np.mean(diff ** 2)))
-    mae = float(np.mean(np.abs(diff)))
-    corr: float | None = None
-    if float(np.std(ia)) > 1e-9 and float(np.std(ib)) > 1e-9:
-        corr = float(np.corrcoef(ia, ib)[0, 1])
+    ia = _linear_resample(fa, s11_a, grid)
+    ib = _linear_resample(fb, s11_b, grid)
+    finite_pairs = [(x, y) for x, y in zip(ia, ib, strict=True) if math.isfinite(x) and math.isfinite(y)]
+    if not finite_pairs:
+        raise ValueError("no finite overlapping S11 values between the two curves")
+    ia_f = [x for x, _ in finite_pairs]
+    ib_f = [y for _, y in finite_pairs]
+    rmse, mae = _curve_error_metrics(ia_f, ib_f)
+    corr = _pearson(ia_f, ib_f)
 
     out: dict[str, Any] = {
         "derived": True,
@@ -476,13 +399,13 @@ def compare_s_param_curves(
         "s11_db_rmse": round(rmse, 4),
         "s11_db_mae": round(mae, 4),
         "s11_db_corr": round(corr, 4) if corr is not None else None,
-        "s11_min_a_db": round(float(np.min(ia)), 4),
-        "s11_min_b_db": round(float(np.min(ib)), 4),
+        "s11_min_a_db": round(min(ia_f), 4),
+        "s11_min_b_db": round(min(ib_f), 4),
     }
     if s21_a is not None and s21_b is not None:
-        i21_a = np.interp(grid, fa, s21_a)
-        i21_b = np.interp(grid, fb, s21_b)
-        d21 = i21_a - i21_b
-        out["s21_db_rmse"] = round(float(np.sqrt(np.mean(d21 ** 2))), 4)
-        out["s21_db_mae"] = round(float(np.mean(np.abs(d21))), 4)
+        i21_a = _linear_resample(fa, s21_a, grid)
+        i21_b = _linear_resample(fb, s21_b, grid)
+        rmse21, mae21 = _curve_error_metrics(i21_a, i21_b)
+        out["s21_db_rmse"] = round(rmse21, 4)
+        out["s21_db_mae"] = round(mae21, 4)
     return out

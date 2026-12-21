@@ -511,16 +511,11 @@ def iter_points_2x(
     return _wrapped(), meta
 
 
-def read_touchstone(path: str | Path, *, max_points: int = 2_000_000) -> TouchstoneInfo:
-    info = TouchstoneInfo(n_ports_from_name=ports_from_name(Path(path).name))
-    with open(path, "rb") as handle:
-        raw = handle.read(_MAX_BYTES)
-    # Strip UTF-8 BOM if present while keeping latin-1 safety for arbitrary bytes
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raw = raw[3:]
-    text = raw.decode("latin-1")
-
-    parsed = parse_touchstone_stream(text, n_ports_hint=info.n_ports_from_name, max_points=max_points)
+def info_from_parsed(
+    parsed: dict[str, Any], *, name: str = ""
+) -> TouchstoneInfo:
+    """Populate a :class:`TouchstoneInfo` from an already-parsed Touchstone stream."""
+    info = TouchstoneInfo(n_ports_from_name=ports_from_name(name) if name else None)
     info.comment_lines = parsed["comment_lines"]
     info.truncated = parsed["truncated"]
     info.version_2 = parsed["version_2"]
@@ -550,6 +545,7 @@ def read_touchstone(path: str | Path, *, max_points: int = 2_000_000) -> Touchst
         return info
 
     info.n_ports = n_ports
+    parsed["_filler_rows"] = filler_rows
     if guessed:
         info.issues.append(f"port count of {n_ports} inferred from the layout of the data")
     elif info.n_ports_from_name not in (None, n_ports):
@@ -582,6 +578,20 @@ def read_touchstone(path: str | Path, *, max_points: int = 2_000_000) -> Touchst
     return info
 
 
+def read_touchstone(path: str | Path, *, max_points: int = 2_000_000) -> TouchstoneInfo:
+    file_path = Path(path)
+    with open(file_path, "rb") as handle:
+        raw = handle.read(_MAX_BYTES)
+    # Strip UTF-8 BOM if present while keeping latin-1 safety for arbitrary bytes
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    text = raw.decode("latin-1")
+
+    hint = ports_from_name(file_path.name)
+    parsed = parse_touchstone_stream(text, n_ports_hint=hint, max_points=max_points)
+    return info_from_parsed(parsed, name=file_path.name)
+
+
 def _infer_ports(
     columns: int, hint: int | None, rows: list[list[float]]
 ) -> tuple[int | None, int, bool]:
@@ -601,12 +611,22 @@ def _infer_ports(
     square = math.isqrt(area)
     if square * square == area and square >= 1:
         wrapped = square * square
-        if wrapped >= 3 and not _frequencies_increase(rows):
+        if wrapped >= 3 and not _frequencies_monotonic(rows):
             return wrapped, wrapped, True
         return square, 1, False
     if area >= 3:
         return area, area, True
     return None, 1, False
+
+
+def _frequencies_monotonic(rows: list[list[float]]) -> bool:
+    """True when the first column runs strictly upward or downward, like a frequency axis."""
+    first = [row[0] for row in rows[:12]]
+    if len(first) < 2:
+        return True
+    increasing = all(later > earlier for earlier, later in zip(first, first[1:], strict=False))
+    decreasing = all(later < earlier for earlier, later in zip(first, first[1:], strict=False))
+    return increasing or decreasing
 
 
 def _frequencies_increase(rows: list[list[float]]) -> bool:

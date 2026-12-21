@@ -60,6 +60,7 @@ class WriteGuard:
     """The live guard. Keeps a short record of what it stopped, for the log."""
 
     def __init__(self, protected: list[str], allowed: list[str]) -> None:
+        self._lock = threading.Lock()
         self._protected_set: set[str] = set()
         self._allowed_set: set[str] = set()
         self.protected: list[str] = []
@@ -70,28 +71,33 @@ class WriteGuard:
 
     def update(self, protected: list[str], allowed: list[str]) -> None:
         """Merge additional protected and allowed paths into this guard."""
-        for path in protected:
-            norm = _norm(path)
-            if norm is not None and norm not in self._protected_set:
-                self._protected_set.add(norm)
-                self.protected.append(norm)
-        for path in allowed:
-            norm = _norm(path)
-            if norm is not None and norm not in self._allowed_set:
-                self._allowed_set.add(norm)
-                self.allowed.append(norm)
+        with self._lock:
+            for path in protected:
+                norm = _norm(path)
+                if norm is not None and norm not in self._protected_set:
+                    self._protected_set.add(norm)
+                    self.protected.append(norm)
+            for path in allowed:
+                norm = _norm(path)
+                if norm is not None and norm not in self._allowed_set:
+                    self._allowed_set.add(norm)
+                    self.allowed.append(norm)
 
     def protects(self, path: Any) -> bool:
         norm = _norm(path)
         if norm is None:
             return False
-        if any(_is_under(norm, ok) for ok in self.allowed):
+        with self._lock:
+            allowed = tuple(self.allowed)
+            protected = tuple(self.protected)
+        if any(_is_under(norm, ok) for ok in allowed):
             return False
-        return any(_is_under(norm, root) for root in self.protected)
+        return any(_is_under(norm, root) for root in protected)
 
     def _refuse(self, what: str, path: Any) -> None:
         target = path if isinstance(path, str) else repr(path)
-        self.blocked.append(f"{what} {target}")
+        with self._lock:
+            self.blocked.append(f"{what} {target}")
         # errno-style arguments keep the message readable even where a caller
         # (shutil.rmtree on Linux) overwrites ``filename`` before re-raising.
         raise PermissionError(
@@ -186,5 +192,6 @@ def install(protected: list[str], allowed: list[str] = ()) -> WriteGuard:
             _ACTIVE_GUARD = WriteGuard(list(protected), list(allowed))
         else:
             _ACTIVE_GUARD.update(list(protected), list(allowed))
-            _ACTIVE_GUARD.blocked = []
+            with _ACTIVE_GUARD._lock:
+                _ACTIVE_GUARD.blocked = []
         return _ACTIVE_GUARD

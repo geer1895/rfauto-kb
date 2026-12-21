@@ -154,3 +154,32 @@ def test_warm_start_finite_and_recipe_value_dict_fixes() -> None:
     assert sign_test_p(600, 600) == pytest.approx(1.0)
     rendered = with_params({"params": {"a": {"value": 1.0, "unit": "mm"}, "b": 2.0}}, {"a": 3.5, "b": 4.0})
     assert "value: 3.5" in rendered and "unit: mm" in rendered and "b: 4.0" in rendered
+
+
+def test_wave8c_benchmark_fixes(tmp_path: Path) -> None:
+    from benchmarks.vector_index.bench_ann import _percentile
+
+    # _percentile uses round(fraction * (n - 1)) so 0.5 on [10, 20, 30] -> 20, 1.0 -> 30.
+    assert _percentile([10.0, 20.0, 30.0], 0.0) == 10.0
+    assert _percentile([10.0, 20.0, 30.0], 0.5) == 20.0
+    assert _percentile([10.0, 20.0, 30.0], 1.0) == 30.0
+
+    # score_response strictly enforces allowed_asset_ids even when store is provided.
+    config = LibraryConfig(home=tmp_path / "lib")
+    run_demo(config, tmp_path / "samples")
+    store = Store.open(config.home / "dkb.sqlite3")
+    try:
+        real_id = store.conn.execute("SELECT asset_id FROM assets LIMIT 1").fetchone()[0]
+        task = ABTask(task_id="t", template="wilkinson_power_divider", question="arm_len_mm")
+        bare_scored = score_response(task, f"ref [cite: {real_id}]", store=store, allowed_asset_ids=())
+        assert real_id in bare_scored["citations_invalid"]
+        allowed_scored = score_response(task, f"ref [cite: {real_id}]", store=store, allowed_asset_ids={real_id})
+        assert real_id in allowed_scored["citations_verified"]
+
+        # Raw docs context includes asset_id; compact_kb preserves citations under tight budget.
+        p_raw, m_raw = build_arm_prompt(task, "raw_docs", store=store, raw_char_budget=2400)
+        assert "asset_id:" in p_raw and m_raw["cited_asset_ids"]
+        p_kb, m_kb = build_arm_prompt(task, "compact_kb", store=store, compact_char_budget=400)
+        assert '"citations"' in p_kb and m_kb["cited_asset_ids"]
+    finally:
+        store.close()

@@ -300,6 +300,7 @@ def _oasis(ctx: ExtractContext) -> tuple[dict[str, Any], list[_Cell], list[str]]
     cells: list[_Cell] = []
     references = 0
     all_cells = list(getattr(lib, "cells", []) or [])
+    info["_total_cells"] = len(all_cells)
     # Compute placed references across ALL cells before truncating to MAX_CELLS_KEPT.
     all_placed: set[str] = set()
     for cell_obj in all_cells:
@@ -450,6 +451,7 @@ _OASIS_EXTENT_METHOD = ("the extent gdstk computes for the cell, what it places 
 def _layout(ctx: ExtractContext, lib: dict[str, Any], cells: list[_Cell], placed: set[str],
             notes: list[str]) -> AssetDraft:
     rec = ctx.file
+    total_cells = int(lib.pop("_total_cells", len(cells)))
     tops = [cell.name for cell in cells if cell.name not in placed]
     layers: dict[tuple[int, int], dict[str, Any]] = {}
     for cell in cells:
@@ -458,7 +460,7 @@ def _layout(ctx: ExtractContext, lib: dict[str, Any], cells: list[_Cell], placed
             entry[kind] = entry.get(kind, 0) + count
     fields: dict[str, Any] = {
         **catalog_fields(rec), **lib,
-        "n_cells": len(cells),
+        "n_cells": total_cells,
         "top_cells": tops[:MAX_CELLS_KEPT],
         "n_references": sum(len(cell.references) for cell in cells),
         "n_elements": sum(sum(cell.elements.values()) for cell in cells),
@@ -475,8 +477,8 @@ def _layout(ctx: ExtractContext, lib: dict[str, Any], cells: list[_Cell], placed
         )[:MAX_LAYERS_KEPT],
         "texts": [text for cell in cells[:MAX_CELLS_KEPT] for text in cell.texts][:MAX_TEXTS],
     }
-    if len(cells) > MAX_CELLS_KEPT:
-        fields["cells_omitted"] = len(cells) - MAX_CELLS_KEPT
+    if total_cells > MAX_CELLS_KEPT:
+        fields["cells_omitted"] = total_cells - MAX_CELLS_KEPT
     if len(layers) > MAX_LAYERS_KEPT:
         fields["layers_omitted"] = len(layers) - MAX_LAYERS_KEPT
     whole = _Cell(rec.name)
@@ -502,10 +504,10 @@ def _layout(ctx: ExtractContext, lib: dict[str, Any], cells: list[_Cell], placed
     text = "\n".join([rec.name, str(lib.get("libname", "")), *tops, *(cell.name for cell in cells),
                       *fields["texts"]])[:20000]
     return AssetDraft(
-        kind="layout", title=f"{rec.name} ({len(cells)} cells)", locator="root", text=text,
+        kind="layout", title=f"{rec.name} ({total_cells} cells)", locator="root", text=text,
         fields=fields, tags=["layout", rec.ext, str(lib.get("format", rec.ext)).lower()],
         level=Level.PARSED, method="deterministic",
-        evidence={"cells": len(cells), "layers": min(len(layers), MAX_LAYERS_KEPT),
+        evidence={"cells": total_cells, "layers": min(len(layers), MAX_LAYERS_KEPT),
                   "format": str(lib.get("format", rec.ext))},
     )
 

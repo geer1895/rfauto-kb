@@ -23,7 +23,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-INSTRUCTIONS = (
+INSTRUCTIONS_FULL = (
     "design-kb is a local knowledge base of engineering design files: simulation runs, "
     "measurements, netlists, datasheets, papers. Use dkb_search for free text (with automatic "
     "hybrid word + vector ranking when local vectors are embedded) or structured filters, "
@@ -46,6 +46,24 @@ INSTRUCTIONS = (
     "that path when you cite it. The library reports what files record and never computes physics."
 )
 
+INSTRUCTIONS_COMPACT = (
+    "design-kb is a local knowledge base of engineering design files: simulation runs, "
+    "measurements, netlists, datasheets, papers. This compact profile exposes 7 core tools: "
+    "dkb_search for free text (with automatic hybrid word + vector ranking when local vectors "
+    "are embedded) or structured filters, dkb_get to read one result in full (supports "
+    "max_chars/offset pagination), dkb_case for a token-budgeted Worked-Case Card of a template "
+    "family, dkb_accelerate for empirical optimization basins, parameter ranges and dimension hints, "
+    "dkb_wave_search for S-parameter mask or curve similarity search, dkb_read_file to ingest a "
+    "single file on demand, and dkb_verify_citations to check verbatim quotes and parameter "
+    "provenance before citing them. Always search first before reading an .aedt/.aedtz file on "
+    "demand (static L1 runs without launching vendor tools; L2 PyAEDT requires explicit server "
+    "configuration and allow_aedt=true). Clients invoking on-demand reads or large queries should "
+    "set tool_timeout_sec >= 300. Every result names the file it came from; quote that path when "
+    "you cite it. The library reports what files record and never computes physics."
+)
+
+INSTRUCTIONS = INSTRUCTIONS_FULL
+
 COMPACT_TOOLS = frozenset({
     "dkb_search",
     "dkb_get",
@@ -56,7 +74,27 @@ COMPACT_TOOLS = frozenset({
     "dkb_verify_citations",
 })
 
-_LOCK = threading.RLock()
+
+def _paginate_text(full_text: str, max_chars: int | None, offset: int) -> dict[str, Any]:
+    """Slice ``full_text`` safely with ``max_chars``/``offset`` (guards ``max_chars <= 0``)."""
+    total_chars = len(full_text)
+    start = max(0, int(offset))
+    if max_chars is not None:
+        window = max(0, int(max_chars))
+        sliced = full_text[start : start + window]
+        truncated = (start + window) < total_chars
+        next_offset = (start + window) if (truncated and window > 0) else None
+    else:
+        sliced = full_text[start:]
+        truncated = False
+        next_offset = None
+    return {
+        "text": sliced,
+        "text_total_chars": total_chars,
+        "text_offset": start,
+        "text_truncated": truncated,
+        "text_next_offset": next_offset,
+    }
 
 
 def _load_mcp():
@@ -101,8 +139,14 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
     from .store import Store
 
     config = LibraryConfig.load(home)
-    store = Store.open(config.home / "dkb.sqlite3", threaded=True)
-    server = _load_mcp()(name="design-kb", version=__version__, instructions=INSTRUCTIONS)
+    db_path = config.home / "dkb.sqlite3"
+    store = Store.open(db_path, threaded=True)
+    lock = threading.RLock()
+    server = _load_mcp()(
+        name="design-kb",
+        version=__version__,
+        instructions=INSTRUCTIONS_FULL if full_profile else INSTRUCTIONS_COMPACT,
+    )
 
     def get_encoder():
         spec = config.models.vector_encoder
@@ -171,25 +215,39 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         a snippet, its coverage, and its main fields. With graph_expand an
         empty-or-not "linked" list comes besides them.
         """
-        with _LOCK:
-            try:
-                from .synonyms import load_library_synonyms
+        try:
+            from .synonyms import load_library_synonyms
 
-                conditions = parse(where)
-                encoder = get_encoder() if mode != "word" else None
-                reranker = get_reranker() if mode != "word" else None
-                use_expand = config.search.query_expansion if expand is None else expand
-                extra = load_library_synonyms(config) if use_expand else ()
-                result = search_assets(
-                    store, text=query or None, kinds=kinds, roots=root, where=conditions,
-                    limit=limit, offset=offset, min_coverage=min_coverage,
-                    encoder=encoder, reranker=reranker, mode=mode,
-                    expand=use_expand, extra_synonyms=extra, graph_expand=graph_expand,
-                )
-                result["resource_links"] = resource_links(store, result.get("hits", []), limit=5)
-                return result
-            except (ValueError, RuntimeError, OSError) as exc:
-                return {"error": str(exc), "total": 0, "hits": [], "where": where, "resource_links": []}
+            conditions = parse(where)
+            # Load ONNX models and synonym files outside the SQLite lock.
+            encoder = get_encoder() if mode != "word" else None
+            reranker = get_reranker() if mode != "word" else None
+            use_expand = config.search.query_expansion if expand is None else expand
+            extra = load_library_synonyms(config) if use_expand else ()
+            if encoder is not None or reranker is not None:
+                local_store = Store.open(db_path, threaded=False)
+                try:
+                    result = search_assets(
+                        local_store, text=query or None, kinds=kinds, roots=root, where=conditions,
+                        limit=limit, offset=offset, min_coverage=min_coverage,
+                        encoder=encoder, reranker=reranker, mode=mode,
+                        expand=use_expand, extra_synonyms=extra, graph_expand=graph_expand,
+                    )
+                    result["resource_links"] = resource_links(local_store, result.get("hits", []), limit=5)
+                finally:
+                    local_store.close()
+            else:
+                with lock:
+                    result = search_assets(
+                        store, text=query or None, kinds=kinds, roots=root, where=conditions,
+                        limit=limit, offset=offset, min_coverage=min_coverage,
+                        encoder=None, reranker=None, mode=mode,
+                        expand=use_expand, extra_synonyms=extra, graph_expand=graph_expand,
+                    )
+                    result["resource_links"] = resource_links(store, result.get("hits", []), limit=5)
+            return result
+        except (ValueError, RuntimeError, OSError) as exc:
+            return {"error": str(exc), "total": 0, "hits": [], "where": where, "resource_links": []}
 
     @server.tool()
     def dkb_get(
@@ -201,15 +259,19 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
 
         Includes every field, the text (optionally paginated with ``max_chars``
         and ``offset``), and every file that holds it. The path is relative to
-        its root; the root's absolute folder is in dkb_status. A design note
-        (id starting with "note:") is returned with its claim, status and
-        evidence in the same shape."""
-        with _LOCK:
+        its root. A design note (id starting with "note:") is returned with its
+        claim, status and evidence in the same shape."""
+        with lock:
             if asset_id.startswith("note:"):
                 note = store.get_note(asset_id[len("note:"):])
                 if note is None:
                     return {"error": f"no such note: {asset_id}", "asset_id": asset_id}
-                return {"asset_id": asset_id, "kind": "design_note", **note}
+                out = {"asset_id": asset_id, "kind": "design_note", **note}
+                if max_chars is not None or offset > 0:
+                    page = _paginate_text(str(note.get("claim") or ""), max_chars, offset)
+                    out.update(page)
+                    out["claim"] = page["text"]
+                return out
             asset = store.get_asset(asset_id)
             if asset is None:
                 return {"error": f"no such asset: {asset_id}", "asset_id": asset_id}
@@ -218,27 +280,18 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                 if record is not None:
                     item["absolute_path"] = str(Path(record["path"]) / item["rel_path"])
             if max_chars is not None or offset > 0:
-                full_text = asset.get("text") or ""
-                total_chars = len(full_text)
-                start = max(0, int(offset))
-                if max_chars is not None:
-                    window = max(0, int(max_chars))
-                    sliced = full_text[start:start + window]
-                    truncated = (start + window) < total_chars
-                    next_offset = (start + window) if truncated else None
-                else:
-                    sliced = full_text[start:]
-                    truncated = False
-                    next_offset = None
-                asset = {
-                    **asset,
-                    "text": sliced,
-                    "text_total_chars": total_chars,
-                    "text_offset": start,
-                    "text_truncated": truncated,
-                    "text_next_offset": next_offset,
-                }
+                asset = {**asset, **_paginate_text(asset.get("text") or "", max_chars, offset)}
             return asset
+
+    if full_profile:
+        dkb_get.__doc__ = (
+            "One asset in full, by the asset_id a search returned.\n\n"
+            "Includes every field, the text (optionally paginated with ``max_chars`` "
+            "and ``offset``), and every file that holds it. The path is relative to "
+            "its root; the root's absolute folder is in dkb_status. A design note "
+            '(id starting with "note:") is returned with its claim, status and '
+            "evidence in the same shape."
+        )
 
     @server.tool()
     def dkb_verify_citations(citations: list[dict[str, Any]]) -> dict[str, Any]:
@@ -248,7 +301,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         plus optional ``claim`` and ``expected_path``. Every quote is checked
         verbatim (case- and whitespace-normalized) against the asset's text or
         structured fields. Use this before stating design recommendations or values."""
-        with _LOCK:
+        with lock:
             return verify_answer_citations(store, citations)
 
     @server.tool()
@@ -264,19 +317,24 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         launching vendor software. L2 PyAEDT reads require ``[ingest] ansys_read = true``
         and either ``ansys_agent_read = true`` or explicit ``allow_aedt=true``.
         """
-        with _LOCK:
-            try:
-                result = read_single_file(
-                    store,
-                    config,
-                    root,
-                    rel_path,
-                    force=force,
-                    allow_aedt=allow_aedt,
-                )
-                return {"ok": True, **result}
-            except (ValueError, FileNotFoundError, PermissionError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc), "root": root, "rel_path": rel_path}
+        local_store: Store | None = None
+        try:
+            # Use a dedicated SQLite connection so heavy file I/O does not hold the server lock.
+            local_store = Store.open(db_path, threaded=False)
+            result = read_single_file(
+                local_store,
+                config,
+                root,
+                rel_path,
+                force=force,
+                allow_aedt=allow_aedt,
+            )
+            return {"ok": True, **result}
+        except (ValueError, FileNotFoundError, PermissionError, RuntimeError, OSError) as exc:
+            return {"ok": False, "error": str(exc), "root": root, "rel_path": rel_path}
+        finally:
+            if local_store is not None:
+                local_store.close()
 
     @server.tool()
     def dkb_case(
@@ -294,7 +352,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         rules, recorded sensitivity rankings, tuning trajectories, and verbatim
         citations within ``max_chars``.
         """
-        with _LOCK:
+        with lock:
             try:
                 card = worked_case(
                     store,
@@ -325,7 +383,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         clustered basins, sensitivity/elasticity dimension hints, caution zones,
         and multi-fidelity deltas. Always verify proposals with a solver.
         """
-        with _LOCK:
+        with lock:
             try:
                 plan = acceleration_plan(
                     store,
@@ -361,7 +419,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         ``query_freqs_hz`` with ``s11_db``/``s21_db`` for curve similarity
         (``kind="similar"`` or ``"diagnose"``).
         """
-        with _LOCK:
+        with lock:
             try:
                 res = waveform_search(
                     store,
@@ -389,7 +447,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             Level 0 means a file is only cataloged (findable, contents unread); level 3
             means headings, tables and figures were understood. Call this first to
             learn which roots exist and what is worth searching for."""
-            with _LOCK:
+            with lock:
                 return store.status()
 
         @server.tool()
@@ -397,7 +455,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             """Which families of files were understood how far, and which file types
             still have no connector (level 0). Use it to see whether a kind of file
             you are about to ask about was actually read."""
-            with _LOCK:
+            with lock:
                 return library_coverage(store)
 
         @server.tool()
@@ -417,7 +475,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
 
             Use it to ask how many runs exist per solver channel or per template
             before searching in detail."""
-            with _LOCK:
+            with lock:
                 try:
                     conditions = parse(where)
                     query = SearchQuery(kinds=list(kinds or []), roots=list(root or []), where=conditions)
@@ -456,7 +514,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
 
             Each cost is comparable only within one objective; read "notes" and
             each point's "objectives" before using any of them."""
-            with _LOCK:
+            with lock:
                 return prior_pack(
                     store, template_family, band_ghz=band_ghz, f0_ghz=f0_ghz, substrate=substrate,
                     top_k=top_k, fidelity=fidelity, allow_fake=allow_fake,
@@ -482,9 +540,18 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
 
             Use this before dkb_search when the question is about a design; use
             dkb_search to page through everything that matches."""
-            with _LOCK:
+            encoder = get_encoder()
+            reranker = get_reranker()
+            if encoder is not None or reranker is not None:
+                local_store = Store.open(db_path, threaded=False)
+                try:
+                    return context_pack(local_store, query, budget_chars=budget_chars, max_items=max_items,
+                                        allow_fake=allow_fake, encoder=encoder, reranker=reranker)
+                finally:
+                    local_store.close()
+            with lock:
                 return context_pack(store, query, budget_chars=budget_chars, max_items=max_items,
-                                    allow_fake=allow_fake, encoder=get_encoder(), reranker=get_reranker())
+                                    allow_fake=allow_fake, encoder=None, reranker=None)
 
         @server.tool()
         def dkb_graph(asset_id: str, hops: int = 1) -> dict[str, Any]:
@@ -498,7 +565,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                 asset_id: An asset id from dkb_search or dkb_context.
                 hops: 1 for what the asset itself states, 2 to add runs of the
                     same template family."""
-            with _LOCK:
+            with lock:
                 try:
                     return neighborhood(store, asset_id, hops=max(1, min(hops, 2)))
                 except ValueError as exc:
@@ -515,18 +582,22 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                 root: One root by name; omit for every root.
                 dry_run: true reports what would change and writes nothing (the
                     default). Pass false to actually update."""
-            with _LOCK:
-                if root is not None and config.root(root) is None:
-                    return {"error": f"unknown root: {root}", "roots": [r.name for r in config.roots]}
-                targets = [config.root(root)] if root else config.roots
-                ingestor = Ingestor(store, default_registry(config.connectors_disabled), config.home,
+            if root is not None and config.root(root) is None:
+                return {"error": f"unknown root: {root}", "roots": [r.name for r in config.roots]}
+            targets = [config.root(root)] if root else config.roots
+            # Use a dedicated SQLite connection so disk scanning does not hold the server lock.
+            scan_store = Store.open(db_path, threaded=False)
+            try:
+                ingestor = Ingestor(scan_store, default_registry(config.connectors_disabled), config.home,
                                     config.ingest, guard=not dry_run)
                 scans = [
                     {"root": target.name, **ingestor.scan(target, dry_run=dry_run).to_dict()}
                     for target in targets
                 ]
-                # Structured output has to be an object, so never return a bare list.
-                return scans[0] if root else {"scans": scans}
+            finally:
+                scan_store.close()
+            # Structured output has to be an object, so never return a bare list.
+            return scans[0] if root else {"scans": scans}
 
         @server.tool()
         def dkb_diagnose(
@@ -549,27 +620,61 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             ``dkb_verify_citations``. Missing sensitivity rankings are reported
             explicitly in ``notes`` rather than fabricated.
             """
-            with _LOCK:
+            try:
                 from .synonyms import load_library_synonyms
 
                 extra = load_library_synonyms(config) if config.search.query_expansion else ()
-                return diagnose_design_issue(
-                    store,
-                    query=query,
-                    template_family=template_family,
-                    symptom=symptom,
-                    f0_ghz=f0_ghz,
-                    band_ghz=band_ghz,
-                    substrate=substrate,
-                    top_k=top_k,
-                    fidelity=fidelity,
-                    allow_fake=allow_fake,
-                    bounds_method=bounds_method,
-                    encoder=get_encoder(),
-                    reranker=get_reranker(),
-                    expand=config.search.query_expansion,
-                    extra_synonyms=extra,
-                )
+                encoder = get_encoder()
+                reranker = get_reranker()
+                if encoder is not None or reranker is not None:
+                    local_store = Store.open(db_path, threaded=False)
+                    try:
+                        return diagnose_design_issue(
+                            local_store,
+                            query=query,
+                            template_family=template_family,
+                            symptom=symptom,
+                            f0_ghz=f0_ghz,
+                            band_ghz=band_ghz,
+                            substrate=substrate,
+                            top_k=top_k,
+                            fidelity=fidelity,
+                            allow_fake=allow_fake,
+                            bounds_method=bounds_method,
+                            encoder=encoder,
+                            reranker=reranker,
+                            expand=config.search.query_expansion,
+                            extra_synonyms=extra,
+                        )
+                    finally:
+                        local_store.close()
+                with lock:
+                    return diagnose_design_issue(
+                        store,
+                        query=query,
+                        template_family=template_family,
+                        symptom=symptom,
+                        f0_ghz=f0_ghz,
+                        band_ghz=band_ghz,
+                        substrate=substrate,
+                        top_k=top_k,
+                        fidelity=fidelity,
+                        allow_fake=allow_fake,
+                        bounds_method=bounds_method,
+                        encoder=None,
+                        reranker=None,
+                        expand=config.search.query_expansion,
+                        extra_synonyms=extra,
+                    )
+            except (ValueError, RuntimeError, OSError) as exc:
+                return {
+                    "error": str(exc),
+                    "rules": [],
+                    "sensitivities": [],
+                    "recommended_bounds": {},
+                    "citations": [],
+                    "notes": [],
+                }
 
         @server.tool()
         def dkb_prior_spec(
@@ -590,7 +695,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             cross-vintage ``drift_guard`` against optional ``target_bounds``,
             farthest-point ``diverse_seeds``, and verbatim ``citations``.
             """
-            with _LOCK:
+            with lock:
                 try:
                     return export_prior_spec(
                         store,
@@ -616,7 +721,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             metrics, computes labeled empirical deltas (``derived=True``), attaches
             recorded sensitivity rankings when available, and returns ``citations``.
             """
-            with _LOCK:
+            with lock:
                 try:
                     return compare_design_assets(store, asset_ids)
                 except ValueError as exc:
@@ -642,7 +747,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             computes S11/S21 pass margins, ranks real-solver hits first, and returns
             verify-ready ``citations``.
             """
-            with _LOCK:
+            with lock:
                 return find_designs_by_spec(
                     store,
                     f0_ghz=f0_ghz,
@@ -677,7 +782,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
 
             Returns "nodes" (id, kind, title, hops, and "why": the relation and the
             id it came from), "edges", and "notes": any design notes reached, in full."""
-            with _LOCK:
+            with lock:
                 from .graph import neighbors
 
                 return neighbors(store, asset_ids, hops=max(1, min(hops, 3)), limit=max(1, limit))
@@ -702,7 +807,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             worse on another; each keeps its asset_id, params and recorded values),
             "ranks" for every point, and a "summary" of the trade-offs. Derived from
             the records (derived=true): a description of what was tried, not a design verdict."""
-            with _LOCK:
+            with lock:
                 from .pareto import compute_pareto_front
 
                 effective_limit = 50 if limit is None else limit
@@ -740,7 +845,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             The scaling is derived (derived=true, cross_task_transfer=true): a
             first-order starting range that must be checked with a solver; every
             number says so under "warnings"."""
-            with _LOCK:
+            with lock:
                 from .transfer import (
                     compute_rgpe_weights,
                     match_source_tasks,
@@ -793,7 +898,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
 
             Returns the note (note_id, status "pending_review", evidence with
             in_library per item), or {"error", "verification"} when refused."""
-            with _LOCK:
+            with lock:
                 from .memory import NoteRejected, record_note_from_model
 
                 try:
@@ -820,7 +925,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             Returns the nearest recorded parameter vectors and an inverse-distance
             weighted empirical estimate (explicitly flagged ``not_a_solver_result``).
             """
-            with _LOCK:
+            with lock:
                 try:
                     res = nearest_eval(
                         store,
@@ -836,17 +941,17 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                     return {"ok": False, "error": str(exc)}
 
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
-    register(server, store, lock=_LOCK)
+    register(server, store, lock=lock, profile=profile)
     apply_tool_meta(server)  # before the first tools/list: the SDK caches what a tool publishes
 
     @server.resource("dkb://status")
     def status_resource() -> str:
-        with _LOCK:
+        with lock:
             return json.dumps(store.status(), ensure_ascii=False, indent=2, default=str)
 
     @server.resource("dkb://coverage")
     def coverage_resource() -> str:
-        with _LOCK:
+        with lock:
             return json.dumps(library_coverage(store)["families"], ensure_ascii=False, indent=2)
 
     return server

@@ -221,7 +221,15 @@ def test_touchstone_two_is_read_for_what_it_states(tmp_path: Path) -> None:
     assert dut.fields["blocks"] == ["Version", "Number of Ports", "Number of Frequencies", "Network Data",
                                     "Noise Data", "End"]
     rest = {key: value for key, value in dut.fields["derived"].items() if not key.startswith("quality")}
-    assert rest == {"has_noise_data": True, "n_data_rows": 2, "n_noise_rows": 1}
+    assert rest == {
+        "has_noise_data": True,
+        "n_data_rows": 2,
+        "n_noise_rows": 1,
+        "s11": {"min_db": 0.0, "f_at_min_hz": 1e9},
+        "s12": {"max_db": 0.0, "f_at_max_hz": 1e9},
+        "s21": {"max_db": 0.0, "f_at_max_hz": 1e9},
+        "s22": {"min_db": 0.0, "f_at_min_hz": 1e9},
+    }
     # The rows of [Network Data] were assembled and walked like 1.x data, with DB+angle complex conversion.
     q = dut.fields["derived"]["quality"]
     assert q["reciprocity_dev_db"] == "-inf" and q["reciprocity_at_hz"] == 1e9

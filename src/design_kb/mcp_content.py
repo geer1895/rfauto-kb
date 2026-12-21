@@ -483,9 +483,16 @@ def rules_resource(store: Store, topic: str) -> str:
     return "\n".join(lines)
 
 
-def register(server: Any, store: Store, lock: threading.RLock | None = None) -> None:
+def register(
+    server: Any,
+    store: Store,
+    lock: threading.RLock | None = None,
+    *,
+    profile: str = "full",
+) -> None:
     """Register the read-only resources and the workflow prompts on an ``MCPServer``."""
     guard = lock if lock is not None else contextlib.nullcontext()
+    full_profile = profile == "full"
 
     @server.resource(
         "dkb://asset/{asset_id}",
@@ -551,6 +558,25 @@ def register(server: Any, store: Store, lock: threading.RLock | None = None) -> 
         known = f"The library records {runs} run(s) for this family." if runs else (
             "No run of this family is recorded yet: say so plainly and work from the closest family."
         )
+        if not full_profile:
+            return f"""You are starting an RF/microwave design{scope}. Work from the library; never invent a value.
+
+1. Read the capability card first: the resource dkb://template/{template}/summary. It holds the
+   recorded topology, the sensitivity ranking, the recorded bounds, the rules that apply, and the
+   approved design notes. Read any asset it names with dkb://asset/{{asset_id}}.
+2. Build a budgeted Worked-Case Card with dkb_case (template: "{template}") and an acceleration plan
+   with dkb_accelerate (template: "{template}") to inspect best examples, anti-patterns, basins,
+   parameter ranges, and dimension hints.
+3. Page through dkb_search with kinds and where filters for any supporting runs, rules, or passages
+   not covered by the case card, and read full records with dkb_get.
+4. For S-parameter spec matching or curve similarity, run dkb_wave_search. If a specific unindexed
+   file is needed, ingest it on demand with dkb_read_file.
+5. Every number or claim you state must come from an asset: before presenting, verify your quotes
+   with dkb_verify_citations (each entry: asset_id, quote; the quote must be verbatim). If a
+   verification fails, drop the claim or read the asset again.
+
+Current library state: {known}
+"""
         return f"""You are starting an RF/microwave design{scope}. Work from the library; never invent a value.
 
 1. Read the capability card first: the resource dkb://template/{template}/summary. It holds the
@@ -586,6 +612,18 @@ Current library state: {known}
     )
     def rf_debug_s_param(symptom: str, template: str = "") -> str:
         family = f" of the {template} family" if template else ""
+        if not full_profile:
+            return f"""You are debugging an S-parameter anomaly{family}: {symptom}.
+
+1. Search recorded rules, sensitivity reports, and similar runs with dkb_search (and call dkb_case
+   for the template family if known, plus dkb_accelerate for empirical parameter ranges and caution zones).
+2. Read the rules that apply from dkb://rules/{template or symptom}; read any cited asset in full
+   with dkb://asset/{{asset_id}} or dkb_get before you rely on it. A rule is a recorded hint, not a proof.
+3. Compare the anomalous curve against indexed signatures with dkb_wave_search (mode "diagnose" or
+   "similar"), or ingest a new curve file on demand with dkb_read_file before comparing.
+4. Before stating any cause or fix, verify every quote you will cite with dkb_verify_citations. A
+   quote that does not verify cannot back a conclusion; drop the conclusion instead of the check.
+"""
         return f"""You are debugging an S-parameter anomaly{family}: {symptom}.
 
 1. Call dkb_diagnose with this symptom (and the template family if you know it). It brings the
@@ -614,6 +652,21 @@ Current library state: {known}
         ),
     )
     def rf_post_run_review(asset_id: str) -> str:
+        if not full_profile:
+            return f"""A simulation finished; its record is {asset_id} in the library. Summarize what it taught.
+
+1. Read the run in full: dkb_get with the asset id (or dkb_search by run id first if you only have
+   the folder name). Note the recorded params, the cost, the outcome metrics, and the recorded
+   checks -- all as the run wrote them, with the file they came from.
+2. Compare with what was known: build the family's Worked-Case Card with dkb_case and check
+   optimization basins/ranges with dkb_accelerate (plus dkb://template/{{template}}/summary for
+   approved design notes and recorded sensitivity).
+3. If the run produced a new S-parameter file not yet indexed, read it with dkb_read_file and check
+   closest historical curves with dkb_wave_search.
+4. Decide what is genuinely new: a parameter range that worked, a rule confirmed or broken, or a
+   shift compared with earlier runs.
+5. Verify your final summary's quotes with dkb_verify_citations before you hand it over.
+"""
         return f"""A simulation finished; its record is {asset_id} in the library. Record what it taught.
 
 1. Read the run in full: dkb_get with the asset id (or dkb_search by run id first if you only have
@@ -652,14 +705,23 @@ def _known_templates(store: Store) -> set[str]:
 
 
 def _resolve_template(store: Store, name: str) -> str | None:
-    """The recorded spelling of a family, matching case- and punctuation-tolerantly."""
+    """The recorded spelling of a family, preferring exact matches over prefix matches."""
     wanted = _normalize_tpl(name)
     if not wanted:
         return None
-    for candidate in sorted(_known_templates(store)):
-        norm = _normalize_tpl(candidate)
-        if norm == wanted or norm.startswith(wanted) or wanted.startswith(norm):
+    candidates = sorted(_known_templates(store))
+    # First pass: exact normalized match.
+    for candidate in candidates:
+        if _normalize_tpl(candidate) == wanted:
             return candidate
+    # Second pass: unambiguous prefix match (prefer shortest candidate).
+    prefix_matches = [
+        candidate
+        for candidate in candidates
+        if (norm := _normalize_tpl(candidate)) and (norm.startswith(wanted) or wanted.startswith(norm))
+    ]
+    if prefix_matches:
+        return min(prefix_matches, key=lambda c: (len(_normalize_tpl(c)), c))
     return None
 
 
@@ -709,7 +771,12 @@ def _rules_for_template(store: Store, resolved: str) -> list[dict[str, Any]]:
         norms = [_normalize_tpl(item) for item in names if str(item).strip()]
         if not norms or "all" in [item.lower() for item in names]:
             everywhere.append(rule)
-        elif any(norm == wanted or norm in wanted or wanted in norm for norm in norms if norm):
+        elif any(
+            norm == wanted
+            or (min(len(norm), len(wanted)) >= 4 and (norm.startswith(wanted) or wanted.startswith(norm)))
+            for norm in norms
+            if norm
+        ):
             matched.append(rule)
     return (matched or everywhere)[:8]
 

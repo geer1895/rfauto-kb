@@ -143,7 +143,10 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
                 }
                 design_depth = depth
             elif current_design is not None:
-                if block in ("Properties", "VariableOrders") and in_design_vars_depth < 0:
+                if (
+                    block in ("DesignVariables", "VariableOrders")
+                    or (block == "Properties" and depth == design_depth + 1)
+                ) and in_design_vars_depth < 0:
                     in_design_vars_depth = depth
                 elif block in ("Boundaries", "Excitations") and in_boundaries_depth < 0:
                     in_boundaries_depth = depth
@@ -209,25 +212,26 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
         if not saw_project:
             continue
 
-        # VariableProp(...) can appear anywhere inside project or design Properties
+        # VariableProp(...) belongs to project vars (outside design) or design vars (not 3D object Properties)
         vp = _VAR_PROP_RE.search(line)
         if vp:
             vname, vexpr = vp.group(1), vp.group(2)[:200]
             if current_design is not None:
-                if len(current_design["variables"]) < STATIC_MAX_ITEMS:
+                if in_design_vars_depth > 0 and len(current_design["variables"]) < STATIC_MAX_ITEMS:
                     current_design["variables"][vname] = vexpr
-            else:
+            elif in_proj_vars_depth > 0:
                 if len(project_vars) < STATIC_MAX_ITEMS:
                     project_vars[vname] = vexpr
             continue
 
         if current_bound is not None:
-            bt = _BOUND_TYPE_RE.match(line)
-            if bt:
-                current_bound["type"] = bt.group(1)
-            nm = _NAME_RE.match(line)
-            if nm:
-                current_bound["name"] = nm.group(1)
+            if len(stack) == bound_depth:
+                bt = _BOUND_TYPE_RE.match(line)
+                if bt:
+                    current_bound["type"] = bt.group(1)
+                nm = _NAME_RE.match(line)
+                if nm:
+                    current_bound["name"] = nm.group(1)
             continue
 
         if current_design is not None:
@@ -447,7 +451,12 @@ def _copy(rec, work, limit: int) -> tuple[Any, str | None]:
     if rec.ext == "aedtz":
         with zipfile.ZipFile(source) as box:
             members = [info for info in box.infolist() if not info.is_dir()]
-            if len(members) > MAX_ARCHIVE_MEMBERS or any(m.file_size > MAX_MEMBER_MB << 20 for m in members):
+            total_declared = sum(max(0, m.file_size) for m in members)
+            if (
+                len(members) > MAX_ARCHIVE_MEMBERS
+                or any(m.file_size > MAX_MEMBER_MB << 20 for m in members)
+                or total_declared > limit
+            ):
                 return None, "the archive is too large to unpack for reading: registered, not parsed"
             for info in members:
                 if not _safe_zip_name(info.filename):
@@ -457,9 +466,18 @@ def _copy(rec, work, limit: int) -> tuple[Any, str | None]:
                     return None, "the archive holds a path outside itself: registered, not parsed"
             unpacked = work / "unpacked"
             unpacked.mkdir(parents=True, exist_ok=True)
+            total_written = 0
             for info in members:
-                if not _unpack_member(box, info, unpacked / info.filename):
+                dest = unpacked / info.filename
+                if not _unpack_member(box, info, dest):
                     continue
+                try:
+                    total_written += dest.stat().st_size
+                except OSError:
+                    pass
+                if total_written > limit:
+                    shutil.rmtree(unpacked, ignore_errors=True)
+                    return None, "the archive is too large to unpack for reading: registered, not parsed"
         found = sorted(unpacked.rglob("*.aedt"))
         if not found:
             return None, "the archive holds no .aedt project: registered, not parsed"

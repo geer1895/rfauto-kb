@@ -510,3 +510,53 @@ def test_a_plain_json_rpc_client_gets_the_same_answers_over_http(library: Path) 
     finally:
         server_process.kill()
         server_process.wait()
+
+
+async def test_wave8c_mcp_pagination_errors_and_compact_surface(library: Path) -> None:
+    import re
+
+    from design_kb.memory import add_note
+    from design_kb.store import Store
+
+    store = Store.open(library / "dkb.sqlite3")
+    try:
+        run_id = store.conn.execute("SELECT asset_id FROM assets WHERE kind = 'design_run' LIMIT 1").fetchone()[0]
+        note = add_note(
+            store,
+            "A" * 40 + "B" * 40,
+            [{"asset_id": run_id, "quote": "wilkinson_power_divider"}],
+        )
+        store.commit()
+    finally:
+        store.close()
+
+    full = build_server(library, profile="full")
+    # Note pagination + max_chars=0 guard
+    p1 = await call(full, "dkb_get", {"asset_id": f"note:{note['note_id']}", "max_chars": 20, "offset": 0})
+    assert p1["text_truncated"] is True and p1["text_next_offset"] == 20 and len(p1["claim"]) == 20
+    p_zero = await call(full, "dkb_get", {"asset_id": f"note:{note['note_id']}", "max_chars": 0, "offset": 0})
+    assert p_zero["text"] == "" and p_zero["text_next_offset"] is None
+
+    # dkb_diagnose catches ValueError cleanly
+    bad_diag = await call(full, "dkb_diagnose", {"query": "wilkinson", "bounds_method": "bogus_method"})
+    assert "error" in bad_diag and bad_diag["rules"] == []
+
+    # Compact profile must only mention tools in COMPACT_TOOLS across instructions, dkb_get doc, and prompts.
+    compact = build_server(library, profile="compact")
+    tool_re = re.compile(r"\bdkb_[a-z_]+\b")
+    for name in tool_re.findall(compact.instructions):
+        assert name in COMPACT_TOOLS, f"compact instructions mention {name}"
+    compact_tools = {t.name: t for t in await compact.list_tools()}
+    assert set(compact_tools) == COMPACT_TOOLS
+    for name in tool_re.findall(compact_tools["dkb_get"].description or ""):
+        assert name in COMPACT_TOOLS, f"compact dkb_get doc mentions {name}"
+
+    for prompt_name, args in (
+        ("rf-design-kickoff", {"template": "wilkinson_power_divider"}),
+        ("rf-debug-s-param", {"symptom": "S11 high", "template": "wilkinson_power_divider"}),
+        ("rf-post-run-review", {"asset_id": run_id}),
+    ):
+        rendered = await compact.get_prompt(prompt_name, args)
+        text = rendered.messages[0].content.text
+        for name in tool_re.findall(text):
+            assert name in COMPACT_TOOLS, f"compact prompt {prompt_name} mentions {name}"

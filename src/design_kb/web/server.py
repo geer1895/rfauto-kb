@@ -22,6 +22,7 @@ from ..service import (
     diagnose_design_issue,
     export_prior_spec,
     find_designs_by_spec,
+    get_asset_or_note,
     prior_bounds,
     search_assets,
     verify_answer_citations,
@@ -101,6 +102,19 @@ def _parse_float(raw: str | None) -> float | None:
 
 def _parse_bool(raw: str | None) -> bool:
     return bool(raw and raw.strip().lower() in ("1", "true", "yes", "on"))
+
+
+def _parse_band(raw: str | None) -> list[float] | None:
+    if raw is None or not raw.strip():
+        return None
+    parts = [x.strip() for x in raw.split(",") if x.strip()]
+    if len(parts) != 2:
+        raise ValueError(f"band must contain exactly two finite numbers (low,high), got {raw!r}")
+    lo = float(parts[0])
+    hi = float(parts[1])
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError(f"band values must be finite numbers, got {raw!r}")
+    return [lo, hi]
 
 
 def _band_of(fields: dict[str, Any]) -> list[float] | None:
@@ -204,29 +218,42 @@ def _curve_payload(
     axis = curve["freq_hz"]
     points: list[tuple[float, dict[str, float | None], list[float] | None]] = []
     skipped = 0
+    skipped_channel_pts = 0
+    has_zero_mag = False
     for index, frequency in enumerate(axis):
-        frequency = float(frequency)
+        try:
+            frequency = float(frequency)
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
         if not math.isfinite(frequency):
             skipped += 1
             continue
         row_db: dict[str, float | None] = {}
         s11_pair: list[float] | None = None
-        usable = True
+        any_usable = False
         for name in names:
             pair = curve["s"][name][index]
             try:
                 re_part, im_part = float(pair[0]), float(pair[1])
-            except (TypeError, ValueError):
-                usable = False
-                break
+            except (TypeError, ValueError, IndexError):
+                row_db[name] = None
+                skipped_channel_pts += 1
+                continue
             if not (math.isfinite(re_part) and math.isfinite(im_part)):
-                usable = False
-                break
+                row_db[name] = None
+                skipped_channel_pts += 1
+                continue
+            any_usable = True
             square = re_part * re_part + im_part * im_part
-            row_db[name] = 10.0 * math.log10(square) if square > 0.0 else None
+            if square > 0.0:
+                row_db[name] = 10.0 * math.log10(square)
+            else:
+                row_db[name] = None
+                has_zero_mag = True
             if name == "11":
                 s11_pair = [re_part, im_part]
-        if not usable:
+        if not any_usable:
             skipped += 1
             continue
         points.append((frequency, row_db, s11_pair))
@@ -240,8 +267,10 @@ def _curve_payload(
             f"the sweep holds {read_total} points; {len(points)} are drawn, evenly spaced with the ends kept"
         )
     if skipped:
-        notes.append(f"{skipped} point(s) were skipped: a non-finite frequency or pair")
-    if any(triple[1][name] is None for triple in points for name in names):
+        notes.append(f"{skipped} point(s) were skipped: a non-finite frequency or all channels invalid")
+    if skipped_channel_pts:
+        notes.append(f"{skipped_channel_pts} channel value(s) were null or non-finite and left as gaps")
+    if has_zero_mag:
         notes.append(
             "a magnitude recorded as exactly 0 has no finite dB: it is drawn as null, not a clamped number"
         )
@@ -573,7 +602,7 @@ def build_app(
                     asset = demo_fallback.demo_get_asset(aid)
                 else:
                     with lock:
-                        asset = store.get_asset(aid)
+                        asset = get_asset_or_note(store, aid)
                 if asset is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"no such asset: {aid}"})
                     return
@@ -593,8 +622,12 @@ def build_app(
                 if _is_empty():
                     self._send_json(HTTPStatus.OK, demo_fallback.demo_context(q))
                     return
-                enc = _encoder()
-                rr = _reranker()
+                try:
+                    enc = _encoder()
+                    rr = _reranker()
+                except (ValueError, RuntimeError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
                 with lock:
                     pack = context_pack(
                         store,
@@ -622,8 +655,7 @@ def build_app(
                 try:
                     f0 = _parse_float((qs.get("f0") or [""])[0])
                     top = max(1, min(int((qs.get("top") or ["5"])[0]), 50))
-                    raw_band = (qs.get("band") or [""])[0].strip()
-                    band = [float(x) for x in raw_band.split(",") if x.strip()] if raw_band else None
+                    band = _parse_band((qs.get("band") or [""])[0])
                     with lock:
                         res = prior_bounds(
                             store,
@@ -652,19 +684,25 @@ def build_app(
                 allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
                 method = (qs.get("method") or ["iqr"])[0].strip() or "iqr"
                 substrate = (qs.get("substrate") or [""])[0].strip() or None
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_diagnose(q, template))
-                    return
+                fidelity = (qs.get("fidelity") or [""])[0].strip() or None
                 try:
                     f0 = _parse_float((qs.get("f0") or [""])[0])
                     top = max(1, min(int((qs.get("top") or ["5"])[0]), 25))
+                    band = _parse_band((qs.get("band") or [""])[0])
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_diagnose(q, template))
+                    return
                 # ONNX init and synonym loading outside SQLite lock.
-                enc = _encoder()
-                rr = _reranker()
-                extra = _synonyms()
+                try:
+                    enc = _encoder()
+                    rr = _reranker()
+                    extra = _synonyms()
+                except (ValueError, RuntimeError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
                 with lock:
                     try:
                         res = diagnose_design_issue(
@@ -673,8 +711,10 @@ def build_app(
                             template_family=template,
                             symptom=symptom,
                             f0_ghz=f0,
+                            band_ghz=band,
                             substrate=substrate,
                             top_k=top,
+                            fidelity=fidelity,
                             allow_fake=allow_fake,
                             bounds_method=method,
                             encoder=enc,
@@ -703,8 +743,7 @@ def build_app(
                 try:
                     f0 = _parse_float((qs.get("f0") or [""])[0])
                     seeds = max(0, min(int((qs.get("seeds") or ["3"])[0]), 20))
-                    raw_band = (qs.get("band") or [""])[0].strip()
-                    band = [float(x) for x in raw_band.split(",") if x.strip()] if raw_band else None
+                    band = _parse_band((qs.get("band") or [""])[0])
                     t_bounds = dict(parse_bound_flag(item) for item in qs.get("target_bound", []) if item.strip())
                     with lock:
                         res = export_prior_spec(
@@ -756,8 +795,7 @@ def build_app(
                     ports_raw = (qs.get("ports") or [""])[0].strip()
                     ports = int(ports_raw) if ports_raw else None
                     limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
-                    raw_band = (qs.get("band") or [""])[0].strip()
-                    band = [float(x) for x in raw_band.split(",") if x.strip()] if raw_band else None
+                    band = _parse_band((qs.get("band") or [""])[0])
                     with lock:
                         res = find_designs_by_spec(
                             store,

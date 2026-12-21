@@ -339,27 +339,33 @@ def _scope_matches(scope_template: str, wanted: str) -> bool:
     return scope == wanted or scope.startswith(wanted) or wanted.startswith(scope)
 
 
+_BAND_UNIT_SCALE = {"khz": 1e-6, "mhz": 1e-3, "ghz": 1.0}
+_BAND_ITEM = re.compile(r"(\d+(?:\.\d+)?)\s*(khz|mhz|ghz)?", re.IGNORECASE)
+
+
 def _parse_band(text: str) -> tuple[float, float] | None:
-    """``"2.3-2.5 GHz"`` -> ``(2.3, 2.5)``; supports ``MHz``/``kHz``/``GHz`` and single points."""
+    """``"2.3-2.5 GHz"`` -> ``(2.3, 2.5)``; handles mixed units like ``"900 MHz - 2.4 GHz"``."""
     cleaned = str(text or "").lower().replace("–", "-").replace("—", "-").strip()
-    scale = 1.0
-    if re.search(r"khz\s*$", cleaned):
-        scale = 1e-6
-        cleaned = re.sub(r"\s*khz\s*$", "", cleaned)
-    elif re.search(r"mhz\s*$", cleaned):
-        scale = 1e-3
-        cleaned = re.sub(r"\s*mhz\s*$", "", cleaned)
-    else:
-        cleaned = re.sub(r"\s*ghz\s*$", "", cleaned)
-    cleaned = re.sub(r"\s*to\s*", "-", cleaned.strip())
-    numbers = re.findall(r"\d+(?:\.\d+)?", cleaned)
-    if not numbers:
+    if not cleaned:
         return None
-    if len(numbers) == 1:
-        value = float(numbers[0]) * scale
-        return value, value
-    low, high = sorted(float(item) * scale for item in numbers[:2])
-    return low, high
+    parts = re.split(r"\s*(?:-|to)\s*", cleaned)
+    parsed: list[tuple[float, str | None]] = []
+    for part in parts:
+        match = _BAND_ITEM.search(part.strip())
+        if match:
+            parsed.append((float(match.group(1)), match.group(2).lower() if match.group(2) else None))
+    if not parsed:
+        return None
+    if len(parsed) == 1:
+        val, unit = parsed[0]
+        scale = _BAND_UNIT_SCALE.get(unit or "ghz", 1.0)
+        ghz = val * scale
+        return ghz, ghz
+    (v1, u1), (v2, u2) = parsed[0], parsed[1]
+    fallback_unit = u2 or u1 or "ghz"
+    g1 = v1 * _BAND_UNIT_SCALE.get(u1 or fallback_unit, 1.0)
+    g2 = v2 * _BAND_UNIT_SCALE.get(u2 or fallback_unit, 1.0)
+    return (g1, g2) if g1 <= g2 else (g2, g1)
 
 
 def _bands_overlap(one: tuple[float, float], other: tuple[float, float]) -> bool:

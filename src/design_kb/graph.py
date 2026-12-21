@@ -429,6 +429,7 @@ class _Extractor:
         if chunks is not None:
             notes.update(self._notes_citing([item for chunk in chunks for item in chunk]))
         self._collect_notes(None if chunks is None and note_ids is None else sorted(notes))
+        self._collect_outcome_receipts(chunks)
 
     def _uses_template(self, asset_id: str, family: Any) -> None:
         template_ids, weight = _match_templates(self.templates_by_name, family)
@@ -527,7 +528,10 @@ class _Extractor:
         """Find existing assets that should point AT newly added/updated hub assets."""
         if not hub_ids:
             return set()
-        hub_kinds: dict[str, list[str]] = {"template": [], "rule": [], "design_run": [], "document": []}
+        hub_kinds: dict[str, list[str]] = {
+            "template": [], "rule": [], "design_run": [], "document": [],
+            "s_param": [], "design_point": [], "eval_point": [],
+        }
         for chunk in _chunk_list(hub_ids):
             for row in self.conn.execute(
                 f"SELECT asset_id, kind FROM assets WHERE asset_id IN ({_marks(chunk)})", chunk
@@ -620,7 +624,101 @@ class _Extractor:
             for row in self.conn.execute(_STRUCTURE_SELECT):
                 if row["fid"] in file_ids or row["pid"] in doc_set:
                     sources.add(row["aid"])
+        if hub_kinds["s_param"]:
+            curve_rids: set[str] = set()
+            curve_keys: set[tuple[str, str, str]] = set()
+            curve_files: set[tuple[str, str]] = set()
+            for chunk in _chunk_list(hub_kinds["s_param"]):
+                for row in self.conn.execute(
+                    f"SELECT json_extract(fields_json, '$.run_id') AS rid, "
+                    f"json_extract(fields_json, '$.folder') AS folder, "
+                    f"json_extract(fields_json, '$.point') AS point, "
+                    f"json_extract(fields_json, '$.file') AS file "
+                    f"FROM assets WHERE asset_id IN ({_marks(chunk)})",
+                    chunk,
+                ):
+                    rid, folder, point, file = row["rid"], row["folder"], row["point"], row["file"]
+                    if isinstance(rid, str) and rid:
+                        curve_rids.add(rid)
+                        if isinstance(file, str) and file:
+                            curve_files.add((rid, file))
+                    if all(isinstance(part, str) and part for part in (folder, point, file)):
+                        curve_keys.add((folder, point, file))
+            if curve_rids:
+                for row in self.conn.execute(_KIND_QUERIES[_RUN_KIND]):
+                    if isinstance(row["rid"], str) and row["rid"] in curve_rids:
+                        sources.add(row["asset_id"])
+            if curve_files:
+                for row in self.conn.execute(_KIND_QUERIES[_TRIAL_KIND]):
+                    rid = row["rid"]
+                    if isinstance(rid, str) and rid:
+                        if any((rid, f) in curve_files for f in (row["curve_file"], row["sfile"]) if isinstance(f, str) and f):
+                            sources.add(row["asset_id"])
+            if curve_keys:
+                for row in self.conn.execute(_KIND_QUERIES[_POINT_KIND]):
+                    key = (row["folder"], row["point"], row["curve_file"])
+                    if key in curve_keys:
+                        sources.add(row["asset_id"])
+        if hub_kinds["design_point"]:
+            point_keys: set[tuple[str, str, str]] = set()
+            for chunk in _chunk_list(hub_kinds["design_point"]):
+                for row in self.conn.execute(
+                    f"SELECT json_extract(fields_json, '$.folder') AS folder, "
+                    f"json_extract(fields_json, '$.point') AS point, "
+                    f"json_extract(fields_json, '$.curve.file') AS curve_file "
+                    f"FROM assets WHERE asset_id IN ({_marks(chunk)})",
+                    chunk,
+                ):
+                    key = (row["folder"], row["point"], row["curve_file"])
+                    if all(isinstance(part, str) and part for part in key):
+                        point_keys.add(key)
+            if point_keys:
+                for row in self.conn.execute(_KIND_QUERIES[_CURVE_KIND]):
+                    key = (row["folder"], row["point"], row["file"])
+                    if key in point_keys:
+                        sources.add(row["asset_id"])
+        if hub_kinds["eval_point"]:
+            eval_rids: set[str] = set()
+            for chunk in _chunk_list(hub_kinds["eval_point"]):
+                for row in self.conn.execute(
+                    f"SELECT json_extract(fields_json, '$.run_id') AS rid "
+                    f"FROM assets WHERE asset_id IN ({_marks(chunk)})",
+                    chunk,
+                ):
+                    if isinstance(row["rid"], str) and row["rid"]:
+                        eval_rids.add(row["rid"])
+            if eval_rids:
+                for row in self.conn.execute(_KIND_QUERIES[_RUN_KIND]):
+                    if isinstance(row["rid"], str) and row["rid"] in eval_rids:
+                        sources.add(row["asset_id"])
         return sources
+
+    def _collect_outcome_receipts(self, chunks: list[list[str]] | None) -> None:
+        """Load durable validation/refutation receipts so they survive full graph rebuilds."""
+        has_table = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'outcome_receipts'"
+        ).fetchone()
+        if not has_table:
+            return
+        if chunks is None:
+            rows = list(self.conn.execute(
+                "SELECT source_asset_id, target_asset_id, outcome FROM outcome_receipts "
+                "ORDER BY created_at, rowid"
+            ))
+        else:
+            rows = []
+            for chunk in chunks:
+                marks = _marks(chunk)
+                rows.extend(self.conn.execute(
+                    f"SELECT source_asset_id, target_asset_id, outcome FROM outcome_receipts "
+                    f"WHERE source_asset_id IN ({marks}) OR target_asset_id IN ({marks}) "
+                    f"ORDER BY created_at, rowid",
+                    (*chunk, *chunk),
+                ))
+        for src_id, dst_id, outcome in rows:
+            rel = str(outcome or "").strip()
+            if rel in (REL_VALIDATED_BY, REL_REFUTED_BY):
+                self.add(src_id, dst_id, rel, _WEIGHT_EXACT, "outcome_receipts")
 
     def _collect_notes(self, note_ids: list[str] | None) -> None:
         if note_ids is None:

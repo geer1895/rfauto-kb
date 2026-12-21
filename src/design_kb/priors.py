@@ -59,6 +59,7 @@ def outcome_points_pack(
     metric_key: str | None = "s11_db_max_in_band",
     fidelity: str | None = None,
     allow_fake: bool = False,
+    include_unverified: bool = False,
 ) -> dict[str, Any]:
     """Collect historical single-run ``design_run`` assets that record both ``params`` and ``outcome`` metrics.
 
@@ -67,6 +68,8 @@ def outcome_points_pack(
     (runs record the same quantity under plain and band-suffixed names, such as
     ``s11_db_max_in_band@2.3-2.5``); such a point's cost is the run's own, or 0 when it has none.
     """
+    from .contract_bridge import is_contract_verified
+
     points: list[dict[str, Any]] = []
     recorded_bounds: dict[str, dict[str, float]] = {}
     rows = store.conn.execute(
@@ -75,6 +78,8 @@ def outcome_points_pack(
     ).fetchall()
     for row in rows:
         fields = json.loads(row["fields_json"] or "{}")
+        if not include_unverified and is_contract_verified(fields) is False:
+            continue
         tier = str(fields.get("fidelity_tier") or fields.get("channel") or "")
         if not allow_fake and tier == "fake":
             continue

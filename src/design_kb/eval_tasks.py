@@ -66,8 +66,9 @@ _TOOLS = (
 
 # Keys whose values echo caller-supplied request parameters and must never
 # satisfy answer expectations (anti-false-positive guard).
-_ECHO_WRAPPER_KEYS = frozenset({"query", "request", "inputs", "filters", "target_bounds"})
-_SPEC_ECHO_KEYS = frozenset({"template", "band", "substrate", "real_solver_only"})
+_ECHO_WRAPPER_KEYS = frozenset({"query", "request", "inputs", "filters", "target_bounds", "specs", "facets"})
+_SPEC_ECHO_KEYS = frozenset({"template", "template_family", "band", "substrate", "real_solver_only", "allow_fake"})
+_NEGATIVE_SECTIONS = frozenset({"anti_patterns", "caution_zones", "excluded", "excluded_sources"})
 
 
 def load_tasks(path: Path) -> list[dict[str, Any]]:
@@ -240,7 +241,7 @@ def _strip_echoed_inputs(outcome: dict[str, Any], inputs: dict[str, Any] | None)
                 sk: sv for sk, sv in value.items() if sk not in _SPEC_ECHO_KEYS
             }
             continue
-        if key in ("template", "band", "substrate", "real_solver_only") and key in inp:
+        if key in ("template", "template_family", "band", "substrate", "real_solver_only", "allow_fake") and key in inp:
             if value == inp[key] or (inp[key] is None and value == ""):
                 continue
         cleaned[key] = value
@@ -353,29 +354,39 @@ def _num(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
 
 
-def _collect(value: Any, parts: list[str]) -> list[Any]:
-    """Everything found at a dotted path, anywhere in the answer: ``params.arm_len_mm`` finds every hit's.
+def _collect(value: Any, parts: list[str], *, anchor: bool = True) -> list[Any]:
+    """Everything found at a dotted path in the answer.
 
-    A key exists only where it is set to something other than ``None``: a
-    recorded-but-empty field is not a field the answer really carries.
+    When ``anchor=True`` (the default at the top level) and ``parts[0]`` matches
+    a top-level section key present in ``value`` (e.g. ``best_examples.params.x``
+    or ``recommended_bounds.arm_len_mm``), search stays anchored inside that
+    section so ``anti_patterns`` / ``caution_zones`` / ``excluded`` cannot
+    falsely satisfy positive checks. For unanchored paths (e.g. ``params.x``),
+    negative/excluded sections are skipped at the top level.
     """
     if not parts:
         return []
     found: list[Any] = []
     key = parts[0]
     if isinstance(value, dict):
+        if anchor and len(parts) > 1 and key in value:
+            if value[key] is None:
+                return []
+            return _collect(value[key], parts[1:], anchor=False)
         if key in value and value[key] is not None:
             if len(parts) == 1:
                 found.append(value[key])
             else:
-                found.extend(_collect(value[key], parts[1:]))
-        for item in value.values():
+                found.extend(_collect(value[key], parts[1:], anchor=False))
+        for item_key, item in value.items():
+            if anchor and item_key in _NEGATIVE_SECTIONS:
+                continue
             if isinstance(item, (dict, list)):
-                found.extend(_collect(item, parts))
+                found.extend(_collect(item, parts, anchor=False))
     elif isinstance(value, list):
         for item in value:
             if isinstance(item, (dict, list)):
-                found.extend(_collect(item, parts))
+                found.extend(_collect(item, parts, anchor=False))
     return found
 
 

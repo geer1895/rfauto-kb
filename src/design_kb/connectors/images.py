@@ -79,8 +79,13 @@ class ImageConnector:
         return library("PIL") is not None
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
-        assert library("PIL") is not None
-        from PIL import Image
+        try:
+            from PIL import Image
+        except ImportError:
+            draft = catalog_draft(ctx.file)
+            draft.fields["note"] = 'Pillow is not installed (pip install -e ".[docs]"); image registered only'
+            yield draft
+            return
 
         rec = ctx.file
         try:

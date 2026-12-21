@@ -141,8 +141,8 @@ def _field_condition(key: str, op: str, value: str) -> tuple[str, list[Any]]:
             )
         if numeric:
             return (
-                f"({expr} IS NULL OR {jtype} NOT IN ('integer','real') OR CAST({expr} AS REAL) != ?)",
-                [path, path, path, float(value)],
+                f"({expr} IS NULL OR NOT (({jtype} IN ('integer','real') AND CAST({expr} AS REAL) = ?) OR ({jtype} = 'text' AND {expr} = ?)))",
+                [path, path, path, float(value), path, path, value],
             )
         return f"({expr} IS NULL OR {expr} != ?)", [path, path, value]
     if op in _RANGE_OPS:
@@ -152,10 +152,11 @@ def _field_condition(key: str, op: str, value: str) -> tuple[str, list[Any]]:
             [path, float(value), path],
         )
     if op == "contains":
-        pattern = f"%{value}%"
+        escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
         return (
-            f"({expr} LIKE ? OR EXISTS (SELECT 1 FROM json_each(a.fields_json, ?) "
-            "WHERE json_each.value LIKE ?))",
+            f"({expr} LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(a.fields_json, ?) "
+            "WHERE json_each.value LIKE ? ESCAPE '\\'))",
             [path, pattern, path, pattern],
         )
     raise ValueError(f"unknown operator {op!r}")
@@ -246,24 +247,33 @@ def run_search(store: Store, query: SearchQuery) -> tuple[list[dict[str, Any]], 
     sql = build_query(store, query)
     covered = _COVERED if sql.has_text else ""
     conn = store.conn
-    total = conn.execute(
-        f"{sql.with_clause()}SELECT COUNT(*) FROM assets a {covered} WHERE {sql.where}", sql.params_for()
-    ).fetchone()[0]
     rows = conn.execute(
         f"{sql.with_clause(ranked=True)}SELECT a.asset_id, a.kind, a.title, a.level, a.method, a.locator, a.text, "
         "a.fields_json, a.tags_json, a.evidence_json, "
         f"{'r.rank' if sql.has_text else '0.0'} AS score, "
-        f"{'cov.covered' if sql.has_text else '0'} AS covered "
+        f"{'cov.covered' if sql.has_text else '0'} AS covered, "
+        "COUNT(*) OVER() AS _total_rows "
         f"FROM assets a {covered}{' JOIN ranked r ON r.asset_id = a.asset_id' if sql.has_text else ''} "
         f"WHERE {sql.where} ORDER BY {sql.order} LIMIT ? OFFSET ?",
         (*sql.params_for(ranked=True), int(query.limit), int(query.offset)),
     ).fetchall()
+    if rows:
+        total = int(rows[0]["_total_rows"])
+    elif query.offset > 0 or query.limit <= 0:
+        total = int(
+            conn.execute(
+                f"{sql.with_clause()}SELECT COUNT(*) FROM assets a {covered} WHERE {sql.where}",
+                sql.params_for(),
+            ).fetchone()[0]
+        )
+    else:
+        total = 0
     hits = [_hit(row, query.text, len(sql.terms)) for row in rows]
     for asset_id, files in store.asset_files([hit["asset_id"] for hit in hits]).items():
         for hit in hits:
             if hit["asset_id"] == asset_id:
                 hit["files"] = files
-    return hits, int(total)
+    return hits, total
 
 
 def _safe_json_load(value: Any) -> Any:
@@ -507,7 +517,7 @@ def fold_copies(store: Store, hits: list[dict[str, Any]]) -> list[dict[str, Any]
 def _word_page(store: Store, query: SearchQuery, alias_text: str) -> tuple[list[dict[str, Any]], int]:
     """A page of word hits with copies folded. More is ranked than asked for, so folding leaves the page full."""
     need = max(query.limit + query.offset, 1)
-    wide = replace(query, limit=min(max(need * 3, 12), 500))
+    wide = replace(query, limit=min(max(need * 3, 12), 500), offset=0)
     if alias_text:
         hits, total = _word_search_with_aliases(store, wide, alias_text)
     else:
@@ -791,11 +801,30 @@ def hybrid_search(
         for _round in range(_DEEPEN_ROUNDS):
             if max(reranked.values(), default=0.0) >= _DEEPEN_ABOVE:
                 break
-            more = [aid for aid, _score in fused if aid not in reranked and aid not in seen_pool]
-            more = more[:pool_rerank]
+            more: list[str] = []
+            for aid, _score in fused:
+                if aid in reranked or aid in seen_pool:
+                    continue
+                if kind_of(aid) == "record" and record_seen >= record_cap:
+                    if aid not in skipped_records:
+                        skipped_records.append(aid)
+                    continue
+                seen_pool.add(aid)
+                if kind_of(aid) == "record":
+                    record_seen += 1
+                more.append(aid)
+                if len(more) >= pool_rerank:
+                    break
+            if not more:
+                for aid in skipped_records:
+                    if aid in reranked or aid in seen_pool:
+                        continue
+                    seen_pool.add(aid)
+                    more.append(aid)
+                    if len(more) >= pool_rerank:
+                        break
             if not more:
                 break
-            seen_pool.update(more)
             deeper = reranker.score(
                 query.text,
                 [_rerank_passage(*texts_map.get(aid, ("", "", "", ""))) for aid in more],

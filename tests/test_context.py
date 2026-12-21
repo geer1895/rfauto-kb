@@ -102,7 +102,8 @@ def test_a_pack_stays_inside_its_budget_and_says_what_it_left_out(store: Store) 
     assert 0 < len(pack["items"]) < pack["candidates"]  # ran out of room before it ran out of material
     assert sum(len(item["text"]) for item in pack["items"]) <= 120
     assert pack["omitted"] == pack["candidates"] - len(pack["items"])
-    assert all(item["truncated"] is False for item in pack["items"])  # short items, simply fewer of them
+    assert pack["items"][0]["truncated"] is False
+    assert any(item["truncated"] is True for item in pack["items"])  # clipped item truthfully reports truncated
 
 
 def test_the_pack_warns_when_the_best_points_sit_against_a_bound(store: Store) -> None:

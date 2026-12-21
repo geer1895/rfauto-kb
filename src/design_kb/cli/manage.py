@@ -253,7 +253,13 @@ def register(
             raise typer.Exit(code=1) from exc
         finally:
             session.close()
-        _emit(review, True)
+        if json_output:
+            _emit(review, True)
+        else:
+            typer.echo(
+                f"review {review.get('review_id', '?')} ({review.get('status', '?')}): "
+                f"caption queued for {asset_id}"
+            )
 
     @app.command()
     def extract(
@@ -290,7 +296,13 @@ def register(
             raise typer.Exit(code=1) from exc
         finally:
             session.close()
-        _emit(review, True)
+        if json_output:
+            _emit(review, True)
+        else:
+            typer.echo(
+                f"review {review.get('review_id', '?')} ({review.get('status', '?')}): "
+                f"extraction queued for {asset_id} ({len(questions)} field(s))"
+            )
 
     @models_app.command("check")
     def models_check(
@@ -651,6 +663,7 @@ def register(
     @app.command()
     def serve(
         ctx: typer.Context,
+        home: Annotated[Path | None, typer.Option("--home", help="Library folder.")] = None,
         host: Annotated[str, typer.Option("--host", help="Bind host. Loopback by default.")] = "127.0.0.1",
         port: Annotated[int, typer.Option("--port", help="HTTP port.")] = 8780,
     ) -> None:
@@ -659,7 +672,8 @@ def register(
 
         session: Session = ctx.obj
         try:
-            serve_http(session.config().home, host=host, port=port)
+            target_home = home or session.home or session.config().home
+            serve_http(target_home, host=host, port=port)
         finally:
             session.close()
 
@@ -720,7 +734,7 @@ def register(
         asset_id: Annotated[list[str], typer.Argument(help="Asset id(s) to start from.")],
         hops: Annotated[int, typer.Option("--hops", help="How many relations to follow (1 to 3).")] = 1,
         limit: Annotated[int, typer.Option("--limit", help="At most this many ids.")] = 200,
-        json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print JSON.")] = True,
     ) -> None:
         """What the relations lead to, each id with how it was reached."""
         from ..graph import neighbors
@@ -744,7 +758,7 @@ def register(
         ctx: typer.Context,
         asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`.")],
         hops: Annotated[int, typer.Option("--hops", help="2 also lists runs of the same template family.")] = 1,
-        json_output: Annotated[bool, typer.Option("--json", help="Print the links as JSON.")] = True,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the links as JSON.")] = True,
     ) -> None:
         """What an asset states about itself: its points, its family, the document it sits in.
 

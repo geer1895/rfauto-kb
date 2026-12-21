@@ -70,14 +70,23 @@ function applyLanguage(lang) {
 }
 
 async function openAsset(id) {
-  const { ok, data } = await api.asset(id);
-  if (!ok || !data) return;
+  const { ok, status, data } = await api.asset(id);
+  const dlg = document.getElementById('dlg');
+  if (!ok || !data || data.error) {
+    const msg = (data && data.error) || `HTTP ${status}`;
+    document.getElementById('dlgTitle').textContent = t('common.error', { msg });
+    document.getElementById('dlgSrc').textContent = `id=${id}`;
+    document.getElementById('dlgText').textContent = msg;
+    document.getElementById('dlgFields').textContent = '{}';
+    dlg.showModal();
+    return;
+  }
   document.getElementById('dlgTitle').textContent = `[${data.kind}] ${data.title}`;
   const files = (data.files || []).map((f) => `${f.root}:${f.rel_path || f.path || ''}`).join(' | ');
   document.getElementById('dlgSrc').textContent = `${files}${data.locator ? ` (${data.locator})` : ''}  id=${data.asset_id}`;
   document.getElementById('dlgText').textContent = data.text || '(empty)';
   document.getElementById('dlgFields').textContent = JSON.stringify(data.fields || {}, null, 2);
-  document.getElementById('dlg').showModal();
+  dlg.showModal();
 }
 
 function verifyCitations(citations) {

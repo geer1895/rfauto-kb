@@ -135,20 +135,62 @@ def rerender(path: Path) -> int:
     """Rebuild a finished run's report with this version of the code, from what was recorded."""
     report = json.loads(path.read_text(encoding="utf-8"))
     report["settings"].setdefault("margin", 0.0)
-    report.setdefault("summary", {})
     report.setdefault("rfauto", {}).setdefault("commit", report["rfauto"].get("commit_at_start"))
     report["rfauto"].setdefault("git_sha_written_by_tool", [])
-    both = [(pair["random"], pair["prior"]) for pair in report.get("pairs", [])
-            if pair.get("random") and pair.get("prior")]
+    pairs = report.get("pairs", [])
+    target = float(report["settings"]["target"])
+    budget = int(report["settings"]["budget"])
 
     def record(saved: dict[str, Any]) -> ArmRecord:
-        return ArmRecord(saved["study"], saved["run_id"], saved["costs"])
-
-    if both and "prior_against_random" not in report["summary"]:
-        report["summary"]["prior_against_random"] = paired_summary(
-            [record(random) for random, _ in both], [record(prior) for _, prior in both],
-            target=float(report["settings"]["target"]), budget=int(report["settings"]["budget"]),
+        return ArmRecord(
+            saved["study"],
+            saved["run_id"],
+            saved["costs"],
+            start_check=saved.get("start_check") or {},
         )
+
+    summary: dict[str, Any] = {}
+    cold_records = [record(pair["cold"]) for pair in pairs if pair.get("cold")]
+    if cold_records:
+        summary["cold"] = cold_summary(cold_records, target=target)
+    for name in ("prior", "random"):
+        present = [
+            (record(pair["cold"]), record(pair[name]))
+            for pair in pairs
+            if pair.get("cold") and pair.get(name)
+        ]
+        if present:
+            arm_sum = paired_summary(
+                [cold_rec for cold_rec, _ in present],
+                [arm_rec for _, arm_rec in present],
+                target=target,
+                budget=budget,
+            )
+            arm_sum["pairs_without_arm"] = len(pairs) - len(present)
+            prev_offered = (report.get("summary") or {}).get(name, {}).get("reached_on_offered_point")
+            computed_offered = sum(
+                1
+                for _, arm_rec in present
+                if any(cost is not None and cost <= target for cost in (arm_rec.start_check or {}).get("costs", []))
+            )
+            has_start_check = any((arm_rec.start_check or {}).get("costs") for _, arm_rec in present)
+            arm_sum["reached_on_offered_point"] = (
+                computed_offered if has_start_check else (prev_offered if prev_offered is not None else 0)
+            )
+            summary[name] = arm_sum
+    both = [
+        (record(pair["random"]), record(pair["prior"]))
+        for pair in pairs
+        if pair.get("random") and pair.get("prior")
+    ]
+    if both:
+        summary["prior_against_random"] = paired_summary(
+            [random_rec for random_rec, _ in both],
+            [prior_rec for _, prior_rec in both],
+            target=target,
+            budget=budget,
+        )
+    report["summary"] = summary
     write(path.parent, path.stem, report)
     print(markdown(report))
     return 0

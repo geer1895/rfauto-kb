@@ -8,6 +8,7 @@ against a target recipe, and selects diverse warm-start seeds via farthest-point
 
 from __future__ import annotations
 
+import json
 import math
 import statistics
 from typing import Any
@@ -139,6 +140,7 @@ def build_prior_spec(
     substrate: str | None = None,
     fidelity: str | None = None,
     allow_fake: bool = False,
+    include_unverified: bool = False,
     include_outcomes: bool = True,
     method: str = "iqr",
     margin_ratio: float = 0.15,
@@ -148,6 +150,7 @@ def build_prior_spec(
     exclude_target_le: float | None = None,
 ) -> dict[str, Any]:
     """Build an optimizer-ready prior spec with PiBO distributions, drift guard, and diverse seeds."""
+    from .contract_bridge import is_contract_verified
     from .service import prior_pack
 
     parsed_targets = _parse_target_bounds(target_bounds)
@@ -162,6 +165,21 @@ def build_prior_spec(
         allow_fake=allow_fake,
     )
     enriched = enrich_pack_metrics(store, pack)
+    if not include_unverified and enriched.get("points"):
+        p_aids = [str(pt["asset_id"]) for pt in enriched["points"] if pt.get("asset_id")]
+        unverified_ids: set[str] = set()
+        for start in range(0, len(p_aids), 400):
+            chunk = p_aids[start : start + 400]
+            marks = ",".join("?" * len(chunk))
+            for r in store.conn.execute(
+                f"SELECT asset_id, fields_json FROM assets WHERE asset_id IN ({marks})", chunk
+            ):
+                if is_contract_verified(json.loads(r["fields_json"] or "{}")) is False:
+                    unverified_ids.add(str(r["asset_id"]))
+        if unverified_ids:
+            enriched["points"] = [
+                pt for pt in enriched["points"] if str(pt.get("asset_id") or "") not in unverified_ids
+            ]
 
     if include_outcomes:
         out_pack = outcome_points_pack(
@@ -170,6 +188,7 @@ def build_prior_spec(
             metric_key=metric_key,
             fidelity=fidelity,
             allow_fake=allow_fake,
+            include_unverified=include_unverified,
         )
         seen = {pt.get("asset_id") for pt in enriched.get("points") or []}
         want_sub = substrate_key(substrate) if substrate else ""
@@ -281,15 +300,13 @@ def build_prior_spec(
         if bounds and not all(_is_num(params.get(name)) for name in bounds):
             continue
         kept_points.append(pt)
-    kept_points.sort(
-        key=lambda pt: (
-            float(pt["cost"]) if _is_num(pt.get("cost")) else float("inf"),
-            _metric_value_for_leakage(pt.get("metrics") or {}, metric_key)
-            if _metric_value_for_leakage(pt.get("metrics") or {}, metric_key) is not None
-            else float("inf"),
-            str(pt.get("asset_id") or ""),
-        )
-    )
+    def _kept_sort_key(pt: dict[str, Any]) -> tuple[float, float, str]:
+        cost_val = float(pt["cost"]) if _is_num(pt.get("cost")) else float("inf")
+        mv = _metric_value_for_leakage(pt.get("metrics") or {}, metric_key)
+        sort_metric = mv if mv is not None else cost_val
+        return (cost_val, sort_metric, str(pt.get("asset_id") or ""))
+
+    kept_points.sort(key=_kept_sort_key)
     chosen = kept_points[:effective_top_k]
 
     pibo_priors: dict[str, dict[str, Any]] = {}

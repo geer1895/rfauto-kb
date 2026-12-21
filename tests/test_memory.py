@@ -212,3 +212,12 @@ def test_returned_notes_carry_provenance_a_reader_can_check(tmp_path) -> None:
     store._delete_assets([section])
     assert notes_for(store) == []
     store.close()
+
+
+def test_parse_band_mixed_units() -> None:
+    from design_kb.memory import _parse_band
+
+    assert _parse_band("900 MHz - 2.4 GHz") == pytest.approx((0.9, 2.4))
+    assert _parse_band("2.4 GHz to 900 MHz") == pytest.approx((0.9, 2.4))
+    assert _parse_band("2300-2500 MHz") == pytest.approx((2.3, 2.5))
+    assert _parse_band("500 kHz - 1 MHz") == pytest.approx((0.0005, 0.001))

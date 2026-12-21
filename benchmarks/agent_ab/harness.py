@@ -208,7 +208,9 @@ def score_response(
     citations_verified: list[str] = []
     citations_invalid: list[str] = []
     for cid in citations_found:
-        if store is not None:
+        if store is not None and allowed_asset_ids is not None:
+            valid = (cid in allowed_set) and (get_asset_or_note(store, cid) is not None)
+        elif store is not None:
             valid = get_asset_or_note(store, cid) is not None
         elif allowed_asset_ids is not None:
             valid = cid in allowed_set

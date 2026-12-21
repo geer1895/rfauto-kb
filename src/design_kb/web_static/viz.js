@@ -94,9 +94,11 @@ export function buildPairedTrace(xs, ys) {
 }
 
 export function niceTicks(lo, hi, count = 6) {
-  const span = hi - lo || 1;
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [];
+  if (lo === hi) return [Number(lo.toPrecision(10))];
+  const span = hi - lo;
   const rawStep = span / Math.max(1, count);
-  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const mag = Math.pow(10, Math.floor(Math.log10(Math.abs(rawStep))));
   const err = rawStep / mag;
   const mult = err >= 7.5 ? 10 : err >= 3.5 ? 5 : err >= 1.5 ? 2 : 1;
   const step = stepClean(stepVal(mag, mult));
@@ -105,7 +107,7 @@ export function niceTicks(lo, hi, count = 6) {
   for (let v = start; v <= hi + step * 1e-9; v += step) {
     out.push(Number(v.toPrecision(10)));
   }
-  return out;
+  return out.length ? out : [Number(lo.toPrecision(10))];
 }
 
 function stepVal(mag, mult) {
@@ -353,6 +355,7 @@ export function renderSParamChart(container, curves, band, opts = {}) {
 
   svg.addEventListener('mousemove', (ev) => {
     const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     const xSvg = ((ev.clientX - rect.left) / rect.width) * W;
     if (xSvg < L || xSvg > W - R) {
       cross.setAttribute('opacity', '0');
@@ -509,7 +512,7 @@ export function renderSmithChart(container, curves, opts = {}) {
         re: g.re,
         im: g.im,
         clamped: g.clamped,
-        fGhz: freqs[i] ? freqs[i] / 1e9 : NaN,
+        fGhz: freqs[i] != null && freqs[i] !== '' && Number.isFinite(Number(freqs[i])) ? Number(freqs[i]) / 1e9 : NaN,
         title: curve.title || curve.asset_id,
       });
     }
@@ -531,6 +534,7 @@ export function renderSmithChart(container, curves, opts = {}) {
 
   svg.addEventListener('mousemove', (ev) => {
     const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     const mx = ((ev.clientX - rect.left) / rect.width) * size;
     const my = ((ev.clientY - rect.top) / rect.height) * size;
     let best = null;
@@ -572,8 +576,9 @@ export function renderSmithChart(container, curves, opts = {}) {
 
 export function renderParetoChart(container, data, onOpenAsset, opts = {}) {
   const cc = colors();
+  const isFiniteVal = (v) => v != null && v !== '' && Number.isFinite(Number(v));
   const rawPts = (data.plot_points || []).filter(
-    (p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)),
+    (p) => p && isFiniteVal(p.x) && isFiniteVal(p.y),
   );
   if (!rawPts.length) {
     const empty = document.createElement('div');
@@ -587,7 +592,7 @@ export function renderParetoChart(container, data, onOpenAsset, opts = {}) {
   const objX = (data.objectives && data.objectives[0]) || { metric: 'x', direction: 'min' };
   const objY = (data.objectives && data.objectives[1]) || { metric: 'y', direction: 'min' };
   const objZ = (data.objectives && data.objectives[2]) || null;
-  const zVals = objZ ? pts.map((p) => Number(p.z)).filter(Number.isFinite) : [];
+  const zVals = objZ ? pts.filter((p) => isFiniteVal(p.z)).map((p) => Number(p.z)) : [];
   const hasZ = Boolean(objZ && zVals.length >= 1);
   const zLo = hasZ ? Math.min(...zVals) : 0;
   const zHi = hasZ ? Math.max(...zVals) : 1;
@@ -633,9 +638,23 @@ export function renderParetoChart(container, data, onOpenAsset, opts = {}) {
     'text-anchor': 'middle', transform: `rotate(-90 15 ${yMid})`,
   });
 
-  // Connect sorted front points with a subtle line
+  // Connect sorted front points only for 2-objective or monotone non-dominated projection.
   const frontSorted = pts.filter((p) => p.on_front).sort((a, b) => Number(a.x) - Number(b.x));
-  if (frontSorted.length >= 2) {
+  let isMonotone = true;
+  if (frontSorted.length >= 3) {
+    let dir = 0;
+    for (let i = 1; i < frontSorted.length; i += 1) {
+      const dy = Number(frontSorted[i].y) - Number(frontSorted[i - 1].y);
+      if (Math.abs(dy) <= 1e-12) continue;
+      const stepDir = dy > 0 ? 1 : -1;
+      if (dir === 0) dir = stepDir;
+      else if (stepDir !== dir) {
+        isMonotone = false;
+        break;
+      }
+    }
+  }
+  if (!hasZ && isMonotone && frontSorted.length >= 2) {
     let fd = '';
     frontSorted.forEach((p, i) => {
       fd += (i === 0 ? 'M' : 'L') + sx(Number(p.x)).toFixed(2) + ' ' + sy(Number(p.y)).toFixed(2);
@@ -651,7 +670,7 @@ export function renderParetoChart(container, data, onOpenAsset, opts = {}) {
 
   for (const pt of pts) {
     let fill = pt.on_front ? cc.accent : cc.ink;
-    if (hasZ && Number.isFinite(Number(pt.z))) {
+    if (hasZ && isFiniteVal(pt.z)) {
       const zn = zHi > zLo ? (Number(pt.z) - zLo) / (zHi - zLo) : 0.5;
       fill = colorRamp(zn);
     }
@@ -666,7 +685,7 @@ export function renderParetoChart(container, data, onOpenAsset, opts = {}) {
     });
     dot.style.cursor = 'pointer';
     dot.addEventListener('mouseenter', () => {
-      const zTxt = hasZ && Number.isFinite(Number(pt.z)) ? ` | ${objZ.metric}=${Number(pt.z).toFixed(3)}` : '';
+      const zTxt = hasZ && isFiniteVal(pt.z) ? ` | ${objZ.metric}=${Number(pt.z).toFixed(3)}` : '';
       readout.textContent = `${pt.asset_id} | rank ${pt.rank}${pt.on_front ? ' ★' : ''} | ${objX.metric}=${Number(pt.x).toFixed(3)} | ${objY.metric}=${Number(pt.y).toFixed(3)}${zTxt}`;
     });
     dot.addEventListener('click', () => {

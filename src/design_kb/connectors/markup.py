@@ -23,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib import import_module
 from typing import Any
+from urllib.parse import unquote
 from xml.etree import ElementTree
 
 from ..contracts import AssetDraft, ExtractContext, Level
@@ -251,8 +252,10 @@ def _caption_after(tag: Any) -> str:
 def _is_icon(picture: Any) -> bool:
     small = any(str(picture.get(name)).isdigit() and 0 < int(picture.get(name)) < MIN_PICTURE_PX
                 for name in ("width", "height"))
-    clue = " ".join(str(picture.get(name) or "") for name in ("class", "src", "role", "aria-hidden"))
-    return small or bool(re.search(r"\b(icon|logo|avatar|sprite|emoji|badge)\b|aria-hidden=\"?true", clue))
+    if str(picture.get("aria-hidden") or "").strip().lower() == "true":
+        return True
+    clue = " ".join(str(picture.get(name) or "") for name in ("class", "src", "role"))
+    return small or bool(re.search(r"\b(icon|logo|avatar|sprite|emoji|badge)\b", clue, re.IGNORECASE))
 
 
 def _keep_picture(ctx: ExtractContext, locator: str, src: Any,
@@ -328,10 +331,15 @@ class EpubConnector:
             builder.note("the package document could not be read")
             return
         folder = posixpath.dirname(package)
+        namelist_set = set(book.namelist())
 
         def read(relative: str) -> bytes | None:
-            name = posixpath.normpath(posixpath.join(folder, relative))
-            if name.startswith("..") or name not in book.namelist():
+            decoded = unquote(relative).split("#", 1)[0]
+            if decoded.startswith("/"):
+                name = posixpath.normpath(decoded.lstrip("/"))
+            else:
+                name = posixpath.normpath(posixpath.join(folder, decoded))
+            if name.startswith("..") or name not in namelist_set:
                 return None
             if book.getinfo(name).file_size > MAX_RESOURCE_MB << 20:
                 return None
@@ -343,18 +351,20 @@ class EpubConnector:
             if tag == "metadata":
                 builder.info.update(_metadata(element))
             elif tag == "item" and element.get("id"):
-                items[element.get("id")] = (element.get("href") or "", element.get("media-type") or "")
+                raw_href = element.get("href") or ""
+                items[element.get("id")] = (unquote(raw_href), element.get("media-type") or "")
         order = [(element.get("idref") or "") for element in document.iter() if element.tag.endswith("itemref")]
         builder.info["n_chapters"] = len(order)
         for number, idref in enumerate(order, start=1):
             href, media = items.get(idref, ("", ""))
             if media not in _XHTML or not href:
                 continue
-            data = read(href.split("#")[0])
+            clean_href = href.split("#", 1)[0]
+            data = read(clean_href)
             if data is None:
                 builder.note(f"chapter {number} is missing")
                 continue
-            chapter_folder = posixpath.dirname(href.split("#")[0])
+            chapter_folder = posixpath.dirname(clean_href.lstrip("/"))
             meta = read_markup(data, builder, prefix=f"c{number}", ctx=ctx, chapter=number, chapter_file=href,
                                load=lambda reference, base=chapter_folder: read(
                                    _relative(reference, base)))

@@ -332,6 +332,7 @@ def match_source_tasks(
     substrate: str | dict[str, Any] | None = None,
     top_k: int = 5,
     allow_fake: bool = False,
+    include_unverified: bool = False,
     substrates: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Candidate source tasks for a transfer, best first.
@@ -345,6 +346,8 @@ def match_source_tasks(
     (``points``, capped per run). Nothing here is rescaled: the distances are
     bookkeeping on recorded bands, names and substrate constants.
     """
+    from .contract_bridge import is_contract_verified
+
     tmap = _template_substrate_map(store)
     target_sub = _resolve_substrate(store, substrate, tmap, substrates)
     f_target = _center_ghz(band_ghz)
@@ -354,6 +357,8 @@ def match_source_tasks(
     rows = store.conn.execute("SELECT asset_id, fields_json FROM assets WHERE kind = 'design_run'").fetchall()
     for row in rows:
         fields = json.loads(row["fields_json"] or "{}")
+        if not include_unverified and is_contract_verified(fields) is False:
+            continue
         tier = str(fields.get("fidelity_tier") or fields.get("channel") or "")
         if not allow_fake and tier == "fake":
             continue
@@ -710,8 +715,8 @@ def suggest_scaled_bounds(
     docstring for what scales, what does not, and why this is first order.
     """
     f_target = _center_ghz(target_band_ghz)
-    if f_target is None:
-        raise ValueError("target_band_ghz must be a frequency or a [low, high] band in GHz")
+    if f_target is None or not math.isfinite(f_target) or f_target <= 0.0:
+        raise ValueError("target_band_ghz must be a positive frequency or [low, high] band in GHz")
     # Any outcome will do: the scaling needs the parameters and the band, not one named metric.
     pack = outcome_points_pack(store, template, metric_key=None, allow_fake=not real_only)
     sources = pack.get("points") or []
@@ -721,6 +726,9 @@ def suggest_scaled_bounds(
     family_sub = tmap.get(str(template))
     target_sub = _resolve_substrate(store, target_substrate, tmap, substrates)
     substrate_change = target_substrate is not None
+    if substrate_change and target_sub["er_known"]:
+        if not math.isfinite(target_sub["er"]) or target_sub["er"] <= 0.0:
+            raise ValueError(f"target substrate er must be > 0, got {target_sub['er']!r}")
 
     # What each source recorded for its substrate, and which numbers can be had for it. Sources of
     # one family need not share a laminate, so each is resolved on its own record.
@@ -803,6 +811,8 @@ def suggest_scaled_bounds(
         if substrate_change:
             if info["er"] is None or info["h_mm"] is None:
                 return None  # this source's substrate is not fully known: not scaled, and said so
+            if not math.isfinite(float(info["er"])) or float(info["er"]) <= 0.0:
+                raise ValueError(f"source substrate er must be > 0, got {info['er']!r}")
             return (f_src * math.sqrt(info["er"])) / (f_target * math.sqrt(target_sub["er"]))
         return f_src / f_target
 

@@ -177,10 +177,17 @@ class OnnxEncoder:
             [item.ids[:width] + [self._pad_id] * (width - len(item.ids[:width])) for item in encoded],
             dtype=np.int64,
         )
-        mask = np.asarray(
-            [[1] * min(len(item.ids), width) + [0] * (width - min(len(item.ids), width)) for item in encoded],
-            dtype=np.int64,
-        )
+        mask_rows = []
+        for item in encoded:
+            raw_mask = getattr(item, "attention_mask", None)
+            if raw_mask is not None and len(raw_mask) >= min(len(item.ids), width):
+                m_row = [int(v) for v in list(raw_mask)[:width]]
+                m_row.extend([0] * (width - len(m_row)))
+            else:
+                valid = min(len(item.ids), width)
+                m_row = [1] * valid + [0] * (width - valid)
+            mask_rows.append(m_row)
+        mask = np.asarray(mask_rows, dtype=np.int64)
         feeds: dict[str, Any] = {}
         if "input_ids" in self._input_names:
             feeds["input_ids"] = ids
@@ -293,10 +300,17 @@ class OnnxReranker:
                 [item.ids[:width] + [self._pad_id] * (width - len(item.ids[:width])) for item in encoded],
                 dtype=np.int64,
             )
-            mask = np.asarray(
-                [[1] * min(len(item.ids), width) + [0] * (width - min(len(item.ids), width)) for item in encoded],
-                dtype=np.int64,
-            )
+            mask_rows = []
+            for item in encoded:
+                raw_mask = getattr(item, "attention_mask", None)
+                if raw_mask is not None and len(raw_mask) >= min(len(item.ids), width):
+                    m_row = [int(v) for v in list(raw_mask)[:width]]
+                    m_row.extend([0] * (width - len(m_row)))
+                else:
+                    valid = min(len(item.ids), width)
+                    m_row = [1] * valid + [0] * (width - valid)
+                mask_rows.append(m_row)
+            mask = np.asarray(mask_rows, dtype=np.int64)
             feeds: dict[str, Any] = {}
             if "input_ids" in self._input_names:
                 feeds["input_ids"] = ids
@@ -518,23 +532,37 @@ def _rank_exactly(
         ids, matrix = mat_pair
         if not ids:
             return []
-        import numpy as np
-
-        scores = matrix @ np.asarray(probe, dtype=np.float32)
-        if allowed_ids is not None:
-            keep_indices = [idx for idx, aid in enumerate(ids) if aid in allowed_ids and float(scores[idx]) > 0.0]
-            keep_indices.sort(key=lambda idx: -float(scores[idx]))
-            return [(ids[idx], round(float(scores[idx]), 4)) for idx in keep_indices[:k]]
-        positive = np.flatnonzero(scores > 0.0)
-        if len(positive) == 0:
-            return []
-        if len(positive) > k:
-            top_local = np.argpartition(scores[positive], -k)[-k:]
-            chosen = positive[top_local]
-        else:
-            chosen = positive
-        order = sorted(chosen.tolist(), key=lambda idx: -float(scores[idx]))
-        return [(ids[idx], round(float(scores[idx]), 4)) for idx in order]
+        try:
+            import numpy as np
+        except ImportError:
+            np = None  # type: ignore[assignment]
+        if np is not None:
+            scores = matrix @ np.asarray(probe, dtype=np.float32)
+            if allowed_ids is not None:
+                keep_indices = [idx for idx, aid in enumerate(ids) if aid in allowed_ids and float(scores[idx]) > 0.0]
+                keep_indices.sort(key=lambda idx: -float(scores[idx]))
+                return [(ids[idx], round(float(scores[idx]), 4)) for idx in keep_indices[:k]]
+            positive = np.flatnonzero(scores > 0.0)
+            if len(positive) == 0:
+                return []
+            if len(positive) > k:
+                top_local = np.argpartition(scores[positive], -k)[-k:]
+                chosen = positive[top_local]
+            else:
+                chosen = positive
+            order = sorted(chosen.tolist(), key=lambda idx: -float(scores[idx]))
+            return [(ids[idx], round(float(scores[idx]), 4)) for idx in order]
+        # Pure-Python fallback when numpy is absent even if a cached matrix exists.
+        scored_fb: list[tuple[str, float]] = []
+        for idx, asset_id in enumerate(ids):
+            if allowed_ids is not None and asset_id not in allowed_ids:
+                continue
+            row_vec = matrix[idx]
+            sim = float(sum(float(a) * float(b) for a, b in zip(probe, row_vec, strict=True)))
+            if sim > 0.0:
+                scored_fb.append((asset_id, round(sim, 4)))
+        scored_fb.sort(key=lambda item: -item[1])
+        return scored_fb[:k]
 
     stored = store.vectors(encoder_name)
     if not stored:
@@ -576,19 +604,33 @@ def vector_rank(
     if total == 0:
         return []
     if allowed_ids is not None:
-        if not allowed_ids:
+        total_allowed = len(allowed_ids)
+        if total_allowed == 0:
             return []
-        if len(allowed_ids) <= _exact_allowed_threshold(total):
+        if total_allowed <= _exact_allowed_threshold(total):
             return _rank_allowed_exactly(store, encoder.name, probe, allowed_ids, k)
     backend = cached_backend(store, _vector_index_spec(store), encoder_name=encoder.name, dim=encoder.dim)
     if backend is None:
         return _rank_exactly(store, encoder.name, probe, k, allowed_ids)
-    candidates = min(max(int(k) * _ANN_OVERSEARCH, _ANN_MIN_CANDIDATES), total)
+    # Dynamically expand ANN fetch multiplier under allowed_ids filtering.
+    mult = _ANN_OVERSEARCH
+    if allowed_ids is not None and total > 0:
+        frac = len(allowed_ids) / total
+        if frac > 0:
+            mult = max(mult, min(64, int(math.ceil(_ANN_OVERSEARCH / frac))))
+    candidates = min(max(int(k) * mult, _ANN_MIN_CANDIDATES), total)
     scored = [
         (asset_id, sim)
         for asset_id, sim in backend.query(probe, candidates, allowed_ids)
         if sim > 0.0
     ]
+    if allowed_ids is not None and len(scored) < k and candidates < total:
+        candidates = min(total, max(candidates * 4, _ANN_MIN_CANDIDATES))
+        scored = [
+            (asset_id, sim)
+            for asset_id, sim in backend.query(probe, candidates, allowed_ids)
+            if sim > 0.0
+        ]
     scored.sort(key=lambda item: -item[1])
     return [(asset_id, round(sim, 4)) for asset_id, sim in scored[:k]]
 

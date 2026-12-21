@@ -157,6 +157,17 @@ def test_ndcg_and_ap_metric_functions() -> None:
         (1 / math.log2(2) + 7 / math.log2(3)) / (7 + 1 / math.log2(3)))
     # AP over two listed passages, both found: 1.
     assert _average_precision([2, 3], 2, 5) == pytest.approx(1.0)
+    # AP@k denominator is min(n_relevant, k): 2 hits in top-2 when 5 exist -> 1.0.
+    assert _average_precision([3, 2], 5, 2) == pytest.approx(1.0)
+
+
+def test_empty_not_file_does_not_truncate_page(lib: Store) -> None:
+    cases = load_cases(_write_set(lib, [
+        {"query": "resistor junction", "expect": {"file": "handbook/couplers.md", "not_file": ""}},
+    ]))
+    report = evaluate(lib, cases, k=5, mode="word")
+    assert report["results"][0]["status"] == "passed"
+    assert report["results"][0]["rank"] == 2
 
 
 @pytest.fixture

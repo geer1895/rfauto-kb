@@ -538,8 +538,55 @@ class Ingestor:
             entry_rel=row["rel_path"], files=files, ignores=ignores,
         )
 
-    def _claims_changed(self, root_path: Path, row: Any) -> bool:
-        """True when a claimed file changed, or a new sibling appeared in the trigger folder."""
+    def _walk_claim_tree(
+        self,
+        folder: Path,
+        root_path: Path,
+        exclude: list[str],
+        ignore_dirs: tuple[str, ...] = (),
+    ) -> list[str]:
+        """Recursively list non-excluded relative POSIX file paths under a trigger folder."""
+        exclude_dirs = {d.lower() for d in self.settings.exclude_dirs}
+        root_abs = root_path.resolve()
+        folder_abs = folder.resolve()
+        ignored = {item.replace("\\", "/").strip("/") for item in ignore_dirs if item}
+        found: list[str] = []
+        stack: list[tuple[Path, str]] = [(folder_abs, "")]
+        while stack:
+            current, rel_sub = stack.pop()
+            try:
+                with os.scandir(current) as entries:
+                    listing = sorted(entries, key=lambda e: e.name)
+            except OSError:
+                continue
+            subdirs: list[tuple[Path, str]] = []
+            for entry in listing:
+                sub_rel = f"{rel_sub}/{entry.name}" if rel_sub else entry.name
+                entry_path = Path(entry.path)
+                try:
+                    root_rel = entry_path.resolve().relative_to(root_abs).as_posix()
+                except ValueError:
+                    root_rel = sub_rel
+                if entry.is_dir(follow_symlinks=False):
+                    if dir_excluded(entry.name, exclude_dirs):
+                        continue
+                    if sub_rel in ignored or any(sub_rel.startswith(p + "/") for p in ignored):
+                        continue
+                    if _excluded(root_rel, exclude):
+                        continue
+                    subdirs.append((entry_path, sub_rel))
+                elif entry.is_file(follow_symlinks=False):
+                    if _excluded(root_rel, exclude):
+                        continue
+                    found.append(sub_rel)
+            stack.extend(reversed(subdirs))
+        found.sort()
+        return found
+
+    def _claims_changed(
+        self, root_path: Path, row: Any, exclude: list[str] | None = None
+    ) -> bool:
+        """True when a claimed file changed, or a new file appeared under the trigger folder."""
         for claimed in self.store.claimed_rows(row["file_id"]):
             try:
                 stat = (root_path / claimed["rel_path"]).stat()
@@ -556,12 +603,12 @@ class Ingestor:
             if isinstance(recorded_dir_files, list):
                 folder_rel = PurePosixPath(row["rel_path"]).parent
                 folder = root_path if str(folder_rel) in (".", "") else root_path / folder_rel
-                try:
-                    current_files = sorted(
-                        entry.name for entry in os.scandir(folder) if entry.is_file(follow_symlinks=False)
-                    )
-                except OSError:
+                if not folder.is_dir():
                     return True
+                ignore_dirs = tuple(str(x) for x in (payload.get("ignore") or ()))
+                current_files = self._walk_claim_tree(
+                    folder, root_path, list(exclude or ()), ignore_dirs
+                )
                 if current_files != recorded_dir_files:
                     return True
         return False
@@ -755,7 +802,7 @@ class Ingestor:
         # A trigger file may hand its whole folder to one connector; else go by extension.
         trigger = None if virtual else self.registry.trigger_for(record.name, record.path)
         expander = (
-            None if trigger or virtual else self.registry.expander_for(record.ext)
+            None if trigger or virtual else self.registry.expander_for(record.ext, record.path)
         ) if record.depth < self.settings.archive_depth else None
         connector = trigger or (None if expander else self.registry.resolve(record.ext, record.path))
         plugin: Connector | ContainerExpander = expander or connector or self.catalog
@@ -778,7 +825,11 @@ class Ingestor:
                         report.would_process += 1
                     return
                 try:
-                    unchanged = existing["content_sha256"] == digest()
+                    cur_digest = digest()
+                    if cur_digest and existing["content_sha256"]:
+                        unchanged = existing["content_sha256"] == cur_digest
+                    else:
+                        unchanged = same_stamp
                 except PermissionError as exc:  # unreadable is degraded; a vanished file is a failure
                     seen.add(existing["file_id"])
                     self._degrade(
@@ -794,7 +845,7 @@ class Ingestor:
                 dirty = expander is not None and self._members_stale(root.name, rel)
                 if not dirty and existing["claims_json"]:
                     # The trigger file itself did not change; did anything it claimed?
-                    dirty = self._claims_changed(root_path, existing)
+                    dirty = self._claims_changed(root_path, existing, list(root.exclude))
                 if not dirty:
                     members = (
                         self.store.contained_file_ids(root.name, rel) if expander is not None else []
@@ -823,16 +874,27 @@ class Ingestor:
                 f"cannot read: {exc}", report,
             )
             return
+        prev_content_sha256 = existing["content_sha256"] if existing is not None else None
         rec = replace(record, content_sha256=content_hash or "")
         file_id = self.store.upsert_file(rec)
         seen.add(file_id)
         if too_large:
-            self._catalog_only(rec, file_id, report, status="too_large", error="over the size limit")
+            self._catalog_only(
+                rec, file_id, report, status="too_large", error="over the size limit",
+                prev_content_sha256=prev_content_sha256,
+            )
         elif expander is not None:
-            self._expand(root, root_path, rec, file_id, expander, report, seen, force)
+            self._expand(
+                root, root_path, rec, file_id, expander, report, seen, force,
+                prev_content_sha256=prev_content_sha256,
+            )
         else:
             assert connector is not None or plugin is self.catalog
-            self._extract(rec, file_id, plugin, report, stamp)  # type: ignore[arg-type]
+            self._extract(
+                rec, file_id, plugin, report, stamp,
+                root_exclude=list(root.exclude),
+                prev_content_sha256=prev_content_sha256,
+            )  # type: ignore[arg-type]
 
     def _record_claimed(
         self, root_name: str, record: FileRecord, claim: _Claim, report: ScanReport,
@@ -875,6 +937,7 @@ class Ingestor:
         error: str | None,
         connector_id: str | None = None,
         connector_version: str | None = None,
+        prev_content_sha256: str | None = None,
     ) -> None:
         """Record a file at level 0 so it stays findable and shows in coverage."""
         ids: list = []
@@ -884,6 +947,7 @@ class Ingestor:
                 file_id, ids,
                 content_sha256=rec.content_sha256 or f"unhashed:{rec.rel_path}",
                 connector_id=self.catalog.id, connector_version=self.catalog.version,
+                prev_content_sha256=prev_content_sha256,
             )
             self.store.finish_file(file_id, status=status, connector_id=connector_id,
                                    connector_version=connector_version, level=0, n_assets=len(ids),
@@ -908,6 +972,9 @@ class Ingestor:
         connector: Connector,
         report: ScanReport,
         stamp: str,
+        *,
+        root_exclude: list[str] | None = None,
+        prev_content_sha256: str | None = None,
     ) -> None:
         linked = self._linked_outside(file_id)  # asked while the old assets and relations are still there
         ctx = self._context(rec, file_id)
@@ -935,14 +1002,10 @@ class Ingestor:
             if has_claims:
                 folder_path = rec.path.parent if rec.path is not None else None
                 dir_files: list[str] | None = None
-                if folder_path is not None:
-                    try:
-                        dir_files = sorted(
-                            entry.name for entry in os.scandir(folder_path)
-                            if entry.is_file(follow_symlinks=False)
-                        )
-                    except OSError:
-                        dir_files = None
+                if folder_path is not None and folder_path.is_dir():
+                    dir_files = self._walk_claim_tree(
+                        folder_path, rec.root_path, list(root_exclude or ()), tuple(sorted(ctx.ignore_dirs))
+                    )
                 claims = {
                     "files": sorted(ctx.claims),
                     "ignore": sorted(ctx.ignore_dirs),
@@ -960,6 +1023,7 @@ class Ingestor:
             ids = self.store.replace_assets(
                 file_id, drafts, content_sha256=asset_sha,
                 connector_id=connector.id, connector_version=stamp,
+                prev_content_sha256=prev_content_sha256,
             )
             level = max(int(draft.level) for draft in drafts)
             self.store.finish_file(file_id, status=STATUS_OK, connector_id=connector.id,
@@ -981,23 +1045,51 @@ class Ingestor:
         self._graph_linked.update(linked)
         self._graph_hubs = self._graph_hubs or any(draft.kind in _GRAPH_HUBS for draft in drafts)
         if rec.path is not None and rec.container is None:
+            ts_exts = ("s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts")
+            root_resolved = rec.root_path.resolve()
             for draft, asset_id in zip(drafts, ids, strict=True):
-                if draft.kind == "s_param":
-                    try:
-                        from .waveforms import (
-                            index_waveform_from_csv,
-                            index_waveform_from_touchstone,
-                        )
+                if draft.kind != "s_param":
+                    continue
+                target_path: Path | None = None
+                target_ext = rec.ext
+                if connector.id == "rfauto_run":
+                    loc = draft.locator or ""
+                    child_rel = (
+                        draft.fields.get("file")
+                        or draft.fields.get("source_file")
+                        or (loc[len("s_param:"):] if loc.startswith("s_param:") else "")
+                    )
+                    if isinstance(child_rel, str) and child_rel.strip():
+                        cand = (rec.path.parent / child_rel.strip()).resolve()
+                        try:
+                            common = os.path.commonpath([
+                                os.path.normcase(str(cand)),
+                                os.path.normcase(str(root_resolved)),
+                            ])
+                        except ValueError:
+                            common = ""
+                        if common == os.path.normcase(str(root_resolved)) and cand.is_file():
+                            target_path = cand
+                            target_ext = cand.suffix.lstrip(".").lower()
+                else:
+                    target_path = rec.path
+                if target_path is None:
+                    continue
+                try:
+                    from .waveforms import (
+                        index_waveform_from_csv,
+                        index_waveform_from_touchstone,
+                    )
 
-                        if rec.ext in ("s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts"):
-                            index_waveform_from_touchstone(self.store, asset_id, rec.path)
-                        elif rec.ext == "csv":
-                            index_waveform_from_csv(self.store, asset_id, rec.path)
-                    except Exception as exc:  # best-effort derived index
-                        self.logger.warning(
-                            "waveform signature skipped for %s: %s: %s",
-                            rec.rel_path, type(exc).__name__, str(exc)[:160],
-                        )
+                    if target_ext in ts_exts:
+                        index_waveform_from_touchstone(self.store, asset_id, target_path)
+                    elif target_ext == "csv":
+                        index_waveform_from_csv(self.store, asset_id, target_path)
+                except Exception as exc:  # best-effort derived index
+                    self.logger.warning(
+                        "waveform signature skipped for %s: %s: %s",
+                        rec.rel_path, type(exc).__name__, str(exc)[:160],
+                    )
         self._maybe_commit(report)
 
     def _expand(
@@ -1010,6 +1102,8 @@ class Ingestor:
         report: ScanReport,
         seen: set[str],
         force: bool,
+        *,
+        prev_content_sha256: str | None = None,
     ) -> None:
         ctx = self._context(rec, file_id)
         ctx.settings["interesting"] = self._interesting_extensions()
@@ -1043,6 +1137,7 @@ class Ingestor:
         ids = self.store.replace_assets(
             file_id, [draft], content_sha256=rec.content_sha256,
             connector_id=expander.id, connector_version=stamp,
+            prev_content_sha256=prev_content_sha256,
         )
         self.store.finish_file(file_id, status=STATUS_OK, connector_id=expander.id,
                                connector_version=stamp, level=Level.PARSED,

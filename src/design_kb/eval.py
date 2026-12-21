@@ -143,7 +143,7 @@ def evaluate(
             if _matches(store, hit, case["expect"], texts):
                 rank = position
                 break
-            if "not_file" in case["expect"] and _in_files(hit, case["expect"]["not_file"]):
+            if case["expect"].get("not_file") and _in_files(hit, case["expect"]["not_file"]):
                 cutoff = position - 1  # the look-alike came first: it and the rest count as nothing
                 break
         grades = _graded_page(store, page[:cutoff], entries, texts)
@@ -325,12 +325,13 @@ def _ndcg_at_k(grades: list[int], entries: list[tuple[dict[str, Any], int]], k: 
 
 
 def _average_precision(grades: list[int], n_relevant: int, k: int) -> float | None:
-    """AP@k over the graded page, binary at grade >= 1, over the ``n_relevant`` listed passages.
+    """AP@k over the graded page, binary at grade >= 1, normalized by ``min(n_relevant, k)``.
 
     One relevant passage only: the average precision is 1/rank — the same
     number the mean of those, MAP, shares with MRR.
     """
-    if n_relevant <= 0:
+    denom = min(int(n_relevant), int(k))
+    if denom <= 0:
         return None
     seen = 0
     total = 0.0
@@ -338,7 +339,7 @@ def _average_precision(grades: list[int], n_relevant: int, k: int) -> float | No
         if grade > 0:
             seen += 1
             total += seen / position
-    return total / n_relevant
+    return total / denom
 
 
 def _percentile(values: list[float], q: float) -> float | None:

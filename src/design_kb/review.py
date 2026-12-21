@@ -65,8 +65,10 @@ def request_caption(store: Store, provider: Provider, asset_id: str) -> dict[str
             {"role": "user", "content": [image_part(image), text_part(CAPTION_TASK)]},
         ]))
     except ModelError as exc:
-        return store.get_review(store.add_review(
-            "caption", asset_id, provider.described, {}, _evidence(prompt), status="failed", reason=str(exc)[:300]))
+        rid = store.add_review(
+            "caption", asset_id, provider.described, {}, _evidence(prompt), status="failed", reason=str(exc)[:300])
+        store.commit()
+        return store.get_review(rid)
     caption = " ".join(str(answer.get("caption") or "").split())
     lines = [" ".join(str(line).split()) for line in (answer.get("text") or [])][:50]
     confidence = answer.get("confidence")
@@ -82,9 +84,11 @@ def request_caption(store: Store, provider: Provider, asset_id: str) -> dict[str
     content = {"caption": caption, "text": [line for line in lines if line],
                "confidence": valid_confidence}
     evidence = {**_evidence(prompt), "image": image.name, "checked_by": "nothing checks a caption: a person does"}
-    return store.get_review(store.add_review(
+    rid = store.add_review(
         "caption", asset_id, provider.described, content, evidence, status="pending" if caption else "rejected",
-        reason="" if caption else "the model gave no caption"))
+        reason="" if caption else "the model gave no caption")
+    store.commit()
+    return store.get_review(rid)
 
 
 def request_extraction(store: Store, provider: Provider, asset_id: str,
@@ -106,9 +110,11 @@ def request_extraction(store: Store, provider: Provider, asset_id: str,
             {"role": "user", "content": extraction_prompt(asked, document)},
         ]))
     except ModelError as exc:
-        return store.get_review(store.add_review(
+        rid = store.add_review(
             "extraction", asset_id, provider.described, {}, {**_evidence(prompt), "asked": list(questions)},
-            status="failed", reason=str(exc)[:300]))
+            status="failed", reason=str(exc)[:300])
+        store.commit()
+        return store.get_review(rid)
     claimed = answer.get("fields") if isinstance(answer.get("fields"), dict) else {}
     kept: dict[str, Any] = {}
     rejected: dict[str, Any] = {}
@@ -127,10 +133,12 @@ def request_extraction(store: Store, provider: Provider, asset_id: str,
             kept[str(name)] = {"value": value, "evidence": " ".join(str(quote).split())}
     evidence = {**_evidence(prompt), "asked": list(questions), "rejected": rejected,
                 "checked_by": "each supporting quote looked up in the document text"}
-    return store.get_review(store.add_review(
+    rid = store.add_review(
         "extraction", asset_id, provider.described, {"fields": kept}, evidence,
         status="pending" if kept else "rejected",
-        reason="" if kept else "nothing the model said could be traced to the document"))
+        reason="" if kept else "nothing the model said could be traced to the document")
+    store.commit()
+    return store.get_review(rid)
 
 
 def approve(store: Store, review_id: str) -> str | None:
@@ -141,10 +149,12 @@ def approve(store: Store, review_id: str) -> str | None:
     asset = store.get_asset(review["asset_id"])
     if asset is None:
         store.set_review_status(review_id, "rejected", "the asset it was about is gone")
+        store.commit()
         return None
     files = asset.get("files") or []
     if not files:
         store.set_review_status(review_id, "rejected", "the asset has no linked source file")
+        store.commit()
         return None
     root_id = _root_id(store, asset)
     file_row = store.conn.execute(
@@ -153,6 +163,7 @@ def approve(store: Store, review_id: str) -> str | None:
     ).fetchone()
     if file_row is None:
         store.set_review_status(review_id, "rejected", "the source file record is gone")
+        store.commit()
         return None
     file_id = file_row[0]
     content = review["content"]
@@ -180,6 +191,7 @@ def approve(store: Store, review_id: str) -> str | None:
     new_id = store.add_asset(file_id, draft, connector_id=REVIEW_CONNECTOR, connector_version="1",
                              content_sha256=review_id, parent_id=asset["asset_id"])
     store.set_review_status(review_id, "approved", f"asset {new_id}")
+    store.commit()
     return new_id
 
 

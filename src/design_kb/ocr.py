@@ -98,7 +98,10 @@ def recognize(source, *, max_pixels: int = 20_000_000) -> OcrResult:
 
     started = time.perf_counter()
     if isinstance(source, (str, Path)):
-        from PIL import Image
+        try:
+            from PIL import Image
+        except ImportError as exc:
+            raise RuntimeError('Pillow is not installed (pip install -e ".[docs]")') from exc
 
         with Image.open(source) as picture:
             if picture.width * picture.height > max_pixels:

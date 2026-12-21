@@ -359,3 +359,26 @@ def test_the_content_builders_work_without_a_server(seeded_store) -> None:
     assert annotations_for("dkb_scan").read_only_hint is False
     assert annotations_for("nope") is None
     seeded_store.close()
+
+
+def test_resolve_template_prefers_exact_over_prefix(tmp_path: Path) -> None:
+    from design_kb.mcp_content import _resolve_template
+
+    store = Store.open(tmp_path / "tpl.sqlite3")
+    store.upsert_root("r", "r", str(tmp_path), False, {})
+    store.conn.execute(
+        "INSERT INTO files (file_id, root_id, rel_path, name, ext, size, mtime_ns, status, scanned_at) "
+        "VALUES ('f1', 'r', 'a.json', 'a.json', 'json', 1, 1, 'ok', 'now')"
+    )
+    store.replace_assets(
+        "f1",
+        [
+            AssetDraft(kind="design_run", title="long", locator="1", fields={"template_family": "patch_array"}),
+            AssetDraft(kind="design_run", title="exact", locator="2", fields={"template_family": "patch"}),
+        ],
+        content_sha256="f1",
+        connector_id="t",
+        connector_version="1",
+    )
+    assert _resolve_template(store, "patch") == "patch"
+    store.close()

@@ -27,13 +27,12 @@ The table below is generated from the registry by
 script disagree.
 
 <!-- BEGIN GENERATED CONNECTOR TABLE (docs/connector_table.py) -->
-
 | id | reads | optional libraries | settings it follows | trigger file | best level | what it reports |
 |---|---|---|---|---|---|---|
 | `rfauto_run` | *(by trigger)* | -- | -- | `meta.json` | L1 | a tuning-run folder (its meta.json is the trigger) as a design run with its points and curves |
 | `rfauto_knowledge` | .yaml, .yml, .json | -- | -- | -- | L1 | knowledge files of the same tuning tool: templates, rules, verified designs, sensitivity rankings |
 | `rfauto_point` | .csv | -- | -- | `sparams.csv`, `sparameters.csv`, `s_params.csv` | L1 | an S-parameter table recorded next to such a run, as a curve plus its folder's points |
-| `pdf` | .pdf | `pypdfium2`, `pdfplumber`, `pypdf`, `rapidocr_onnxruntime`, `docling` | `ocr`, `ocr_max_pages`, `ocr_max_pixels`, `pdf_backend`, `docling_artifacts_dir` | -- | L1-L3 | pages, headings, tables and figures; scanned pages go through text recognition (ocr extra); or read through IBM Docling when pdf_backend is "docling" and its artifacts folder exists (docling extra) |
+| `pdf` | .pdf | `pypdfium2`, `pdfplumber`, `pypdf`, `rapidocr_onnxruntime`, `docling` | `ocr`, `ocr_max_pages`, `ocr_max_pixels`, `pdf_backend`, `docling_artifacts_dir`, `doc_budget_s` | -- | L1-L3 | pages, headings, tables and figures; scanned pages go through text recognition (ocr extra); or read through IBM Docling when pdf_backend is "docling" and its artifacts folder exists (docling extra) |
 | `epub` | .epub | `bs4`, `lxml` | -- | -- | L3 | chapters, headings, tables, figures (steps aside when beautifulsoup4 is missing) |
 | `html` | .html, .htm | `bs4`, `lxml` | -- | -- | L3 | headings, paragraphs, tables and figures of a page (steps aside when beautifulsoup4 is missing) |
 | `docx` | .docx | `docx` | -- | -- | L3 | Word documents: headings, paragraphs, tables (python-docx) |
@@ -64,7 +63,6 @@ script disagree.
 | `zip` | .zip, .jar, .whl, .egg, .xpi, .vsix, .skprj | -- | -- | -- | L1 | ZIP-family archives: one entry each, members written to scratch and processed by their own connectors |
 | `tar` | .tar, .tgz, .gz, .bz2, .xz | -- | -- | -- | L1 | TAR-family archives (.tar, .tgz, .tar.gz, .tar.bz2, .tar.xz): safe extraction rejecting links and traversal paths |
 | `catalog` | *(anything; fallback)* | -- | -- | -- | L0 | anything no connector claimed: one catalog entry (name, folder, type, size, hash, neighbours) so the file stays findable |
-
 <!-- END GENERATED CONNECTOR TABLE -->
 
 ## Triggers: folders owned by one file

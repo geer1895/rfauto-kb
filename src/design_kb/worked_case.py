@@ -131,16 +131,26 @@ def _tuning_trajectories(
     run_ids: Sequence[str],
     *,
     max_runs: int = 3,
+    allow_fake: bool = False,
+    real_solver_only: bool = False,
+    include_unverified: bool = False,
 ) -> list[dict[str, Any]]:
+    clauses = ["kind = 'eval_point'", "run_id = ?", "cost IS NOT NULL"]
+    if not include_unverified:
+        clauses.append("(contract_verified IS NULL OR contract_verified != 0)")
+    if real_solver_only:
+        clauses.append("real_solver = 1")
+    elif not allow_fake:
+        clauses.append("(fidelity_tier IS NULL OR lower(fidelity_tier) != 'fake')")
+    where_sql = " AND ".join(clauses)
     trajectories: list[dict[str, Any]] = []
     for run_id in run_ids:
         if not run_id:
             continue
         rows = store.conn.execute(
-            "SELECT asset_id, cost, s11_max_db, s21_min_db, params_json "
-            "FROM design_facets WHERE kind = 'eval_point' AND run_id = ? AND cost IS NOT NULL "
-            "AND (contract_verified IS NULL OR contract_verified != 0) "
-            "ORDER BY rowid ASC LIMIT 200",
+            f"SELECT asset_id, cost, s11_max_db, s21_min_db, params_json "
+            f"FROM design_facets WHERE {where_sql} "
+            f"ORDER BY rowid ASC LIMIT 200",
             (run_id,),
         ).fetchall()
         if len(rows) < 2:
@@ -206,6 +216,27 @@ def _trim_to_budget(card: dict[str, Any], max_chars: int) -> dict[str, Any]:
     return card
 
 
+def _filter_card_facets(
+    rows: list[dict[str, Any]],
+    *,
+    allow_fake: bool,
+    real_solver_only: bool,
+    include_unverified: bool,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not include_unverified and row.get("contract_verified") == 0:
+            continue
+        tier = str(row.get("fidelity_tier") or "").strip().lower()
+        if real_solver_only:
+            if row.get("real_solver") != 1:
+                continue
+        elif not allow_fake and tier == "fake":
+            continue
+        out.append(row)
+    return out
+
+
 def build_worked_case(
     store: Store,
     template: str,
@@ -213,35 +244,49 @@ def build_worked_case(
     band: str | None = None,
     substrate: str | None = None,
     real_solver_only: bool = False,
+    allow_fake: bool = False,
+    include_unverified: bool = False,
     max_examples: int = 5,
     max_anti_patterns: int = 4,
     max_chars: int = 12_000,
 ) -> dict[str, Any]:
     """Build a cited, token-budgeted Worked-Case Card for ``template``."""
+    from .diagnose import _pick_quote
+
     tpl = template.strip()
     if not tpl:
         raise ValueError("template must not be empty")
 
     # Fetch passing / best-cost precedents (promotions prioritized, unverified contract audits excluded).
-    good_facets = store.query_facets(
-        template=tpl,
-        band=band or None,
-        substrate=substrate or None,
-        feasible=True,
-        exclude_unverified=True,
-        real_solver_only=real_solver_only,
-        limit=max(20, max_examples * 4),
-    )
-    if not good_facets:
-        # Broaden to any non-failed recorded evaluations with cost/metrics, keeping contract filter.
-        good_facets = store.query_facets(
-            kinds=("verified_design", "design_run", "eval_point", "design_point"),
+    good_facets = _filter_card_facets(
+        store.query_facets(
             template=tpl,
             band=band or None,
             substrate=substrate or None,
-            exclude_unverified=True,
+            feasible=True,
+            exclude_unverified=not include_unverified,
             real_solver_only=real_solver_only,
             limit=max(20, max_examples * 4),
+        ),
+        allow_fake=allow_fake,
+        real_solver_only=real_solver_only,
+        include_unverified=include_unverified,
+    )
+    if not good_facets:
+        # Broaden to any non-failed recorded evaluations with cost/metrics, keeping contract & fake filters.
+        good_facets = _filter_card_facets(
+            store.query_facets(
+                kinds=("verified_design", "design_run", "eval_point", "design_point"),
+                template=tpl,
+                band=band or None,
+                substrate=substrate or None,
+                exclude_unverified=not include_unverified,
+                real_solver_only=real_solver_only,
+                limit=max(20, max_examples * 4),
+            ),
+            allow_fake=allow_fake,
+            real_solver_only=real_solver_only,
+            include_unverified=include_unverified,
         )
         good_facets = [f for f in good_facets if f.get("feasible") != 0]
 
@@ -277,15 +322,20 @@ def build_worked_case(
     ]
 
     # Fetch anti-patterns (explicitly failed/infeasible runs/points).
-    bad_raw = store.query_facets(
-        template=tpl,
-        band=band or None,
-        substrate=substrate or None,
-        feasible=False,
-        exclude_unverified=True,
+    bad_raw = _filter_card_facets(
+        store.query_facets(
+            template=tpl,
+            band=band or None,
+            substrate=substrate or None,
+            feasible=False,
+            exclude_unverified=not include_unverified,
+            real_solver_only=real_solver_only,
+            limit=max(20, max_anti_patterns * 4),
+        ),
+        allow_fake=allow_fake,
         real_solver_only=real_solver_only,
-        limit=max_anti_patterns,
-    )
+        include_unverified=include_unverified,
+    )[:max_anti_patterns]
     anti_patterns = [
         {
             "asset_id": f["asset_id"],
@@ -323,23 +373,42 @@ def build_worked_case(
         if rid and rid not in run_ids:
             run_ids.append(rid)
     if len(run_ids) < 3:
-        extra_runs = store.query_facets(
-            kinds=("design_run",),
-            template=tpl,
-            band=band or None,
-            substrate=substrate or None,
-            exclude_unverified=True,
-            limit=5,
+        extra_runs = _filter_card_facets(
+            store.query_facets(
+                kinds=("design_run",),
+                template=tpl,
+                band=band or None,
+                substrate=substrate or None,
+                exclude_unverified=not include_unverified,
+                real_solver_only=real_solver_only,
+                limit=max(10, 5),
+            ),
+            allow_fake=allow_fake,
+            real_solver_only=real_solver_only,
+            include_unverified=include_unverified,
         )
         for f in extra_runs:
             rid = str(f.get("run_id") or "")
             if rid and rid not in run_ids:
                 run_ids.append(rid)
-    trajectories = _tuning_trajectories(store, run_ids, max_runs=3)
+    trajectories = _tuning_trajectories(
+        store,
+        run_ids,
+        max_runs=3,
+        allow_fake=allow_fake,
+        real_solver_only=real_solver_only,
+        include_unverified=include_unverified,
+    )
     if len(trajectories) < 3:
         # Also pull runs that actually have >=2 costed eval_points for this template.
         clauses = ["kind = 'eval_point'", "template = ?", "run_id != ''", "cost IS NOT NULL"]
         params: list[Any] = [tpl]
+        if not include_unverified:
+            clauses.append("(contract_verified IS NULL OR contract_verified != 0)")
+        if real_solver_only:
+            clauses.append("real_solver = 1")
+        elif not allow_fake:
+            clauses.append("(fidelity_tier IS NULL OR lower(fidelity_tier) != 'fake')")
         if band:
             clauses.append("band = ?")
             params.append(band)
@@ -360,30 +429,69 @@ def build_worked_case(
                 extra_pt_runs.append(rid)
         if extra_pt_runs:
             trajectories.extend(
-                _tuning_trajectories(store, extra_pt_runs, max_runs=3 - len(trajectories))
+                _tuning_trajectories(
+                    store,
+                    extra_pt_runs,
+                    max_runs=3 - len(trajectories),
+                    allow_fake=allow_fake,
+                    real_solver_only=real_solver_only,
+                    include_unverified=include_unverified,
+                )
             )
 
-    # Deduplicated citations.
+    # Deduplicated citations carrying real verbatim quotes for verification.
     citations: list[dict[str, str]] = []
     seen_cite: set[str] = set()
+    tpl_cf = " ".join(tpl.split()).casefold()
 
-    def cite(asset_id: str, role: str, kind: str = "", label: str = "") -> None:
+    def _safe_quote(asset: dict[str, Any] | None, preferred: str | None = None) -> str:
+        if asset is None:
+            return ""
+        quote = _pick_quote(asset, preferred)
+        if quote and " ".join(quote.split()).casefold() != tpl_cf:
+            return quote
+        # Try non-echoing lines from asset text first, then structured fields, then title.
+        for line in (asset.get("text") or "").splitlines():
+            stripped = line.strip()[:160].rstrip()
+            if len(stripped) >= 4 and " ".join(stripped.split()).casefold() != tpl_cf:
+                return stripped
+        fields = asset.get("fields") or {}
+        for key in ("description", "formula", "target_quantity", "cost", "run_id", "id", "method"):
+            val = fields.get(key)
+            if val is not None and val != "":
+                cand = f"{key}: {val}"
+                if " ".join(cand.split()).casefold() != tpl_cf:
+                    return cand
+        return quote
+
+    def cite(asset_id: str, role: str, kind: str = "", label: str = "", preferred: str | None = None) -> None:
         if not asset_id or asset_id in seen_cite:
             return
         seen_cite.add(asset_id)
-        citations.append({"asset_id": asset_id, "role": role, "kind": kind, "label": label})
+        asset = store.get_asset(asset_id)
+        entry: dict[str, str] = {
+            "asset_id": asset_id,
+            "role": role,
+            "kind": kind,
+            "label": label,
+            "quote": _safe_quote(asset, preferred),
+        }
+        citations.append(entry)
 
     for item in best_examples:
-        cite(item["asset_id"], "best_example", item["kind"], item["run_id"] or item["asset_id"])
+        pref = f"cost: {item['cost']}" if item.get("cost") is not None else None
+        cite(item["asset_id"], "best_example", item["kind"], item["run_id"] or item["asset_id"], pref)
     for item in anti_patterns:
-        cite(item["asset_id"], "anti_pattern", item["kind"], item["run_id"] or item["asset_id"])
+        pref = f"cost: {item['cost']}" if item.get("cost") is not None else None
+        cite(item["asset_id"], "anti_pattern", item["kind"], item["run_id"] or item["asset_id"], pref)
     for item in rules:
-        cite(item["asset_id"], "rule", "rule", item["rule_id"] or item["title"])
+        cite(item["asset_id"], "rule", "rule", item["rule_id"] or item["title"], item.get("description"))
     for item in sensitivities:
-        cite(item["asset_id"], "sensitivity", "sensitivity_ranking", item["param"])
+        pref = item.get("target") or item.get("param")
+        cite(item["asset_id"], "sensitivity", "sensitivity_ranking", item["param"], pref)
     for traj in trajectories:
-        cite(traj["start_asset_id"], "trajectory_start", "eval_point", traj["run_id"])
-        cite(traj["best_asset_id"], "trajectory_best", "eval_point", traj["run_id"])
+        cite(traj["start_asset_id"], "trajectory_start", "eval_point", traj["run_id"], f"cost: {traj['cost_from']}")
+        cite(traj["best_asset_id"], "trajectory_best", "eval_point", traj["run_id"], f"cost: {traj['cost_to']}")
 
     observed_s11 = [f["s11_max_db"] for f in best_examples if f["s11_max_db"] is not None]
     observed_s21 = [f["s21_min_db"] for f in best_examples if f["s21_min_db"] is not None]
@@ -394,6 +502,8 @@ def build_worked_case(
             "band": band or "",
             "substrate": substrate or "",
             "real_solver_only": real_solver_only,
+            "allow_fake": allow_fake,
+            "include_unverified": include_unverified,
             "best_observed_s11_max_db": min(observed_s11) if observed_s11 else None,
             "best_observed_s21_min_db": max(observed_s21) if observed_s21 else None,
             "n_best_examples": len(best_examples),

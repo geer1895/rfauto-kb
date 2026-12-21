@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from array import array
 from collections.abc import Iterable, Sequence
@@ -26,7 +27,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 FACET_KINDS = frozenset({
     "design_run", "eval_point", "design_point", "s_param", "template",
@@ -181,7 +182,11 @@ CREATE TABLE IF NOT EXISTS design_notes (
     model TEXT NOT NULL DEFAULT '',
     valid_at TEXT NOT NULL,
     invalid_at TEXT,
+    valid_from TEXT,
+    valid_until TEXT,
     superseded_by TEXT,
+    validated_count INTEGER NOT NULL DEFAULT 0,
+    refuted_count INTEGER NOT NULL DEFAULT 0,
     reason TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -245,6 +250,47 @@ CREATE TABLE IF NOT EXISTS waveform_signatures (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS waveform_sig_freq ON waveform_signatures (n_ports, f_min_ghz, f_max_ghz);
+-- Durable record of validation/refutation receipts linking priors/notes to outcome assets.
+CREATE TABLE IF NOT EXISTS outcome_receipts (
+    receipt_id TEXT PRIMARY KEY,
+    source_asset_id TEXT NOT NULL,
+    target_asset_id TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    run_id TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outcome_receipts_src ON outcome_receipts (source_asset_id);
+CREATE INDEX IF NOT EXISTS outcome_receipts_dst ON outcome_receipts (target_asset_id);
+-- Derived RF waveform features extracted from S-parameter sweeps.
+CREATE TABLE IF NOT EXISTS waveform_features (
+    asset_id TEXT PRIMARY KEY,
+    f_res_ghz REAL,
+    s11_min_db REAL,
+    fbw_10db_pct REAL,
+    q_loaded REAL,
+    s21_min_db REAL,
+    s21_ripple_db REAL,
+    gd_mean_ns REAL,
+    gd_ripple_ns REAL,
+    amp_imbalance_db REAL,
+    phase_diff_deg REAL,
+    phase_imbalance_deg REAL,
+    isolation_min_db REAL,
+    tdr_peaks_json TEXT NOT NULL DEFAULT '[]',
+    tdr_res_ps REAL,
+    features_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+-- Persistent cache for model/reranker/embedding inference outputs.
+CREATE TABLE IF NOT EXISTS inference_cache (
+    cache_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    value_blob BLOB NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inference_cache_kind_model ON inference_cache (kind, model_id);
 """
 
 
@@ -274,6 +320,15 @@ def _clean_text(value: Any) -> str:
     return str(value).strip()
 
 
+_REAL_SOLVERS = frozenset({
+    "hfss", "openems", "ads", "comsol", "elmer", "cst", "sonnet", "palace",
+})
+
+
+def _norm_template_family(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", name.lower())
+
+
 def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | None:
     """Project an RF design asset's recorded ``fields`` into indexed facet columns.
 
@@ -282,10 +337,24 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
     """
     if kind not in FACET_KINDS or not isinstance(fields, dict):
         return None
-    template = _clean_text(fields.get("template_family") or fields.get("template"))
-    run_id = _clean_text(fields.get("run_id") or fields.get("source_run"))
+    entry = fields.get("entry") if kind == "verified_design" and isinstance(fields.get("entry"), dict) else None
 
-    sub_raw = fields.get("substrate")
+    def _pick_field(*keys: str) -> Any:
+        for key in keys:
+            val = fields.get(key)
+            if val is not None and val != "":
+                return val
+        if entry is not None:
+            for key in keys:
+                val = entry.get(key)
+                if val is not None and val != "":
+                    return val
+        return None
+
+    template = _clean_text(_pick_field("template_family", "template"))
+    run_id = _clean_text(_pick_field("run_id", "source_run"))
+
+    sub_raw = _pick_field("substrate")
     substrate = ""
     er: float | None = None
     h_mm: float | None = None
@@ -299,7 +368,7 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
     f_min_ghz: float | None = None
     f_max_ghz: float | None = None
     band_str = ""
-    band_raw = fields.get("band_ghz")
+    band_raw = _pick_field("band_ghz", "band")
     if isinstance(band_raw, (list, tuple)) and len(band_raw) >= 2:
         lo, hi = _finite_float(band_raw[0]), _finite_float(band_raw[1])
         if lo is not None and hi is not None and hi >= lo:
@@ -309,19 +378,19 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
         band_str = band_raw.strip()
 
     if f_min_ghz is None or f_max_ghz is None:
-        freq_range = fields.get("freq_range_ghz")
+        freq_range = _pick_field("freq_range_ghz")
         if isinstance(freq_range, (list, tuple)) and len(freq_range) >= 2:
             lo, hi = _finite_float(freq_range[0]), _finite_float(freq_range[1])
             if lo is not None and hi is not None and hi >= lo:
                 f_min_ghz, f_max_ghz = lo, hi
     if f_min_ghz is None:
-        f_min_hz = _finite_float(fields.get("f_min_hz"))
-        f_max_hz = _finite_float(fields.get("f_max_hz"))
+        f_min_hz = _finite_float(_pick_field("f_min_hz"))
+        f_max_hz = _finite_float(_pick_field("f_max_hz"))
         if f_min_hz is not None and f_max_hz is not None and f_max_hz >= f_min_hz:
             f_min_ghz = f_min_hz / 1e9
             f_max_ghz = f_max_hz / 1e9
     if f_min_ghz is None:
-        f0 = _finite_float(fields.get("f0_ghz"))
+        f0 = _finite_float(_pick_field("f0_ghz"))
         if f0 is not None:
             f_min_ghz, f_max_ghz = f0, f0
 
@@ -332,11 +401,12 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
             bw_pct = 100.0 * (f_max_ghz - f_min_ghz) / center
 
     metrics: dict[str, Any] = {}
-    for src_key in ("metrics", "outcome", "metrics_recorded"):
-        val = fields.get(src_key)
-        if isinstance(val, dict):
-            for mk, mv in val.items():
-                metrics.setdefault(str(mk), mv)
+    for src_dict in (fields, entry) if entry is not None else (fields,):
+        for src_key in ("metrics", "outcome", "metrics_recorded"):
+            val = src_dict.get(src_key)
+            if isinstance(val, dict):
+                for mk, mv in val.items():
+                    metrics.setdefault(str(mk), mv)
 
     def pick_metric(*keys: str) -> float | None:
         for key in keys:
@@ -346,6 +416,10 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
             num = _finite_float(fields.get(key))
             if num is not None:
                 return num
+            if entry is not None:
+                num = _finite_float(entry.get(key))
+                if num is not None:
+                    return num
         # Fall back to band-suffixed metric keys like s11_db_max_in_band@2.3-2.5
         for key in keys:
             prefix = key + "@"
@@ -362,32 +436,54 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
     s21_max_db = pick_metric("s21_db_max_in_band", "s21_max_db")
     s21_ripple_db = pick_metric("s21_db_ripple_in_band", "s21_ripple_db", "ripple_db")
 
-    verdict = _clean_text(fields.get("verdict") or fields.get("verdict_record"))
-    status = _clean_text(fields.get("status"))
+    raw_verdict = fields.get("verdict")
+    if raw_verdict is None or raw_verdict == "":
+        verdict_rec = fields.get("verdict_record")
+        if isinstance(verdict_rec, dict):
+            raw_verdict = verdict_rec.get("verdict") or verdict_rec.get("status")
+        else:
+            raw_verdict = verdict_rec
+    if (raw_verdict is None or raw_verdict == "") and entry is not None:
+        raw_verdict = entry.get("verdict")
+    verdict = _clean_text(raw_verdict)
+    status = _clean_text(_pick_field("status"))
     feasible: int | None = None
     v_up = verdict.upper()
     if v_up in ("PASS", "FEASIBLE", "OK"):
         feasible = 1
     elif v_up in ("FAIL", "INFEASIBLE", "REJECT", "REJECTED"):
         feasible = 0
-    elif isinstance(fields.get("feasible"), bool):
-        feasible = int(fields["feasible"])
+    elif isinstance(_pick_field("feasible"), bool):
+        feasible = int(_pick_field("feasible"))
 
-    cost = _finite_float(fields.get("cost"))
-    solver = _clean_text(fields.get("solver"))
-    fidelity_tier = _clean_text(fields.get("fidelity_tier"))
-    real_solver_raw = fields.get("real_solver")
-    real_solver = int(real_solver_raw) if isinstance(real_solver_raw, bool) else None
+    cost = _finite_float(_pick_field("cost"))
+    solver = _clean_text(_pick_field("solver"))
+    fidelity_tier = _clean_text(_pick_field("fidelity_tier", "channel"))
+    real_solver_raw = _pick_field("real_solver")
+    if isinstance(real_solver_raw, bool):
+        real_solver: int | None = int(real_solver_raw)
+    else:
+        tier_low = fidelity_tier.lower()
+        if tier_low in _REAL_SOLVERS:
+            real_solver = 1
+        elif tier_low == "fake":
+            real_solver = 0
+        else:
+            real_solver = None
 
     contract_verified: int | None = None
     audit = fields.get("contract_audit")
     if isinstance(audit, dict) and isinstance(audit.get("physics_verified"), bool):
         contract_verified = int(audit["physics_verified"])
+    elif isinstance(fields.get("contract_verified"), bool):
+        contract_verified = int(fields["contract_verified"])
+    elif entry is not None and isinstance(entry.get("contract_verified"), bool):
+        contract_verified = int(entry["contract_verified"])
 
-    n_ports_raw = fields.get("n_ports")
+    n_ports_raw = _pick_field("n_ports")
     n_ports = int(n_ports_raw) if isinstance(n_ports_raw, int) and not isinstance(n_ports_raw, bool) else None
 
-    params_raw = fields.get("params") or fields.get("design_params") or fields.get("nominal_params")
+    params_raw = _pick_field("params", "design_params", "nominal_params")
     params_clean: dict[str, Any] = {}
     if isinstance(params_raw, dict):
         for pk, pv in params_raw.items():
@@ -536,6 +632,34 @@ class Store:
                 "INSERT OR IGNORE INTO fts_rows (asset_id, rowid) "
                 "SELECT asset_id, rowid FROM assets_fts WHERE asset_id IS NOT NULL"
             )
+        # Additive columns on design_notes for temporal validity & outcome counters (schema v9).
+        has_notes = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'design_notes'"
+        ).fetchone()
+        if has_notes:
+            note_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(design_notes)")}
+            for column, declaration in (
+                ("valid_from", "TEXT"),
+                ("valid_until", "TEXT"),
+                ("superseded_by", "TEXT"),
+                ("validated_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("refuted_count", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if column not in note_cols:
+                    self.conn.execute(f"ALTER TABLE design_notes ADD COLUMN {column} {declaration}")
+        # Backfill design_facets when upgrading from pre-v8 or when facets are empty while assets exist.
+        need_facets = version < 8
+        if not need_facets:
+            facet_count = self.conn.execute("SELECT COUNT(*) FROM design_facets").fetchone()[0]
+            if facet_count == 0:
+                marks_q = ",".join("?" * len(FACET_KINDS))
+                has_facet_assets = self.conn.execute(
+                    f"SELECT 1 FROM assets WHERE kind IN ({marks_q}) LIMIT 1",
+                    tuple(sorted(FACET_KINDS)),
+                ).fetchone()
+                need_facets = has_facet_assets is not None
+        if need_facets:
+            self.rebuild_design_facets()
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 
@@ -835,6 +959,7 @@ class Store:
         content_sha256: str,
         connector_id: str,
         connector_version: str,
+        prev_content_sha256: str | None = None,
     ) -> list[str]:
         """Swap in a fresh set of assets for a file. Returns the asset ids."""
         now = utcnow()
@@ -849,10 +974,14 @@ class Store:
         # Snapshot existing file's promoted or note-cited assets before detaching so a connector
         # upgrade (which changes asset_id even for unchanged file content) preserves human marks
         # and design note evidence links.
-        prev_file = self.conn.execute(
-            "SELECT content_sha256 FROM files WHERE file_id = ?", (file_id,)
-        ).fetchone()
-        same_content = bool(prev_file and prev_file[0] and prev_file[0] == content_sha256)
+        if prev_content_sha256 is not None:
+            prior_sha = prev_content_sha256
+        else:
+            prev_file = self.conn.execute(
+                "SELECT content_sha256 FROM files WHERE file_id = ?", (file_id,)
+            ).fetchone()
+            prior_sha = prev_file[0] if prev_file else None
+        same_content = bool(prior_sha and prior_sha == content_sha256)
         old_rows = self.conn.execute(
             "SELECT a.asset_id, a.kind, a.locator, a.title FROM file_assets fa "
             "JOIN assets a ON a.asset_id = fa.asset_id WHERE fa.file_id = ?",
@@ -887,6 +1016,17 @@ class Store:
                 )
             )
         self._detach(file_id)
+        # Only reassign promotions / note evidence when an old asset was actually deleted
+        # (not still referenced by another file sharing identical content).
+        still_referenced: set[str] = set()
+        for chunk in _chunks(old_ids):
+            marks_q = ",".join("?" * len(chunk))
+            still_referenced.update(
+                r[0] for r in self.conn.execute(
+                    f"SELECT DISTINCT asset_id FROM file_assets WHERE asset_id IN ({marks_q})",
+                    chunk,
+                )
+            )
         if marks:
             self.conn.executemany(
                 "INSERT OR IGNORE INTO promotions (asset_id, note, at) VALUES (?, ?, ?)", marks
@@ -901,7 +1041,7 @@ class Store:
         migrated_promos: list[tuple[str, str, str]] = []
         for old_row in old_rows:
             old_aid = old_row["asset_id"]
-            if old_aid in new_id_set:
+            if old_aid in new_id_set or old_aid in still_referenced:
                 continue
             if old_aid not in old_promo_map and old_aid not in note_cited_ids:
                 continue
@@ -1055,13 +1195,119 @@ class Store:
         if batch:
             self.conn.executemany(sql, batch)
             written += len(batch)
+        self.propagate_run_facets()
         return written
+
+    def propagate_run_facets(self) -> int:
+        """Inherit missing template/band/substrate/real_solver for s_param and eval_point facets.
+
+        Sources are sibling ``design_run`` facets sharing the same ``run_id``, or
+        (when ``run_id`` is empty or has no matching run facet) sharing the same
+        parent folder via ``file_assets`` + ``files``.
+        """
+        by_run: dict[str, tuple[str, str, str, float | None, float | None, int | None]] = {}
+        for row in self.conn.execute(
+            "SELECT run_id, template, band, substrate, er, h_mm, real_solver "
+            "FROM design_facets WHERE kind = 'design_run' AND run_id != ''"
+        ):
+            by_run[row["run_id"]] = (
+                row["template"] or "",
+                row["band"] or "",
+                row["substrate"] or "",
+                row["er"],
+                row["h_mm"],
+                row["real_solver"],
+            )
+
+        by_folder: dict[tuple[str, str], tuple[str, str, str, float | None, float | None, int | None]] = {}
+        for row in self.conn.execute(
+            "SELECT f.root_id, f.rel_path, df.template, df.band, df.substrate, "
+            "df.er, df.h_mm, df.real_solver "
+            "FROM design_facets df "
+            "JOIN file_assets fa ON fa.asset_id = df.asset_id "
+            "JOIN files f ON f.file_id = fa.file_id "
+            "WHERE df.kind = 'design_run'"
+        ):
+            rel = (row["rel_path"] or "").replace("\\", "/")
+            folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+            by_folder.setdefault(
+                (row["root_id"], folder),
+                (
+                    row["template"] or "",
+                    row["band"] or "",
+                    row["substrate"] or "",
+                    row["er"],
+                    row["h_mm"],
+                    row["real_solver"],
+                ),
+            )
+
+        if not by_run and not by_folder:
+            return 0
+
+        targets = self.conn.execute(
+            "SELECT df.asset_id, df.run_id, df.template, df.band, df.substrate, "
+            "df.er, df.h_mm, df.real_solver "
+            "FROM design_facets df "
+            "WHERE df.kind IN ('s_param', 'eval_point') "
+            "AND (df.template = '' OR df.band = '' OR df.substrate = '' OR df.real_solver IS NULL)"
+        ).fetchall()
+
+        folder_map: dict[str, list[tuple[str, str]]] = {}
+        missing_run = [row["asset_id"] for row in targets if not row["run_id"] or row["run_id"] not in by_run]
+        if missing_run and by_folder:
+            for chunk in _chunks(missing_run):
+                marks_q = ",".join("?" * len(chunk))
+                for frow in self.conn.execute(
+                    f"SELECT fa.asset_id, f.root_id, f.rel_path "
+                    f"FROM file_assets fa JOIN files f ON f.file_id = fa.file_id "
+                    f"WHERE fa.asset_id IN ({marks_q})",
+                    chunk,
+                ):
+                    rel = (frow["rel_path"] or "").replace("\\", "/")
+                    folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                    folder_map.setdefault(frow["asset_id"], []).append((frow["root_id"], folder))
+
+        updates: list[tuple[str, str, str, float | None, float | None, int | None, str]] = []
+        for row in targets:
+            donor = by_run.get(row["run_id"]) if row["run_id"] else None
+            if donor is None:
+                for key in folder_map.get(row["asset_id"], ()):
+                    donor = by_folder.get(key)
+                    if donor is not None:
+                        break
+            if donor is None:
+                continue
+            d_tpl, d_band, d_sub, d_er, d_h, d_real = donor
+            n_tpl = row["template"] or d_tpl
+            n_band = row["band"] or d_band
+            n_sub = row["substrate"] or d_sub
+            n_er = row["er"] if row["er"] is not None else (d_er if not row["substrate"] else None)
+            n_h = row["h_mm"] if row["h_mm"] is not None else (d_h if not row["substrate"] else None)
+            n_real = row["real_solver"] if row["real_solver"] is not None else d_real
+            if (
+                n_tpl != row["template"]
+                or n_band != row["band"]
+                or n_sub != row["substrate"]
+                or n_er != row["er"]
+                or n_h != row["h_mm"]
+                or n_real != row["real_solver"]
+            ):
+                updates.append((n_tpl, n_band, n_sub, n_er, n_h, n_real, row["asset_id"]))
+        if updates:
+            self.conn.executemany(
+                "UPDATE design_facets SET template = ?, band = ?, substrate = ?, "
+                "er = ?, h_mm = ?, real_solver = ? WHERE asset_id = ?",
+                updates,
+            )
+        return len(updates)
 
     def query_facets(
         self,
         *,
         kinds: Sequence[str] | None = None,
         template: str | None = None,
+        template_match: str = "exact",
         band: str | None = None,
         substrate: str | None = None,
         f_min_ghz: float | None = None,
@@ -1072,7 +1318,14 @@ class Store:
         real_solver_only: bool = False,
         limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """Indexed SQL lookup over ``design_facets``."""
+        """Indexed SQL lookup over ``design_facets``.
+
+        ``template_match`` supports ``"exact"`` (default) and ``"family"``
+        (normalized prefix matching so ``wilkinson`` matches ``wilkinson_power_divider``
+        and vice versa).
+        """
+        if template_match not in ("exact", "family"):
+            raise ValueError(f"template_match must be 'exact' or 'family', got {template_match!r}")
         clauses: list[str] = []
         params: list[Any] = []
         if kinds:
@@ -1080,8 +1333,21 @@ class Store:
             clauses.append(f"kind IN ({marks_q})")
             params.extend(kinds)
         if template:
-            clauses.append("template = ?")
-            params.append(template)
+            if template_match == "family":
+                norm = _norm_template_family(template)
+                if norm:
+                    col = "LOWER(REPLACE(REPLACE(REPLACE(template, '_', ''), '-', ''), ' ', ''))"
+                    clauses.append(
+                        f"({col} = ? OR (LENGTH({col}) >= 3 AND LENGTH(?) >= 3 "
+                        f"AND (SUBSTR({col}, 1, LENGTH(?)) = ? OR SUBSTR(?, 1, LENGTH({col})) = {col})))"
+                    )
+                    params.extend((norm, norm, norm, norm, norm))
+                else:
+                    clauses.append("template = ?")
+                    params.append(template)
+            else:
+                clauses.append("template = ?")
+                params.append(template)
         if band:
             clauses.append("band = ?")
             params.append(band)
@@ -1343,6 +1609,84 @@ class Store:
                 )
             ],
         }
+
+    # ------------------------------------------------------- outcome receipts
+    def record_outcome_receipt(
+        self,
+        source_asset_id: str,
+        target_asset_id: str,
+        outcome: str,
+        *,
+        run_id: str = "",
+        notes: str = "",
+        receipt_id: str | None = None,
+    ) -> str:
+        """Persist a validation/refutation receipt durably so it survives graph rebuilds."""
+        src = str(source_asset_id).strip()
+        dst = str(target_asset_id).strip()
+        out = str(outcome).strip()
+        if not src or not dst or not out:
+            raise ValueError("outcome receipt requires source_asset_id, target_asset_id, and outcome")
+        rid = str(receipt_id).strip() if receipt_id else short_id("receipt", src, dst, out, str(run_id or ""))
+        self.conn.execute(
+            "INSERT INTO outcome_receipts "
+            "(receipt_id, source_asset_id, target_asset_id, outcome, run_id, notes, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(receipt_id) DO UPDATE SET "
+            "outcome = excluded.outcome, run_id = excluded.run_id, notes = excluded.notes",
+            (rid, src, dst, out, str(run_id or ""), str(notes or ""), utcnow()),
+        )
+        return rid
+
+    def list_outcome_receipts(
+        self,
+        *,
+        source_asset_id: str | None = None,
+        target_asset_id: str | None = None,
+        outcome: str | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """List persisted outcome receipts, oldest first."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if source_asset_id:
+            clauses.append("source_asset_id = ?")
+            params.append(source_asset_id)
+        if target_asset_id:
+            clauses.append("target_asset_id = ?")
+            params.append(target_asset_id)
+        if outcome:
+            clauses.append("outcome = ?")
+            params.append(outcome)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = self.conn.execute(
+            f"SELECT receipt_id, source_asset_id, target_asset_id, outcome, run_id, notes, created_at "
+            f"FROM outcome_receipts{where} ORDER BY created_at, rowid LIMIT ?",
+            (*params, int(limit)),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    # -------------------------------------------------------- inference cache
+    def get_cached_inference(self, cache_key: str) -> bytes | None:
+        """Retrieve a cached inference blob by key, or ``None`` if absent."""
+        row = self.conn.execute(
+            "SELECT value_blob FROM inference_cache WHERE cache_key = ?",
+            (str(cache_key),),
+        ).fetchone()
+        return bytes(row[0]) if row is not None else None
+
+    def set_cached_inference(
+        self, cache_key: str, kind: str, model_id: str, value_blob: bytes
+    ) -> None:
+        """Store or overwrite an inference output blob in ``inference_cache``."""
+        self.conn.execute(
+            "INSERT INTO inference_cache (cache_key, kind, model_id, value_blob, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(cache_key) DO UPDATE SET "
+            "kind = excluded.kind, model_id = excluded.model_id, "
+            "value_blob = excluded.value_blob, updated_at = excluded.updated_at",
+            (str(cache_key), str(kind), str(model_id), bytes(value_blob), utcnow()),
+        )
 
     # ------------------------------------------------------------- design notes
     def add_note(

@@ -30,12 +30,20 @@ def _pid_alive(pid: int) -> bool:
             import ctypes
 
             kernel32 = ctypes.windll.kernel32
+            synchronize = 0x00100000
             process_query_limited = 0x1000
-            handle = kernel32.OpenProcess(process_query_limited, False, int(pid))
+            wait_object_0 = 0x00000000
+            wait_timeout = 0x00000102
+            handle = kernel32.OpenProcess(synchronize | process_query_limited, False, int(pid))
             if not handle:
                 # ACCESS_DENIED (5) means the process exists but is not openable by us.
                 return ctypes.GetLastError() == 5
             try:
+                wait_rc = kernel32.WaitForSingleObject(handle, 0)
+                if wait_rc == wait_object_0:
+                    return False
+                if wait_rc == wait_timeout:
+                    return True
                 exit_code = ctypes.c_ulong(0)
                 if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
                     return exit_code.value == 259  # STILL_ACTIVE
@@ -83,8 +91,14 @@ def acquire_ansys_lock(home: Path, *, stale_after_s: float) -> tuple[Path, str]:
                 except OSError:
                     stale = True
             if stale and attempt == 0:
+                # Rename aside atomically before deleting so two contenders cannot unlink a fresh lock.
+                tombstone = lock_path.with_name(f"{lock_path.name}.stale.{os.getpid()}.{uuid.uuid4().hex}")
                 try:
-                    lock_path.unlink()
+                    os.replace(lock_path, tombstone)
+                except OSError:
+                    continue
+                try:
+                    tombstone.unlink(missing_ok=True)
                 except OSError:
                     pass
                 continue

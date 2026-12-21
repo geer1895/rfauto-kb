@@ -55,9 +55,20 @@ def _record_outcome_receipt(store: Store, receipt: Mapping[str, Any]) -> dict[st
             return {"recorded": False, "reason": "ambiguous_verdict"}
     method = str(receipt.get("method") or "rfauto_outcome_receipt")
     weight = float(receipt.get("weight", 1.0))
+    run_id = str(receipt.get("run_id") or "")
+    notes = str(receipt.get("notes") or "")
+    receipt_id = store.record_outcome_receipt(
+        prior_id, outcome_id, rel, run_id=run_id, notes=notes
+    )
     store.set_edges([(prior_id, outcome_id, rel, weight, method)])
     store.commit()
-    return {"recorded": True, "src_id": prior_id, "dst_id": outcome_id, "rel": rel}
+    return {
+        "recorded": True,
+        "receipt_id": receipt_id,
+        "src_id": prior_id,
+        "dst_id": outcome_id,
+        "rel": rel,
+    }
 
 
 class RfAutoKbHook:
@@ -151,6 +162,7 @@ class RfAutoKbHook:
                         rel_path,
                         force=bool(payload.get("force", False)),
                         allow_aedt=False,
+                        guard=False,
                     )
                 else:
                     result["ingested"] = {"skipped": True, "reason": "missing_root_or_rel_path"}

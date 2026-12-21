@@ -25,7 +25,7 @@ def root_snapshot(
     count = 0
     total_bytes = 0
     max_mtime_ns = 0
-    base = Path(root.path)
+    base = Path(root.path).expanduser().resolve()
     if not base.is_dir():
         return (0, 0, 0, "")
     skip_paths = [Path(p).resolve() for p in skip_inside]

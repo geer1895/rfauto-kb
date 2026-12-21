@@ -20,6 +20,7 @@ fidelity tier is ``unknown`` and the hints that are present are listed.
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -134,11 +135,14 @@ def _point_record(
     if params_block:
         for name, spec in params_block.items():
             if isinstance(spec, dict):
-                if isinstance(spec.get("value"), (int, float)):
-                    params[str(name)] = spec["value"]
+                val = spec.get("value")
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+                    params[str(name)] = val
+                elif val is not None:
+                    params_other[str(name)] = redact(val)
                 if isinstance(spec.get("unit"), str):
                     units[str(name)] = spec["unit"]
-            elif isinstance(spec, (int, float)) and not isinstance(spec, bool):
+            elif isinstance(spec, (int, float)) and not isinstance(spec, bool) and math.isfinite(spec):
                 params[str(name)] = spec
             else:
                 params_other[str(name)] = redact(spec)

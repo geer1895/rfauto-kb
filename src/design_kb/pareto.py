@@ -345,8 +345,8 @@ def pareto_front_summary(front: list[dict[str, Any]], objectives: list[dict[str,
             umin, umax = min(u), max(u)
             wmin, wmax = min(w), max(w)
             uspan, wspan = umax - umin, wmax - wmin
-            u_best_idx = min(range(len(u)), key=lambda idx: u[idx])
-            w_best_idx = min(range(len(w)), key=lambda idx: w[idx])
+            u_best_idx = min(range(len(u)), key=lambda idx: (u[idx], w[idx], rows[idx][0]))
+            w_best_idx = min(range(len(w)), key=lambda idx: (w[idx], u[idx], rows[idx][0]))
             entry["extreme_points"] = {
                 name_a: rows[u_best_idx][0],
                 name_b: rows[w_best_idx][0],
@@ -358,7 +358,7 @@ def pareto_front_summary(front: list[dict[str, Any]], objectives: list[dict[str,
                 continue
             un = [(val - umin) / uspan for val in u]
             wn = [(val - wmin) / wspan for val in w]
-            order = sorted(range(len(un)), key=lambda idx: un[idx])
+            order = sorted(range(len(un)), key=lambda idx: (un[idx], -wn[idx], rows[idx][0]))
             first, last = order[0], order[-1]
             entry["end_to_end_slope"] = round(float((wn[last] - wn[first]) / (un[last] - un[first])), 6)
             if len(order) < 3:
@@ -446,6 +446,7 @@ def _gather_points(
     real_only: bool,
     limit: int | None,
     require_cost: bool = False,
+    include_unverified: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Every recorded design point of a family, with what each one measured.
 
@@ -460,16 +461,40 @@ def _gather_points(
 
     The count returned is that of the stand-in channel candidates the real-solver filter left out.
     """
+    from .contract_bridge import is_contract_verified
     from .priors import enrich_pack_metrics, outcome_points_pack
     from .service import prior_pack
 
-    points = [dict(pt) for pt in outcome_points_pack(store, template, metric_key=None, allow_fake=not real_only).get("points") or []]
+    points = [
+        dict(pt)
+        for pt in outcome_points_pack(
+            store, template, metric_key=None, allow_fake=not real_only, include_unverified=include_unverified
+        ).get("points")
+        or []
+    ]
     seen = {pt.get("asset_id") for pt in points}
     pack = prior_pack(store, template, top_k=_UNCAPPED, allow_fake=not real_only)
     for pt in _with_outcome_metrics(store, enrich_pack_metrics(store, pack).get("points") or []):
         if pt.get("asset_id") not in seen:
             points.append(dict(pt))
             seen.add(pt.get("asset_id"))
+    if not include_unverified and points:
+        aids = [str(pt["asset_id"]) for pt in points if pt.get("asset_id")]
+        bad_ids: set[str] = set()
+        for start in range(0, len(aids), 400):
+            chunk = aids[start : start + 400]
+            marks = ",".join("?" * len(chunk))
+            for row in store.conn.execute(
+                f"SELECT asset_id, fields_json FROM assets WHERE asset_id IN ({marks})", chunk
+            ):
+                try:
+                    fields = json.loads(row["fields_json"] or "{}")
+                except (TypeError, ValueError):
+                    continue
+                if is_contract_verified(fields) is False:
+                    bad_ids.add(str(row["asset_id"]))
+        if bad_ids:
+            points = [pt for pt in points if str(pt.get("asset_id") or "") not in bad_ids]
     if require_cost:
         _drop_unrecorded_cost(store, points)
     points.sort(key=lambda pt: (
@@ -491,6 +516,7 @@ def compute_pareto_front(
     *,
     real_only: bool = True,
     limit: int | None = None,
+    include_unverified: bool = False,
 ) -> dict[str, Any]:
     """Pareto analysis over one template family's recorded points.
 
@@ -510,7 +536,9 @@ def compute_pareto_front(
     """
     parsed = _parse_objectives(objectives)
     want_cost = "cost" in {name for name, _direction in parsed}
-    points, fake_excluded = _gather_points(store, template, real_only=real_only, limit=limit, require_cost=want_cost)
+    points, fake_excluded = _gather_points(
+        store, template, real_only=real_only, limit=limit, require_cost=want_cost, include_unverified=include_unverified
+    )
 
     augmented = pareto_front(points, objectives)
     front = [pt for pt in augmented if pt.get("on_front")]

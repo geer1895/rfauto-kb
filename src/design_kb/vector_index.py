@@ -608,8 +608,16 @@ class USearchHnswBackend:
             self._key_of = {asset_id: key for key, asset_id in self._keys.items()}
             self._next_key = n
             self.stamp = stamp
-            self._dirty = n > 0
-            self._save_index()
+            self._loaded_from_disk = False
+            if n == 0:
+                self._dirty = False
+                try:
+                    self._index_path.unlink()
+                except OSError:
+                    pass
+            else:
+                self._dirty = True
+                self._save_index()
             self._persist_sidecar()
 
     def _as_matrix(self, vectors: Sequence[Any], n: int) -> Any:
@@ -626,19 +634,58 @@ class USearchHnswBackend:
         if self._index is None or not self._keys:
             return []
         k = max(int(k), 1)
+        total_keys = len(self._keys)
+        if allowed_ids is not None:
+            allowed_count = sum(1 for aid in allowed_ids if aid in self._key_of)
+            if allowed_count == 0:
+                return []
+            # If the filtered fraction is small, fall back to exact scan on the allowed subset.
+            store = self._store_ref()
+            if store is not None and allowed_count <= max(64, int(total_keys * 0.05)):
+                ids_vec, mat = _store_vectors(store, self.encoder_name)
+                if ids_vec:
+                    import numpy as np
+
+                    q = np.asarray(vector, dtype=np.float32)
+                    scored_exact: list[tuple[str, float]] = []
+                    for idx, aid in enumerate(ids_vec):
+                        if aid in allowed_ids:
+                            row_v = mat[idx]
+                            sim = float(np.dot(q, row_v) if hasattr(row_v, "dtype") else sum(float(a) * float(b) for a, b in zip(vector, row_v, strict=True)))
+                            scored_exact.append((aid, sim))
+                    scored_exact.sort(key=lambda item: -item[1])
+                    return scored_exact[:k]
         import numpy as np
 
-        with self._lock:
-            matches = self._index.search(np.asarray(vector, dtype=np.float32), count=k)
-        out: list[tuple[str, float]] = []
-        for key, distance in zip(matches.keys, matches.distances, strict=False):
-            asset_id = self._keys.get(int(key))
-            if asset_id is None:
-                continue
-            if allowed_ids is not None and asset_id not in allowed_ids:
-                continue
-            out.append((asset_id, 1.0 - float(distance)))
-        return out
+        q_arr = np.asarray(vector, dtype=np.float32)
+        if allowed_ids is None:
+            fetch = min(k, total_keys)
+            with self._lock:
+                matches = self._index.search(q_arr, count=fetch)
+            out: list[tuple[str, float]] = []
+            for key, distance in zip(matches.keys, matches.distances, strict=False):
+                asset_id = self._keys.get(int(key))
+                if asset_id is None:
+                    continue
+                out.append((asset_id, 1.0 - float(distance)))
+            return out
+
+        # Dynamically expand fetch count under allowed_ids filtering until k hits or full graph searched.
+        fetch = min(max(k * 4, 64), total_keys)
+        out = []
+        while True:
+            with self._lock:
+                matches = self._index.search(q_arr, count=fetch)
+            out = []
+            for key, distance in zip(matches.keys, matches.distances, strict=False):
+                asset_id = self._keys.get(int(key))
+                if asset_id is None or asset_id not in allowed_ids:
+                    continue
+                out.append((asset_id, 1.0 - float(distance)))
+            if len(out) >= k or fetch >= total_keys:
+                break
+            fetch = min(fetch * 2, total_keys)
+        return out[:k]
 
     def upsert(self, ids: Sequence[str], vectors: Sequence[Any]) -> None:
         """Add or replace vectors in the in-process index. The caller is

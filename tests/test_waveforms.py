@@ -75,8 +75,13 @@ def test_extract_signature_resampling_and_meta() -> None:
     # Midpoint at 3 GHz (index 4) hits the exact notch/peak.
     assert math.isclose(sig["s11_db"][4], -24.0, abs_tol=1e-6)
     assert math.isclose(sig["s21_db"][4], -0.5, abs_tol=1e-6)
-    # Half-step at 1.5 GHz (index 1) linearly interpolates -4 and -12 -> -8.
-    assert math.isclose(sig["s11_db"][1], -8.0, abs_tol=1e-6)
+    # Half-step at 1.5 GHz (index 1) linearly interpolates in complex (re, im) domain.
+    m0, p0 = 10.0 ** (-4.0 / 20.0), 0.0
+    m1, p1 = 10.0 ** (-12.0 / 20.0), -0.5
+    re_mid = 0.5 * (m0 * math.cos(p0) + m1 * math.cos(p1))
+    im_mid = 0.5 * (m0 * math.sin(p0) + m1 * math.sin(p1))
+    expected_s11_mid = 20.0 * math.log10(math.hypot(re_mid, im_mid))
+    assert math.isclose(sig["s11_db"][1], expected_s11_mid, abs_tol=1e-5)
 
     meta = sig["meta"]
     assert meta["s11_min_db"] == -24.0
@@ -100,7 +105,8 @@ def test_extract_signature_robustness() -> None:
     assert sig["f_min_ghz"] == 1.0
     assert sig["f_max_ghz"] == 3.0
     assert sig["n_points"] == 3
-    assert math.isclose(sig["s11_db"][2], -20.0, abs_tol=1e-6)
+    expected_dup_db = 10.0 * math.log10(0.5 * (10.0 ** (-18.0 / 10.0) + 10.0 ** (-22.0 / 10.0)))
+    assert math.isclose(sig["s11_db"][2], expected_dup_db, abs_tol=1e-5)
 
     # NaN / Inf values are skipped cleanly when enough finite points remain.
     sig_nan = extract_waveform_signature(
@@ -110,7 +116,8 @@ def test_extract_signature_robustness() -> None:
     )
     assert sig_nan is not None
     assert sig_nan["n_points"] == 2
-    assert math.isclose(sig_nan["s11_db"][1], -10.0, abs_tol=1e-6)
+    expected_nan_mid = 10.0 * math.log10(0.5 * (10.0 ** (-5.0 / 10.0) + 10.0 ** (-15.0 / 10.0)))
+    assert math.isclose(sig_nan["s11_db"][1], expected_nan_mid, abs_tol=1e-5)
 
     # Too few points, all non-finite, flat frequency, or mismatched lengths -> None.
     assert extract_waveform_signature([1e9], s11_db=[-10.0]) is None
@@ -376,3 +383,129 @@ def test_pure_stdlib_without_numpy(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     curve_hits = search_by_curve(store, freqs, s11_db=s11, s21_db=s21, kind="similar")
     assert len(curve_hits) == 1
     assert math.isclose(curve_hits[0]["score"], 1.0, abs_tol=1e-4)
+
+
+def test_wave8b_unwrap_complex_dedup_no_extrap_coverage_and_run_bundle(tmp_path: Path) -> None:
+    # 1. Pure-Python unwrap_phase removes 2*pi wrap discontinuity.
+    wrapped = [2.8, 3.0, -3.0, -2.8]
+    unwrapped = waveforms.unwrap_phase(wrapped)
+    assert all(b > a for a, b in zip(unwrapped, unwrapped[1:], strict=False))
+    assert math.isclose(unwrapped[2] - unwrapped[1], 2.0 * math.pi - 6.0, abs_tol=1e-9)
+
+    # 2. Complex duplicate averaging cancels opposite-phase equal-magnitude samples.
+    sig_cancel = extract_waveform_signature(
+        [1e9, 2e9, 2e9, 3e9],
+        s11_db=[-6.0, 0.0, 0.0, -6.0],
+        s11_phase_rad=[0.0, 0.0, math.pi, 0.0],
+        n_bins=5,
+    )
+    assert sig_cancel is not None
+    assert sig_cancel["s11_db"][2] < -100.0
+
+    # 3. Phase resampling never interpolates across wrapped [-pi, pi] jump.
+    sig_ph = extract_waveform_signature(
+        [1e9, 2e9],
+        s11_db=[-10.0, -10.0],
+        s11_phase_rad=[3.0, -3.0],
+        n_bins=3,
+    )
+    assert sig_ph is not None
+    assert math.isclose(sig_ph["s11_phase_rad"][1], 3.0 + 0.5 * (2.0 * math.pi - 6.0), abs_tol=1e-5)
+
+    # 4. Non-overlapping s11 and s21 ranges stay NaN outside their own band (no edge clamping).
+    sig_disjoint = extract_waveform_signature(
+        [1e9, 2e9, 3e9, 4e9],
+        s11_db=[-20.0, -20.0, math.nan, math.nan],
+        s21_db=[math.nan, math.nan, -1.0, -1.0],
+        n_bins=4,
+    )
+    assert sig_disjoint is not None
+    assert math.isfinite(sig_disjoint["s11_db"][0]) and math.isnan(sig_disjoint["s11_db"][-1])
+    assert math.isnan(sig_disjoint["s21_db"][0]) and math.isfinite(sig_disjoint["s21_db"][-1])
+
+    # 5. search_by_mask enforces coverage_ratio >= min_coverage.
+    store = Store.open(tmp_path / "cov.sqlite3")
+    store_signature(store, "partial", sig_disjoint)
+    hits_strict = search_by_mask(
+        store, f_min_ghz=1.0, f_max_ghz=4.0, s11_max_db=-10.0, min_coverage=0.8
+    )
+    assert len(hits_strict) == 1
+    assert hits_strict[0]["coverage_ratio"] < 0.8
+    assert hits_strict[0]["satisfied"] is False
+    hits_loose = search_by_mask(
+        store, f_min_ghz=1.0, f_max_ghz=4.0, s11_max_db=-10.0, min_coverage=0.3
+    )
+    assert hits_loose[0]["satisfied"] is True
+
+    # 6. rebuild_waveform_signatures recovers rfauto_run meta.json s_param assets and blocks traversal.
+    root = tmp_path / "runs"
+    (root / "r1" / "results").mkdir(parents=True)
+    ts_file = root / "r1" / "results" / "params.s2p"
+    ts_file.write_text(
+        "! HFSS 2025.1 export\n"
+        "! Date: 2026-01-01\n"
+        "# GHz S MA R 50.000000\n"
+        "2.0 0.1 0 0.9 -45 0.9 -45 0.1 0\n"
+        "3.0 0.1 0 0.9 -90 0.9 -90 0.1 0\n",
+        encoding="utf-8",
+    )
+    outside = tmp_path / "outside.s2p"
+    outside.write_text(
+        "# GHz S DB R 50\n1.0 -20 0 -1 0 -1 0 -20 0\n2.0 -20 0 -1 0 -1 0 -20 0\n",
+        encoding="utf-8",
+    )
+    from design_kb.contracts import FileRecord
+
+    store.upsert_root("runs", "runs", str(root), False, {})
+    meta_path = root / "r1" / "meta.json"
+    meta_path.write_text("{}", encoding="utf-8")
+    stat = meta_path.stat()
+    fid = store.upsert_file(
+        FileRecord(
+            path=meta_path,
+            rel_path="r1/meta.json",
+            name="meta.json",
+            ext="json",
+            size=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+            content_sha256="a" * 64,
+            root_id="runs",
+            root_path=root,
+        )
+    )
+    store.replace_assets(
+        fid,
+        [
+            AssetDraft(
+                kind="s_param",
+                title="bundled s2p",
+                locator="s_param:results/params.s2p",
+                fields={"file": "results/params.s2p"},
+            ),
+            AssetDraft(
+                kind="s_param",
+                title="escape attempt",
+                locator="s_param:../../outside.s2p",
+                fields={"file": "../../outside.s2p"},
+            ),
+        ],
+        content_sha256="a" * 64,
+        connector_id="test",
+        connector_version="1",
+    )
+    # 7. Partial-port CSV (re_S12/im_S12) and array CSV (dB(S(1,1))) parse cleanly.
+    p_s12 = tmp_path / "partial_s12.csv"
+    p_s12.write_text(
+        "freq_hz,re_S12,im_S12\n1e9,0.7,0.1\n2e9,0.8,0.0\n", encoding="utf-8"
+    )
+    assert waveforms.index_waveform_from_csv(store, "csv-s12", p_s12, n_bins=4) is True
+    p_arr = tmp_path / "array_hfss.csv"
+    p_arr.write_text(
+        "Freq [GHz],dB(S(1,1)),dB(S(2,1))\n2.0,-15.0,-1.0\n3.0,-22.0,-0.8\n", encoding="utf-8"
+    )
+    assert waveforms.index_waveform_from_csv(store, "csv-arr", p_arr, n_bins=4) is True
+    stats = waveforms.rebuild_waveform_signatures(store, n_bins=8)
+    assert stats["scanned"] == 2
+    assert stats["indexed"] == 1
+    assert stats["skipped"] == 1
+    store.close()

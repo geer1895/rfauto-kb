@@ -184,10 +184,16 @@ class CstConnector:
             return
 
         folders = _sibling_folders(rec.path) if rec.path is not None else []
-        note = (
-            "CST binary project/model registered without CST Studio Suite runtime; "
-            "exported Touchstone/CSV/ASCII and text .par/.mcs/.mod files are parsed directly."
-        )
+        if ext in ("par", "mcs", "mod") and rec.size > _MAX_TEXT_BYTES:
+            note = (
+                f"CST {ext} file exceeds static text limit ({_MAX_TEXT_BYTES >> 20} MB): "
+                "registered without full text parsing."
+            )
+        else:
+            note = (
+                "CST binary project/model registered without CST Studio Suite runtime; "
+                "exported Touchstone/CSV/ASCII and text .par/.mcs/.mod files are parsed directly."
+            )
         body = f"{rec.name} cst {ext} {' '.join(folders)}".strip()
         yield AssetDraft(
             kind="em_project",
