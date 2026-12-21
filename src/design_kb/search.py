@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from .graph import ppr_expand
 from .store import Store, embed_text
 from .synonyms import SynonymGroup, expand_terms
-from .textutil import make_snippet, match_terms, meaningful, tokenize
+from .textutil import make_snippet, match_terms, tokenize
 
 if TYPE_CHECKING:
     from .vectors import Encoder, Reranker
@@ -275,11 +275,13 @@ def _prune_alias_terms(
     max_keep: int = _ALIAS_PRUNE_KEEP,
     max_df_ratio: float = _ALIAS_BROAD_RATIO,
 ) -> str:
-    """Prune overly broad alias tokens using ``assets_fts_vocab`` document frequencies.
+    """Prune overly broad plain-ASCII alias tokens using ``assets_fts_vocab`` document frequencies.
 
+    Splits on whitespace so CJK phrases and compound identifiers (e.g. ``nrw_extract``,
+    ``series_w_mm``) are never shredded into bigrams or dropped as broad terms.
     Falls back cleanly to the original ``alias_text`` when vocabulary stats are absent.
     """
-    raw_tokens = meaningful(tokenize(alias_text)) or tokenize(alias_text)
+    raw_tokens = list(dict.fromkeys(t.strip() for t in (alias_text or "").split() if t.strip()))
     if len(raw_tokens) <= max_trigger:
         return alias_text
     total_row = store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()
@@ -287,28 +289,40 @@ def _prune_alias_terms(
     if total_assets <= 0:
         return alias_text
 
-    stems: dict[str, str] = {
-        tok: _porter_stem(tok) if (tok.isascii() and tok.isalpha()) else tok
-        for tok in raw_tokens
-    }
-    probe_terms = list(dict.fromkeys([*raw_tokens, *stems.values()]))
+    ascii_tokens = [tok for tok in raw_tokens if tok.isascii() and tok.isalpha()]
+    if not ascii_tokens:
+        return " ".join(raw_tokens[:max_keep])
+
+    lowered = {tok: tok.lower() for tok in ascii_tokens}
+    stems = {tok: _porter_stem(tok) for tok in ascii_tokens}
+    probe_terms = list(dict.fromkeys([*lowered.values(), *stems.values()]))
     df_map = store.fts_term_df(probe_terms)
     if not df_map:
         return alias_text
 
     df_of: dict[str, int] = {}
     for tok in raw_tokens:
-        df_of[tok] = max(df_map.get(tok, 0), df_map.get(stems[tok], 0))
+        if tok.isascii() and tok.isalpha():
+            df_of[tok] = max(df_map.get(lowered[tok], 0), df_map.get(stems[tok], 0))
+        else:
+            df_of[tok] = 0
 
     threshold = max_df_ratio * total_assets
-    narrow = [tok for tok in raw_tokens if df_of[tok] <= threshold]
+    narrow = [
+        tok for tok in raw_tokens
+        if not (tok.isascii() and tok.isalpha()) or df_of[tok] <= threshold
+    ]
     candidates = narrow if len(narrow) >= 2 else raw_tokens
 
     order_index = {tok: idx for idx, tok in enumerate(raw_tokens)}
-    # Highest-IDF tokens first: lowest positive df first, then unseen (df == 0).
+    # Keep CJK/compound identifiers first, then lowest positive-df ASCII tokens, then unseen ASCII.
     ranked = sorted(
         candidates,
-        key=lambda tok: (0 if df_of[tok] > 0 else 1, df_of[tok], order_index[tok]),
+        key=lambda tok: (
+            0 if not (tok.isascii() and tok.isalpha()) else (1 if df_of[tok] > 0 else 2),
+            0 if not (tok.isascii() and tok.isalpha()) else df_of[tok],
+            order_index[tok],
+        ),
     )
     return " ".join(ranked[:max_keep])
 
@@ -1573,12 +1587,10 @@ def hybrid_search(
                 break
             _add_pool(aid, allow_overflow_record=True)
 
-        parent_ctx = _batch_parent_context(store, rerank_ids, texts_map)
         passages = [
             _rerank_passage(
                 *texts_map.get(aid, ("", "", "", "")),
                 query_text=query.text,
-                parent_context=parent_ctx.get(aid, ""),
             )
             for aid in rerank_ids
         ]
@@ -1614,7 +1626,6 @@ def hybrid_search(
                         break
             if not more:
                 break
-            parent_ctx.update(_batch_parent_context(store, more, texts_map))
             deeper = _rerank_with_cache(
                 store,
                 reranker,
@@ -1623,21 +1634,20 @@ def hybrid_search(
                     _rerank_passage(
                         *texts_map.get(aid, ("", "", "", "")),
                         query_text=query.text,
-                        parent_context=parent_ctx.get(aid, ""),
                     )
                     for aid in more
                 ],
             )
             reranked.update(zip(more, (float(rr) for rr in deeper), strict=True))
-        # Compute sibling context boosts over the entire reranked pool (including deepening / avec hits).
+        # Compute sibling context boosts over top-30 fused candidates.
         sib_boosts = _sibling_context_boosts(
             store,
-            list(reranked),
+            [aid for aid, _score in fused[:_SIBLING_TOP_CANDIDATES]],
             texts_map,
             query.text,
             extra_synonyms=extra_synonyms,
             expand=expand,
-            max_candidates=None,
+            max_candidates=_SIBLING_TOP_CANDIDATES,
         )
         # The partial-coverage and alias bonuses are relative to how confident the
         # reranker is about the best of what it read. An absolute bonus decided the
@@ -1660,7 +1670,6 @@ def hybrid_search(
                 chunk,
             ):
                 tiers[str(row["asset_id"])] = row["tier"] or ""
-        alias_query_terms = match_terms(alias_text) if alias_text else []
         is_nat_q = _is_natural_question(query.text)
         weak_penalty_amt = 0.07 if is_nat_q else 0.04
         rescored: list[tuple[str, float, float]] = []
@@ -1668,14 +1677,7 @@ def hybrid_search(
             cov = cov_by_id.get(aid, 0.0)
             word_bonus = (0.15 * cov) if cov >= 0.99 else (0.05 * cov * confidence)
             acov = alias_cov_by_id.get(aid, 0.0)
-            kind, title, text, rel_path = texts_map.get(aid, ("", "", "", ""))
-            if acov == 0.0 and alias_query_terms:
-                doc_tokens = set(tokenize(f"{title}\n{text}"))
-                doc_stems = {_porter_stem(t) for t in doc_tokens if t.isascii() and t.isalpha()}
-                hit_count = sum(
-                    1 for term in alias_query_terms if _term_matches_doc(term, doc_tokens, doc_stems)
-                )
-                acov = max(acov, hit_count / len(alias_query_terms))
+            kind, _title, _text, rel_path = texts_map.get(aid, ("", "", "", ""))
             alias_bonus = 0.08 * (acov ** 2) * confidence
             bonus = max(word_bonus, alias_bonus)
             # A dump record and a stand-in-channel run or trial are weak evidence of what was
@@ -1690,7 +1692,7 @@ def hybrid_search(
                 or (is_nat_q and rel_path.lower().endswith(".log"))
             )
             weak_penalty = weak_penalty_amt if (not query.kinds and is_weak) else 0.0
-            sib_bonus = sib_boosts.get(aid, 0.0)
+            sib_bonus = (sib_boosts.get(aid, 0.0) * confidence) if float(rr) >= 0.05 else 0.0
             rescored.append((aid, 0.85 * float(rr) + bonus + sib_bonus - weak_penalty, float(rr)))
         rescored.sort(key=lambda item: -item[1])
         reranked_ids = {aid for aid, _s, _r in rescored}

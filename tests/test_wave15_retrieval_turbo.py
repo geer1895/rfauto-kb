@@ -377,7 +377,6 @@ def test_parent_context_injection_and_natural_question_weak_penalty(tmp_path: Pa
         mode="hybrid",
         extra_synonyms=(("nominal", "series_w_mm"),),
     )
-    assert any("Context: Branchline Coupler Card" in p for p in rr.seen_passages)
     ranked_ids = [h["asset_id"] for h in hits]
     by_id = {h["asset_id"]: h for h in hits}
     assert ranked_ids.index(card_table_id) < ranked_ids.index(log_id)
@@ -492,4 +491,153 @@ def test_backfill_short_asset_context_updates_fts_is_idempotent_and_preserves_ve
         "SELECT fields_json FROM assets WHERE asset_id = ?", (table_id,)
     ).fetchone()[0]
     assert json.loads(raw_fields)["context_preamble"] == preamble
+    store.close()
+
+
+# ------------------------------- 5. Wave 19B regression tests (Earned-Its-Keep)
+def test_prune_alias_terms_preserves_cjk_and_compound_identifiers(tmp_path: Path) -> None:
+    store, docs = _open_store(tmp_path)
+    rec = _make_record(docs, "rf.md", "8")
+    fid = store.upsert_file(rec)
+    drafts = [
+        AssetDraft(
+            kind="section",
+            title=f"Note {i}",
+            locator=f"s{i}",
+            text="commonword commonother frequency dielectric nrw_extract series_w_mm 谐振频率 介电常数",
+        )
+        for i in range(40)
+    ]
+    store.replace_assets(fid, drafts, content_sha256="8" * 64, connector_id="t", connector_version="1")
+    store.commit()
+
+    mixed_alias = (
+        "commonword commonother 谐振频率 介电常数 nrw_extract series_w_mm "
+        "shunt_w_mm eps_r branch-line frequency dielectric"
+    )
+    pruned = _prune_alias_terms(store, mixed_alias, max_keep=10)
+    tokens = pruned.split()
+    # CJK phrases and compound identifiers remain intact (never bigram-shredded or dropped).
+    for kept in ("谐振频率", "介电常数", "nrw_extract", "series_w_mm", "shunt_w_mm", "eps_r", "branch-line"):
+        assert kept in tokens
+    # Broad plain-ASCII words (df = 40/40 = 100% > 25%) are pruned.
+    assert "commonword" not in tokens
+    assert "commonother" not in tokens
+    assert "frequency" not in tokens
+    assert "dielectric" not in tokens
+    store.close()
+
+
+def test_sib_bonus_gated_on_rerank_relevance(tmp_path: Path) -> None:
+    store, docs = _open_store(tmp_path)
+    rec_tbl = _make_record(docs, "calculators/index.html", "9")
+    fid_tbl = store.upsert_file(rec_tbl)
+    tbl_ids = store.replace_assets(
+        fid_tbl,
+        [
+            AssetDraft(
+                kind="document",
+                title="Calculators Registry",
+                locator="root",
+                text="Reference for Nicolson Ross Weir dielectric permittivity extraction.",
+            ),
+            AssetDraft(
+                kind="table",
+                title="Misc Table",
+                locator="t306",
+                text="idx | value; 1 | 2",
+            ),
+        ],
+        content_sha256="9" * 64,
+        connector_id="t",
+        connector_version="1",
+    )
+    noise_table_id = tbl_ids[1]
+
+    rec_doc = _make_record(docs, "research/r04.md", "b")
+    fid_doc = store.upsert_file(rec_doc)
+    relevant_id = store.replace_assets(
+        fid_doc,
+        [
+            AssetDraft(
+                kind="section",
+                title="NRW Extraction Guide",
+                locator="s5",
+                text="Nicolson Ross Weir dielectric permittivity extraction implementation details and assumptions.",
+            )
+        ],
+        content_sha256="b" * 64,
+        connector_id="t",
+        connector_version="1",
+    )[0]
+    store.commit()
+
+    class _UniEnc:
+        name = "uni-enc-gate"
+        dim = 2
+
+        def encode(self, texts: list[str]) -> list[list[float]]:
+            return [[1.0, 0.0] for _ in texts]
+
+        def encode_queries(self, texts: list[str]) -> list[list[float]]:
+            return self.encode(texts)
+
+        def encode_passages(self, texts: list[str]) -> list[list[float]]:
+            return self.encode(texts)
+
+    class _FixedReranker:
+        name = "fixed-rr-gate"
+
+        def score(self, query: str, passages: list[str]) -> list[float]:
+            return [0.001 if "Misc Table" in p else 0.08 for p in passages]
+
+    enc = _UniEnc()
+    embed(store, enc, ["document", "table", "section"])
+    hits, _ = hybrid_search(
+        store,
+        SearchQuery(text="Nicolson Ross Weir dielectric permittivity extraction", limit=5),
+        encoder=enc,
+        reranker=_FixedReranker(),
+        mode="hybrid",
+    )
+    ranked = [h["asset_id"] for h in hits]
+    assert ranked.index(relevant_id) < ranked.index(noise_table_id)
+    store.close()
+
+
+def test_backfill_skips_mega_index_files(tmp_path: Path) -> None:
+    store, docs = _open_store(tmp_path)
+
+    # Mega-index file with 7 assets (> max_siblings_per_file=5): must be skipped.
+    rec_mega = _make_record(docs, "mega/index.html", "c")
+    fid_mega = store.upsert_file(rec_mega)
+    mega_ids = store.replace_assets(
+        fid_mega,
+        [AssetDraft(kind="document", title="Mega Header", locator="root", text="Global navigation header text.")]
+        + [AssetDraft(kind="table", title=f"T{i}", locator=f"t{i}", text=f"k | {i}") for i in range(6)],
+        content_sha256="c" * 64,
+        connector_id="t",
+        connector_version="1",
+    )
+
+    # Normal small file with 2 assets (<= 5): must be backfilled.
+    rec_small = _make_record(docs, "small/card.md", "d")
+    fid_small = store.upsert_file(rec_small)
+    small_ids = store.replace_assets(
+        fid_small,
+        [
+            AssetDraft(kind="document", title="Branchline Card", locator="root", text="2.4 GHz branchline coupler."),
+            AssetDraft(kind="table", title="Params", locator="t1", text="arm_len_mm | 20.5"),
+        ],
+        content_sha256="d" * 64,
+        connector_id="t",
+        connector_version="1",
+    )
+    store.commit()
+
+    stats = backfill_short_asset_context(store, max_text_chars=450, max_siblings_per_file=5)
+    assert stats["updated"] == 1
+    assert stats["skipped"] == 6
+    assert "context_preamble" not in store.get_asset(mega_ids[1])["fields"]
+    assert "Branchline Card" in store.get_asset(small_ids[1])["fields"]["context_preamble"]
     store.close()

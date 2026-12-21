@@ -69,11 +69,14 @@ def backfill_short_asset_context(
     store: Store,
     *,
     max_text_chars: int = 450,
+    max_siblings_per_file: int = 40,
     limit: int | None = None,
     batch_size: int = 250,
 ) -> dict[str, int]:
     """Backfill ``fields_json.context_preamble`` and refresh ``assets_fts`` for short sections/tables.
 
+    Skips mega-index files whose total asset count exceeds ``max_siblings_per_file`` so
+    shared navigation headers are never copied onto hundreds of unrelated micro-tables.
     Returns ``{"scanned": ..., "updated": ..., "skipped": ...}``.
     """
     if limit is not None and limit <= 0:
@@ -106,6 +109,29 @@ def backfill_short_asset_context(
         chunk_rows = rows[start : start + 400]
         chunk_ids = [str(r["asset_id"]) for r in chunk_rows]
         id_marks = ",".join("?" * len(chunk_ids))
+
+        # Skip assets belonging to mega-index files (> max_siblings_per_file assets).
+        mega_skip_ids: set[str] = set()
+        if max_siblings_per_file > 0:
+            fa_rows = store.conn.execute(
+                f"SELECT asset_id, file_id FROM file_assets WHERE asset_id IN ({id_marks})",
+                chunk_ids,
+            ).fetchall()
+            file_ids = list({str(r["file_id"]) for r in fa_rows})
+            if file_ids:
+                f_marks = ",".join("?" * len(file_ids))
+                counts = {
+                    str(r["file_id"]): int(r["cnt"])
+                    for r in store.conn.execute(
+                        f"SELECT file_id, COUNT(*) AS cnt FROM file_assets "
+                        f"WHERE file_id IN ({f_marks}) GROUP BY file_id",
+                        file_ids,
+                    ).fetchall()
+                }
+                for r in fa_rows:
+                    if counts.get(str(r["file_id"]), 0) > max_siblings_per_file:
+                        mega_skip_ids.add(str(r["asset_id"]))
+
         sib_rows = store.conn.execute(
             f"SELECT fa_c.asset_id AS cand_id, a_s.kind AS sib_kind, a_s.locator AS sib_loc, "
             f"a_s.title AS sib_title, a_s.text AS sib_text, fa_s.ordinal AS sib_ord "
@@ -135,6 +161,9 @@ def backfill_short_asset_context(
 
         for row in chunk_rows:
             aid = str(row["asset_id"])
+            if aid in mega_skip_ids:
+                skipped += 1
+                continue
             title = row["title"] or ""
             text = row["text"] or ""
             preamble = _build_preamble(siblings_by_id.get(aid, []))
