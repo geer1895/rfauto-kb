@@ -346,3 +346,33 @@ the asset as a search result would. `GET /api/pareto` returns what
 `GET /api/pareto-metrics?template=NAME` lists the metrics the family's points
 actually record. Nothing on the page is loaded from outside: no CDN, no web
 font.
+
+## New in 0.2.0
+
+### `dkb read ROOT REL_PATH [--force] [--allow-aedt] [--json]`
+Ingest a single file inside `ROOT` without walking the tree (write-protected).
+For `.aedt` / `.aedtz`, zero-AEDT static L1 parsing runs by default; launching
+PyAEDT L2 requires `[ingest] ansys_read = true` and either
+`[ingest] ansys_agent_read = true` or explicit `--allow-aedt`, protected by a
+single-instance lock (`tmp/ansys-read.lock`). Exits `2` on invalid/excluded
+paths, policy refusal, or lock contention.
+
+### `dkb case TEMPLATE [--band LO-HI] [--substrate NAME] [--real-only] [--max-chars N] [--json]`
+Build a token-budgeted Worked-Case Card combining best precedents, sensitivity
+rankings, tuning trajectories, anti-patterns, rules, approved notes, and
+deduplicated `asset_id` citations.
+
+### `dkb accelerate TEMPLATE [--band LO-HI] [--substrate NAME] [--real-only] [--json]`
+Build an empirical optimization acceleration plan: parameter quantiles,
+multi-modal basin clustering, dimension-freezing hints, caution zones, and
+multi-fidelity delta maps (`derived=true`, `not_a_solver_result=true`).
+
+### `dkb nearest-eval TEMPLATE PARAM=VAL ... [--band LO-HI] [--substrate NAME] [-k N] [--json]`
+Normalized Euclidean k-NN lookup over historical evaluations (`not_a_solver_result=true`).
+
+### `dkb wave-search [--f-min F1] [--f-max F2] [--s11-max DB] [--s21-min DB] [--s21-max DB] [--curve-file PATH] [--kind similar|diagnose] [--ports N] [--limit N] [--json]`
+Search indexed S-parameter waveform signatures by specification mask or curve
+similarity (`diagnose` walks `asset_edges` for related fix hints).
+
+### `dkb rebuild-facets [--json]` / `dkb rebuild-waveforms [--limit N] [--json]`
+Rebuild the Schema v8 `design_facets` and `waveform_signatures` derived tables.

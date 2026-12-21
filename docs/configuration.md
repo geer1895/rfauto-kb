@@ -75,6 +75,8 @@ changing a setting re-reads the affected files on the next scan.
 | `ansys_copy_mb` | 500 | A project whose results folder is larger is not copied for reading; it is registered with a note instead. |
 | `pdf_backend` | `"default"` | `"docling"` reads PDFs through IBM Docling (reading order, borderless tables, formulas): needs the `docling` extra and a local folder of model artifacts in `docling_artifacts_dir`. Without either, the default reader is used and the document says so. Followed by `pdf`. |
 | `docling_artifacts_dir` | `""` | Folder holding Docling's model artifacts, already on disk. Nothing is ever downloaded at run time. Followed by `pdf`. |
+| `ansys_agent_read` | false | Allow non-interactive on-demand L2 PyAEDT launches via `dkb read` / `dkb_read_file`. Requires `ansys_read = true` as well; `--allow-aedt` / `allow_aedt=true` provides a one-shot override only when `ansys_read = true`. Excluded from connector version stamp. |
+| `contract_check` | false | Optional `rfauto-contract` physics audit on Touchstone files during ingestion. Records `contract_audit.physics_verified`; invalid records remain indexed and are excluded by default from priors, finder, and dataset exports. Followed by `sparam_file`. |
 
 ## `[connectors]`
 

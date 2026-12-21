@@ -119,6 +119,21 @@ Structured results are always JSON objects, never bare lists.
 ## What it deliberately does not do
 
 No write access to anything but the library folder; no shell; no tool that
-reads arbitrary paths. The scan tool runs guarded (the process cannot write
-into the roots it scans) whenever it is not a dry run. A note a model
-records waits for a person's approval before it takes part in anything.
+reads arbitrary paths. The scan and single-file read tools run guarded (the
+process cannot write into the roots it reads) whenever not in dry-run mode. A
+note a model records waits for a person's approval before it takes part in
+anything.
+
+## Profiles and timeouts (0.2.0)
+
+- `dkb mcp --profile compact` exposes a lean **7-tool** surface tailored for
+  local 7B–32B models: `dkb_search`, `dkb_get` (with optional `max_chars` /
+  `offset` pagination), `dkb_case`, `dkb_accelerate`, `dkb_wave_search`,
+  `dkb_read_file`, and `dkb_verify_citations`.
+- `dkb mcp --profile full` (the default) exposes all **23** tools including
+  prior packs, diagnosis, spec finding, comparison, Pareto, transfer, graph
+  walking, `dkb_nearest_eval`, `dkb_scan`, and `dkb_record_note`.
+- `dkb_search` attaches lightweight `resource_links` pointing to
+  `dkb://asset/{asset_id}`.
+- When using `dkb_read_file` with PyAEDT L2 enabled, set your MCP client's
+  `tool_timeout_sec` to at least **300** (solver startup can take minutes).

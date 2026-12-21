@@ -14,7 +14,9 @@ prompts that work, and what to do when a client does not see the server.
 ## 1. Prepare the library (once)
 
 ```bash
-pip install "design-kb[mcp]"      # the CLI + the MCP server
+git clone https://github.com/geer1895/rfauto-kb.git
+cd rfauto-kb
+pip install -e ".[mcp]"           # the CLI + the MCP server (source checkout only)
 dkb init                          # ~/.design-kb, or pass --home
 dkb root add designs <folder>     # a folder of your files; only ever read
 dkb scan

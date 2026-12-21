@@ -44,8 +44,8 @@ optional vector layer if you need cross-language recall.
 
 ## `dkb mcp` exits with "the MCP SDK is not installed"
 
-The core has no MCP dependency. Install the extra: `pip install
-"design-kb[mcp]"`.
+The core has no MCP dependency. Install the extra from a source checkout:
+`pip install -e ".[mcp]"`.
 
 ## `dkb demo` refuses: "not empty"
 

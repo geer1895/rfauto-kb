@@ -5,8 +5,6 @@ on:
     branches: [main]
   pull_request:
 
-# One run per branch: a new push cancels the previous run instead of queueing
-# another full matrix. No scheduled runs.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -19,11 +17,10 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Lint
-        run: uvx ruff check src tests benchmarks examples
+      - name: Ruff lint
+        run: uvx ruff check --no-cache src tests docs benchmarks examples
 
-  # A plain `pip install design-kb`, then the two commands from the README.
-  # This is the "clone and first search" path a new user takes.
+  # Core-only install from source checkout (zero numpy/mcp required).
   quickstart:
     runs-on: ubuntu-latest
     steps:
@@ -32,15 +29,15 @@ jobs:
         with:
           python-version: "3.12"
           cache-dependency-glob: "pyproject.toml"
-      - name: Install the core and the test runner
-        run: uv pip install . pytest
+      - name: Install core only from source
+        run: uv pip install -e . pytest
       - name: Doctor
         run: python -m design_kb doctor
-      - name: Demo (sample files, a library of their own, a scored search)
-        run: python -m design_kb demo
+      - name: Demo (synthetic files, isolated library, scored search)
+        run: python -m design_kb demo --folder .ci-demo --library .ci-demo-lib
 
-  # The full suite with the dev extra (docs, ocr, data, vectors, ann, mcp).
-  # ansys is left out on purpose: CI has no Ansys Electronics Desktop.
+  # 6-cell matrix across Linux/Windows and Python 3.11-3.13 with dev extras.
+  # ansys is excluded on purpose: CI has no Ansys Electronics Desktop license.
   test:
     strategy:
       fail-fast: false
@@ -54,12 +51,12 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache-dependency-glob: "pyproject.toml"
-      - name: Install with extras
+      - name: Install with dev extras
         run: uv pip install -e ".[dev]"
       - name: Doctor
         run: python -m design_kb doctor
       - name: Test
-        run: python -m pytest --basetemp=.test-tmp-ci
+        run: python -m pytest -p no:cacheprovider --basetemp=.test-tmp-ci
 
   build:
     runs-on: ubuntu-latest
@@ -69,14 +66,19 @@ jobs:
         with:
           python-version: "3.12"
           cache-dependency-glob: "pyproject.toml"
-      - name: Build the wheel and the sdist
+      - name: Build wheel and sdist
         run: uvx --from build pyproject-build --outdir dist
-      - name: Check the sdist can build a wheel
+      - name: Check sdist builds wheel cleanly
         run: uvx --from build pyproject-build dist/*.tar.gz --outdir dist-from-sdist
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum *.whl *.tar.gz > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: distributions
           path: |
             dist/*.whl
             dist/*.tar.gz
+            dist/SHA256SUMS.txt
           if-no-files-found: error

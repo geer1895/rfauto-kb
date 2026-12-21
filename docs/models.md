@@ -62,7 +62,7 @@ nearest by cosine similarity. Two encoders:
 - **A local ONNX model**: a folder holding `model.onnx` and `tokenizer.json`
   (or `onnx/model.onnx` and `onnx/tokenizer.json`, e.g. an exported
   sentence-embedding model such as `multilingual-e5-small`). Needs the
-  `vectors` extra (`pip install 'design-kb[vectors]'`); nothing is ever
+  `vectors` extra (`pip install -e ".[vectors]"`); nothing is ever
   downloaded at run time — the model is where you put it.
 
 ```toml

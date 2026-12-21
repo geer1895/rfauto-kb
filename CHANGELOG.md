@@ -4,6 +4,31 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.2.0 - 2026-12-21
+
+Major reliability, physics, security, local-model usability, and RFAuto ecosystem alignment release.
+
+### Added
+
+- **Schema v8 indexed projections**: `design_facets` for millisecond SQL filtering across RF design runs/points/templates/S-parameters and `waveform_signatures` for float32 resampled S-parameter mask and curve search (`dkb rebuild-facets`, `dkb rebuild-waveforms`, `dkb wave-search`).
+- **Worked-Case Cards (`dkb case` / `dkb_case`)**: deterministic, token-budgeted precedents, sensitivity rankings, tuning trajectories, anti-patterns, rules, approved notes, and deduplicated citations.
+- **Optimization Acceleration Plans (`dkb accelerate` / `dkb_accelerate`) & Nearest-Eval Lookup (`dkb nearest-eval` / `dkb_nearest_eval`)**: robust quantiles, multi-modal basin clustering, dimension-freezing hints, failure caution zones, multi-fidelity delta map, and normalized k-NN lookup (explicitly labeled `derived=True`, `not_a_solver_result=True`).
+- **Zero-AEDT static `.aedt`/`.aedtz` L1 parser** and **Phase 6 on-demand single-file read (`dkb read` / `dkb_read_file`)** with explicit L2 gate (`ansys_read` + `ansys_agent_read` / `--allow-aedt`) and PID/staleness single-instance lock (`tmp/ansys-read.lock`).
+- **RFAuto family plugin singletons**: `rfauto.hooks` (`rfauto_kb_hook`) and `rfauto.candidate_gates` (`rfauto_kb_gate`) with zero `import rfauto` and zero silent `~/.design-kb` creation; optional `rfauto-contract` bridge (`[ingest] contract_check = false` by default).
+- **Compact 7-tool MCP profile** (`dkb mcp --profile compact`) alongside full 23-tool profile (`--profile full`), with `resource_links`, locked dynamic resources/prompts, and paginated `dkb_get`.
+- **Loop Bench v3.1 modular Web UI**: zero-CDN ES modules (`web/` + `web_static/`), `Bench Dark` / `Lab Paper` themes with teal `#0D9488`/`#2DD4BF` accents, `ZH`/`EN` toggle, interactive quick guide, strict CSP, `allow_nan=False`, 16 MB request limit, and empty-library demo fallback.
+- **Safe `TarExpander`** (`.tar`, `.tgz`, `.tar.gz`, `.tar.bz2`, `.tar.xz`) rejecting symlinks, hardlinks, device nodes, and escaping paths.
+- **Family governance & assets**: bilingual ecosystem SVGs in `assets/`, `AGENTS.md`, mirrored `skills/rfauto-kb/` & `.agents/skills/rfauto-kb/`, `CONTRIBUTING.md`, `SECURITY.md`, `THIRD_PARTY_LICENSES.md`, `README_zh.md` (renamed from `README.zh-CN.md`), and `benchmarks/agent_ab/` 3-arm A/B harness.
+
+### Fixed
+
+- **Smith chart**: plot complex $\Gamma = S_{11}$ directly (removed erroneous Möbius `(z-1)/(z+1)` transform) and kept `xs`/`ys` synchronized on `null`.
+- **Touchstone & S-parameters**: complex `DB` (dB-Angle) magnitude/phase decoding, free-order `#` option line parsing, ≥3-port wrapped rows, Touchstone 2.0 matrix formats, MDIF column/value index alignment, CITIfile multi-segment matching, and arbitrary-port CSV column disambiguation.
+- **Transfer, Pareto, Priors, Finder**: removed `1/(f sqrt(er))` width scaling, removed RGPE `bisect_right` data leak, fixed `direction="max"` double negation and OOM broadcast in Pareto, prevented `low > high` bounds and negative `s11_db` as `cost`, separated `s11_max_db` from `s11_min_db`, and removed top-level `numpy` import in `finder.py`.
+- **Security & Guard**: single-source `DETECTORS` engine in `security.py` (no IPv6 false positives on RF ratios/versions/clocks, modern token/JWT/credential URL detection, three-platform user paths), NDA root filtering & clean-before-split in `dataset_export.py`, singleton `realpath` write guard, and POSIX `dir_fd` resolution in `process_guard/sitecustomize.py`.
+- **Storage & Pipeline**: fixed v1 migration order before `files_claimed_by` index, chunked deletes/queries, promotion & note-evidence migration across connector upgrades, `force=True` preserving `claim`/`ignore_dir`, full `asdict(settings)` forwarding (connecting Docling), `per_ext.count` increment, and `watch.py` excluding library `home` with rename-aware snapshots.
+- **CLI & Docs**: fixed `dkb eval --json` exit codes across all three modes, fixed `--encoder` precedence, split `cli.py` into `cli/` package, removed residual PyPI install commands, and fixed Windows drive path examples in `docs/agents.md`.
+
 ## 0.1.0 - 2026-11-28
 
 First public release. A local-first, plugin-based knowledge base for

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "design-kb"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first, plugin-based knowledge base for engineering design files."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -78,11 +78,44 @@ dkb = "design_kb.cli:main"
 # Third-party connectors register here. Built-in connectors are listed in
 # design_kb.connectors.BUILTIN and do not need an entry point.
 
+[project.entry-points."rfauto.hooks"]
+kb = "design_kb.plugins.rfauto:rfauto_kb_hook"
+
+[project.entry-points."rfauto.candidate_gates"]
+rfauto_kb = "design_kb.plugins.rfauto:rfauto_kb_gate"
+
+[project.urls]
+Homepage = "https://github.com/geer1895/rfauto-kb"
+Repository = "https://github.com/geer1895/rfauto-kb"
+Issues = "https://github.com/geer1895/rfauto-kb/issues"
+Changelog = "https://github.com/geer1895/rfauto-kb/blob/main/CHANGELOG.md"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/design_kb"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"src/design_kb/web_static" = "design_kb/web_static"
+
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "docs", "benchmarks", "README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE"]
+include = [
+  "src",
+  "tests",
+  "docs",
+  "benchmarks",
+  "examples",
+  "assets",
+  "skills",
+  ".agents",
+  "AGENTS.md",
+  "README.md",
+  "README_zh.md",
+  "CHANGELOG.md",
+  "CONTRIBUTING.md",
+  "SECURITY.md",
+  "THIRD_PARTY_LICENSES.md",
+  "LICENSE",
+  "pyproject.toml",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
