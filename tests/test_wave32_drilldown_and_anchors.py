@@ -517,3 +517,121 @@ def test_hybrid_search_no_reranker_stays_compatible_and_records_xray(tmp_path: P
     assert plain_total == ex["total"]
     assert [h["asset_id"] for h in plain_hits] == [h["asset_id"] for h in ex["hits"]]
     store.close()
+
+
+def test_wave32_patch_anchors_concise_aliases_stage1_and_drilldown_floor(tmp_path: Path) -> None:
+    from design_kb.search import (
+        _ANCHOR_MAX_TERMS,
+        _DRILLDOWN_MIN_RERANK,
+        _STAGE1_FAST_MIN_SUM_DF,
+        _high_idf_plan,
+        _run_alias_bm25_search,
+    )
+    from design_kb.textutil import match_terms
+
+    assert _ANCHOR_MAX_TERMS == 3
+    assert _DRILLDOWN_MIN_RERANK == 0.15
+    assert _STAGE1_FAST_MIN_SUM_DF == 3000
+
+    store, docs = _open_store(tmp_path)
+    drafts = []
+    for i in range(2100):
+        extra = ""
+        if i % 5 == 0:
+            extra += " broadtok"
+        if i % 6 == 0:
+            extra += " midtok"
+        if i % 10 == 0:
+            extra += " alpha beta gamma delta"
+        if i % 20 == 0:
+            extra += " epsilon"
+        if i % 50 == 0:
+            extra += " wilkinson"
+        if i % 60 == 0:
+            extra += " hairpin"
+        if i == 7:
+            extra = " branchline wilkinson hairpin series_w_mm 名义参数 shunt_w_mm alpha beta gamma delta epsilon broadtok"
+        drafts.append(
+            AssetDraft(
+                kind="section",
+                title=f"Item {i}",
+                locator=f"s{i}",
+                text=f"rf circuit note {i}{extra}",
+            )
+        )
+    _fid, aids = _add_doc(store, docs, "corpus/patch.md", drafts, sha_seed="patch")
+
+    # 1. _high_idf_plan triggers stage1_high_idf on >6-term query and drops broadtok.
+    terms = match_terms("alpha beta gamma delta epsilon broadtok midtok")
+    plan = _high_idf_plan(store, terms)
+    assert plan is not None
+    assert '"broadtok"' not in plan[0]
+
+    # 2. Concise CJK and '_' identifiers rank ahead of long CJK phrases in _prune_alias_terms,
+    #    and case-insensitive duplicate tokens are collapsed.
+    pruned = _prune_alias_terms(
+        store,
+        "分支线耦合器超长短语 名义参数 series_w_mm 并联支臂线宽示例",
+        max_trigger=2,
+        max_keep=2,
+        phrases=["分支线耦合器超长短语", "名义参数", "series_w_mm", "并联支臂线宽示例"],
+    )
+    assert pruned.split() == ["名义参数", "series_w_mm"]
+    deduped = _prune_alias_terms(store, "rogers 4350b 70.7ohm 4350B", max_trigger=1, max_keep=5)
+    assert [t.lower() for t in deduped.split()].count("4350b") == 1
+
+    # 3. _run_alias_bm25_search returns None for short (<= 6 terms) queries and finds target for 7..36 terms.
+    assert _run_alias_bm25_search(store, "rogers 4350b", limit=10) is None
+    alias_hits = _run_alias_bm25_search(store, "branchline 名义参数 series_w_mm shunt_w_mm", limit=10)
+    assert alias_hits is not None and alias_hits[0]["asset_id"] == aids[7]
+
+    # 4. _extract_query_anchors returns up to 3 rarest positive-DF topic anchors.
+    anchors = _extract_query_anchors(store, "branchline wilkinson hairpin alpha beta gamma broadtok")
+    assert len(anchors) == 3
+    assert anchors[0] == "branchline"
+
+    # 5. Low-DF Stage-1 query with count_total=True keeps exact coverage CTE ordering.
+    meta: dict[str, Any] = {}
+    hits, total = _run_search(store, SearchQuery(text="alpha beta gamma delta epsilon broadtok midtok", limit=5), count_total=True, _fts_meta=meta)
+    assert meta["fts_stage"] == "stage1_high_idf"
+    assert total >= len(hits) > 0
+    assert hits[0]["coverage"] >= hits[-1]["coverage"]
+
+    # 6. Drilled sibling below rerank floor (0.15) is dropped from final results.
+    s_store, s_docs = _open_store(tmp_path / "drill")
+    _fid2, s_aids = _add_doc(
+        s_store,
+        s_docs,
+        "cards/test.md",
+        [
+            AssetDraft(kind="section", title="Overview", locator="s1", text="specialchip coupler 2.4 GHz overview."),
+            AssetDraft(kind="section", title="Nominal params", locator="s2", text="specialchip nominal table."),
+        ],
+        sha_seed="drillfloor",
+    )
+    enc = TokenHashingEncoder()
+    embed(s_store, enc, ("section",))
+
+    class LowDrillReranker:
+        name = "low-drill-rr"
+
+        def score(self, _query: str, passages: list[str]) -> list[float]:
+            return [0.05 if "Nominal params" in p else 0.80 for p in passages]
+
+    res = explain_search(
+        s_store,
+        SearchQuery(text="specialchip coupler", limit=5),
+        encoder=enc,
+        reranker=LowDrillReranker(),
+        mode="hybrid",
+        sibling_drilldown=True,
+    )
+    assert s_aids[0] in [h["asset_id"] for h in res["hits"]]
+    # Because s2 got rerank score 0.05 < 0.15, if drilled it must be excluded from reranked hits.
+    if res["xray"]["drilled_siblings"] > 0:
+        assert all(
+            c["asset_id"] != s_aids[1] or c["rerank_raw"] is None
+            for c in res["xray"]["candidates"]
+        )
+    s_store.close()
+    store.close()
