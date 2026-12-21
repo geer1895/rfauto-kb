@@ -1,4 +1,4 @@
-"""Read-only local loopback HTTP server for the Loop Bench v6.1 web workbench."""
+"""Read-only local loopback HTTP server for the Loop Bench v6.2 web workbench."""
 
 from __future__ import annotations
 
@@ -716,6 +716,23 @@ def _antenna_patterns_payload(
     }
 
 
+def _probe_duckdb() -> tuple[bool, str | None]:
+    """Lazily probe DuckDB availability and version without failing when absent."""
+    try:
+        spec = importlib.util.find_spec("duckdb")
+    except (ImportError, ValueError):
+        return False, None
+    if spec is None:
+        return False, None
+    try:
+        import duckdb as _duckdb
+
+        ver = getattr(_duckdb, "__version__", None)
+        return True, str(ver) if ver is not None else None
+    except Exception:
+        return True, None
+
+
 def _perf_stats_payload(store: Store, lock: threading.RLock, config: LibraryConfig) -> dict[str, Any]:
     db_path = config.home / "dkb.sqlite3"
     db_bytes = 0
@@ -750,7 +767,7 @@ def _perf_stats_payload(store: Store, lock: threading.RLock, config: LibraryConf
         "counts": counts,
         "vector_index": config.models.vector_index or "auto",
         "schema_version": schema_version,
-        "ui_version": "6.1",
+        "ui_version": "6.2",
         "demo_fallback": False,
     }
 
@@ -855,8 +872,8 @@ def build_app(
                     data["templates"] = _known_templates(store)
                 is_demo = int(data.get("assets") or 0) == 0
                 data["demo_fallback"] = is_demo
-                data["ui_version"] = "6.1"
-                data["workbench"] = "Loop Bench v6.1"
+                data["ui_version"] = "6.2"
+                data["workbench"] = "Loop Bench v6.2"
                 data["models"] = {
                     "vector_encoder": config.models.vector_encoder,
                     "reranker": config.models.reranker,
@@ -1657,7 +1674,7 @@ def build_app(
                 )
                 return
 
-            # ---- Loop Bench v6.0 / v6.1 Endpoints ----
+            # ---- Loop Bench v6.0 / v6.1 / v6.2 Endpoints ----
 
             if path == "/api/features":
                 try:
@@ -1986,6 +2003,13 @@ def build_app(
                 if not asset_id:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "query parameter asset_id is required"})
                     return
+                port_map = (qs.get("port_map") or ["12_34"])[0].strip() or "12_34"
+                if port_map not in ("12_34", "13_24"):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": f"invalid port_map: {port_map!r} (expected '12_34' or '13_24')"},
+                    )
+                    return
                 if _is_empty():
                     code, payload = demo_fallback.demo_sparam_hygiene(asset_id)
                     self._send_json(code, payload)
@@ -1994,7 +2018,7 @@ def build_app(
 
                 try:
                     with lock:
-                        res = inspect_sparam_asset(store, asset_id)
+                        res = inspect_sparam_asset(store, asset_id, diff_port_map=port_map)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
@@ -2004,7 +2028,77 @@ def build_app(
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/manifest":
+                raw_inc = (qs.get("include_tools") or [""])[0].strip().lower()
+                include_tools = raw_inc not in ("0", "false", "no", "off") if raw_inc else True
+                try:
+                    from ..orchestrator import build_orchestrator_manifest
+
+                    with lock:
+                        res = build_orchestrator_manifest(store, config=config, include_tools=include_tools)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                res.setdefault("derived", True)
+                res.setdefault("not_a_solver_result", True)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/compare-parts":
+                raw_names: list[str] = []
+                for chunk in qs.get("names", []):
+                    raw_names.extend(part.strip() for part in chunk.split(",") if part.strip())
+                if not raw_names:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "query parameter names is required (comma-separated part names)"},
+                    )
+                    return
+                raw_metrics: list[str] = []
+                for chunk in qs.get("metrics", []):
+                    raw_metrics.extend(part.strip() for part in chunk.split(",") if part.strip())
+                metrics_arg = raw_metrics or None
+                try:
+                    from ..datasheet_compare import compare_parts
+
+                    with lock:
+                        res = compare_parts(store, raw_names, metrics=metrics_arg)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                res.setdefault("derived", True)
+                res.setdefault("not_a_solver_result", True)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/convergence":
+                solver = (qs.get("solver") or ["auto"])[0].strip().lower() or "auto"
+                if solver not in ("auto", "hfss", "openems"):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": f"invalid solver: {solver!r} (expected 'auto', 'hfss', or 'openems')"},
+                    )
+                    return
+                try:
+                    limit = max(1, min(int((qs.get("limit") or ["100"])[0]), 500))
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
+                    return
+                try:
+                    from ..solver_convergence import analyze_library_convergence
+
+                    with lock:
+                        res = analyze_library_convergence(store, limit=limit, solver=solver)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                res.setdefault("derived", True)
+                res.setdefault("not_a_solver_result", True)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/models-doctor":
+                duck_avail, duck_ver = _probe_duckdb()
                 try:
                     from ..compat import models_doctor
 
@@ -2044,6 +2138,8 @@ def build_app(
                 except Exception as exc:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                     return
+                payload["duckdb_available"] = duck_avail
+                payload["duckdb_version"] = duck_ver
                 self._send_json(HTTPStatus.OK, payload)
                 return
 

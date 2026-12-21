@@ -59,8 +59,25 @@ export const api = {
   },
   perfStats: () => requestJson('/api/perf-stats'),
   robustness: (params) => requestJson('/api/robustness?' + new URLSearchParams(params).toString()),
-  sparamHygiene: (assetId) => requestJson('/api/sparam-hygiene?' + new URLSearchParams({ asset_id: assetId }).toString()),
+  sparamHygiene: (assetId, portMap) => {
+    const qs = new URLSearchParams({ asset_id: assetId });
+    if (portMap) qs.set('port_map', portMap);
+    return requestJson('/api/sparam-hygiene?' + qs.toString());
+  },
   modelsDoctor: () => requestJson('/api/models-doctor'),
+  manifest: (includeTools = true) => {
+    const qs = includeTools ? '' : '?include_tools=0';
+    return requestJson('/api/manifest' + qs);
+  },
+  compareParts: (names, metrics) => {
+    const qs = new URLSearchParams({ names });
+    if (metrics) qs.set('metrics', metrics);
+    return requestJson('/api/compare-parts?' + qs.toString());
+  },
+  convergence: (solver = 'auto', limit = 100) => {
+    const qs = new URLSearchParams({ solver, limit: String(limit) });
+    return requestJson('/api/convergence?' + qs.toString());
+  },
   verify: (citations) =>
     requestJson('/api/verify', {
       method: 'POST',

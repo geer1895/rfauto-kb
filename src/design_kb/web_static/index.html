@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>design-kb · Loop Bench v6.1</title>
+  <title>design-kb · Loop Bench v6.2</title>
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -17,7 +17,7 @@
         </svg>
       </div>
       <div class="brand-text">
-        <h1 class="brand-title">design-kb <span class="brand-ver">v6.1</span></h1>
+        <h1 class="brand-title">design-kb <span class="brand-ver">v6.2</span></h1>
         <span class="pill status-pill" id="stats" data-i18n="status.loading">加载中...</span>
       </div>
       <span class="pill demo-badge hidden" id="demoBadge" data-i18n="demo.badge">示例演示模式</span>
@@ -441,13 +441,13 @@
       </div>
     </section>
 
-    <!-- 7: RF Lab Cockpit (Loop Bench v6.1) -->
+    <!-- 7: RF Lab Cockpit (Loop Bench v6.2) -->
     <section class="pane" id="pane-lab">
       <div class="concept-bar">
         <span class="c-badge accent">L</span>
         <div class="c-text">
-          <strong data-i18n="lab.conceptTitle">RF Lab 实验室外脑 (Loop Bench v6.1)：</strong>
-          <span data-i18n="lab.conceptBody">整合检索 X-Ray 拆解、手绘草图搜设计、失败原型雷达、知识盲区热图、设计血缘时间机与 What-If、证据锁定自动档案、双时态冲突检测、模型自检与 24 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
+          <strong data-i18n="lab.conceptTitle">RF Lab 实验室外脑 (Loop Bench v6.2)：</strong>
+          <span data-i18n="lab.conceptBody">整合检索 X-Ray 拆解、手绘草图搜设计、失败原型雷达、知识盲区热图、设计血缘时间机与 What-If、证据锁定自动档案、双时态冲突检测、器件参数对比、求解器收敛汇总、模型自检、编排器清单与 30 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
         </div>
       </div>
 
@@ -521,6 +521,29 @@
 
       <div class="rf-card cockpit-grid">
         <div class="bar wf-head">
+          <h4 class="grow" data-i18n="lab.secPartCompare">器件/板材参数对比 (Part Compare)</h4>
+          <input id="labPartNames" class="w-lg" type="text" data-i18n-placeholder="lab.partNamesPlaceholder" placeholder="逗号分隔名称，如 RO4350B, FR4">
+          <input id="labPartMetrics" class="w-md" type="text" data-i18n-placeholder="lab.partMetricsPlaceholder" placeholder="指标 (可选，如 dk,df)">
+          <button type="button" class="btn-primary" id="btnLabCompareParts" data-i18n="lab.btnPartCompare">对比</button>
+        </div>
+        <div id="labComparePartsBody"></div>
+      </div>
+
+      <div class="rf-card cockpit-grid">
+        <div class="bar wf-head">
+          <h4 class="grow" data-i18n="lab.secConvergence">求解器收敛遥测 (Solver Convergence)</h4>
+          <select id="labConvSolver" class="w-sm" aria-label="Convergence solver filter">
+            <option value="auto">auto</option>
+            <option value="hfss">hfss</option>
+            <option value="openems">openems</option>
+          </select>
+          <button type="button" class="btn-sec" id="btnLabConv" data-i18n="lab.btnConvergence">刷新收敛</button>
+        </div>
+        <div id="labConvBody"></div>
+      </div>
+
+      <div class="rf-card cockpit-grid">
+        <div class="bar wf-head">
           <h4 class="grow" data-i18n="lab.secModelsDoctor">模型与可选解析器自检 (Models Doctor)</h4>
           <button type="button" class="btn-sec" id="btnLabModelsDoctor" data-i18n="lab.btnModelsDoctor">刷新自检</button>
         </div>
@@ -528,8 +551,22 @@
       </div>
 
       <div class="rf-card cockpit-grid">
+        <details id="labManifestDetails" class="lab-manifest-details">
+          <summary class="lab-manifest-summary">
+            <span data-i18n="lab.secManifest">编排器能力清单 (Orchestrator Manifest)</span>
+          </summary>
+          <div class="bar compact-bar lab-manifest-bar">
+            <span class="meta grow" data-i18n="lab.manifestHint">按需读取 /api/manifest（包含版本、特性计数与 MCP 工具清单）。</span>
+            <button type="button" class="btn-sec" id="btnLabManifest" data-i18n="lab.btnManifestLoad">加载 / 刷新</button>
+            <button type="button" class="btn-sec" id="btnLabManifestCopy" data-i18n="lab.btnManifestCopy">复制 JSON</button>
+          </div>
+          <div id="labManifestBody"></div>
+        </details>
+      </div>
+
+      <div class="rf-card cockpit-grid">
         <div class="bar wf-head">
-          <h4 class="grow" data-i18n="lab.secFeatures">模块化插件与功能开关矩阵 (24 Features)</h4>
+          <h4 class="grow" data-i18n="lab.secFeatures">模块化插件与功能开关矩阵 (30 Features)</h4>
           <button type="button" class="btn-sec" id="btnLabFeatures" data-i18n="lab.btnFeatures">刷新开关状态</button>
         </div>
         <div id="labFeaturesBody"></div>
@@ -565,7 +602,7 @@
   <!-- Interactive 3-Step Guide Dialog -->
   <dialog id="guideDlg" class="modal guide-modal">
     <div class="modal-head">
-      <strong data-i18n="guide.title">Loop Bench v6.1 快速导览</strong>
+      <strong data-i18n="guide.title">Loop Bench v6.2 快速导览</strong>
       <button type="button" class="btn-sec" id="guideClose" data-i18n="common.close">关闭</button>
     </div>
     <div class="guide-steps" id="guideSteps"></div>

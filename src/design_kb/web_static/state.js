@@ -19,6 +19,8 @@ export const state = {
   lastConsolidateData: null,
   lastCompareCurvesData: null,
   lastHygieneData: null,
+  lastHygieneAssetId: null,
+  lastHygienePortMap: '12_34',
   lastRobustnessData: null,
   lastWfFeatures: null,
   lastWfAssetId: null,

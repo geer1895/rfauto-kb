@@ -4,6 +4,22 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.7.0 - 2026-12-21
+
+Orchestrator readiness, DuckDB `[analytics]` opt-in, vectorized EM manifold, MUVERA FDE & exact MaxScore/WAND sparse indexing, S-parameter causality & 4-port mixed-mode telemetry, solver convergence telemetry, citation-locked datasheet comparison, rational pole/`Q`/zero fingerprints, 30 built-in features (18 Default ON / 12 Default OFF), 49/7 MCP tools, and Loop Bench v6.2.
+
+### Added
+
+- **Optional `[analytics]` DuckDB Extra (`duckdb_bridge.py`)**: opt-in `duckdb>=1.0` (`pip install -e ".[analytics]"`) with threshold-based automatic routing to SQLite on smaller libraries, offline-safe `LOAD sqlite`, `duckdb_knowledge_gap_agg`, safe read-only external CSV/Parquet joins (`cross_query_external_table`), and reproducible `benchmark_duckdb_vs_sqlite`.
+- **Vectorized EM Manifold (`em_manifold.py`)**: tuple fetching, `O(M)` sibling template backfill, JSON1 SQL extraction, top-K `shape_invariants`, and lazy NumPy distance matrix construction.
+- **Cross-Lingual, CJK, MUVERA FDE & Exact Sparse Retrieval (`search.py`, `muvera.py`, `multi_head.py`)**: cross-lingual anchor fusion, concise-CJK alias BM25, bounded `sibling_drilldown` (P-112 safe), `LONG_EN` Stage-1 high-IDF FTS turbo, `muvera.py` (MUVERA FDE asymmetric sum-vs-mean encoding approximating ColBERT MaxSim), and `SparseInvertedIndex` with exact MaxScore/WAND early termination.
+- **S-Parameter Causality & Mixed-Mode Telemetry (`sparam_hygiene.py`)**: IFFT/Kramers-Kronig causality telemetry and 4-port mixed-mode (`12_34` / `13_24`) S-matrix transform telemetry (factual only, explicitly `is_health_verdict=False`).
+- **Solver Convergence, Datasheet Comparison & Rational Fingerprints (`solver_convergence.py`, `datasheet_compare.py`, `rational_fingerprint.py`)**: HFSS adaptive-pass and openEMS FDTD energy-decay convergence parsing linked with `failure_radar.py`; citation-locked, zero-fabrication side-by-side datasheet/laminate comparison matrices; dominant poles/`Q` and finite transmission zero fingerprints extracted from recorded complex S-parameter sweeps.
+- **Master Orchestrator Readiness & Reproducible Benchmarks (`orchestrator.py`, `bench.py`)**: `build_orchestrator_manifest`, progressive SEP-1821-style `discover_mcp_tools`, `build_design_brief` pre-simulation brief assembly, and read-only `bench.py` latency probes.
+- **30 Built-In Feature Flags (`features.py`)**: expanded from 24 to **30 declarative features** (**18 Default ON**, **12 Default OFF**), adding `sibling_drilldown`, `solver_convergence`, `datasheet_compare`, `orchestrator_manifest` (ON) and `muvera_fde`, `rational_fingerprint` (OFF).
+- **CLI & MCP Expansion (`cli/`, `mcp_server.py`)**: added `dkb manifest`, `dkb bench`, `dkb convergence`, `dkb compare-parts`, `dkb design-brief`, and `dkb sparam-hygiene --port-map`; expanded MCP `full` profile from **44 → 49 tools** (`compact` remains **7 tools**) with `dkb_manifest`, `dkb_discover_tools`, `dkb_design_brief`, `dkb_convergence`, and `dkb_compare_parts`.
+- **Loop Bench v6.2 (`web/` + `web_static/`)**: Causality & Mixed-Mode telemetry strip, 30-feature toggle matrix, DuckDB availability status in Models Doctor, Part Compare view, Solver Convergence card, and Orchestrator Manifest viewer.
+
 ## 0.6.0 - 2026-12-21
 
 Major multilingual retrieval, 40-connector dialect hardening, empirical robustness & S-parameter telemetry, multi-library federation, DuckDB analytics opt-in, MCP token budgeting, CLI/model diagnostics, 24 built-in features (14 Default ON / 10 Default OFF), 44/7 MCP tools, and Loop Bench v6.1.

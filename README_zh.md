@@ -50,7 +50,8 @@
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # 核心：目录、FTS5、结构化分面、先验、波形指纹
-pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 44 工具模式）
+pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 49 工具模式）
+pip install -e ".[analytics]"          # + 可选 DuckDB 引擎，用于大规模分析聚合
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与本地 OCR
 pip install -e ".[all]"                # 全部宽松许可证可选依赖（不含 AEDT 许可）
 ```
@@ -71,17 +72,17 @@ dkb --home dkb-demo-library serve --port 8780
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
 
-## 0.6.0 主要更新
+## 0.7.0 主要更新
 
-- **英文与中英双语 RF 检索增强（`formula_normalizer`、75 组同义词）**：词法索引前归一化射频公式、单位与英美拼写变体；新增零 NDA 的 42 问英文 RF 评测集（`examples/eval_english_rf.yaml`）与两阶段高 IDF FTS5 加速检索（`fts_stage`：`stage1_high_idf` / `stage2_full` / `full`）。
-- **40 连接器黄金端到端矩阵与深度分级**：加固 ADS、CAD、PCB、IPC-2581、仪表、Touchstone 与 VNA CSV 方言解析器，修复 ReDoS 正则隐患，并通过 40/40 黄金样例 + 模糊测试矩阵（解析深度分级见 [docs/connectors.md](docs/connectors.md)）。
-- **RF 物理外脑 v2、鲁棒性图谱与 S 参数遥测**：升级 `failure_radar` v2 与 `em_manifold` v2；新增经验邻域鲁棒性平坦度排行（`dkb robustness`，`plateau` / `moderate` / `cliff`）及纯事实 S 参数一致性遥测（`dkb sparam-hygiene`，`||S||₂`、互易偏差、频率单调性与单位提示，显式标注 `is_health_verdict=False`）。
-- **多库联邦、DuckDB 可选加速、令牌预算与兼容诊断**：支持严格 NDA 隔离的只读多库联邦检索（`multi_lib_federation`）、可选 `duckdb_analytics` 聚合加速、默认开启的 `mcp_token_budget` 响应压缩、**`dkb compat`**、**`dkb models doctor`** 以及 ONNX 执行后端（EP）配置与 P-114 空间守卫。
-- **Loop Bench v6.1 与 MCP 44/7 工具面**：工作台升级至 `v6.1`，新增 Pareto 鲁棒性平坦度徽章、曲线页 S 参数遥测条、检索页主库/挂载库来源标签、Retrieval X-Ray 的 FTS Turbo 阶段标签与 Models Doctor 自检卡片；MCP `full` 模式扩展至 **44 工具**（`compact` 保持 **7 工具**）。
+- **可选 DuckDB `[analytics]` 与向量化电磁流形**：新增可选 `pip install -e ".[analytics]"`（`duckdb_bridge.py`），支持阈值自动路由、离线安全 `LOAD sqlite`、`duckdb_knowledge_gap_agg`、只读外部 CSV/Parquet 联合查询与 `benchmark_duckdb_vs_sqlite`；全面向量化 `em_manifold.py`（元组读取、`O(M)` 兄弟模板回填、JSON1 SQL 提取、top-K `shape_invariants` 与惰性 NumPy 距离矩阵）。
+- **跨语言、中文别名、MUVERA FDE 与精确稀疏检索**：加入跨语言锚点融合、精简中文别名 BM25、有界 `sibling_drilldown`、`LONG_EN` Stage-1 高 IDF FTS 加速、`muvera.py`（近似 ColBERT MaxSim 的 MUVERA FDE 非对称 sum-vs-mean 编码），以及带精确 MaxScore/WAND 提前终止的 `SparseInvertedIndex`。
+- **S 参数因果/混模遥测、求解器收敛与器件对比**：`sparam_hygiene.py` 新增 IFFT/Kramers-Kronig 因果遥测与四端口混模变换（`--port-map 12_34|13_24`，显式 `is_health_verdict=False`）；新增 HFSS 自适应网格与 openEMS 能量衰减收敛遥测（`dkb convergence`）、引文锁定且零编造的器件/板材横向对比矩阵（`dkb compare-parts`），以及可选有理极点/`Q`/有限传输零点指纹（`rational_fingerprint.py`）。
+- **主控编排就绪、新 CLI 与 MCP 49/7 工具面**：新增 `dkb manifest`、`dkb bench`、`dkb convergence`、`dkb compare-parts`、`dkb design-brief` 与 `dkb sparam-hygiene --port-map`；MCP `full` 模式由 **44 → 49 工具**（`compact` 保持 **7 工具**），新增 `dkb_manifest`、`dkb_discover_tools`、`dkb_design_brief`、`dkb_convergence` 与 `dkb_compare_parts`。
+- **Loop Bench v6.2 与 30 项特性开关**：新增因果与混模遥测条、30 项特性矩阵（**18 默认开启 / 12 默认关闭**）、Models Doctor 中的 DuckDB 状态、器件对比视图、求解器收敛卡片与编排清单浏览器。
 
-## 模块化插件与功能开关（24 项：14 默认开启，10 默认关闭）
+## 模块化插件与功能开关（30 项：18 默认开启，12 默认关闭）
 
-全部 24 项内置特性在 `design_kb.features` 中以纯元数据注册（零隐式可选依赖导入）。第三方扩展可通过 `design_kb.plugins` entry point 组挂载自定义特性。
+全部 30 项内置特性在 `design_kb.features` 中以纯元数据注册（零隐式可选依赖导入）。第三方扩展可通过 `design_kb.plugins` entry point 组挂载自定义特性。
 
 | Feature ID | 类别 | 默认状态 | 可选依赖 / CLI | 一句话用途 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -99,6 +100,10 @@ dkb --home dkb-demo-library serve --port 8780
 | `robustness_atlas` | rf_brain | **开启** | — | 评估已记录射频设计点在参数邻域内的经验鲁棒性。 |
 | `sparam_hygiene` | rf_brain | **开启** | — | 检查 S 参数资产的无源性、互易性与扫频数据卫生。 |
 | `mcp_token_budget` | automation | **开启** | — | 按调用方令牌预算自动压缩过大的 MCP 工具响应。 |
+| `sibling_drilldown` | retrieval | **开启** | — | 从命中的摘要资产向下钻取同源高价值兄弟证据。 |
+| `solver_convergence` | rf_brain | **开启** | — | 解析 HFSS 自适应网格迭代与 openEMS FDTD 能量衰减收敛遥测。 |
+| `datasheet_compare` | rf_brain | **开启** | — | 横向对比已入库射频器件数据手册的关键规格参数。 |
+| `orchestrator_manifest` | automation | **开启** | — | 暴露能力清单、渐进式 MCP 工具发现与仿真前设计简报。 |
 | `late_chunking` | retrieval | 关闭 | — | 在分段池化前执行保留上下文语义的延迟分块。 |
 | `bge_m3_multi_head` | retrieval | 关闭 | `vectors` | 基于本地 ONNX BGE-M3 的稠密与稀疏多头混合检索。 |
 | `visual_page_index` | multimodal | 关闭 | `ocr`, `pillow` | 为 PDF 与报告页面建立多块视觉向量索引。 |
@@ -109,6 +114,8 @@ dkb --home dkb-demo-library serve --port 8780
 | `raptor_llm_tree` | memory | 关闭 | — | 启用可选的大模型抽象式 RAPTOR 层级摘要生成。 |
 | `multi_lib_federation` | federation | 关闭 | — | 跨多个已挂载的本地 design-kb 库执行只读联邦查询。 |
 | `duckdb_analytics` | performance | 关闭 | `duckdb` | 使用 DuckDB 加速库内大规模分析聚合查询。 |
+| `muvera_fde` | retrieval | 关闭 | — | 将多向量嵌入压缩为定长编码以加速近似检索（MUVERA FDE）。 |
+| `rational_fingerprint` | rf_brain | 关闭 | — | 从已记录的 S 参数扫频数据中提取有理拟合极点留数指纹。 |
 
 命令行管理示例：
 
@@ -128,6 +135,14 @@ auto_dossier = false
 ```
 
 临时覆盖可使用环境变量 `DKB_FEATURE_<ID>=1` 或 `0`（例如 `DKB_FEATURE_MULTI_LIB_FEDERATION=1`）。优先级从低到高为：默认值 < `dkb.toml [features]` < `DKB_FEATURE_<ID>`。
+
+## 0.6.0 主要更新
+
+- **英文与中英双语 RF 检索增强（`formula_normalizer`、75 组同义词）**：词法索引前归一化射频公式、单位与英美拼写变体；新增零 NDA 的 42 问英文 RF 评测集（`examples/eval_english_rf.yaml`）与两阶段高 IDF FTS5 加速检索（`fts_stage`：`stage1_high_idf` / `stage2_full` / `full`）。
+- **40 连接器黄金端到端矩阵与深度分级**：加固 ADS、CAD、PCB、IPC-2581、仪表、Touchstone 与 VNA CSV 方言解析器，修复 ReDoS 正则隐患，并通过 40/40 黄金样例 + 模糊测试矩阵（解析深度分级见 [docs/connectors.md](docs/connectors.md)）。
+- **RF 物理外脑 v2、鲁棒性图谱与 S 参数遥测**：升级 `failure_radar` v2 与 `em_manifold` v2；新增经验邻域鲁棒性平坦度排行（`dkb robustness`，`plateau` / `moderate` / `cliff`）及纯事实 S 参数一致性遥测（`dkb sparam-hygiene`，`||S||₂`、互易偏差、频率单调性与单位提示，显式标注 `is_health_verdict=False`）。
+- **多库联邦、DuckDB 可选加速、令牌预算与兼容诊断**：支持严格 NDA 隔离的只读多库联邦检索（`multi_lib_federation`）、可选 `duckdb_analytics` 聚合加速、默认开启的 `mcp_token_budget` 响应压缩、**`dkb compat`**、**`dkb models doctor`** 以及 ONNX 执行后端（EP）配置与 P-114 空间守卫。
+- **Loop Bench v6.1 与 MCP 44/7 工具面**：工作台 `v6.1`，含 Pareto 鲁棒性平坦度徽章、曲线页 S 参数遥测条、检索页主库/挂载库来源标签、Retrieval X-Ray 的 FTS Turbo 阶段标签与 Models Doctor 自检卡片；MCP `full` 模式为 **44 工具**（`compact` 保持 **7 工具**）。
 
 ## 0.5.0 主要更新
 

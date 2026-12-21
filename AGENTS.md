@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.6.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.7.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -38,18 +38,23 @@ dkb --home /path/to/lib dimensionless --f0 5.8 --er 3.55 --template wilkinson_po
 dkb --home /path/to/lib fidelity-bias wilkinson_power_divider --json
 dkb --home /path/to/lib hypergraph impact wilkinson_power_divider --from-substrate ro4350b --to-substrate fr4 --json
 dkb --home /path/to/lib robustness wilkinson_power_divider --json
-dkb --home /path/to/lib sparam-hygiene ASSET_ID --json
+dkb --home /path/to/lib sparam-hygiene ASSET_ID --port-map 12_34 --json
+dkb --home /path/to/lib convergence --solver auto --json
+dkb --home /path/to/lib compare-parts RO4350B FR4 --json
+dkb --home /path/to/lib design-brief wilkinson_power_divider --band 2.3-2.5 --json
+dkb --home /path/to/lib manifest --json
+dkb --home /path/to/lib bench --iterations 3 --json
 dkb --home /path/to/lib eval FILE --json   # exits 1 if thresholds fail
 
-# Modular features & plugins (24 built-in: 14 Default ON, 10 Default OFF)
+# Modular features & plugins (30 built-in: 18 Default ON, 12 Default OFF)
 dkb --home /path/to/lib features list
 dkb --home /path/to/lib features enable multi_lib_federation
 dkb --home /path/to/lib features disable raptor_llm_tree
 
 # Interfaces
 dkb --home /path/to/lib mcp --profile compact   # 7-tool compact surface for local models
-dkb --home /path/to/lib mcp --profile full      # full 44-tool surface
-dkb --home /path/to/lib serve --port 8766       # Loop Bench v6.1 local web UI
+dkb --home /path/to/lib mcp --profile full      # full 49-tool surface
+dkb --home /path/to/lib serve --port 8766       # Loop Bench v6.2 local web UI
 ```
 
 Note: always pass `--home` **before** the subcommand.
@@ -67,6 +72,10 @@ Note: always pass `--home` **before** the subcommand.
   - `rfauto.candidate_gates`: `rfauto_kb = "design_kb.plugins.rfauto:rfauto_kb_gate"` (pre-instantiated singleton, strictly `bool` values)
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`. Physically invalid records stay indexed with `physics_verified: false` and are excluded by default from priors/finder/dataset exports.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
+
+## Key Modules (`v0.7.0`)
+
+- `orchestrator.py` (manifest, progressive MCP tool discovery, pre-simulation design brief), `bench.py` (read-only latency probes), `duckdb_bridge.py` (optional `[analytics]` DuckDB engine with SQLite fallback), `muvera.py` (MUVERA FDE encoding), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py` (HFSS/openEMS convergence telemetry), `datasheet_compare.py` (citation-locked compare matrix), and `rational_fingerprint.py` (poles/`Q`/transmission zeros).
 
 ## Repository Rules
 

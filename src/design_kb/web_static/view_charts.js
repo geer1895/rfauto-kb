@@ -161,7 +161,68 @@ export function initChartsView({ openAsset }) {
 
     const unitVal = data.unit_mismatch_hint ? String(data.unit_mismatch_hint) : t('curves.hygieneOk');
     kpis.appendChild(makeMiniKpi(t('curves.hygieneUnit'), unitVal, data.unit_mismatch_hint ? 'fail' : ''));
+
+    // Holy Trinity Causality KPIs (alongside Passivity & Reciprocity)
+    if (data.causality && typeof data.causality === 'object') {
+      const caus = data.causality;
+      if (caus.checked) {
+        const preVal = caus.precursor_energy_ratio !== null && caus.precursor_energy_ratio !== undefined
+          ? fmtNum(caus.precursor_energy_ratio, 6)
+          : t('curves.hygieneNa');
+        kpis.appendChild(makeMiniKpi(t('curves.hygienePrecursor'), preVal, caus.non_causal_flag ? 'fail' : 'accent'));
+
+        const kkVal = caus.kk_residual !== null && caus.kk_residual !== undefined
+          ? fmtNum(caus.kk_residual, 4)
+          : t('curves.hygieneNa');
+        kpis.appendChild(makeMiniKpi(t('curves.hygieneKkResidual'), kkVal, ''));
+
+        const flagTxt = caus.non_causal_flag ? t('curves.hygieneCausalWarn') : t('curves.hygieneCausalOk');
+        kpis.appendChild(makeMiniKpi(t('curves.hygieneCausalFlag'), flagTxt, caus.non_causal_flag ? 'fail' : 'accent'));
+      } else {
+        const reason = caus.skip_reason || t('curves.hygieneNa');
+        kpis.appendChild(makeMiniKpi(
+          t('curves.hygieneCausalFlag'),
+          t('curves.hygieneCausalSkipped', { reason }),
+          '',
+        ));
+      }
+    }
     card.appendChild(kpis);
+
+    // 4-Port Mixed-Mode strip with 12_34 / 13_24 port-map toggle
+    if (data.mixed_mode && data.mixed_mode.available) {
+      const mm = data.mixed_mode;
+      const activeMap = mm.diff_port_map || state.lastHygienePortMap || '12_34';
+      const mmHead = makeEl('div', 'hygiene-subhead');
+      mmHead.appendChild(makeEl('h5', '', t('curves.hygieneMmTitle')));
+      mmHead.appendChild(makeEl('span', 'pill mono', `${t('curves.hygieneMmPortMap')}: ${activeMap}`));
+
+      const seg = makeEl('div', 'seg-group hygiene-mm-toggle');
+      seg.setAttribute('role', 'group');
+      seg.setAttribute('aria-label', t('curves.hygieneMmPortMap'));
+      for (const mapVal of ['12_34', '13_24']) {
+        const btn = makeEl('button', 'seg-btn' + (activeMap === mapVal ? ' active' : ''), mapVal);
+        btn.type = 'button';
+        btn.addEventListener('click', () => {
+          const aid = data.asset_id || state.lastHygieneAssetId;
+          if (!aid) return;
+          loadSParamHygiene(aid, mapVal);
+        });
+        seg.appendChild(btn);
+      }
+      mmHead.appendChild(seg);
+      card.appendChild(mmHead);
+
+      const fmtDb = (val) => (val !== null && val !== undefined && Number.isFinite(Number(val))
+        ? `${fmtNum(val, 2)} dB`
+        : t('curves.hygieneNa'));
+      const mmKpis = makeEl('div', 'kpi-strip wf-kpi-strip');
+      mmKpis.appendChild(makeMiniKpi(t('curves.hygieneMmSdd11'), fmtDb(mm.sdd11_min_db), 'accent'));
+      mmKpis.appendChild(makeMiniKpi(t('curves.hygieneMmSdd21'), fmtDb(mm.sdd21_max_db)));
+      mmKpis.appendChild(makeMiniKpi(t('curves.hygieneMmSdc21'), fmtDb(mm.sdc21_max_db)));
+      mmKpis.appendChild(makeMiniKpi(t('curves.hygieneMmCmrr'), fmtDb(mm.cmrr_min_db), 'copper'));
+      card.appendChild(mmKpis);
+    }
 
     const flags = Array.isArray(data.flags) ? data.flags : [];
     if (flags.length) {
@@ -174,9 +235,12 @@ export function initChartsView({ openAsset }) {
     cHygiene.appendChild(card);
   }
 
-  async function loadSParamHygiene(assetId) {
+  async function loadSParamHygiene(assetId, portMap) {
     if (!cHygiene || !assetId) return;
-    const { ok, data } = await api.sparamHygiene(assetId);
+    const effMap = portMap || state.lastHygienePortMap || '12_34';
+    state.lastHygieneAssetId = assetId;
+    state.lastHygienePortMap = effMap;
+    const { ok, data } = await api.sparamHygiene(assetId, effMap);
     if (!ok || !data) {
       state.lastHygieneData = { error: (data && data.error) || 'failed' };
     } else {

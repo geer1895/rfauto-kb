@@ -50,7 +50,8 @@ Think of **`rfauto-kb`** as **a private, offline library of your past RF designs
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # core: catalog, FTS5, structured facets, priors, waveforms
-pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 44-tool profiles)
+pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 49-tool profiles)
+pip install -e ".[analytics]"          # + optional DuckDB engine for large analytical aggregations
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and local OCR
 pip install -e ".[all]"                # all permissively licensed optional extras (no AEDT license required)
 ```
@@ -71,17 +72,17 @@ dkb --home dkb-demo-library serve --port 8780
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
-## What's New in 0.6.0
+## What's New in 0.7.0
 
-- **English & Bilingual RF Retrieval (`formula_normalizer`, 75 synonym groups)**: normalizes RF formulas, units, and UK/US spelling variants before lexical indexing, backed by a 42-query zero-NDA English RF benchmark (`examples/eval_english_rf.yaml`) and two-stage high-IDF FTS5 turbo search (`fts_stage`: `stage1_high_idf` / `stage2_full` / `full`).
-- **40-Connector Verified Golden Matrix & Depth Tiers**: hardened ADS, CAD, PCB, IPC-2581, instrument, Touchstone, and VNA CSV dialect parsers, fixed ReDoS patterns, and verified a 40/40 golden E2E + fuzz matrix — see depth tiers in [docs/connectors.md](docs/connectors.md).
-- **RF Brain v2, Robustness Atlas & S-Param Hygiene**: upgraded `failure_radar` v2 and `em_manifold` v2; added empirical neighbor robustness rankings (`dkb robustness`, `plateau` / `moderate` / `cliff`) and factual S-parameter consistency telemetry (`dkb sparam-hygiene`, `||S||₂`, reciprocity, monotonicity, unit hints — explicitly `is_health_verdict=False`).
-- **Federation, DuckDB Opt-In, Token Budgets & Compatibility Tooling**: read-only multi-library federated search with strict NDA isolation (`multi_lib_federation`), opt-in `duckdb_analytics`, default-on `mcp_token_budget` compaction, **`dkb compat`**, **`dkb models doctor`**, and ONNX execution provider controls with P-114 space guards.
-- **Loop Bench v6.1 & MCP 44/7 Tools**: bumped workbench UI to `v6.1` with Pareto Robustness Flatness badges, Curves S-Param Telemetry strip, Search `Primary`/attached library pills, Retrieval X-Ray FTS Turbo stage pills, Models Doctor status card, and expanded MCP `full` profile to **44 tools** (`compact` remains **7 tools**).
+- **Optional DuckDB `[analytics]` & Vectorized EM Manifold**: opt-in `pip install -e ".[analytics]"` (`duckdb_bridge.py`) with threshold-based automatic routing, offline-safe `LOAD sqlite`, `duckdb_knowledge_gap_agg`, safe read-only external CSV/Parquet joins, and `benchmark_duckdb_vs_sqlite`; vectorized `em_manifold.py` (tuple fetching, `O(M)` sibling template backfill, JSON1 SQL extraction, top-K `shape_invariants`, lazy NumPy distance matrix).
+- **Multilingual, MUVERA FDE & Exact Sparse Retrieval**: cross-lingual anchor fusion, concise-CJK alias BM25, bounded `sibling_drilldown`, `LONG_EN` Stage-1 high-IDF FTS turbo, `muvera.py` (MUVERA FDE asymmetric sum-vs-mean encoding approximating ColBERT MaxSim), and `SparseInvertedIndex` with exact MaxScore/WAND early termination.
+- **S-Parameter Causality, Mixed-Mode, Convergence & Datasheet Compare**: added IFFT/Kramers-Kronig causality telemetry and 4-port mixed-mode (`--port-map 12_34|13_24`) in `sparam_hygiene.py` (`is_health_verdict=False`), HFSS adaptive-pass and openEMS energy-decay convergence telemetry (`dkb convergence`), citation-locked datasheet/laminate comparison matrices (`dkb compare-parts`), and opt-in rational pole/`Q`/transmission-zero fingerprints (`rational_fingerprint.py`).
+- **Orchestrator Readiness, CLI & MCP 49/7 Tools**: added `dkb manifest`, `dkb bench`, `dkb convergence`, `dkb compare-parts`, `dkb design-brief`, and `dkb sparam-hygiene --port-map`; expanded MCP `full` profile from **44 → 49 tools** (`compact` stays **7 tools**) with `dkb_manifest`, `dkb_discover_tools`, `dkb_design_brief`, `dkb_convergence`, and `dkb_compare_parts`.
+- **Loop Bench v6.2 & 30 Feature Flags**: Causality & Mixed-Mode telemetry strip, 30-feature matrix (**18 Default ON / 12 Default OFF**), DuckDB status in Models Doctor, Part Compare view, Solver Convergence card, and Orchestrator Manifest viewer.
 
-## Modular Plugins & Feature Toggles (24 Features: 14 Default ON, 10 Default OFF)
+## Modular Plugins & Feature Toggles (30 Features: 18 Default ON, 12 Default OFF)
 
-All 24 built-in capabilities are declared in `design_kb.features` with zero hidden optional imports. Third-party packages can extend this list via the `design_kb.plugins` entry point group.
+All 30 built-in capabilities are declared in `design_kb.features` with zero hidden optional imports. Third-party packages can extend this list via the `design_kb.plugins` entry point group.
 
 | Feature ID | Category | Default | Optional Extra / CLI | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
@@ -99,6 +100,10 @@ All 24 built-in capabilities are declared in `design_kb.features` with zero hidd
 | `robustness_atlas` | rf_brain | **ON** | — | Estimate empirical neighborhood robustness of recorded RF design points. |
 | `sparam_hygiene` | rf_brain | **ON** | — | Audit S-parameter assets for passivity, reciprocity, and sweep hygiene. |
 | `mcp_token_budget` | automation | **ON** | — | Compact oversized MCP tool payloads to stay within caller token budgets. |
+| `sibling_drilldown` | retrieval | **ON** | — | Drill down from matched summary assets to high-value sibling evidence. |
+| `solver_convergence` | rf_brain | **ON** | — | Parse HFSS adaptive pass and openEMS FDTD energy-decay convergence telemetry. |
+| `datasheet_compare` | rf_brain | **ON** | — | Compare indexed RF component datasheet specifications side by side. |
+| `orchestrator_manifest` | automation | **ON** | — | Expose capability manifest, progressive MCP tool discovery, and design briefs. |
 | `late_chunking` | retrieval | OFF | — | Context-preserving late chunking before per-segment pooling. |
 | `bge_m3_multi_head` | retrieval | OFF | `vectors` | Dense + sparse lexical retrieval via local ONNX BGE-M3. |
 | `visual_page_index` | multimodal | OFF | `ocr`, `pillow` | Store multi-patch visual embeddings for PDF/report pages. |
@@ -109,6 +114,8 @@ All 24 built-in capabilities are declared in `design_kb.features` with zero hidd
 | `raptor_llm_tree` | memory | OFF | — | Enable optional LLM-synthesized abstractive RAPTOR tree summaries. |
 | `multi_lib_federation` | federation | OFF | — | Federate read-only queries across attached local design-kb libraries. |
 | `duckdb_analytics` | performance | OFF | `duckdb` | Accelerate large analytical aggregations over library tables with DuckDB. |
+| `muvera_fde` | retrieval | OFF | — | Compress multi-vector embeddings into fixed-dimensional encodings (MUVERA FDE). |
+| `rational_fingerprint` | rf_brain | OFF | — | Extract rational pole-residue fingerprints from recorded S-parameter sweeps. |
 
 Manage flags with the CLI:
 
@@ -128,6 +135,14 @@ auto_dossier = false
 ```
 
 For per-command overrides, set environment variable `DKB_FEATURE_<ID>=1` or `0` (for example, `DKB_FEATURE_MULTI_LIB_FEDERATION=1`). Precedence is: default < `dkb.toml [features]` < `DKB_FEATURE_<ID>`.
+
+## Highlights from 0.6.0
+
+- **English & Bilingual RF Retrieval (`formula_normalizer`, 75 synonym groups)**: normalizes RF formulas, units, and UK/US spelling variants before lexical indexing, backed by a 42-query zero-NDA English RF benchmark (`examples/eval_english_rf.yaml`) and two-stage high-IDF FTS5 turbo search (`fts_stage`: `stage1_high_idf` / `stage2_full` / `full`).
+- **40-Connector Verified Golden Matrix & Depth Tiers**: hardened ADS, CAD, PCB, IPC-2581, instrument, Touchstone, and VNA CSV dialect parsers, fixed ReDoS patterns, and verified a 40/40 golden E2E + fuzz matrix — see depth tiers in [docs/connectors.md](docs/connectors.md).
+- **RF Brain v2, Robustness Atlas & S-Param Hygiene**: upgraded `failure_radar` v2 and `em_manifold` v2; added empirical neighbor robustness rankings (`dkb robustness`, `plateau` / `moderate` / `cliff`) and factual S-parameter consistency telemetry (`dkb sparam-hygiene`, `||S||₂`, reciprocity, monotonicity, unit hints — explicitly `is_health_verdict=False`).
+- **Federation, DuckDB Opt-In, Token Budgets & Compatibility Tooling**: read-only multi-library federated search with strict NDA isolation (`multi_lib_federation`), opt-in `duckdb_analytics`, default-on `mcp_token_budget` compaction, **`dkb compat`**, **`dkb models doctor`**, and ONNX execution provider controls with P-114 space guards.
+- **Loop Bench v6.1 & MCP 44/7 Tools**: workbench UI `v6.1` with Pareto Robustness Flatness badges, Curves S-Param Telemetry strip, Search `Primary`/attached library pills, Retrieval X-Ray FTS Turbo stage pills, Models Doctor status card, and MCP `full` profile with **44 tools** (`compact` remains **7 tools**).
 
 ## Highlights from 0.5.0
 

@@ -1,5 +1,6 @@
-// Loop Bench v6.1 — RF Lab Cockpit (X-Ray, Sketch-to-Design, Failure Radar,
-// Knowledge-Gap Heatmap, Design Lineage + What-If, Auto-Dossier, Models Doctor, Feature Flags).
+// Loop Bench v6.2 — RF Lab Cockpit (X-Ray, Sketch-to-Design, Failure Radar,
+// Knowledge-Gap Heatmap, Design Lineage + What-If, Auto-Dossier, Part Compare,
+// Solver Convergence, Models Doctor, Orchestrator Manifest, Feature Flags).
 // Pure vanilla ES module: zero CDN, zero unsafe DOM sinks, zero top-level DOM access.
 
 import { t } from './i18n.js';
@@ -563,6 +564,11 @@ function renderModelsDoctor(container, data) {
   const ortLabel = ortOk && ort.version ? `onnxruntime ${ort.version}` : `onnxruntime: ${ortOk ? t('lab.doctorReady') : t('lab.doctorMissing')}`;
   badges.push([ortOk ? 'lab-pill-ok' : '', ortLabel]);
   if (ort.configured_provider) badges.push(['', `EP: ${ort.configured_provider}`]);
+  const duckOk = Boolean(data.duckdb_available);
+  const duckBadge = duckOk
+    ? (data.duckdb_version ? `duckdb ${data.duckdb_version}` : `duckdb: ${t('lab.doctorReady')}`)
+    : `duckdb: ${t('lab.doctorMissing')}`;
+  badges.push([duckOk ? 'lab-pill-ok' : '', duckBadge]);
   renderBadgeRow(container, badges);
 
   const grid = makeEl('div', 'doc-grid');
@@ -611,7 +617,181 @@ function renderModelsDoctor(container, data) {
   pCard.appendChild(pRow);
   grid.appendChild(pCard);
 
+  const dCard = makeEl('div', 'lab-subcard');
+  dCard.appendChild(makeEl('strong', '', t('lab.doctorDuckdb')));
+  const dStatus = duckOk
+    ? t('lab.doctorDuckdbReady', { ver: data.duckdb_version || '?' })
+    : t('lab.doctorDuckdbMissing');
+  const dRow = makeEl('div', 'chips lab-cite-row');
+  dRow.appendChild(makeEl('span', duckOk ? 'pill mono lab-pill-ok' : 'pill mono', dStatus));
+  dCard.appendChild(dRow);
+  grid.appendChild(dCard);
+
   container.appendChild(grid);
+}
+
+function renderPartCompare(container, data, openAsset) {
+  clearEl(container);
+  if (!data) return;
+  if (data.error) {
+    container.appendChild(makeEl('div', 'empty', t('common.error', { msg: data.error })));
+    return;
+  }
+  const parts = Array.isArray(data.parts) ? data.parts : [];
+  const metrics = Array.isArray(data.metrics) ? data.metrics : [];
+  const matrix = data.matrix && typeof data.matrix === 'object' ? data.matrix : {};
+  const coverage = data.coverage && typeof data.coverage === 'object' ? data.coverage : {};
+
+  renderBadgeRow(container, [
+    ['lab-pill-warn', t('lab.notSolverBadge')],
+    ['status-pill', `parts: ${parts.length}`],
+    ['', `metrics: ${metrics.length}`],
+  ]);
+
+  if (parts.length) {
+    const covText = parts
+      .map((p) => {
+        const c = coverage[p] || {};
+        return `${p}: ${c.populated_metrics ?? 0}/${metrics.length} (${c.matched_assets ?? 0} assets)`;
+      })
+      .join(' · ');
+    container.appendChild(makeEl('div', 'meta mono', t('lab.partCompareCoverage', { parts: covText })));
+  }
+
+  if (!parts.length || !metrics.length) {
+    container.appendChild(makeEl('div', 'empty', t('lab.partCompareEmpty')));
+    return;
+  }
+
+  const table = makeEl('table', 'lab-compare-table');
+  const thead = makeEl('thead');
+  const hr = makeEl('tr');
+  hr.appendChild(makeEl('th', '', t('lab.partCompareColMetric')));
+  for (const p of parts) hr.appendChild(makeEl('th', '', p));
+  thead.appendChild(hr);
+  table.appendChild(thead);
+
+  const tbody = makeEl('tbody');
+  for (const m of metrics) {
+    const tr = makeEl('tr');
+    tr.appendChild(makeEl('td', 'mono', m));
+    const row = matrix[m] && typeof matrix[m] === 'object' ? matrix[m] : {};
+    for (const p of parts) {
+      const cell = row[p];
+      if (!cell || cell.value === null || cell.value === undefined) {
+        tr.appendChild(makeEl('td', 'lab-cell-missing mono', '—'));
+        continue;
+      }
+      const td = makeEl('td', cell.conflict ? 'lab-cell-conflict' : '');
+      const unitStr = cell.unit ? ` ${cell.unit}` : '';
+      td.appendChild(makeEl('span', 'mono', `${fmtNum(cell.value, 4)}${unitStr}`));
+      if (cell.conflict) {
+        td.appendChild(document.createTextNode(' '));
+        td.appendChild(makeEl('span', 'pill lab-pill-warn', t('lab.partCompareConflict')));
+      }
+      if (cell.asset_id) {
+        td.appendChild(document.createTextNode(' '));
+        td.appendChild(makeCiteButton(cell.asset_id, cell.title || cell.asset_id, openAsset));
+      }
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  container.appendChild(table);
+}
+
+function renderConvergence(container, data, openAsset) {
+  clearEl(container);
+  if (!data || data.error) {
+    container.appendChild(makeEl('div', 'empty', (data && data.error) || t('common.none')));
+    return;
+  }
+  renderBadgeRow(container, [
+    ['lab-pill-warn', t('lab.notSolverBadge')],
+    ['status-pill', `${t('lab.convTotalParsed')}: ${data.total_parsed ?? 0}`],
+    ['lab-pill-ok', `${t('lab.convConverged')}: ${data.converged_count ?? 0}`],
+    [Number(data.energy_trapped_count || 0) > 0 ? 'lab-pill-warn' : '', `${t('lab.convEnergyTrapped')}: ${data.energy_trapped_count ?? 0}`],
+    [Number(data.diverged_count || 0) > 0 ? 'lab-pill-fail' : '', `${t('lab.convDiverged')}: ${data.diverged_count ?? 0}`],
+  ]);
+
+  const records = Array.isArray(data.records) ? data.records : [];
+  if (!records.length) {
+    container.appendChild(makeEl('div', 'empty', t('lab.convEmpty')));
+    return;
+  }
+
+  const table = makeEl('table', 'lab-conv-table');
+  const thead = makeEl('thead');
+  const hr = makeEl('tr');
+  for (const h of [
+    t('lab.convColAsset'),
+    t('lab.convColSolver'),
+    t('lab.convColStatus'),
+    t('lab.convColDetail'),
+    t('lab.convColFlags'),
+  ]) {
+    hr.appendChild(makeEl('th', '', h));
+  }
+  thead.appendChild(hr);
+  table.appendChild(thead);
+
+  const tbody = makeEl('tbody');
+  for (const r of records.slice(0, 40)) {
+    const tr = makeEl('tr');
+    const tdA = makeEl('td');
+    tdA.appendChild(makeCiteButton(r.asset_id, r.title || r.asset_id, openAsset));
+    tr.appendChild(tdA);
+    tr.appendChild(makeEl('td', 'mono', r.solver_detected || '-'));
+
+    const tdSt = makeEl('td');
+    if (r.converged === true) {
+      tdSt.appendChild(makeEl('span', 'pill lab-pill-ok', t('lab.convConverged')));
+    } else if (r.converged === false) {
+      tdSt.appendChild(makeEl('span', 'pill lab-pill-fail', t('lab.convNonConverged')));
+    } else {
+      tdSt.appendChild(makeEl('span', 'pill', t('lab.convUnknown')));
+    }
+    tr.appendChild(tdSt);
+
+    const detailParts = [];
+    if (r.final_delta_s !== null && r.final_delta_s !== undefined) detailParts.push(`ΔS=${fmtNum(r.final_delta_s, 5)}`);
+    if (r.final_energy_db !== null && r.final_energy_db !== undefined) detailParts.push(`E=${fmtNum(r.final_energy_db, 1)} dB`);
+    tr.appendChild(makeEl('td', 'mono', detailParts.length ? detailParts.join(' · ') : '—'));
+
+    const tdF = makeEl('td');
+    const flags = Array.isArray(r.flags) ? r.flags : [];
+    if (flags.length) {
+      for (const fl of flags) {
+        tdF.appendChild(makeEl('span', 'pill mono hygiene-flag', String(fl)));
+        tdF.appendChild(document.createTextNode(' '));
+      }
+    } else {
+      tdF.textContent = '—';
+    }
+    tr.appendChild(tdF);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  container.appendChild(table);
+}
+
+function renderManifest(container, data) {
+  clearEl(container);
+  if (!data || data.error) {
+    container.appendChild(makeEl('div', 'empty', (data && data.error) || t('common.none')));
+    return;
+  }
+  const feat = data.features && typeof data.features === 'object' ? data.features : {};
+  const mcp = data.mcp && typeof data.mcp === 'object' ? data.mcp : {};
+  renderBadgeRow(container, [
+    ['status-pill', `${t('lab.manifestVer')}: ${data.version ?? '-'}`],
+    ['', `${t('lab.manifestFeatures')}: ${feat.total ?? '-'}`],
+    ['lab-pill-ok', `${t('lab.manifestMcpFull')}: ${mcp.full_tool_count ?? '-'}`],
+    ['', `${t('lab.manifestMcpCompact')}: ${mcp.compact_tool_count ?? '-'}`],
+  ]);
+  const pre = makeEl('pre', 'lab-manifest-pre', JSON.stringify(data, null, 2));
+  container.appendChild(pre);
 }
 
 function renderFeatureMatrix(container, data) {
@@ -683,6 +863,9 @@ export function initLabView({ openAsset }) {
   let lastConflicts = null;
   let lastFeatures = null;
   let lastModelsDoctor = null;
+  let lastPartCompare = null;
+  let lastConvergence = null;
+  let lastManifest = null;
 
   const tplSel = document.getElementById('labTpl');
   const xrayInput = document.getElementById('labXrayQ');
@@ -698,6 +881,14 @@ export function initLabView({ openAsset }) {
   const conflictsBody = document.getElementById('labConflictsBody');
   const featuresBody = document.getElementById('labFeaturesBody');
   const modelsDoctorBody = document.getElementById('labModelsDoctorBody');
+  const partNamesInput = document.getElementById('labPartNames');
+  const partMetricsInput = document.getElementById('labPartMetrics');
+  const comparePartsBody = document.getElementById('labComparePartsBody');
+  const convSolverSel = document.getElementById('labConvSolver');
+  const convBody = document.getElementById('labConvBody');
+  const manifestDetails = document.getElementById('labManifestDetails');
+  const manifestBody = document.getElementById('labManifestBody');
+  const btnManifestCopy = document.getElementById('btnLabManifestCopy');
 
   function getTemplate() {
     return (tplSel && tplSel.value) || (state.templates && state.templates[0]) || 'wilkinson_power_divider';
@@ -874,12 +1065,46 @@ export function initLabView({ openAsset }) {
     if (modelsDoctorBody) renderModelsDoctor(modelsDoctorBody, lastModelsDoctor);
   }
 
+  async function runCompareParts() {
+    if (!comparePartsBody) return;
+    const names = (partNamesInput?.value || '').trim();
+    if (!names) {
+      lastPartCompare = null;
+      clearEl(comparePartsBody);
+      comparePartsBody.appendChild(makeEl('div', 'meta', t('lab.partCompareNeedNames')));
+      return;
+    }
+    const qs = new URLSearchParams({ names });
+    const metrics = (partMetricsInput?.value || '').trim();
+    if (metrics) qs.set('metrics', metrics);
+    const { data } = await fetchJson(`/api/compare-parts?${qs.toString()}`);
+    lastPartCompare = data;
+    renderPartCompare(comparePartsBody, lastPartCompare, openAsset);
+  }
+
+  async function loadConvergence() {
+    if (!convBody) return;
+    const solver = (convSolverSel?.value || 'auto').trim() || 'auto';
+    const qs = new URLSearchParams({ solver, limit: '100' });
+    const { data } = await fetchJson(`/api/convergence?${qs.toString()}`);
+    lastConvergence = data;
+    renderConvergence(convBody, lastConvergence, openAsset);
+  }
+
+  async function loadManifest() {
+    if (!manifestBody) return;
+    const { data } = await fetchJson('/api/manifest');
+    lastManifest = data;
+    renderManifest(manifestBody, lastManifest);
+  }
+
   async function loadAll() {
     await Promise.all([
       runXray(),
       loadRadarAndGap(),
       loadLineage(),
       loadDossierAndConflicts(),
+      loadConvergence(),
       loadModelsDoctor(),
       loadFeatures(),
     ]);
@@ -900,6 +1125,29 @@ export function initLabView({ openAsset }) {
   document.getElementById('btnLabDossier')?.addEventListener('click', loadDossierAndConflicts);
   document.getElementById('btnLabModelsDoctor')?.addEventListener('click', loadModelsDoctor);
   document.getElementById('btnLabFeatures')?.addEventListener('click', loadFeatures);
+  document.getElementById('btnLabCompareParts')?.addEventListener('click', runCompareParts);
+  partNamesInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runCompareParts(); });
+  partMetricsInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runCompareParts(); });
+  document.getElementById('btnLabConv')?.addEventListener('click', loadConvergence);
+  convSolverSel?.addEventListener('change', loadConvergence);
+  document.getElementById('btnLabManifest')?.addEventListener('click', loadManifest);
+  manifestDetails?.addEventListener('toggle', () => {
+    if (manifestDetails.open && !lastManifest) loadManifest();
+  });
+  btnManifestCopy?.addEventListener('click', async () => {
+    if (!lastManifest) await loadManifest();
+    const content = lastManifest ? JSON.stringify(lastManifest, null, 2) : '';
+    if (!content) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(content);
+      }
+      btnManifestCopy.textContent = t('lab.manifestCopied');
+      setTimeout(() => { btnManifestCopy.textContent = t('lab.btnManifestCopy'); }, 1400);
+    } catch {
+      btnManifestCopy.textContent = t('lab.manifestCopyFail');
+    }
+  });
 
   return {
     loadInitial: loadAll,
@@ -912,7 +1160,10 @@ export function initLabView({ openAsset }) {
       if (lineageData) rerenderLineage();
       if (dossierData) rerenderDossier();
       if (lastConflicts && conflictsBody) renderConflicts(conflictsBody, lastConflicts);
+      if (lastPartCompare && comparePartsBody) renderPartCompare(comparePartsBody, lastPartCompare, openAsset);
+      if (lastConvergence && convBody) renderConvergence(convBody, lastConvergence, openAsset);
       if (lastModelsDoctor && modelsDoctorBody) renderModelsDoctor(modelsDoctorBody, lastModelsDoctor);
+      if (lastManifest && manifestBody) renderManifest(manifestBody, lastManifest);
       if (lastFeatures && featuresBody) renderFeatureMatrix(featuresBody, lastFeatures);
     },
   };

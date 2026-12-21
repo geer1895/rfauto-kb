@@ -1758,14 +1758,14 @@ def demo_perf_stats(base: dict[str, Any] | None = None) -> dict[str, Any]:
         },
         "vector_index": str(out.get("vector_index") or "auto"),
         "schema_version": int(out.get("schema_version") or 10),
-        "ui_version": "6.1",
+        "ui_version": "6.2",
         "demo_fallback": True,
         "not_a_solver_result": True,
     })
     return out
 
 
-# ---- Loop Bench v6.1 Demo Fallback Payloads ----
+# ---- Loop Bench v6.2 Demo Fallback Payloads ----
 
 
 def demo_search_explain(q: str) -> dict[str, Any]:
@@ -2623,6 +2623,18 @@ def demo_sparam_hygiene(asset_id: str) -> tuple[int, dict[str, Any]]:
         "unit_mismatch_hint": None,
         "zero_offdiagonal_flag": False,
         "dc_extrapolation_risk": True,
+        "causality": {
+            "checked": True,
+            "skip_reason": None,
+            "port_pair": "21",
+            "backend": "stdlib_dft",
+            "dc_extrapolated": True,
+            "n_fft": 512,
+            "precursor_energy_ratio": 0.0012 if not is_meas else 0.0045,
+            "kk_residual": 0.0184 if not is_meas else 0.0312,
+            "non_causal_flag": False,
+        },
+        "mixed_mode": None,
         "flags": ["dc_extrapolation_risk"],
         "svd_backend": "stdlib_power_iter",
         "is_health_verdict": False,

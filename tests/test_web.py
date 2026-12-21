@@ -120,7 +120,7 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         code, _, raw = _get(f"{base}/api/status")
         st = json.loads(raw)
         assert code == 200 and st["demo_fallback"] is True and "wilkinson_power_divider" in st["templates"]
-        assert st.get("ui_version") == "6.1"
+        assert st.get("ui_version") == "6.2"
 
         code, _, raw = _get(f"{base}/api/case?template=wilkinson_power_divider")
         card = json.loads(raw)
@@ -251,7 +251,7 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         code, hdrs, raw = _get(f"{base}/api/perf-stats")
         _assert_security_headers(hdrs)
         ps = json.loads(raw)
-        assert code == 200 and ps["demo_fallback"] is True and ps["ui_version"] == "6.1"
+        assert code == 200 and ps["demo_fallback"] is True and ps["ui_version"] == "6.2"
         assert ps["counts"]["antenna_patterns"] == 1 and "hyperedges" in ps["counts"]
 
         # Wave 29B v6.1 endpoints in demo fallback mode
@@ -281,12 +281,30 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         code, _, _ = _get(f"{base}/api/sparam-hygiene?asset_id=missing-curve")
         assert code == 404
 
+        code, _, _ = _get(f"{base}/api/sparam-hygiene?asset_id=demo-curve-wpd-24&port_map=invalid")
+        assert code == 400
+
         code, hdrs, raw = _get(f"{base}/api/models-doctor")
         _assert_security_headers(hdrs)
         doc = json.loads(raw)
         assert code == 200 and isinstance(doc, dict)
         assert "onnxruntime" in doc and "available_providers" in doc["onnxruntime"]
         assert "parsers" in doc and isinstance(doc["parsers"], dict)
+        assert isinstance(doc.get("duckdb_available"), bool)
+        assert doc.get("duckdb_version") is None or isinstance(doc.get("duckdb_version"), str)
+
+        # Wave 35A v6.2 endpoints (empty / demo library)
+        code, hdrs, raw = _get(f"{base}/api/manifest")
+        _assert_security_headers(hdrs)
+        man = json.loads(raw)
+        assert code == 200 and man["derived"] is True and man["not_a_solver_result"] is True
+        assert man["features"]["total"] == 30
+
+        code, _, _ = _get(f"{base}/api/compare-parts")
+        assert code == 400
+
+        code, _, _ = _get(f"{base}/api/convergence?solver=bogus")
+        assert code == 400
 
         code, _, _ = _get(f"{base}/api/graph/does-not-exist")
         assert code == 404
@@ -1159,7 +1177,7 @@ def test_v5_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
         ps = json.loads(raw)
         assert code == 200 and ps["demo_fallback"] is False and ps["db_bytes"] > 0
         assert ps["counts"]["antenna_patterns"] == 1 and ps["counts"]["hyperedges"] >= 2
-        assert ps["ui_version"] == "6.1" and ps["schema_version"] == 11
+        assert ps["ui_version"] == "6.2" and ps["schema_version"] == 11
     finally:
         server.shutdown()
         server.server_close()
@@ -1272,6 +1290,157 @@ def test_v61_robustness_sparam_hygiene_models_doctor_and_federated_search(
         assert code == 200 and fed["federated"] is True
         aliases = {h.get("library_alias") for h in fed["hits"]}
         assert "primary" in aliases and "extlib" in aliases
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_store.close()
+
+
+def test_v62_manifest_compare_parts_convergence_port_map_and_duckdb(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    data.mkdir()
+    # 4-port symmetric Touchstone file for mixed-mode port_map & causality check.
+    s4p_lines = ["# GHz S RI R 50"]
+    for idx in range(8):
+        f = 1.0 + idx * 0.5
+        row = []
+        for r in range(4):
+            for c in range(4):
+                if r == c:
+                    row.append("0.05 0.00")
+                elif (r, c) in ((0, 1), (1, 0), (2, 3), (3, 2)):
+                    row.append("0.80 -0.10")
+                else:
+                    row.append("0.02 0.01")
+        s4p_lines.append(f"{f:.2f} " + " ".join(row))
+    (data / "diffpair.s4p").write_text("\n".join(s4p_lines) + "\n", encoding="utf-8")
+
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(RootConfig(name="docs", path=data))
+
+    _seed(
+        store,
+        data,
+        "knowledge/v62_seed.json",
+        [
+            AssetDraft(
+                kind="section",
+                title="RO4350B laminate datasheet",
+                text="RO4350B: Dk=3.48 Df=0.0037 thickness=0.508 mm\n",
+                fields={"substrate": "RO4350B"},
+            ),
+            AssetDraft(
+                kind="section",
+                title="FR4 laminate datasheet",
+                text="FR4: Dk=4.40 Df=0.020\n",
+                fields={"substrate": "FR4"},
+            ),
+            AssetDraft(
+                kind="section",
+                title="hfss_solver_convergence.log",
+                text=(
+                    "Pass 1 | # Tet: 1200 | Max Mag. Delta S: 0.095\n"
+                    "Pass 2 | # Tet: 2400 | Max Mag. Delta S: 0.012\n"
+                    "Target Delta S = 0.02\n"
+                    "Adaptive solution converged.\n"
+                ),
+            ),
+            AssetDraft(
+                kind="section",
+                title="openems_fdtd.log",
+                text=(
+                    "openEMS FDTD simulation\n"
+                    "End criteria: -50 dB\n"
+                    "Timestep: 1000 | Energy: 1.0 (0.0 dB)\n"
+                    "Timestep: 2000 | Energy: 0.1 (-10.0 dB)\n"
+                    "Timestep: 3000 | Energy: 0.05 (-13.0 dB)\n"
+                    "Max. number of timesteps was reached before the end-criteria was reached.\n"
+                ),
+            ),
+        ],
+    )
+    sparam_id = store.conn.execute("SELECT asset_id FROM assets WHERE kind = 's_param'").fetchone()[0]
+    store.commit()
+    store.close()
+    LibraryConfig(home=home, roots=[RootConfig(name="docs", path=data)]).save()
+
+    server, srv_store = build_app(home, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+
+        # 1) /api/manifest
+        code, hdrs, raw = _get(f"{base}/api/manifest")
+        _assert_security_headers(hdrs)
+        man = json.loads(raw)
+        assert code == 200 and man["derived"] is True and man["not_a_solver_result"] is True
+        assert man["features"]["total"] == 30
+        assert man["features"]["default_on"] == 18
+        assert man["features"]["default_off"] == 12
+        assert man["mcp"]["full_tool_count"] >= man["mcp"]["compact_tool_count"]
+        assert len(man["mcp"]["tools"]) == man["mcp"]["full_tool_count"]
+
+        code, _, raw = _get(f"{base}/api/manifest?include_tools=0")
+        man_min = json.loads(raw)
+        assert code == 200 and man_min["mcp"]["tools"] == []
+
+        # 2) /api/compare-parts
+        code, _, _ = _get(f"{base}/api/compare-parts")
+        assert code == 400
+        code, _, _ = _get(f"{base}/api/compare-parts?names=,,,")
+        assert code == 400
+
+        code, hdrs, raw = _get(f"{base}/api/compare-parts?names=RO4350B,FR4&metrics=dk,df,nf_db")
+        _assert_security_headers(hdrs)
+        cmp_res = json.loads(raw)
+        assert code == 200 and cmp_res["derived"] is True and cmp_res["not_a_solver_result"] is True
+        assert cmp_res["parts"] == ["RO4350B", "FR4"]
+        assert cmp_res["matrix"]["dk"]["RO4350B"]["value"] == pytest.approx(3.48)
+        assert cmp_res["matrix"]["dk"]["FR4"]["value"] == pytest.approx(4.40)
+        assert cmp_res["matrix"]["nf_db"]["RO4350B"] is None
+        assert cmp_res["matrix"]["nf_db"]["FR4"] is None
+
+        # 3) /api/convergence
+        code, _, _ = _get(f"{base}/api/convergence?solver=cst")
+        assert code == 400
+        code, _, _ = _get(f"{base}/api/convergence?limit=notanint")
+        assert code == 400
+
+        code, hdrs, raw = _get(f"{base}/api/convergence?solver=auto&limit=100")
+        _assert_security_headers(hdrs)
+        conv = json.loads(raw)
+        assert code == 200 and conv["derived"] is True and conv["not_a_solver_result"] is True
+        assert conv["total_parsed"] >= 2
+        assert conv["converged_count"] >= 1
+        assert conv["records"]
+
+        code, _, raw = _get(f"{base}/api/convergence?solver=hfss&limit=50")
+        conv_hfss = json.loads(raw)
+        assert code == 200 and conv_hfss["converged_count"] >= 1
+        assert all(r["solver_detected"] == "hfss" for r in conv_hfss["records"])
+
+        # 4) /api/sparam-hygiene?port_map=13_24 + 400 invalid
+        code, _, _ = _get(f"{base}/api/sparam-hygiene?asset_id={sparam_id}&port_map=99_00")
+        assert code == 400
+
+        code, hdrs, raw = _get(f"{base}/api/sparam-hygiene?asset_id={sparam_id}&port_map=13_24")
+        _assert_security_headers(hdrs)
+        hyg = json.loads(raw)
+        assert code == 200 and hyg["derived"] is True and hyg["not_a_solver_result"] is True
+        assert "causality" in hyg and isinstance(hyg["causality"], dict)
+        assert hyg["mixed_mode"]["available"] is True
+        assert hyg["mixed_mode"]["diff_port_map"] == "13_24"
+
+        # 5) /api/models-doctor DuckDB fields
+        code, hdrs, raw = _get(f"{base}/api/models-doctor")
+        _assert_security_headers(hdrs)
+        doc = json.loads(raw)
+        assert code == 200
+        assert isinstance(doc["duckdb_available"], bool)
+        assert doc["duckdb_version"] is None or isinstance(doc["duckdb_version"], str)
     finally:
         server.shutdown()
         server.server_close()

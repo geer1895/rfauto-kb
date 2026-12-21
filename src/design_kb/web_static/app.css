@@ -1590,3 +1590,69 @@ select option {
   gap: 10px;
   margin-top: 8px;
 }
+
+/* ---- Loop Bench v6.2 Causality, Mixed-Mode, Compare, Convergence, Manifest ---- */
+
+.hygiene-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 6px;
+}
+
+.hygiene-subhead h5 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.hygiene-mm-toggle {
+  margin-left: auto;
+}
+
+.lab-cell-missing {
+  color: var(--faint);
+  text-align: center;
+}
+
+.lab-cell-conflict {
+  border-color: var(--partial);
+  background: var(--partial-soft);
+}
+
+.lab-manifest-details {
+  margin: 0;
+}
+
+.lab-manifest-summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  list-style-position: inside;
+  padding: 2px 0;
+}
+
+.lab-manifest-bar {
+  margin-top: 8px;
+}
+
+.lab-manifest-pre {
+  background: var(--plot);
+  border: 1px solid var(--bezel-soft);
+  border-radius: 7px;
+  padding: 12px;
+  max-height: 360px;
+  overflow: auto;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  white-space: pre;
+  margin: 8px 0 0;
+}
+
+.lab-conv-table td,
+.lab-compare-table td {
+  vertical-align: middle;
+}

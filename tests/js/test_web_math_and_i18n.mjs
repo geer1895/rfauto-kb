@@ -292,7 +292,7 @@ test('i18n includes Loop Bench v6.0 keys in both zh and en', () => {
   }
 });
 
-test('i18n includes Loop Bench v6.1 keys and updated 24-feature copy in both zh and en', () => {
+test('i18n includes Loop Bench v6.2 keys and updated 30-feature copy in both zh and en', () => {
   const required = [
     'search.federated',
     'search.libPrimary',
@@ -303,6 +303,19 @@ test('i18n includes Loop Bench v6.1 keys and updated 24-feature copy in both zh 
     'curves.hygieneRecip',
     'curves.hygieneMono',
     'curves.hygieneUnit',
+    'curves.hygieneCausalityTitle',
+    'curves.hygienePrecursor',
+    'curves.hygieneKkResidual',
+    'curves.hygieneCausalFlag',
+    'curves.hygieneCausalOk',
+    'curves.hygieneCausalWarn',
+    'curves.hygieneCausalSkipped',
+    'curves.hygieneMmTitle',
+    'curves.hygieneMmPortMap',
+    'curves.hygieneMmSdd11',
+    'curves.hygieneMmSdd21',
+    'curves.hygieneMmSdc21',
+    'curves.hygieneMmCmrr',
     'pareto.robTitle',
     'pareto.robDerivedBadge',
     'pareto.robPlateau',
@@ -313,13 +326,36 @@ test('i18n includes Loop Bench v6.1 keys and updated 24-feature copy in both zh 
     'lab.btnModelsDoctor',
     'lab.doctorEps',
     'lab.doctorParsers',
+    'lab.doctorDuckdb',
+    'lab.doctorDuckdbReady',
+    'lab.doctorDuckdbMissing',
+    'lab.secPartCompare',
+    'lab.btnPartCompare',
+    'lab.partCompareEmpty',
+    'lab.partCompareNeedNames',
+    'lab.secConvergence',
+    'lab.btnConvergence',
+    'lab.convTotalParsed',
+    'lab.convConverged',
+    'lab.convEnergyTrapped',
+    'lab.convDiverged',
+    'lab.secManifest',
+    'lab.btnManifestLoad',
+    'lab.btnManifestCopy',
+    'lab.manifestVer',
+    'lab.manifestFeatures',
+    'lab.manifestMcpFull',
+    'lab.manifestMcpCompact',
   ];
   for (const key of required) {
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
   }
-  assert.match(DICT.zh['guide.title'], /v6\.1/);
-  assert.match(DICT.en['guide.title'], /v6\.1/);
-  assert.match(DICT.zh['lab.secFeatures'], /24/);
-  assert.match(DICT.en['lab.secFeatures'], /24/);
+  assert.match(DICT.zh['guide.title'], /v6\.2/);
+  assert.match(DICT.en['guide.title'], /v6\.2/);
+  assert.match(DICT.zh['lab.conceptTitle'], /v6\.2/);
+  assert.match(DICT.en['lab.conceptTitle'], /v6\.2/);
+  assert.match(DICT.zh['lab.secFeatures'], /30/);
+  assert.match(DICT.en['lab.secFeatures'], /30/);
+  assert.match(DICT.en['curves.hygieneNorm'], /σ/);
 });
