@@ -371,6 +371,36 @@ def build_prior_spec(
                 entry["expected_path"] = files[0]["path"]
             citations.append(entry)
 
+    # Geometry-aware correlated basin models, mixture prior, and LORO confidence (additive, pure Python).
+    from .acceleration import (
+        _build_correlated_basin,
+        _build_mixture_prior,
+        _cluster_basins,
+        _leave_one_run_out_confidence,
+        _param_stats,
+    )
+
+    accel_rows = [
+        {
+            "asset_id": str(pt.get("asset_id") or ""),
+            "run_id": str(pt.get("run_id") or ""),
+            "cost": pt.get("cost"),
+            "params": {k: pt["params"][k] for k in bounds if k in (pt.get("params") or {})},
+        }
+        for pt in kept_points
+        if isinstance(pt.get("params"), dict)
+    ]
+    correlated_basins: list[dict[str, Any]] = []
+    if accel_rows and bounds:
+        a_stats = _param_stats(accel_rows)
+        a_basins, a_members = _cluster_basins(accel_rows, a_stats)
+        for basin_meta, members in zip(a_basins, a_members, strict=True):
+            cb = _build_correlated_basin(basin_meta["basin_id"], members)
+            if cb is not None:
+                correlated_basins.append(cb)
+    mixture_prior = _build_mixture_prior(correlated_basins)
+    confidence = _leave_one_run_out_confidence(accel_rows) if accel_rows else None
+
     return {
         "template_family": template_family,
         "derived": True,
@@ -387,6 +417,9 @@ def build_prior_spec(
             "per_param_overlap": per_param_overlap,
             "warnings": drift_warnings,
         },
+        "correlated_basins": correlated_basins,
+        "mixture_prior": mixture_prior,
+        "confidence": confidence,
         "diverse_seeds": diverse_seeds,
         "sources": derived["sources"],
         "citations": citations,

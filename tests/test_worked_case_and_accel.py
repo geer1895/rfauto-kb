@@ -185,6 +185,10 @@ def test_acceleration_plan_and_nearest_eval_lookup(tmp_path: Path) -> None:
         assert roles["w_mm"] == "freeze_candidate"
         assert plan_real["caution_zones"] == []
         assert plan_real["multifidelity_map"]["n_tiers"] == 1
+        assert "correlated_basins" in plan_real
+        assert "mixture_prior" in plan_real
+        assert "confidence" in plan_real
+        assert "space_mapping_offsets" in plan_real["multifidelity_map"]
 
         # allow_fake=True includes the fake alt basin, failure caution zone, and tier.
         plan = build_acceleration_plan(store, "wilkinson_power_divider", band="2.3-2.5", allow_fake=True)

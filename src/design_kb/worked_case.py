@@ -196,7 +196,7 @@ def _trim_to_budget(card: dict[str, Any], max_chars: int) -> dict[str, Any]:
         card["budget"] = {"max_chars": max_chars, "used_chars": len(encoded), "trimmed": False}
         return card
     trimmed = False
-    for section in ("tuning_trajectories", "anti_patterns", "rules", "sensitivities", "notes", "best_examples"):
+    for section in ("empirical_jacobian", "tuning_trajectories", "anti_patterns", "rules", "sensitivities", "notes", "best_examples"):
         while len(json.dumps(card, ensure_ascii=False)) > max_chars and card.get(section):
             card[section].pop()
             trimmed = True
@@ -493,6 +493,37 @@ def build_worked_case(
         cite(traj["start_asset_id"], "trajectory_start", "eval_point", traj["run_id"], f"cost: {traj['cost_from']}")
         cite(traj["best_asset_id"], "trajectory_best", "eval_point", traj["run_id"], f"cost: {traj['cost_to']}")
 
+    # Best-effort top empirical Jacobian tuning rules (capped at 6 entries).
+    empirical_jacobian: list[dict[str, Any]] = []
+    try:
+        from .jacobian import build_empirical_jacobian
+
+        jac = build_empirical_jacobian(
+            store,
+            tpl,
+            band=band or None,
+            substrate=substrate or None,
+            real_solver_only=real_solver_only,
+            allow_fake=allow_fake,
+            include_unverified=include_unverified,
+        )
+        jac_entries = list(jac.get("entries") or [])
+        jac_entries.sort(
+            key=lambda e: (
+                -float(e.get("sign_consistency") or 0.0),
+                -abs(
+                    float(e["median_elasticity"])
+                    if e.get("median_elasticity") is not None
+                    else float(e.get("median_slope") or 0.0)
+                ),
+                str(e.get("metric") or ""),
+                str(e.get("param") or ""),
+            )
+        )
+        empirical_jacobian = jac_entries[:6]
+    except Exception:
+        empirical_jacobian = []
+
     observed_s11 = [f["s11_max_db"] for f in best_examples if f["s11_max_db"] is not None]
     observed_s21 = [f["s21_min_db"] for f in best_examples if f["s21_min_db"] is not None]
     card: dict[str, Any] = {
@@ -514,6 +545,7 @@ def build_worked_case(
         "rules": rules,
         "sensitivities": sensitivities,
         "tuning_trajectories": trajectories,
+        "empirical_jacobian": empirical_jacobian,
         "notes": notes,
         "citations": citations,
         "derived": True,

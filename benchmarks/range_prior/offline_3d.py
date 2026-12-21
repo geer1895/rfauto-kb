@@ -17,8 +17,15 @@ from pathlib import Path
 from typing import Any
 
 import design_kb
+from design_kb.acceleration import (
+    _ellipsoid_volume_vs_box,
+    _invert_spd,
+    _mahalanobis_distance,
+    _quantile,
+    _regularized_covariance,
+)
 from design_kb.connectors.rfauto_common import redact
-from design_kb.priors import derive_prior_bounds, outcome_points_pack
+from design_kb.priors import _metric_value_for_leakage, derive_prior_bounds, outcome_points_pack
 from design_kb.store import Store
 
 _LOCAL_PATH = re.compile(r"[A-Za-z]:[\\/]")
@@ -78,6 +85,86 @@ def _box_volume(bounds: dict[str, dict[str, float]]) -> float:
     return vol
 
 
+def _fit_mahalanobis_model(
+    points: list[dict[str, Any]],
+    param_names: list[str],
+    cold_dict: dict[str, dict[str, float]],
+    *,
+    top_k: int = 15,
+    exclude_target_le: float | None = None,
+    metric_key: str = "s11_db_max_in_band",
+    quantile: float = 0.95,
+    mc_samples: int = 4000,
+    mc_seed: int = 20261221,
+) -> dict[str, Any] | None:
+    """Fit a regularized Mahalanobis ellipsoid strictly on training points (zero leakage)."""
+    candidates: list[tuple[float, float, str, list[float]]] = []
+    for pt in points:
+        metrics = pt.get("metrics") or {}
+        mv = _metric_value_for_leakage(metrics, metric_key)
+        if exclude_target_le is not None and mv is not None and mv <= float(exclude_target_le):
+            continue
+        params = pt.get("params") or {}
+        if not all(_is_finite_num(params.get(name)) for name in param_names):
+            continue
+        cost_val = float(pt["cost"]) if _is_finite_num(pt.get("cost")) else float("inf")
+        sort_m = mv if mv is not None else cost_val
+        candidates.append((cost_val, sort_m, str(pt.get("asset_id") or ""), [float(params[n]) for n in param_names]))
+
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    chosen = [row for *_, row in candidates[: max(top_k, 1)]]
+    d = len(param_names)
+    if d == 0 or len(chosen) < d + 2:
+        return None
+
+    mu, _stds, cov = _regularized_covariance(chosen, shrinkage=0.15, ridge=1e-6)
+    cov_inv = _invert_spd(cov)
+    dists = sorted(_mahalanobis_distance(row, mu, cov_inv) for row in chosen)
+    radius = max(_quantile(dists, quantile), 1e-6)
+
+    cold_spans = [float(cold_dict[n]["high"]) - float(cold_dict[n]["low"]) for n in param_names]
+    unclipped_ratio = _ellipsoid_volume_vs_box(cov, radius, cold_spans)
+
+    # Honest effective clipped volume ratio inside cold_wide box via deterministic Monte Carlo.
+    rng = random.Random(mc_seed)
+    hits = 0
+    for _ in range(mc_samples):
+        sample = [
+            rng.uniform(float(cold_dict[n]["low"]), float(cold_dict[n]["high"]))
+            for n in param_names
+        ]
+        if _mahalanobis_distance(sample, mu, cov_inv) <= radius:
+            hits += 1
+    clipped_ratio = hits / mc_samples if mc_samples > 0 else unclipped_ratio
+    return {
+        "dims": list(param_names),
+        "mean": mu,
+        "cov": cov,
+        "cov_inv": cov_inv,
+        "radius": radius,
+        "n_fit": len(chosen),
+        "volume_ratio": round(clipped_ratio, 4) if clipped_ratio is not None else None,
+        "unclipped_volume_ratio": round(unclipped_ratio, 4) if unclipped_ratio is not None else None,
+    }
+
+
+def _in_ellipsoid(
+    params: dict[str, Any],
+    model: dict[str, Any],
+    cold_dict: dict[str, dict[str, float]],
+) -> bool:
+    if not _in_box(params, cold_dict):
+        return False
+    dims = model["dims"]
+    vec: list[float] = []
+    for name in dims:
+        val = params.get(name)
+        if not _is_finite_num(val):
+            return False
+        vec.append(float(val))
+    return _mahalanobis_distance(vec, model["mean"], model["cov_inv"]) <= float(model["radius"])
+
+
 def evaluate_pool(
     points: list[dict[str, Any]],
     *,
@@ -89,13 +176,14 @@ def evaluate_pool(
     base_seed: int = 1000,
     total_targets: int | None = None,
     total_points: int | None = None,
+    ellipsoid_model: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate bounded search box over ``points`` without masking feasible-region loss.
+    """Evaluate bounded search region (box or Mahalanobis ellipsoid) over ``points``.
 
     In addition to randomized hit rate, reports:
-    - ``feasibility_rate``: fraction of in-box points meeting ``target_le``;
+    - ``feasibility_rate``: fraction of eligible points meeting ``target_le``;
     - ``target_retention_rate``: fraction of all targets (across ``points`` or
-      ``total_targets``) retained inside ``bounds``;
+      ``total_targets``) retained inside the region;
     - ``is_exhaustive``: True when ``budget >= pool_size`` (sampling degenerates
       to examining 100% of the eligible pool).
     """
@@ -108,7 +196,10 @@ def evaluate_pool(
         if total_targets is not None
         else sum(1 for pt in valid_points if float(pt["metrics"][metric_key]) <= target_le)
     )
-    eligible = [pt for pt in valid_points if _in_box(pt.get("params") or {}, bounds)]
+    if ellipsoid_model is not None:
+        eligible = [pt for pt in valid_points if _in_ellipsoid(pt.get("params") or {}, ellipsoid_model, bounds)]
+    else:
+        eligible = [pt for pt in valid_points if _in_box(pt.get("params") or {}, bounds)]
     if not eligible:
         return {
             "pool_size": 0,
@@ -276,10 +367,24 @@ def run_offline_replay(
                     "volume_ratio": round(vol / cold_vol, 4) if cold_vol > 0 else None,
                     "stats": derived["stats"],
                 }
+            full_ell = _fit_mahalanobis_model(
+                points, param_names, cold_dict, top_k=15, exclude_target_le=target_le
+            )
+            arms["mahalanobis_ellipsoid"] = {
+                "bounds": cold_dict,
+                "volume_ratio": full_ell["volume_ratio"] if full_ell is not None else 1.0,
+                "unclipped_volume_ratio": full_ell["unclipped_volume_ratio"] if full_ell is not None else 1.0,
+                "stats": {
+                    "given": len(points),
+                    "kept": full_ell["n_fit"] if full_ell is not None else 0,
+                    "radius_p95": round(full_ell["radius"], 4) if full_ell is not None else None,
+                },
+            }
 
             # Out-of-sample per-fold retention / feasibility / hit-rate evaluation.
             fold_bounds: list[dict[str, dict[str, dict[str, float]]]] = []
-            for _fname, train_pts, _test_pts in folds:
+            fold_ellipsoids: list[dict[str, Any] | None] = []
+            for fidx, (_fname, train_pts, _test_pts) in enumerate(folds):
                 # Recompute recorded_bounds strictly from train_pts to avoid fold leakage.
                 train_recorded_bounds: dict[str, dict[str, float]] = {}
                 for pt in train_pts:
@@ -320,12 +425,24 @@ def run_offline_replay(
                         top_k=15,
                         exclude_target_le=target_le,
                     )["bounds"]
+                fb["mahalanobis_ellipsoid"] = cold_dict
                 fold_bounds.append(fb)
+                fold_ellipsoids.append(
+                    _fit_mahalanobis_model(
+                        train_pts,
+                        param_names,
+                        cold_dict,
+                        top_k=15,
+                        exclude_target_le=target_le,
+                        mc_seed=20261221 + fidx,
+                    )
+                )
 
+            arm_names = ("cold_wide", "prior_minmax", "prior_iqr", "mahalanobis_ellipsoid")
             by_budget: dict[str, dict[str, Any]] = {}
             for budget in budgets:
                 arm_out: dict[str, Any] = {}
-                for arm_name in ("cold_wide", "prior_minmax", "prior_iqr"):
+                for arm_name in arm_names:
                     in_box_total = 0
                     target_in_box_total = 0
                     test_points_total = 0
@@ -341,7 +458,13 @@ def run_offline_replay(
                     vol_ratios: list[float] = []
                     for fidx, (_fname, _train_pts, test_pts) in enumerate(folds):
                         bounds = fold_bounds[fidx][arm_name]
-                        if cold_vol > 0:
+                        ell_model = fold_ellipsoids[fidx] if arm_name == "mahalanobis_ellipsoid" else None
+                        if arm_name == "mahalanobis_ellipsoid":
+                            if ell_model is not None and ell_model.get("volume_ratio") is not None:
+                                vol_ratios.append(float(ell_model["volume_ratio"]))
+                            else:
+                                vol_ratios.append(1.0)
+                        elif cold_vol > 0:
                             vol_ratios.append(_box_volume(bounds) / cold_vol)
                         valid_test = [
                             pt for pt in test_pts
@@ -360,6 +483,7 @@ def run_offline_replay(
                             base_seed=1000 + fidx * seeds,
                             total_targets=t_targets,
                             total_points=len(valid_test),
+                            ellipsoid_model=ell_model,
                         )
                         in_box_total += st["pool_size"]
                         target_in_box_total += st["target_count_in_pool"]
@@ -382,6 +506,7 @@ def run_offline_replay(
                     feasibility = round(target_in_box_total / in_box_total, 4) if in_box_total > 0 else 0.0
                     retention = round(target_in_box_total / test_targets_total, 4) if test_targets_total > 0 else None
                     coverage = round(in_box_total / test_points_total, 4) if test_points_total > 0 else None
+                    hit_rate = round(weighted_hit_sum / weighted_hit_den, 4) if weighted_hit_den > 0 else 0.0
                     arm_out[arm_name] = {
                         "pool_size": in_box_total,
                         "target_count_in_pool": target_in_box_total,
@@ -395,13 +520,22 @@ def run_offline_replay(
                         "exhaustive_folds": exhaustive_folds,
                         "total_folds": len(folds),
                         "is_exhaustive": exhaustive_folds > 0,
-                        "hit_rate": round(weighted_hit_sum / weighted_hit_den, 4) if weighted_hit_den > 0 else 0.0,
+                        "hit_rate": hit_rate,
                         "hits": hits_sum,
                         "seeds": seeds_sum,
                         "best_s11_median": round(statistics.median(best_medians), 4) if best_medians else None,
                         "best_s11_mean": round(statistics.mean(best_means), 4) if best_means else None,
                         "trials_to_target_median": round(statistics.median(ttt_vals), 2) if ttt_vals else None,
                     }
+                cold_hr = arm_out["cold_wide"]["hit_rate"]
+                cold_fr = arm_out["cold_wide"]["feasibility_rate"]
+                for arm_name in arm_names:
+                    arm_out[arm_name]["hit_rate_speedup_vs_cold"] = (
+                        round(arm_out[arm_name]["hit_rate"] / cold_hr, 4) if cold_hr > 0 else None
+                    )
+                    arm_out[arm_name]["feasibility_speedup_vs_cold"] = (
+                        round(arm_out[arm_name]["feasibility_rate"] / cold_fr, 4) if cold_fr > 0 else None
+                    )
                 by_budget[str(budget)] = arm_out
             records.append({
                 "template_family": tpl,
@@ -446,7 +580,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         )
         lines.append("|---|---|---|---|---|---|---|---|---|")
         for b_str, arm_map in entry["by_budget"].items():
-            for arm_name in ("cold_wide", "prior_minmax", "prior_iqr"):
+            for arm_name in ("cold_wide", "prior_minmax", "prior_iqr", "mahalanobis_ellipsoid"):
+                if arm_name not in arm_map:
+                    continue
                 st = arm_map[arm_name]
                 vr = st.get("mean_volume_ratio", entry["arms"][arm_name]["volume_ratio"])
                 ret = f"{st['target_retention_rate']:.1%}" if st.get("target_retention_rate") is not None else "n/a"
