@@ -1,0 +1,1105 @@
+"""Redacted, verifiable knowledge-pack export, inspection, and import (``.dkbpack``).
+
+A ``.dkbpack`` archive is a deterministic zip bundle carrying anonymized,
+NDA-safe engineering knowledge derived from a library:
+
+- ``rules.json``: redacted ``kind='rule'`` assets (never from NDA-only roots).
+- ``notes.json``: approved, non-superseded ``design_notes`` with redacted
+  evidence quotes and anonymized provenance.
+- ``priors.json``: derived parameter and metric envelopes (min/median/max/count)
+  aggregated per template family from ``design_facets``.
+- ``waveform_features.json``: anonymized scalar RF feature summaries (no raw
+  curves or file paths).
+- ``hypergraph.json``: aggregated ``hyperedges`` rows with raw asset IDs
+  replaced by counts.
+- ``manifest.json``: schema version, counts, flags, and SHA-256 checksums for
+  every member file.
+
+All strings are scrubbed via :mod:`design_kb.security` plus extra patterns
+(full UNC shares, whitespace Bearer tokens, common API keys) and scanned with
+:func:`_assert_no_leaks` before any archive is written. Original file bytes and
+absolute filesystem paths never enter a pack.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import stat
+import statistics
+import zipfile
+from collections.abc import Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from .contracts import AssetDraft, FileRecord, Level
+from .ids import sha256_bytes, sha256_file, short_id
+from .memory import _enrich_confidence, _normalize_tpl, _scope_matches
+from .security import _accept_ipv4, learn_users
+from .security import scan as security_scan
+from .security import scrub as security_scrub
+from .store import Store, file_id_for, utcnow
+
+SCHEMA = "dkb.pack.v1"
+MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024  # 64 MiB safety limit
+_PACK_ROOT_NAME = "pack-imports"
+_PACK_ROOT_PATH = "virtual:pack-imports"
+
+_DROP_FIELD_KEYS = frozenset({
+    "abs_path",
+    "absolute_path",
+    "file_path",
+    "filepath",
+    "local_path",
+    "path",
+    "root",
+    "root_path",
+    "source_file",
+    "source_path",
+})
+
+_EXTRA_SCRUB_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    # Full UNC paths including nested subdirectories (\\server\share\dir\file).
+    (
+        "windows_share_full",
+        re.compile(r"\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_$.-]+(?:\\[^\s\"'<>|*?;,)]+)*"),
+        "<share>",
+    ),
+    # Authorization / standalone Bearer tokens separated by whitespace.
+    (
+        "bearer_token",
+        re.compile(r"(?i)\bbearer\s+[A-Za-z0-9_\-./+=]{8,}"),
+        "<secret>",
+    ),
+    # Common cloud / API key prefixes (including slightly shorter sk- keys).
+    (
+        "api_key_token",
+        re.compile(
+            r"\b(?:"
+            r"sk-[A-Za-z0-9_-]{12,}"
+            r"|AIza[0-9A-Za-z\-_]{20,}"
+            r"|gh[pousr]_[A-Za-z0-9]{16,}"
+            r"|xox[baprs]-[A-Za-z0-9-]{10,}"
+            r"|AKIA[0-9A-Z]{16}"
+            r"|hf_[A-Za-z0-9]{16,}"
+            r"|glpat-[A-Za-z0-9_-]{16,}"
+            r")\b"
+        ),
+        "<secret>",
+    ),
+)
+
+_EXTRA_LEAK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("windows_share_full", re.compile(r"\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_$.-]+")),
+    ("drive_path", re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s\"'<>|*?]+")),
+    (
+        "unix_home_path",
+        re.compile(r"(?<![\w.:/])/(?:home|Users|root|tmp|var|opt|etc|mnt)(?:/[\w.\-]+)+"),
+    ),
+    ("bearer_token", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9_\-./+=]{8,}")),
+    (
+        "api_key_token",
+        re.compile(
+            r"\b(?:"
+            r"sk-[A-Za-z0-9_-]{12,}"
+            r"|AIza[0-9A-Za-z\-_]{20,}"
+            r"|gh[pousr]_[A-Za-z0-9]{16,}"
+            r"|xox[baprs]-[A-Za-z0-9-]{10,}"
+            r"|AKIA[0-9A-Z]{16}"
+            r"|hf_[A-Za-z0-9]{16,}"
+            r"|glpat-[A-Za-z0-9_-]{16,}"
+            r")\b"
+        ),
+    ),
+    (
+        "email",
+        re.compile(
+            r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9_])"
+        ),
+    ),
+)
+
+_IPV4_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+_WAVEFORM_SCALAR_COLS: tuple[str, ...] = (
+    "f_res_ghz",
+    "s11_min_db",
+    "fbw_10db_pct",
+    "q_loaded",
+    "amp_imbalance_db",
+    "phase_diff_deg",
+    "isolation_min_db",
+    "n_ports",
+)
+
+_PRIOR_METRIC_COLS: tuple[str, ...] = (
+    "f_min_ghz",
+    "f_max_ghz",
+    "bw_pct",
+    "s11_max_db",
+    "s11_min_db",
+    "s21_min_db",
+    "s21_max_db",
+    "s21_ripple_db",
+)
+
+
+def redact_text(text: str, users: frozenset[str] = frozenset()) -> str:
+    """Scrub paths, shares, emails, IPs, tokens, and learned usernames from ``text``."""
+    out = str(text)
+    for _name, pattern, placeholder in _EXTRA_SCRUB_RULES:
+        out = pattern.sub(placeholder, out)
+    out = security_scrub(out, users)
+    return out
+
+
+def _redact_value(value: Any, users: frozenset[str]) -> Any:
+    """Recursively redact every string (keys and values) in a JSON-like structure."""
+    if isinstance(value, dict):
+        return {redact_text(str(k), users): _redact_value(v, users) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_value(item, users) for item in value]
+    if isinstance(value, str):
+        return redact_text(value, users)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    return value
+
+
+def _iter_strings(value: Any, place: str = "") -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+
+    def _walk(item: Any, at: str) -> None:
+        if isinstance(item, dict):
+            for k, v in item.items():
+                key_at = f"{at}.{k}" if at else str(k)
+                _walk(str(k), key_at)
+                _walk(v, key_at)
+        elif isinstance(item, (list, tuple)):
+            for idx, v in enumerate(item):
+                _walk(v, f"{at}[{idx}]")
+        elif isinstance(item, str):
+            out.append((at or "text", item))
+
+    _walk(value, place)
+    return out
+
+
+def _assert_no_leaks(payload_json: str) -> None:
+    """Raise :class:`ValueError` if any secret, absolute path, email, or IP remains."""
+    try:
+        target: Any = json.loads(payload_json)
+    except (TypeError, ValueError):
+        target = payload_json
+
+    findings = list(security_scan(target))
+    for where, text in _iter_strings(target):
+        for name, pattern in _EXTRA_LEAK_RULES:
+            if pattern.search(text):
+                findings.append({"where": where, "pattern": name, "sample": f"<{name}>"})
+        for match in _IPV4_RE.finditer(text):
+            if _accept_ipv4(match, text):
+                findings.append({"where": where, "pattern": "ipv4", "sample": "<ipv4>"})
+
+    if findings:
+        summary = ", ".join(f"{item['where']}({item['pattern']})" for item in findings[:5])
+        raise ValueError(f"pack leak check failed ({len(findings)} finding(s)): {summary}")
+
+
+def _is_finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or value is None:
+        return False
+    return isinstance(value, (int, float)) and math.isfinite(float(value))
+
+
+def _has_table(store: Store, name: str) -> bool:
+    return (
+        store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (name,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _nda_blocked_assets(store: Store) -> set[str]:
+    """Return ``asset_id``s originating exclusively from ``nda = 1`` roots.
+
+    An asset linked to at least one ``nda = 1`` root and zero non-NDA roots
+    (among non-missing files) is blocked from export.
+    """
+    rows = store.conn.execute(
+        "SELECT fa.asset_id, "
+        "MAX(CASE WHEN r.nda != 0 THEN 1 ELSE 0 END) AS has_nda, "
+        "MAX(CASE WHEN r.nda = 0 THEN 1 ELSE 0 END) AS has_public "
+        "FROM file_assets fa "
+        "JOIN files f ON f.file_id = fa.file_id "
+        "JOIN roots r ON r.id = f.root_id "
+        "WHERE f.status != 'missing' "
+        "GROUP BY fa.asset_id"
+    ).fetchall()
+    return {str(row[0]) for row in rows if row[1] and not row[2]}
+
+
+def _fake_asset_ids(store: Store) -> set[str]:
+    if not _has_table(store, "design_facets"):
+        return set()
+    rows = store.conn.execute(
+        "SELECT asset_id FROM design_facets "
+        "WHERE LOWER(COALESCE(fidelity_tier, '')) = 'fake' "
+        "OR LOWER(COALESCE(solver, '')) = 'fake' "
+        "OR real_solver = 0"
+    ).fetchall()
+    return {str(row[0]) for row in rows}
+
+
+def _strip_path_keys(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            str(k): _strip_path_keys(v)
+            for k, v in obj.items()
+            if str(k).lower() not in _DROP_FIELD_KEYS
+        }
+    if isinstance(obj, (list, tuple)):
+        return [_strip_path_keys(item) for item in obj]
+    return obj
+
+
+def _rule_content_sha(
+    *,
+    title: str,
+    text: str,
+    locator: str,
+    tags: Sequence[str],
+    fields: dict[str, Any],
+) -> str:
+    clean_fields = {
+        k: v for k, v in fields.items() if k not in ("origin", "pack_sha256", "pack_content_sha256")
+    }
+    canonical = json.dumps(
+        {
+            "title": str(title),
+            "text": str(text),
+            "locator": str(locator),
+            "tags": sorted(str(t) for t in tags),
+            "fields": clean_fields,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return sha256_bytes(canonical.encode("utf-8"))
+
+
+def _matches_templates(template_name: str, wanted: list[str], *, allow_empty: bool) -> bool:
+    if not wanted:
+        return True
+    norm = _normalize_tpl(template_name)
+    if not norm:
+        return allow_empty
+    return any(_scope_matches(norm, target) for target in wanted)
+
+
+def _envelope(values: list[float]) -> dict[str, Any]:
+    return {
+        "min": round(min(values), 6),
+        "median": round(statistics.median(values), 6),
+        "max": round(max(values), 6),
+        "count": len(values),
+    }
+
+
+def _collect_rules(
+    store: Store,
+    *,
+    nda_blocked: set[str],
+    wanted_templates: list[str],
+) -> list[dict[str, Any]]:
+    rows = store.conn.execute(
+        "SELECT asset_id, title, text, locator, fields_json, tags_json "
+        "FROM assets WHERE kind = 'rule' ORDER BY created_at, asset_id"
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        asset_id = str(row["asset_id"])
+        if asset_id in nda_blocked:
+            continue
+        try:
+            raw_fields = json.loads(row["fields_json"] or "{}")
+        except (TypeError, ValueError):
+            raw_fields = {}
+        if not isinstance(raw_fields, dict):
+            raw_fields = {}
+        tpl = str(raw_fields.get("template_family") or raw_fields.get("template") or "")
+        if not _matches_templates(tpl, wanted_templates, allow_empty=True):
+            continue
+        try:
+            raw_tags = json.loads(row["tags_json"] or "[]")
+        except (TypeError, ValueError):
+            raw_tags = []
+        tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
+        fields = _strip_path_keys(raw_fields)
+        out.append({
+            "kind": "rule",
+            "title": str(row["title"] or ""),
+            "locator": str(row["locator"] or ""),
+            "text": str(row["text"] or ""),
+            "tags": tags,
+            "fields": fields,
+            "provenance": {"origin": "rule", "anonymized": True},
+        })
+    return out
+
+
+def _collect_notes(
+    store: Store,
+    *,
+    nda_blocked: set[str],
+    wanted_templates: list[str],
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for note in store.list_notes(status="approved", retired=False, limit=100_000):
+        if note.get("superseded_by") or note.get("valid_until"):
+            continue
+        evidence = note.get("evidence") or []
+        if any(str(item.get("asset_id") or "") in nda_blocked for item in evidence):
+            continue
+        scope_tpl = str(note.get("scope_template") or "")
+        if not _matches_templates(scope_tpl, wanted_templates, allow_empty=True):
+            continue
+        enriched = _enrich_confidence(note)
+        state = str(enriched.get("confidence_state") or "")
+        if state not in ("active", "validated", "contested"):
+            continue
+        anon_evidence = [{"quote": str(item.get("quote") or "")} for item in evidence]
+        out.append({
+            "claim": str(note.get("claim") or ""),
+            "scope_template": scope_tpl,
+            "scope_band": str(note.get("scope_band") or ""),
+            "confidence_state": state,
+            "validated_count": int(enriched.get("validated_count") or 0),
+            "refuted_count": int(enriched.get("refuted_count") or 0),
+            "evidence": anon_evidence,
+            "provenance": {"origin": "design_note", "anonymized": True},
+        })
+    return out
+
+
+def _collect_priors(
+    store: Store,
+    *,
+    nda_blocked: set[str],
+    wanted_templates: list[str],
+    allow_fake: bool,
+) -> list[dict[str, Any]]:
+    if not _has_table(store, "design_facets"):
+        return []
+    clauses = ["template != ''"]
+    if not allow_fake:
+        clauses.append(
+            "LOWER(COALESCE(fidelity_tier, '')) != 'fake' "
+            "AND LOWER(COALESCE(solver, '')) != 'fake' "
+            "AND (real_solver IS NULL OR real_solver != 0)"
+        )
+    sql = (
+        "SELECT asset_id, template, params_json, "
+        + ", ".join(_PRIOR_METRIC_COLS)
+        + " FROM design_facets WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY template, asset_id"
+    )
+    groups: dict[str, dict[str, Any]] = {}
+    for row in store.conn.execute(sql):
+        if str(row["asset_id"]) in nda_blocked:
+            continue
+        tpl_raw = str(row["template"] or "").strip()
+        if not tpl_raw or not _matches_templates(tpl_raw, wanted_templates, allow_empty=False):
+            continue
+        key = _normalize_tpl(tpl_raw) or tpl_raw.lower()
+        bucket = groups.setdefault(
+            key,
+            {"template": tpl_raw, "sample_count": 0, "params": {}, "metrics": {}},
+        )
+        bucket["sample_count"] += 1
+        try:
+            params = json.loads(row["params_json"] or "{}")
+        except (TypeError, ValueError):
+            params = {}
+        if isinstance(params, dict):
+            for pk, pv in params.items():
+                if _is_finite_number(pv):
+                    bucket["params"].setdefault(str(pk), []).append(float(pv))
+        for col in _PRIOR_METRIC_COLS:
+            val = row[col]
+            if _is_finite_number(val):
+                bucket["metrics"].setdefault(col, []).append(float(val))
+
+    out: list[dict[str, Any]] = []
+    for key in sorted(groups):
+        bucket = groups[key]
+        out.append({
+            "template": bucket["template"],
+            "sample_count": bucket["sample_count"],
+            "params": {k: _envelope(v) for k, v in sorted(bucket["params"].items())},
+            "metrics": {k: _envelope(v) for k, v in sorted(bucket["metrics"].items())},
+            "derived": True,
+            "not_a_solver_result": True,
+            "allow_fake": bool(allow_fake),
+        })
+    return out
+
+
+def _collect_waveform_features(
+    store: Store,
+    *,
+    nda_blocked: set[str],
+    fake_ids: set[str],
+    wanted_templates: list[str],
+    allow_fake: bool,
+) -> list[dict[str, Any]]:
+    if not _has_table(store, "waveform_features"):
+        return []
+    tpl_map: dict[str, str] = {}
+    if wanted_templates and _has_table(store, "design_facets"):
+        for r in store.conn.execute("SELECT asset_id, template FROM design_facets"):
+            tpl_map[str(r[0])] = str(r[1] or "")
+
+    sql = "SELECT asset_id, " + ", ".join(_WAVEFORM_SCALAR_COLS) + " FROM waveform_features ORDER BY asset_id"
+    out: list[dict[str, Any]] = []
+    for row in store.conn.execute(sql):
+        aid = str(row["asset_id"])
+        if aid in nda_blocked:
+            continue
+        if not allow_fake and aid in fake_ids:
+            continue
+        if wanted_templates:
+            tpl = tpl_map.get(aid, "")
+            if not _matches_templates(tpl, wanted_templates, allow_empty=False):
+                continue
+        entry: dict[str, Any] = {
+            "derived": True,
+            "not_a_solver_result": True,
+        }
+        has_any = False
+        for col in _WAVEFORM_SCALAR_COLS:
+            val = row[col]
+            if col == "n_ports":
+                if isinstance(val, int) and not isinstance(val, bool):
+                    entry[col] = int(val)
+                    has_any = True
+                else:
+                    entry[col] = None
+            elif _is_finite_number(val):
+                entry[col] = float(val)
+                has_any = True
+            else:
+                entry[col] = None
+        if has_any:
+            out.append(entry)
+    return out
+
+
+def _collect_hypergraph(
+    store: Store,
+    *,
+    nda_blocked: set[str],
+    wanted_templates: list[str],
+    allow_fake: bool,
+) -> list[dict[str, Any]]:
+    if not _has_table(store, "hyperedges"):
+        return []
+    rows = store.query_hyperedges(exclude_fake=not allow_fake, limit=100_000)
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        tpl = str(row.get("template") or "")
+        if not _matches_templates(tpl, wanted_templates, allow_empty=False):
+            continue
+        raw_asset_ids = [str(a) for a in (row.get("asset_ids") or [])]
+        kept_ids = [aid for aid in raw_asset_ids if aid not in nda_blocked]
+        if raw_asset_ids and not kept_ids:
+            continue
+        metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+        out.append({
+            "template": tpl,
+            "substrate": str(row.get("substrate") or ""),
+            "band_bucket": str(row.get("band_bucket") or ""),
+            "solver": str(row.get("solver") or ""),
+            "fidelity_tier": str(row.get("fidelity_tier") or ""),
+            "verdict": str(row.get("verdict") or ""),
+            "failure_cluster": str(row.get("failure_cluster") or ""),
+            "count": len(kept_ids),
+            "rule_count": len(row.get("rules") or []),
+            "note_count": len(row.get("notes") or []),
+            "metrics": _strip_path_keys(metrics),
+            "derived": True,
+            "not_a_solver_result": True,
+        })
+    return out
+
+
+def export_pack(
+    store: Store,
+    out_path: str | Path,
+    *,
+    templates: Sequence[str] | None = None,
+    include_rules: bool = True,
+    include_notes: bool = True,
+    include_priors: bool = True,
+    include_wave_features: bool = True,
+    include_hypergraph: bool = True,
+    allow_fake: bool = False,
+) -> dict[str, Any]:
+    """Export an anonymized, leak-checked ``.dkbpack`` zip archive atomically."""
+    dest = Path(out_path)
+    nda_blocked = _nda_blocked_assets(store)
+    fake_ids = set() if allow_fake else _fake_asset_ids(store)
+    wanted_templates = [_normalize_tpl(t) for t in (templates or ()) if _normalize_tpl(t)]
+
+    sections: dict[str, Any] = {}
+    counts: dict[str, int] = {
+        "rules": 0,
+        "notes": 0,
+        "priors": 0,
+        "waveform_features": 0,
+        "hypergraph": 0,
+    }
+
+    if include_rules:
+        items = _collect_rules(store, nda_blocked=nda_blocked, wanted_templates=wanted_templates)
+        sections["rules.json"] = items
+        counts["rules"] = len(items)
+    if include_notes:
+        items = _collect_notes(store, nda_blocked=nda_blocked, wanted_templates=wanted_templates)
+        sections["notes.json"] = items
+        counts["notes"] = len(items)
+    if include_priors:
+        items = _collect_priors(
+            store, nda_blocked=nda_blocked, wanted_templates=wanted_templates, allow_fake=allow_fake
+        )
+        sections["priors.json"] = items
+        counts["priors"] = len(items)
+    if include_wave_features:
+        items = _collect_waveform_features(
+            store,
+            nda_blocked=nda_blocked,
+            fake_ids=fake_ids,
+            wanted_templates=wanted_templates,
+            allow_fake=allow_fake,
+        )
+        sections["waveform_features.json"] = items
+        counts["waveform_features"] = len(items)
+    if include_hypergraph:
+        items = _collect_hypergraph(
+            store, nda_blocked=nda_blocked, wanted_templates=wanted_templates, allow_fake=allow_fake
+        )
+        sections["hypergraph.json"] = items
+        counts["hypergraph"] = len(items)
+
+    # Learn usernames across all collected content before scrubbing every string.
+    learned_users = learn_users(sections)
+    redacted_sections: dict[str, Any] = _redact_value(sections, learned_users)
+
+    # Attach deterministic content hashes to redacted rules for idempotent import.
+    if "rules.json" in redacted_sections:
+        for rule in redacted_sections["rules.json"]:
+            rule["content_sha256"] = _rule_content_sha(
+                title=rule.get("title", ""),
+                text=rule.get("text", ""),
+                locator=rule.get("locator", ""),
+                tags=rule.get("tags") or [],
+                fields=rule.get("fields") or {},
+            )
+
+    encoded_members: dict[str, bytes] = {}
+    files_meta: dict[str, dict[str, Any]] = {}
+    for name, payload in redacted_sections.items():
+        text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+        _assert_no_leaks(text)
+        data = text.encode("utf-8")
+        encoded_members[name] = data
+        files_meta[name] = {
+            "sha256": sha256_bytes(data),
+            "bytes": len(data),
+        }
+
+    manifest: dict[str, Any] = {
+        "schema": SCHEMA,
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "allow_fake": bool(allow_fake),
+        "templates": [redact_text(str(t), learned_users) for t in templates] if templates else None,
+        "counts": counts,
+        "redacted": True,
+        "files": files_meta,
+    }
+    manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True)
+    _assert_no_leaks(manifest_text)
+    manifest_bytes = manifest_text.encode("utf-8")
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest.with_name(dest.name + ".part")
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", manifest_bytes)
+            for name in sorted(encoded_members):
+                zf.writestr(name, encoded_members[name])
+        os.replace(tmp_path, dest)
+    except BaseException:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+    return {
+        "path": str(dest),
+        "sha256": sha256_file(dest),
+        "bytes": dest.stat().st_size,
+        "schema": SCHEMA,
+        "counts": counts,
+        "files": files_meta,
+    }
+
+
+def _is_unsafe_member_name(name: str) -> str | None:
+    if not name:
+        return "empty member name"
+    if "\x00" in name:
+        return f"member contains NUL byte: {name!r}"
+    if "\\" in name:
+        return f"member contains backslash: {name!r}"
+    if name.startswith("/") or _DRIVE_PREFIX_RE.match(name):
+        return f"member uses absolute path: {name!r}"
+    parts = name.split("/")
+    if any(part == ".." for part in parts):
+        return f"member traverses parent directory: {name!r}"
+    return None
+
+
+def _is_symlink(info: zipfile.ZipInfo) -> bool:
+    mode = info.external_attr >> 16
+    return stat.S_ISLNK(mode)
+
+
+def _read_member_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, remaining: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    with zf.open(info, "r") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > remaining:
+                raise ValueError(f"pack exceeds max uncompressed size ({MAX_UNCOMPRESSED_BYTES} bytes)")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def inspect_pack(pack_path: str | Path) -> dict[str, Any]:
+    """Validate structure, safety, schema, and member SHA-256 checksums of a ``.dkbpack``."""
+    path = Path(pack_path)
+    errors: list[str] = []
+    manifest: dict[str, Any] | None = None
+    schema: str | None = None
+    counts: dict[str, int] = {}
+
+    try:
+        zf = zipfile.ZipFile(path, "r")
+    except (OSError, zipfile.BadZipFile) as exc:
+        return {
+            "valid": False,
+            "schema": None,
+            "manifest": None,
+            "errors": [f"cannot open pack archive: {exc}"],
+            "counts": {},
+        }
+
+    with zf:
+        infos = zf.infolist()
+        by_name: dict[str, zipfile.ZipInfo] = {}
+        declared_total = 0
+        for info in infos:
+            unsafe = _is_unsafe_member_name(info.filename)
+            if unsafe:
+                errors.append(unsafe)
+                continue
+            if _is_symlink(info):
+                errors.append(f"member is a symlink: {info.filename!r}")
+                continue
+            if info.filename in by_name:
+                errors.append(f"duplicate member: {info.filename!r}")
+                continue
+            declared_total += max(0, int(info.file_size))
+            by_name[info.filename] = info
+
+        if declared_total > MAX_UNCOMPRESSED_BYTES:
+            errors.append(
+                f"pack uncompressed size ({declared_total} bytes) exceeds limit ({MAX_UNCOMPRESSED_BYTES})"
+            )
+
+        if errors:
+            return {
+                "valid": False,
+                "schema": None,
+                "manifest": None,
+                "errors": errors,
+                "counts": {},
+            }
+
+        if "manifest.json" not in by_name:
+            return {
+                "valid": False,
+                "schema": None,
+                "manifest": None,
+                "errors": ["missing manifest.json"],
+                "counts": {},
+            }
+
+        remaining = MAX_UNCOMPRESSED_BYTES
+        try:
+            manifest_bytes = _read_member_bounded(zf, by_name["manifest.json"], remaining)
+            remaining -= len(manifest_bytes)
+            parsed = json.loads(manifest_bytes.decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            return {
+                "valid": False,
+                "schema": None,
+                "manifest": None,
+                "errors": [f"invalid manifest.json: {exc}"],
+                "counts": {},
+            }
+
+        if not isinstance(parsed, dict):
+            return {
+                "valid": False,
+                "schema": None,
+                "manifest": None,
+                "errors": ["manifest.json must be a JSON object"],
+                "counts": {},
+            }
+
+        manifest = parsed
+        schema = str(manifest.get("schema") or "") or None
+        if schema != SCHEMA:
+            errors.append(f"unsupported pack schema: {schema!r} (expected {SCHEMA!r})")
+
+        raw_counts = manifest.get("counts")
+        if isinstance(raw_counts, dict):
+            counts = {str(k): int(v) for k, v in raw_counts.items() if isinstance(v, int)}
+
+        files_spec = manifest.get("files")
+        if not isinstance(files_spec, dict):
+            errors.append("manifest.files must be a mapping")
+        else:
+            for member_name, meta in files_spec.items():
+                unsafe = _is_unsafe_member_name(str(member_name))
+                if unsafe:
+                    errors.append(f"manifest lists unsafe member: {unsafe}")
+                    continue
+                if member_name not in by_name:
+                    errors.append(f"missing member listed in manifest: {member_name!r}")
+                    continue
+                if not isinstance(meta, dict):
+                    errors.append(f"invalid manifest entry for {member_name!r}")
+                    continue
+                expected_sha = str(meta.get("sha256") or "")
+                expected_bytes = meta.get("bytes")
+                try:
+                    data = _read_member_bounded(zf, by_name[member_name], remaining)
+                    remaining -= len(data)
+                except (OSError, ValueError, zipfile.BadZipFile) as exc:
+                    errors.append(f"cannot read member {member_name!r}: {exc}")
+                    continue
+                actual_sha = sha256_bytes(data)
+                if actual_sha != expected_sha:
+                    errors.append(
+                        f"sha256 mismatch for {member_name!r}: expected {expected_sha}, got {actual_sha}"
+                    )
+                if isinstance(expected_bytes, int) and len(data) != expected_bytes:
+                    errors.append(
+                        f"byte-size mismatch for {member_name!r}: expected {expected_bytes}, got {len(data)}"
+                    )
+                try:
+                    json.loads(data.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError) as exc:
+                    errors.append(f"member {member_name!r} is not valid UTF-8 JSON: {exc}")
+
+            expected_all = {"manifest.json", *(str(k) for k in files_spec)}
+            for extra in sorted(set(by_name) - expected_all):
+                errors.append(f"unexpected member not listed in manifest: {extra!r}")
+
+    return {
+        "valid": not errors,
+        "schema": schema,
+        "manifest": manifest,
+        "errors": errors,
+        "counts": counts,
+    }
+
+
+@contextmanager
+def _atomic(store: Store):
+    conn = store.conn
+    joined = conn.in_transaction
+    if joined:
+        conn.execute("SAVEPOINT dkb_pack_import")
+    try:
+        yield
+        if joined:
+            conn.execute("RELEASE SAVEPOINT dkb_pack_import")
+        else:
+            conn.commit()
+    except BaseException:
+        if joined:
+            conn.execute("ROLLBACK TO SAVEPOINT dkb_pack_import")
+            conn.execute("RELEASE SAVEPOINT dkb_pack_import")
+        else:
+            conn.rollback()
+        raise
+
+
+def _existing_rule_hashes(store: Store) -> set[str]:
+    hashes: set[str] = set()
+    rows = store.conn.execute(
+        "SELECT title, text, locator, tags_json, fields_json FROM assets WHERE kind = 'rule'"
+    ).fetchall()
+    for row in rows:
+        try:
+            fields = json.loads(row["fields_json"] or "{}")
+        except (TypeError, ValueError):
+            fields = {}
+        if not isinstance(fields, dict):
+            fields = {}
+        recorded = fields.get("pack_content_sha256")
+        if isinstance(recorded, str) and recorded:
+            hashes.add(recorded)
+        try:
+            tags = json.loads(row["tags_json"] or "[]")
+        except (TypeError, ValueError):
+            tags = []
+        if not isinstance(tags, list):
+            tags = []
+        hashes.add(
+            _rule_content_sha(
+                title=str(row["title"] or ""),
+                text=str(row["text"] or ""),
+                locator=str(row["locator"] or ""),
+                tags=[str(t) for t in tags],
+                fields=fields,
+            )
+        )
+    return hashes
+
+
+def _existing_note_keys(store: Store) -> set[tuple[str, str, str]]:
+    keys: set[tuple[str, str, str]] = set()
+    rows = store.conn.execute(
+        "SELECT claim, scope_template, scope_band FROM design_notes "
+        "WHERE invalid_at IS NULL AND status != 'superseded'"
+    ).fetchall()
+    for row in rows:
+        keys.add((
+            str(row["claim"] or "").strip().casefold(),
+            _normalize_tpl(str(row["scope_template"] or "")),
+            str(row["scope_band"] or "").strip().casefold(),
+        ))
+    return keys
+
+
+def _ensure_pack_file(store: Store, pack_sha: str) -> str:
+    root_id = short_id("root", _PACK_ROOT_NAME)
+    store.upsert_root(
+        root_id,
+        _PACK_ROOT_NAME,
+        _PACK_ROOT_PATH,
+        False,
+        {"virtual": True, "origin": "pack"},
+    )
+    rel_path = f"packs/{pack_sha[:16]}.dkbpack"
+    fid = file_id_for(root_id, rel_path)
+    existing = store.get_file_by_id(fid)
+    if existing is None:
+        store.upsert_file(
+            FileRecord(
+                path=None,
+                rel_path=rel_path,
+                name=f"{pack_sha[:16]}.dkbpack",
+                ext="dkbpack",
+                size=0,
+                mtime_ns=0,
+                content_sha256=pack_sha,
+                root_id=root_id,
+                root_path=Path(_PACK_ROOT_PATH),
+            )
+        )
+        store.finish_file(
+            fid,
+            status="ok",
+            connector_id="pack",
+            connector_version=SCHEMA,
+            level=int(Level.PARSED),
+            n_assets=0,
+        )
+    return fid
+
+
+def import_pack(
+    store: Store,
+    pack_path: str | Path,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Validate and idempotently import rules and design notes from a ``.dkbpack`` archive.
+
+    Never writes any file to disk; imported rules are attached to a virtual
+    ``pack-imports`` root inside SQLite.
+    """
+    info = inspect_pack(pack_path)
+    if not info["valid"]:
+        raise ValueError(f"invalid pack: {'; '.join(info['errors'])}")
+
+    path = Path(pack_path)
+    pack_sha = sha256_file(path)
+    short_sha = pack_sha[:12]
+    manifest = info["manifest"] or {}
+    files_spec = manifest.get("files") or {}
+
+    rules_payload: list[dict[str, Any]] = []
+    notes_payload: list[dict[str, Any]] = []
+    with zipfile.ZipFile(path, "r") as zf:
+        if "rules.json" in files_spec:
+            raw_rules = json.loads(zf.read("rules.json").decode("utf-8"))
+            if not isinstance(raw_rules, list):
+                raise ValueError("rules.json must be a JSON array")
+            rules_payload = raw_rules
+        if "notes.json" in files_spec:
+            raw_notes = json.loads(zf.read("notes.json").decode("utf-8"))
+            if not isinstance(raw_notes, list):
+                raise ValueError("notes.json must be a JSON array")
+            notes_payload = raw_notes
+
+    seen_rule_shas = _existing_rule_hashes(store)
+    seen_note_keys = _existing_note_keys(store)
+
+    rules_to_add: list[tuple[str, dict[str, Any]]] = []
+    rules_skipped = 0
+    for item in rules_payload:
+        if not isinstance(item, dict):
+            rules_skipped += 1
+            continue
+        title = str(item.get("title") or "").strip()
+        text = str(item.get("text") or "")
+        locator = str(item.get("locator") or "")
+        tags = [str(t) for t in (item.get("tags") or [])] if isinstance(item.get("tags"), list) else []
+        fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+        content_sha = str(item.get("content_sha256") or "") or _rule_content_sha(
+            title=title, text=text, locator=locator, tags=tags, fields=fields
+        )
+        asset_id = short_id("pack_rule", content_sha)
+        exists_by_id = (
+            store.conn.execute("SELECT 1 FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()
+            is not None
+        )
+        if content_sha in seen_rule_shas or exists_by_id:
+            rules_skipped += 1
+            continue
+        seen_rule_shas.add(content_sha)
+        rules_to_add.append((
+            content_sha,
+            {
+                "asset_id": asset_id,
+                "title": title,
+                "text": text,
+                "locator": locator,
+                "tags": tags,
+                "fields": fields,
+            },
+        ))
+
+    notes_to_add: list[dict[str, Any]] = []
+    notes_skipped = 0
+    for item in notes_payload:
+        if not isinstance(item, dict):
+            notes_skipped += 1
+            continue
+        claim = str(item.get("claim") or "").strip()
+        if not claim:
+            notes_skipped += 1
+            continue
+        scope_tpl = str(item.get("scope_template") or "")
+        scope_band = str(item.get("scope_band") or "")
+        key = (claim.casefold(), _normalize_tpl(scope_tpl), scope_band.strip().casefold())
+        if key in seen_note_keys:
+            notes_skipped += 1
+            continue
+        seen_note_keys.add(key)
+        raw_ev = item.get("evidence") if isinstance(item.get("evidence"), list) else []
+        evidence_pairs = [
+            (f"pack:{short_sha}:{idx}", str(ev.get("quote") or ""))
+            for idx, ev in enumerate(raw_ev)
+            if isinstance(ev, dict)
+        ]
+        if not evidence_pairs:
+            evidence_pairs = [(f"pack:{short_sha}:0", "")]
+        notes_to_add.append({
+            "claim": claim,
+            "scope_template": scope_tpl,
+            "scope_band": scope_band,
+            "evidence_pairs": evidence_pairs,
+        })
+
+    if not dry_run and (rules_to_add or notes_to_add):
+        with _atomic(store):
+            if rules_to_add:
+                fid = _ensure_pack_file(store, pack_sha)
+                for content_sha, entry in rules_to_add:
+                    enriched_fields = dict(entry["fields"])
+                    enriched_fields["origin"] = "pack"
+                    enriched_fields["pack_sha256"] = pack_sha
+                    enriched_fields["pack_content_sha256"] = content_sha
+                    draft = AssetDraft(
+                        kind="rule",
+                        title=entry["title"],
+                        locator=entry["locator"] or content_sha[:12],
+                        text=entry["text"],
+                        fields=enriched_fields,
+                        tags=entry["tags"],
+                        level=Level.PARSED,
+                        method="pack_import",
+                        evidence={
+                            "origin": "pack",
+                            "pack_sha256": pack_sha,
+                            "imported_at": utcnow(),
+                        },
+                        asset_id=entry["asset_id"],
+                    )
+                    store.add_asset(
+                        fid,
+                        draft,
+                        connector_id="pack",
+                        connector_version=SCHEMA,
+                        content_sha256=content_sha,
+                    )
+            for note in notes_to_add:
+                store.add_note(
+                    note["claim"],
+                    note["evidence_pairs"],
+                    scope_template=note["scope_template"],
+                    scope_band=note["scope_band"],
+                    origin="pack",
+                    model=f"pack:{short_sha}",
+                    status="approved",
+                    reason=f"imported from pack {short_sha}",
+                )
+
+    return {
+        "ok": True,
+        "dry_run": bool(dry_run),
+        "pack_sha256": pack_sha,
+        "rules_imported": len(rules_to_add),
+        "rules_skipped": rules_skipped,
+        "notes_imported": len(notes_to_add),
+        "notes_skipped": notes_skipped,
+    }
