@@ -17,7 +17,8 @@ from typing import Any
 
 from .store import Store
 
-_FAILED_STATUSES = frozenset({"failed", "fail", "error", "diverged"})
+_FAILED_STATUSES = frozenset({"failed", "fail", "error", "diverged", "crash", "timeout"})
+_SOLVER_ERROR_STATUSES = frozenset({"error", "diverged", "crash", "timeout"})
 
 _SYMPTOM_LABELS: dict[str, str] = {
     "freq_shift_high": "Frequency Shift High",
@@ -143,7 +144,11 @@ def _derive_symptoms(
     symptoms: set[str] = set()
 
     status = str(facet.get("status") or wf_map.get("status") or "").strip().lower()
-    if status in _FAILED_STATUSES:
+    has_rf_metrics = any(
+        _finite_float(facet.get(k)) is not None or _finite_float(wf_map.get(k)) is not None
+        for k in ("s11_max_db", "s11_min_db", "s21_min_db")
+    )
+    if status in _SOLVER_ERROR_STATUSES or (status == "failed" and not has_rf_metrics):
         symptoms.add("solver_error")
 
     contract_verified = facet.get("contract_verified")
