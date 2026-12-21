@@ -139,6 +139,9 @@ def _find_first(folder: Path, candidates: tuple[str, ...]) -> Path | None:
     return None
 
 
+_SPECIAL_TOKENS = frozenset({"<s>", "</s>", "<pad>", "[CLS]", "[SEP]", "[PAD]", "<unk>"})
+
+
 class OnnxEncoder:
     """A sentence-embedding model in ONNX form, from a folder that holds ``model.onnx`` and ``tokenizer.json``."""
 
@@ -180,9 +183,23 @@ class OnnxEncoder:
         )
         self.tokenizer.enable_truncation(max_length=self.max_length)
         self._pad_id = self._resolve_pad_id()
-        self._out_name = self.session.get_outputs()[0].name
+        self._special_ids = self._resolve_special_ids()
+        self._output_names = [o.name for o in self.session.get_outputs()]
+        self._out_name = self._output_names[0]
         self._input_names = {given.name for given in self.session.get_inputs()}
         self.dim = self._resolve_dim(folder)
+
+    @property
+    def supports_sparse(self) -> bool:
+        return "sparse_vecs" in getattr(self, "_output_names", ())
+
+    @property
+    def supports_colbert(self) -> bool:
+        return "colbert_vecs" in getattr(self, "_output_names", ())
+
+    @property
+    def supports_multi_head(self) -> bool:
+        return self.supports_sparse or self.supports_colbert
 
     def _resolve_pad_id(self) -> int:
         for tok in ("<pad>", "[PAD]"):
@@ -190,6 +207,14 @@ class OnnxEncoder:
             if tid is not None:
                 return int(tid)
         return 0
+
+    def _resolve_special_ids(self) -> frozenset[int]:
+        ids: set[int] = set()
+        for tok in _SPECIAL_TOKENS:
+            tid = self.tokenizer.token_to_id(tok)
+            if tid is not None:
+                ids.add(int(tid))
+        return frozenset(ids)
 
     def _resolve_dim(self, folder: Path) -> int:
         out_shape = self.session.get_outputs()[0].shape
@@ -203,12 +228,18 @@ class OnnxEncoder:
                     return int(data["hidden_size"])
         return len(self._encode_raw(["probe"])[0])
 
-    def _encode_raw(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
+    def _build_feeds(
+        self,
+        texts: list[str],
+        *,
+        max_length: int | None = None,
+        char_limit: int | None = MAX_EMBED_CHARS,
+    ) -> tuple[list[Any], Any, dict[str, Any]]:
         np = self._np
-        encoded = self.tokenizer.encode_batch([text[:MAX_EMBED_CHARS] for text in texts])
-        width = min(self.max_length, max((len(item.ids) for item in encoded), default=1) or 1)
+        effective_max = self.max_length if max_length is None else int(max_length)
+        inputs = [text[:char_limit] for text in texts] if char_limit is not None else texts
+        encoded = self.tokenizer.encode_batch(inputs)
+        width = min(effective_max, max((len(item.ids) for item in encoded), default=1) or 1)
         ids = np.asarray(
             [item.ids[:width] + [self._pad_id] * (width - len(item.ids[:width])) for item in encoded],
             dtype=np.int64,
@@ -238,17 +269,171 @@ class OnnxEncoder:
                 ],
                 dtype=np.int64,
             )
-        hidden = np.asarray(self.session.run([self._out_name], feeds)[0], dtype=np.float32)
-        if hidden.ndim == 2:
-            pooled = hidden
+        return encoded, mask, feeds
+
+    def _pool_dense(self, hidden: Any, mask: Any) -> list[list[float]]:
+        np = self._np
+        arr = np.asarray(hidden, dtype=np.float32)
+        if arr.ndim == 2:
+            pooled = arr
         elif self.pooling == "cls":
-            pooled = hidden[:, 0, :]
+            pooled = arr[:, 0, :]
         else:
             attention = mask.astype(np.float32)[:, :, None]
-            pooled = (hidden * attention).sum(axis=1) / np.maximum(attention.sum(axis=1), 1e-9)
+            pooled = (arr * attention).sum(axis=1) / np.maximum(attention.sum(axis=1), 1e-9)
         norms = np.linalg.norm(pooled, axis=1, keepdims=True)
         normalized = pooled / np.maximum(norms, 1e-12)
         return normalized.tolist()
+
+    def _encode_raw(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        _encoded, mask, feeds = self._build_feeds(texts)
+        hidden = self.session.run([self._out_name], feeds)[0]
+        return self._pool_dense(hidden, mask)
+
+    def encode_multi_head(
+        self,
+        texts: list[str],
+        *,
+        return_sparse: bool = True,
+        return_colbert: bool = False,
+        max_length: int | None = None,
+        top_sparse: int = 128,
+    ) -> dict[str, Any]:
+        """Run the ONNX session once to obtain dense, optional sparse, and optional ColBERT heads."""
+        want_sparse = bool(return_sparse and self.supports_sparse)
+        want_colbert = bool(return_colbert and self.supports_colbert)
+        if not texts:
+            empty: dict[str, Any] = {"dense": []}
+            if want_sparse:
+                empty["sparse"] = []
+            if want_colbert:
+                empty["colbert"] = []
+            return empty
+
+        requested = [self._out_name]
+        if want_sparse and "sparse_vecs" not in requested:
+            requested.append("sparse_vecs")
+        if want_colbert and "colbert_vecs" not in requested:
+            requested.append("colbert_vecs")
+
+        restore_trunc = max_length is not None and int(max_length) != self.max_length
+        if restore_trunc:
+            self.tokenizer.enable_truncation(max_length=int(max_length))
+        try:
+            encoded, mask, feeds = self._build_feeds(texts, max_length=max_length)
+            raw_outputs = self.session.run(requested, feeds)
+        finally:
+            if restore_trunc:
+                self.tokenizer.enable_truncation(max_length=self.max_length)
+
+        np = self._np
+        out_map = dict(zip(requested, raw_outputs, strict=True))
+        result: dict[str, Any] = {
+            "dense": self._pool_dense(out_map[self._out_name], mask),
+        }
+        special_ids = getattr(self, "_special_ids", None)
+        if special_ids is None:
+            special_ids = self._resolve_special_ids()
+
+        if want_sparse:
+            sparse_tensor = np.asarray(out_map["sparse_vecs"], dtype=np.float32)
+            sparse_rows: list[dict[str, float]] = []
+            for row_idx, item in enumerate(encoded):
+                weights = sparse_tensor[row_idx].reshape(-1)
+                limit_pos = min(len(item.ids), len(weights), int(mask.shape[1]))
+                row_map: dict[str, float] = {}
+                for pos in range(limit_pos):
+                    if int(mask[row_idx, pos]) == 0:
+                        continue
+                    tid = int(item.ids[pos])
+                    if tid in special_ids:
+                        continue
+                    w = float(weights[pos])
+                    if w <= 0.0:
+                        continue
+                    tok = self.tokenizer.id_to_token(tid)
+                    if not tok or tok in _SPECIAL_TOKENS:
+                        continue
+                    norm_tok = tok.replace("\u2581", "").strip().lower()
+                    if not norm_tok:
+                        continue
+                    prev = row_map.get(norm_tok, 0.0)
+                    if w > prev:
+                        row_map[norm_tok] = w
+                top_items = sorted(row_map.items(), key=lambda kv: (-kv[1], kv[0]))[:top_sparse]
+                sparse_rows.append({tok: round(val, 6) for tok, val in top_items})
+            result["sparse"] = sparse_rows
+
+        if want_colbert:
+            colbert_tensor = np.asarray(out_map["colbert_vecs"], dtype=np.float32)
+            colbert_rows: list[list[list[float]]] = []
+            for row_idx, item in enumerate(encoded):
+                mat = colbert_tensor[row_idx]
+                limit_pos = min(len(item.ids), int(mat.shape[0]), int(mask.shape[1]))
+                keep_pos = [
+                    pos
+                    for pos in range(limit_pos)
+                    if int(mask[row_idx, pos]) != 0 and int(item.ids[pos]) not in special_ids
+                ]
+                if not keep_pos:
+                    colbert_rows.append([])
+                    continue
+                kept = mat[keep_pos]
+                norms = np.linalg.norm(kept, axis=1, keepdims=True)
+                normalized = kept / np.maximum(norms, 1e-12)
+                colbert_rows.append(normalized.tolist())
+            result["colbert"] = colbert_rows
+
+        return result
+
+    def encode_token_embeddings(
+        self,
+        text: str,
+        *,
+        max_length: int = 4096,
+    ) -> tuple[list[tuple[int, int]], list[list[float]]]:
+        """Return ``(char_offsets, token_vectors)`` from a single ONNX pass for late chunking."""
+        if not text:
+            return [], []
+        out_name = "colbert_vecs" if self.supports_colbert else self._out_name
+        restore_trunc = int(max_length) != self.max_length
+        if restore_trunc:
+            self.tokenizer.enable_truncation(max_length=int(max_length))
+        try:
+            encoded, mask, feeds = self._build_feeds([text], max_length=max_length, char_limit=None)
+            raw = self.session.run([out_name], feeds)[0]
+        finally:
+            if restore_trunc:
+                self.tokenizer.enable_truncation(max_length=self.max_length)
+
+        np = self._np
+        arr = np.asarray(raw, dtype=np.float32)
+        if arr.ndim != 3:
+            raise RuntimeError(
+                f"encoder {self.name} output {out_name!r} has {arr.ndim} dimensions; "
+                "token embeddings require a 3D tensor"
+            )
+        item = encoded[0]
+        raw_offsets = list(getattr(item, "offsets", None) or [])
+        special_ids = getattr(self, "_special_ids", None)
+        if special_ids is None:
+            special_ids = self._resolve_special_ids()
+        limit_pos = min(len(item.ids), int(arr.shape[1]), int(mask.shape[1]), len(raw_offsets))
+        offsets: list[tuple[int, int]] = []
+        keep_pos: list[int] = []
+        for pos in range(limit_pos):
+            if int(mask[0, pos]) == 0:
+                continue
+            if int(item.ids[pos]) in special_ids:
+                continue
+            off_s, off_e = raw_offsets[pos]
+            offsets.append((int(off_s), int(off_e)))
+            keep_pos.append(pos)
+        if not keep_pos:
+            return [], []
+        return offsets, arr[0, keep_pos, :].tolist()
 
     def encode(self, texts: list[str]) -> list[list[float]]:
         return self.encode_passages(texts)

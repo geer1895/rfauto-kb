@@ -358,7 +358,8 @@ class PdfConnector:
         pdfium = library("pypdfium2")
         if pdfium is None:
             raise RuntimeError('the pdf engine is not installed (pip install -e ".[docs]")')
-        if str(ctx.settings.get("pdf_backend", "default")).strip().lower() == "docling":
+        backend = str(ctx.settings.get("pdf_backend", "default")).strip().lower()
+        if backend == "docling":
             reasons = _docling_blockers(ctx)
             if reasons:
                 ctx.logger.warning("the docling backend was not used for %s: %s",
@@ -367,10 +368,18 @@ class PdfConnector:
             else:
                 yield from _read_docling(ctx, pdfium)
             return
+        if backend in ("mineru", "marker"):
+            yield from _read_mineru_marker(backend, pdfium, ctx)
+            return
         yield from _read_default(pdfium, ctx)
 
 
-def _read_default(pdfium, ctx: ExtractContext, docling_note: str | None = None) -> Iterable[AssetDraft]:
+def _read_default(
+    pdfium,
+    ctx: ExtractContext,
+    docling_note: str | None = None,
+    backend_note: str | None = None,
+) -> Iterable[AssetDraft]:
     rec = ctx.file
     try:
         pdf = pdfium.PdfDocument(str(rec.path))
@@ -441,6 +450,8 @@ def _read_default(pdfium, ctx: ExtractContext, docling_note: str | None = None) 
     })
     if docling_note:
         builder.note(f"the docling backend was not used: {clip(docling_note, 200)}")
+    if backend_note:
+        builder.note(clip(backend_note, 200))
     if unread and not recognize:
         builder.note(f"{unread} page(s) have no text layer and were not read: "
                      f"{clip(ocr.unavailable_reason() if ocr_left else 'text recognition is switched off', 160)}")
@@ -979,3 +990,25 @@ def _flush_block(builder: DocumentBuilder, block: list[str], page: int | None,
         locator = f"p{page}.{number}"
     builder.add_section(locator, heading, "\n".join(block), page=page)
     block.clear()
+
+
+def _read_mineru_marker(backend: str, pdfium, ctx: ExtractContext) -> Iterable[AssetDraft]:
+    """Read a PDF through the opt-in MinerU or Marker CLI bridge, falling back cleanly."""
+    from .mineru_marker import MinerUMarkerBridge
+
+    bridge = MinerUMarkerBridge(backend=backend)
+    if not bridge.is_available():
+        reason = f"the {backend} backend was not used: CLI not installed or not on PATH"
+        ctx.logger.warning("%s for %s", reason, ctx.file.name)
+        yield from _read_default(pdfium, ctx, backend_note=reason)
+        return
+    try:
+        timeout_s = int(float(ctx.settings.get("doc_budget_s", 300)))
+        md_text = bridge.convert_pdf_to_markdown(ctx.file.path, ctx.work_dir, timeout_s=timeout_s)
+        drafts = bridge.parse_markdown_to_drafts(md_text, ctx, method="tool")
+    except Exception as exc:
+        reason = f"the {backend} backend failed: {type(exc).__name__}: {clip(str(exc), 160)}"
+        ctx.logger.warning("%s for %s", reason, ctx.file.name)
+        yield from _read_default(pdfium, ctx, backend_note=reason)
+        return
+    yield from drafts

@@ -17,6 +17,7 @@ import re
 import sqlite3
 import statistics
 import struct
+import time
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -1411,7 +1412,20 @@ def _word_search_with_aliases(store: Store, query: SearchQuery, alias_text: str)
     return merged[query.offset : query.offset + query.limit], max(total, len(merged), alias_total)
 
 
-def hybrid_search(
+class _ColbertRerankerAdapter:
+    """Adapt an encoder with a ColBERT head to the ``Reranker`` protocol."""
+
+    def __init__(self, encoder: Any) -> None:
+        self.name = f"colbert:{encoder.name}"
+        self._encoder = encoder
+
+    def score(self, query: str, passages: list[str]) -> list[float]:
+        from .multi_head import colbert_rerank
+
+        return colbert_rerank(self._encoder, query, passages)
+
+
+def _hybrid_search_impl(
     store: Store,
     query: SearchQuery,
     *,
@@ -1420,23 +1434,112 @@ def hybrid_search(
     mode: str = "auto",
     expand: bool = True,
     extra_synonyms: tuple[SynonymGroup, ...] = (),
+    use_sparse: bool = False,
+    use_colbert: bool = False,
+    _xray: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Run word, vector, or RRF hybrid search (with optional local reranker) depending on ``mode``."""
+    """Internal implementation shared by ``hybrid_search`` and ``explain_search``."""
     if mode not in ("auto", "word", "vector", "hybrid"):
         raise ValueError(f"unknown search mode {mode!r}; expected auto, word, vector, or hybrid")
+    t_start = time.perf_counter() if _xray is not None else 0.0
+    stages_ms: dict[str, float] = {} if _xray is not None else {}
+
     if not query.text or query.min_coverage > 0:
+        t0 = time.perf_counter() if _xray is not None else 0.0
         if query.min_coverage > 0 and query.text:
             need = max(query.limit + query.offset, 1)
             wide = replace(query, limit=min(max(need * 3, 12), 500), offset=0)
             hits, total = run_search(store, wide)
-            return fold_copies(store, hits)[query.offset : query.offset + query.limit], total
-        return run_search(store, query)
+            hits = fold_copies(store, hits)[query.offset : query.offset + query.limit]
+        else:
+            hits, total = run_search(store, query)
+        if _xray is not None:
+            stages_ms["word_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
+            stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
+            _xray.update({
+                "query": query.text or "",
+                "mode": "word",
+                "weights": {"word": 1.0, "vec": 0.0, "alias_word": 0.0, "alias_vec": 0.0, "sparse": 0.0},
+                "expanded_aliases": [],
+                "pruned_aliases": [],
+                "stages_ms": stages_ms,
+                "candidates": [
+                    {
+                        "asset_id": h["asset_id"],
+                        "title": h.get("title", ""),
+                        "kind": h.get("kind", ""),
+                        "rank": idx,
+                        "word_rank": idx,
+                        "word_cov": float(h.get("coverage") or 0.0),
+                        "vec_rank": None,
+                        "vec_sim": None,
+                        "alias_word_rank": None,
+                        "alias_vec_rank": None,
+                        "sparse_score": None,
+                        "colbert_score": None,
+                        "rrf_score": 0.0,
+                        "rerank_raw": None,
+                        "word_bonus": 0.0,
+                        "alias_bonus": 0.0,
+                        "sib_bonus": 0.0,
+                        "sib_gated": False,
+                        "weak_penalty": 0.0,
+                        "final_score": float(h.get("score") or 0.0),
+                    }
+                    for idx, h in enumerate(hits, start=1)
+                ],
+            })
+        return hits, total
+
+    t_exp = time.perf_counter() if _xray is not None else 0.0
     expansion = expand_terms(query.text, extra_groups=extra_synonyms) if expand else None
-    alias_text = " ".join(expansion.added_terms) if expansion and expansion.added_terms else ""
+    expanded_terms = list(expansion.added_terms) if expansion and expansion.added_terms else []
+    alias_text = " ".join(expanded_terms) if expanded_terms else ""
+    if _xray is not None:
+        stages_ms["expand_ms"] = round((time.perf_counter() - t_exp) * 1000.0, 3)
 
     has_vectors = encoder is not None and store.vector_count(encoder.name) > 0
     if mode == "word" or (mode == "auto" and not has_vectors):
-        return _word_page(store, query, alias_text)
+        t0 = time.perf_counter() if _xray is not None else 0.0
+        hits, total = _word_page(store, query, alias_text)
+        if _xray is not None:
+            stages_ms["word_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
+            stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
+            _xray.update({
+                "query": query.text,
+                "mode": "word",
+                "weights": {"word": 1.0, "vec": 0.0, "alias_word": 0.0, "alias_vec": 0.0, "sparse": 0.0},
+                "expanded_aliases": expanded_terms,
+                "pruned_aliases": [],
+                "stages_ms": stages_ms,
+                "candidates": [
+                    {
+                        "asset_id": h["asset_id"],
+                        "title": h.get("title", ""),
+                        "kind": h.get("kind", ""),
+                        "rank": idx,
+                        "word_rank": idx,
+                        "word_cov": float(h.get("coverage") or 0.0),
+                        "vec_rank": None,
+                        "vec_sim": None,
+                        "alias_word_rank": None,
+                        "alias_vec_rank": None,
+                        "sparse_score": None,
+                        "colbert_score": None,
+                        "rrf_score": 0.0,
+                        "rerank_raw": None,
+                        "word_bonus": 0.0,
+                        "alias_bonus": 0.0,
+                        "sib_bonus": 0.0,
+                        "sib_gated": False,
+                        "weak_penalty": 0.0,
+                        "final_score": float(h.get("score") or 0.0),
+                    }
+                    for idx, h in enumerate(hits, start=1)
+                ],
+            })
+        return hits, total
+
     if mode == "auto":
         effective = "hybrid"
     else:
@@ -1451,6 +1554,7 @@ def hybrid_search(
     allowed = matching_asset_ids(store, query)
 
     if effective == "vector":
+        t0 = time.perf_counter() if _xray is not None else 0.0
         raw_ranked = vector_rank(store, encoder, query.text, k=max(need * 4, 80), allowed_ids=allowed)
         if alias_text:
             by_sim: dict[str, float] = dict(raw_ranked)
@@ -1461,35 +1565,139 @@ def hybrid_search(
         clusters = copy_clusters(store, [aid for aid, _sim in raw_ranked])
         ranked = _dedupe_items(raw_ranked, lambda item: item[0], texts_map, clusters)
         page = ranked[query.offset : query.offset + query.limit]
-        hits: list[dict[str, Any]] = []
+        hits = []
         for aid, sim in page:
             hit = _hit_from_asset(store, aid, query.text, score=sim, terms=0, similarity=sim, mode="vector")
             if hit is not None:
                 hits.append(hit)
-        return _mark_copies(store, hits, clusters), len(ranked)
+        hits = _mark_copies(store, hits, clusters)
+        if _xray is not None:
+            stages_ms["vec_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
+            stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
+            _xray.update({
+                "query": query.text,
+                "mode": "vector",
+                "weights": {"word": 0.0, "vec": 1.0, "alias_word": 0.0, "alias_vec": 0.88, "sparse": 0.0},
+                "expanded_aliases": expanded_terms,
+                "pruned_aliases": [],
+                "stages_ms": stages_ms,
+                "candidates": [
+                    {
+                        "asset_id": h["asset_id"],
+                        "title": h.get("title", ""),
+                        "kind": h.get("kind", ""),
+                        "rank": idx,
+                        "word_rank": None,
+                        "word_cov": 0.0,
+                        "vec_rank": idx,
+                        "vec_sim": h.get("similarity"),
+                        "alias_word_rank": None,
+                        "alias_vec_rank": None,
+                        "sparse_score": None,
+                        "colbert_score": None,
+                        "rrf_score": 0.0,
+                        "rerank_raw": None,
+                        "word_bonus": 0.0,
+                        "alias_bonus": 0.0,
+                        "sib_bonus": 0.0,
+                        "sib_gated": False,
+                        "weak_penalty": 0.0,
+                        "final_score": float(h.get("score") or 0.0),
+                    }
+                    for idx, h in enumerate(hits, start=1)
+                ],
+            })
+        return hits, len(ranked)
 
-    # Hybrid: deduplicate cloned passages, combine word + vector (+ optional alias recall)
+    # Hybrid: deduplicate cloned passages, combine word + vector (+ optional alias / sparse recall)
     # by coverage-squared RRF, then optionally rescore an adaptive candidate pool.
+    using_colbert = False
+    effective_reranker: Reranker | None = reranker
+    if use_colbert and effective_reranker is None and getattr(encoder, "supports_colbert", False):
+        effective_reranker = _ColbertRerankerAdapter(encoder)
+        using_colbert = True
+
     pool = max(need * 2, 60)
+    t_w = time.perf_counter() if _xray is not None else 0.0
     word_hits, word_total = run_search(store, replace(query, limit=pool, offset=0))
+    if _xray is not None:
+        stages_ms["word_ms"] = round((time.perf_counter() - t_w) * 1000.0, 3)
+
+    t_v = time.perf_counter() if _xray is not None else 0.0
     vec_ranked = vector_rank(store, encoder, query.text, k=pool, allowed_ids=allowed)
+    if _xray is not None:
+        stages_ms["vec_ms"] = round((time.perf_counter() - t_v) * 1000.0, 3)
+
     alias_hits: list[dict[str, Any]] = []
     alias_vec: list[tuple[str, float]] = []
+    pruned_alias_terms: list[str] = []
     if alias_text:
+        t_a = time.perf_counter() if _xray is not None else 0.0
         alias_pool = max(pool // 2, 30)
         pruned_alias_text = _prune_alias_terms(store, alias_text)
+        if _xray is not None:
+            pruned_alias_terms = [tok for tok in pruned_alias_text.split() if tok.strip()]
         alias_hits, _ = _run_search(
             store, replace(query, text=pruned_alias_text, limit=alias_pool, offset=0), count_total=False
         )
         alias_vec = vector_rank(store, encoder, alias_text, k=alias_pool, allowed_ids=allowed)
-    if not vec_ranked and not alias_vec and reranker is None:
-        return fold_copies(store, word_hits)[query.offset : query.offset + query.limit], word_total
+        if _xray is not None:
+            stages_ms["alias_ms"] = round((time.perf_counter() - t_a) * 1000.0, 3)
+
+    sparse_ranked: list[tuple[str, float]] = []
+    if use_sparse:
+        t_sp = time.perf_counter() if _xray is not None else 0.0
+        from .multi_head import sparse_rank
+
+        sparse_ranked = sparse_rank(store, encoder, query.text, k=pool, allowed_ids=allowed)
+        if _xray is not None:
+            stages_ms["sparse_ms"] = round((time.perf_counter() - t_sp) * 1000.0, 3)
+
+    if not vec_ranked and not alias_vec and not sparse_ranked and effective_reranker is None:
+        hits = fold_copies(store, word_hits)[query.offset : query.offset + query.limit]
+        if _xray is not None:
+            stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
+            _xray.update({
+                "query": query.text,
+                "mode": "hybrid",
+                "weights": {"word": 1.0, "vec": 0.0, "alias_word": 0.0, "alias_vec": 0.0, "sparse": 0.0},
+                "expanded_aliases": expanded_terms,
+                "pruned_aliases": pruned_alias_terms,
+                "stages_ms": stages_ms,
+                "candidates": [
+                    {
+                        "asset_id": h["asset_id"],
+                        "title": h.get("title", ""),
+                        "kind": h.get("kind", ""),
+                        "rank": idx,
+                        "word_rank": idx,
+                        "word_cov": float(h.get("coverage") or 0.0),
+                        "vec_rank": None,
+                        "vec_sim": None,
+                        "alias_word_rank": None,
+                        "alias_vec_rank": None,
+                        "sparse_score": None,
+                        "colbert_score": None,
+                        "rrf_score": 0.0,
+                        "rerank_raw": None,
+                        "word_bonus": 0.0,
+                        "alias_bonus": 0.0,
+                        "sib_bonus": 0.0,
+                        "sib_gated": False,
+                        "weak_penalty": 0.0,
+                        "final_score": float(h.get("score") or 0.0),
+                    }
+                    for idx, h in enumerate(hits, start=1)
+                ],
+            })
+        return hits, word_total
 
     all_ids = (
         [hit["asset_id"] for hit in word_hits]
         + [aid for aid, _sim in vec_ranked]
         + [hit["asset_id"] for hit in alias_hits]
         + [aid for aid, _sim in alias_vec]
+        + ([aid for aid, _sc in sparse_ranked] if sparse_ranked else [])
     )
     texts_map = _asset_texts(store, all_ids)
     # Copies marked by the near-duplicate pass fold into one candidate, whichever list they came from.
@@ -1498,6 +1706,7 @@ def hybrid_search(
     vec_dedup = _dedupe_items(vec_ranked, lambda item: item[0], texts_map, clusters)
     awh_dedup = _dedupe_items(alias_hits, lambda h: h["asset_id"], texts_map, clusters)
     avec_dedup = _dedupe_items(alias_vec, lambda item: item[0], texts_map, clusters)
+    sp_dedup = _dedupe_items(sparse_ranked, lambda item: item[0], texts_map, clusters) if sparse_ranked else []
 
     word_by_id = {hit["asset_id"]: hit for hit in wh_dedup}
     cov_by_id = {
@@ -1510,6 +1719,7 @@ def hybrid_search(
     }
     sim_by_id = dict(vec_dedup)
     w_word, w_vec, w_alias_word, w_alias_vec = _classify_query_weights(query.text)
+    t_rrf = time.perf_counter() if _xray is not None else 0.0
     votes: dict[str, float] = {}
     for pos, hit in enumerate(wh_dedup):
         aid = hit["asset_id"]
@@ -1523,11 +1733,18 @@ def hybrid_search(
         votes[aid] = votes.get(aid, 0.0) + (w_alias_word * (acov ** 2)) / (60 + pos + 1)
     for pos, (aid, _sim) in enumerate(avec_dedup):
         votes[aid] = votes.get(aid, 0.0) + w_alias_vec / (60 + pos + 1)
+    if sp_dedup:
+        for pos, (aid, _sc) in enumerate(sp_dedup):
+            votes[aid] = votes.get(aid, 0.0) + 0.6 / (60 + pos + 1)
     fused_raw = sorted(votes.items(), key=lambda item: -item[1])
     fused = _dedupe_items(fused_raw, lambda item: item[0], texts_map, clusters)
+    if _xray is not None:
+        stages_ms["rrf_ms"] = round((time.perf_counter() - t_rrf) * 1000.0, 3)
 
+    xray_breakdown: dict[str, dict[str, Any]] | None = {} if _xray is not None else None
     final_order: list[tuple[str, float, float | None]]
-    if reranker is not None and fused and query.offset < max(need, 16):
+    if effective_reranker is not None and fused and query.offset < max(need, 16):
+        t_rr = time.perf_counter() if _xray is not None else 0.0
         pool_rerank = max(need, 24 if alias_text else 16)
         top_cov = max((cov_by_id.get(h["asset_id"], 0.0) for h in wh_dedup[:3]), default=0.0)
         if alias_text and top_cov < 0.75:
@@ -1594,7 +1811,7 @@ def hybrid_search(
             )
             for aid in rerank_ids
         ]
-        rr_scores = _rerank_with_cache(store, reranker, query.text, passages)
+        rr_scores = _rerank_with_cache(store, effective_reranker, query.text, passages)
         reranked: dict[str, float] = {aid: float(rr) for aid, rr in zip(rerank_ids, rr_scores, strict=True)}
         # Nothing in the pool that the reranker finds relevant (or flat score spread): the pool
         # was too narrow, not the library too poor. Read the next candidates in fused order, capped
@@ -1628,7 +1845,7 @@ def hybrid_search(
                 break
             deeper = _rerank_with_cache(
                 store,
-                reranker,
+                effective_reranker,
                 query.text,
                 [
                     _rerank_passage(
@@ -1639,6 +1856,10 @@ def hybrid_search(
                 ],
             )
             reranked.update(zip(more, (float(rr) for rr in deeper), strict=True))
+        if _xray is not None:
+            stages_ms["rerank_ms"] = round((time.perf_counter() - t_rr) * 1000.0, 3)
+
+        t_sib = time.perf_counter() if _xray is not None else 0.0
         # Compute sibling context boosts over top-30 fused candidates.
         sib_boosts = _sibling_context_boosts(
             store,
@@ -1649,6 +1870,9 @@ def hybrid_search(
             expand=expand,
             max_candidates=_SIBLING_TOP_CANDIDATES,
         )
+        if _xray is not None:
+            stages_ms["sibling_ms"] = round((time.perf_counter() - t_sib) * 1000.0, 3)
+
         # The partial-coverage and alias bonuses are relative to how confident the
         # reranker is about the best of what it read. An absolute bonus decided the
         # order wherever the reranker found nothing strongly relevant: every score
@@ -1692,8 +1916,19 @@ def hybrid_search(
                 or (is_nat_q and rel_path.lower().endswith(".log"))
             )
             weak_penalty = weak_penalty_amt if (not query.kinds and is_weak) else 0.0
-            sib_bonus = (sib_boosts.get(aid, 0.0) * confidence) if float(rr) >= 0.05 else 0.0
-            rescored.append((aid, 0.85 * float(rr) + bonus + sib_bonus - weak_penalty, float(rr)))
+            raw_sib = sib_boosts.get(aid, 0.0)
+            sib_gated = bool(raw_sib > 0.0 and float(rr) < 0.05)
+            sib_bonus = (raw_sib * confidence) if float(rr) >= 0.05 else 0.0
+            final_s = 0.85 * float(rr) + bonus + sib_bonus - weak_penalty
+            rescored.append((aid, final_s, float(rr)))
+            if xray_breakdown is not None:
+                xray_breakdown[aid] = {
+                    "word_bonus": round(word_bonus, 6),
+                    "alias_bonus": round(alias_bonus, 6),
+                    "sib_bonus": round(sib_bonus, 6),
+                    "sib_gated": sib_gated,
+                    "weak_penalty": round(weak_penalty, 6),
+                }
         rescored.sort(key=lambda item: -item[1])
         reranked_ids = {aid for aid, _s, _r in rescored}
         final_order = list(rescored)
@@ -1708,7 +1943,16 @@ def hybrid_search(
                     # Keep un-reranked tail strictly below every penalized reranked hit and monotonic in RRF.
                     tail_s = (min_rescored - 1e-3) - (1.0 - ratio) * 0.1
                 final_order.append((aid, tail_s, None))
+                if xray_breakdown is not None:
+                    xray_breakdown[aid] = {
+                        "word_bonus": 0.0,
+                        "alias_bonus": 0.0,
+                        "sib_bonus": 0.0,
+                        "sib_gated": False,
+                        "weak_penalty": 0.0,
+                    }
     else:
+        t_sib = time.perf_counter() if _xray is not None else 0.0
         sib_boosts = _sibling_context_boosts(
             store,
             [aid for aid, _score in fused[:_SIBLING_TOP_CANDIDATES]],
@@ -1717,11 +1961,23 @@ def hybrid_search(
             extra_synonyms=extra_synonyms,
             expand=expand,
         )
+        if _xray is not None:
+            stages_ms["sibling_ms"] = round((time.perf_counter() - t_sib) * 1000.0, 3)
         if sib_boosts:
             base_rrf = fused[0][1] if fused else 0.0
             boosted = [(aid, rrf_score + sib_boosts.get(aid, 0.0) * base_rrf * 2.0, None) for aid, rrf_score in fused]
             boosted.sort(key=lambda item: -item[1])
             final_order = boosted
+            if xray_breakdown is not None:
+                for aid, _rrf in fused:
+                    sb = sib_boosts.get(aid, 0.0) * base_rrf * 2.0
+                    xray_breakdown[aid] = {
+                        "word_bonus": 0.0,
+                        "alias_bonus": 0.0,
+                        "sib_bonus": round(sb, 6),
+                        "sib_gated": False,
+                        "weak_penalty": 0.0,
+                    }
         else:
             final_order = [(aid, rrf_score, None) for aid, rrf_score in fused]
 
@@ -1746,7 +2002,114 @@ def hybrid_search(
                 if rr_val is not None:
                     item["rerank_score"] = round(rr_val, 4)
                 combined.append(item)
-    return _mark_copies(store, combined, clusters), max(word_total, len(final_order))
+    combined = _mark_copies(store, combined, clusters)
+
+    if _xray is not None:
+        stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
+        word_rank_map = {h["asset_id"]: idx for idx, h in enumerate(wh_dedup, start=1)}
+        vec_rank_map = {aid: idx for idx, (aid, _s) in enumerate(vec_dedup, start=1)}
+        alias_word_rank_map = {h["asset_id"]: idx for idx, h in enumerate(awh_dedup, start=1)}
+        alias_vec_rank_map = {aid: idx for idx, (aid, _s) in enumerate(avec_dedup, start=1)}
+        sparse_score_map = dict(sp_dedup)
+        rrf_map = dict(fused)
+        candidates: list[dict[str, Any]] = []
+        for rank_idx, (aid, final_s, rr_val) in enumerate(final_order, start=1):
+            kind, title, _text, _rel = texts_map.get(aid, ("", "", "", ""))
+            bd = (xray_breakdown or {}).get(aid, {})
+            candidates.append({
+                "asset_id": aid,
+                "title": title,
+                "kind": kind,
+                "rank": rank_idx,
+                "word_rank": word_rank_map.get(aid),
+                "word_cov": round(cov_by_id.get(aid, 0.0), 4),
+                "vec_rank": vec_rank_map.get(aid),
+                "vec_sim": sim_by_id.get(aid),
+                "alias_word_rank": alias_word_rank_map.get(aid),
+                "alias_vec_rank": alias_vec_rank_map.get(aid),
+                "sparse_score": sparse_score_map.get(aid),
+                "colbert_score": round(rr_val, 4) if (using_colbert and rr_val is not None) else None,
+                "rrf_score": round(rrf_map.get(aid, 0.0), 6),
+                "rerank_raw": round(rr_val, 6) if rr_val is not None else None,
+                "word_bonus": float(bd.get("word_bonus", 0.0)),
+                "alias_bonus": float(bd.get("alias_bonus", 0.0)),
+                "sib_bonus": float(bd.get("sib_bonus", 0.0)),
+                "sib_gated": bool(bd.get("sib_gated", False)),
+                "weak_penalty": float(bd.get("weak_penalty", 0.0)),
+                "final_score": round(final_s, 6),
+            })
+        _xray.update({
+            "query": query.text,
+            "mode": "hybrid",
+            "weights": {
+                "word": w_word,
+                "vec": w_vec,
+                "alias_word": w_alias_word,
+                "alias_vec": w_alias_vec,
+                "sparse": 0.6 if use_sparse else 0.0,
+            },
+            "expanded_aliases": expanded_terms,
+            "pruned_aliases": pruned_alias_terms,
+            "stages_ms": stages_ms,
+            "candidates": candidates,
+        })
+
+    return combined, max(word_total, len(final_order))
+
+
+def hybrid_search(
+    store: Store,
+    query: SearchQuery,
+    *,
+    encoder: Encoder | None = None,
+    reranker: Reranker | None = None,
+    mode: str = "auto",
+    expand: bool = True,
+    extra_synonyms: tuple[SynonymGroup, ...] = (),
+    use_sparse: bool = False,
+    use_colbert: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
+    """Run word, vector, or RRF hybrid search (with optional local reranker) depending on ``mode``."""
+    return _hybrid_search_impl(
+        store,
+        query,
+        encoder=encoder,
+        reranker=reranker,
+        mode=mode,
+        expand=expand,
+        extra_synonyms=extra_synonyms,
+        use_sparse=use_sparse,
+        use_colbert=use_colbert,
+    )
+
+
+def explain_search(
+    store: Store,
+    query: SearchQuery,
+    *,
+    encoder: Encoder | None = None,
+    reranker: Reranker | None = None,
+    mode: str = "hybrid",
+    extra_synonyms: tuple[SynonymGroup, ...] = (),
+    expand: bool = True,
+    use_sparse: bool = False,
+    use_colbert: bool = False,
+) -> dict[str, Any]:
+    """Run search and return ``{"hits", "total", "xray"}`` with stage timings and score breakdown."""
+    xray: dict[str, Any] = {}
+    hits, total = _hybrid_search_impl(
+        store,
+        query,
+        encoder=encoder,
+        reranker=reranker,
+        mode=mode,
+        expand=expand,
+        extra_synonyms=extra_synonyms,
+        use_sparse=use_sparse,
+        use_colbert=use_colbert,
+        _xray=xray,
+    )
+    return {"hits": hits, "total": total, "xray": xray}
 
 
 def rebuild_fts(store: Store) -> int:
