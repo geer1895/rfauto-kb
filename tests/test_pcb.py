@@ -587,8 +587,10 @@ def test_a_schematic_a_symbol_library_a_footprint_and_a_worksheet_are_read_for_w
     home = tmp_path / "home"
     connector = pcb.KicadConnector()
 
-    (sheet,) = read(connector, written(tmp_path / "front.kicad_sch", KICAD_SCHEMATIC), home)
+    sheet, *parts = read(connector, written(tmp_path / "front.kicad_sch", KICAD_SCHEMATIC), home)
     assert sheet.kind == "schematic" and sheet.tags == ["schematic", "kicad_sch"]
+    assert len(parts) == 2 and all(part.kind == "component" for part in parts)
+    assert {part.fields["reference"] for part in parts} == {"R12", "#PWR01"}
     assert sheet.fields["symbols"] == [{"reference": "R12", "value": "47k", "lib_id": "Device:R"},
                                        {"reference": "#PWR01", "value": "GND", "lib_id": "power:GND"}]
     assert {key: value for key, value in sheet.fields["derived"].items() if key != "method"} == {

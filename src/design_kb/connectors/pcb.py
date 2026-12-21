@@ -312,27 +312,70 @@ def _board(root: list) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]
     return fields, placed, names
 
 
-def _schematic(root: list) -> tuple[dict[str, Any], list, list[str]]:
+def _kicad_schematic(root: list) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+    """Parse a KiCad ``.kicad_sch`` sheet: placed symbols, net labels, and counts."""
     symbols: list[dict[str, str]] = []
+    parts: list[dict[str, Any]] = []
     # The drawings of the libraries in use sit under lib_symbols, one level deeper: only the symbols
     # drawn on this sheet are direct children of the root.
     for symbol in _kids(root, "symbol"):
         reference = _property(symbol, "Reference", "reference")
-        if reference:
-            symbols.append({"reference": reference[:80], "value": (_property(symbol, "Value", "value") or "")[:200],
-                            "lib_id": (_value(symbol, "lib_id") or "")[:120]})
-    fields = {
-        "format": "KiCad schematic", **_stated(root), "title_block": _title_block(root), "symbols": symbols[:MAX_NAMES],
-        "derived": {
-            "method": _COUNTED + "; n_sheets counts the (sheet ...) items, which are the sub-sheets drawn in this "
-                      "one: this file itself is not counted",
-            "n_symbols": len(symbols), "n_wires": len(_kids(root, "wire")),
-            "n_junctions": len(_kids(root, "junction")), "n_sheets": len(_kids(root, "sheet")),
-        },
+        if not reference:
+            continue
+        ref = reference[:80]
+        value = (_property(symbol, "Value", "value") or "")[:200]
+        footprint = (_property(symbol, "Footprint", "footprint") or "")[:120]
+        lib_id = (_value(symbol, "lib_id") or "")[:120]
+        at_nodes = _kids(symbol, "at")
+        at = [_number(w) for w in _args(at_nodes[0])[:3]] if at_nodes else None
+        entry: dict[str, str] = {"reference": ref, "value": value, "lib_id": lib_id}
+        if footprint:
+            entry["footprint"] = footprint
+        symbols.append(entry)
+        part: dict[str, Any] = {"reference": ref, "value": value, "lib_id": lib_id}
+        if footprint:
+            part["footprint"] = footprint
+        if at is not None:
+            part["at"] = at
+        parts.append(part)
+
+    labels_seen: set[str] = set()
+    labels: list[str] = []
+    for node in _kids(root, "label", "global_label", "hierarchical_label"):
+        words = _args(node)
+        if words and words[0] and words[0] not in labels_seen:
+            labels_seen.add(words[0])
+            labels.append(words[0][:120])
+
+    derived: dict[str, Any] = {
+        "method": _COUNTED + "; n_sheets counts the (sheet ...) items, which are the sub-sheets drawn in this "
+                  "one: this file itself is not counted",
+        "n_symbols": len(symbols),
+        "n_wires": len(_kids(root, "wire")),
+        "n_junctions": len(_kids(root, "junction")),
+        "n_sheets": len(_kids(root, "sheet")),
     }
-    names = [*fields["title_block"].values(), *(f"{s['reference']} {s['value']}".strip() for s in symbols),
-             *(symbol["lib_id"] for symbol in symbols)]
-    return fields, [], names
+    if labels:
+        derived["n_labels"] = len(labels)
+    fields: dict[str, Any] = {
+        "format": "KiCad schematic",
+        **_stated(root),
+        "title_block": _title_block(root),
+        "symbols": symbols[:MAX_NAMES],
+        **({"labels": labels[:MAX_NAMES]} if labels else {}),
+        "derived": derived,
+    }
+    names = [
+        *fields["title_block"].values(),
+        *(f"{s['reference']} {s['value']}".strip() for s in symbols),
+        *(symbol["lib_id"] for symbol in symbols),
+        *(symbol["footprint"] for symbol in symbols if symbol.get("footprint")),
+        *labels,
+    ]
+    return fields, parts, names
+
+
+_schematic = _kicad_schematic
 
 
 def _symbol_library(root: list) -> tuple[dict[str, Any], list, list[str]]:
@@ -396,7 +439,7 @@ class KicadConnector:
         if kind == "pcb":
             fields, parts, names = _board(root)
         elif kind == "schematic":
-            fields, parts, names = _schematic(root)
+            fields, parts, names = _kicad_schematic(root)
         elif _head(root) in ("footprint", "module"):
             fields, parts, names = _footprint_file(root)
         elif kind == "symbol_library":
@@ -415,7 +458,8 @@ class KicadConnector:
             fields=fields, tags=[kind, rec.ext], level=Level.PARSED, method="deterministic",
             evidence={"text_sha256": text_hash(text), "derived": fields["derived"]["method"]},
         )
-        yield from _components(rec, parts, "ref", "footprint", "footprint")
+        part_source = "symbol" if kind == "schematic" else "footprint"
+        yield from _components(rec, parts, "ref", part_source, "footprint")
 
 
 # ------------------------------------------------------------------------- Eagle

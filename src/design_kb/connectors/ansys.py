@@ -63,6 +63,11 @@ _VAR_PROP_RE = re.compile(
 )
 _VAR_SIMPLE_RE = re.compile(r"^\s*([A-Za-z_$][\w$]*)\s*=\s*'([^']*)'\s*$")
 _VERSION_RE = re.compile(r"^\s*(?:FileVersion|ProductVersion|Version)\s*=\s*'([^']*)'\s*$")
+_MAX_DELTA_S_RE = re.compile(r"^\s*MaxDeltaS\s*=\s*'?([0-9eE.+\-]+)'?\s*$")
+_RANGE_KV_RE = re.compile(r"^\s*(RangeStart|RangeEnd|RangeCount|RangeStep|Type)\s*=\s*'?([^']*?)'?\s*$")
+_LAYER_KV_RE = re.compile(
+    r"^\s*(Name|Material|Thickness|LayerType|Type|Permittivity|permittivity)\s*=\s*'?([^']*?)'?\s*$"
+)
 _PORT_WORDS = ("port", "terminal", "excitation", "waveport", "lumpedport", "floquet")
 
 
@@ -86,6 +91,9 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
     materials: list[str] = []
     materials_seen: set[str] = set()
     designs: list[dict[str, Any]] = []
+    all_sweeps: list[dict[str, Any]] = []
+    stackup_hints: list[dict[str, Any]] = []
+    project_max_delta_s: float | str | None = None
 
     current_design: dict[str, Any] | None = None
     design_depth = -1
@@ -94,11 +102,46 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
     current_setup: str | None = None
     setup_depth = -1
     current_sweeps_depth = -1
+    current_sweep_detail: dict[str, Any] | None = None
+    sweep_detail_depth = -1
     in_materials_depth = -1
+    in_stackup_depth = -1
+    current_layer: dict[str, Any] | None = None
+    layer_depth = -1
     in_proj_vars_depth = -1
     in_design_vars_depth = -1
     in_boundaries_depth = -1
     in_setups_depth = -1
+
+    def _parse_num(raw_val: str) -> int | float | str:
+        text = raw_val.strip()
+        try:
+            if "." not in text and "e" not in text.lower():
+                return int(text)
+            return float(text)
+        except ValueError:
+            return text
+
+    def _finish_sweep() -> None:
+        nonlocal current_sweep_detail
+        if current_sweep_detail is None:
+            return
+        if len(all_sweeps) < STATIC_MAX_ITEMS:
+            all_sweeps.append(dict(current_sweep_detail))
+        if current_design is not None and len(current_design["sweep_details"]) < STATIC_MAX_ITEMS:
+            current_design["sweep_details"].append(dict(current_sweep_detail))
+        current_sweep_detail = None
+
+    def _finish_layer() -> None:
+        nonlocal current_layer
+        if current_layer is None:
+            return
+        if current_layer.get("name") or current_layer.get("material") or current_layer.get("thickness"):
+            if len(stackup_hints) < STATIC_MAX_ITEMS:
+                stackup_hints.append(dict(current_layer))
+            if current_design is not None and len(current_design["stackup_hints"]) < STATIC_MAX_ITEMS:
+                current_design["stackup_hints"].append(dict(current_layer))
+        current_layer = None
 
     def _finish_bound() -> None:
         nonlocal current_bound
@@ -129,6 +172,11 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
                 if block not in materials_seen and len(materials) < STATIC_MAX_ITEMS:
                     materials_seen.add(block)
                     materials.append(block)
+            elif block in ("Stackup", "LayerStackup") and in_stackup_depth < 0:
+                in_stackup_depth = depth
+            elif in_stackup_depth > 0 and depth == in_stackup_depth + 1 and block in ("Layer", "DielectricLayer", "MetalLayer"):
+                current_layer = {"name": ""}
+                layer_depth = depth
             elif block in ("Properties", "ProjectVariableData") and current_design is None:
                 in_proj_vars_depth = depth
             elif block in _DESIGN_TYPES and current_design is None:
@@ -140,6 +188,9 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
                     "excitations": [],
                     "boundaries": [],
                     "setups": {},
+                    "sweep_details": [],
+                    "max_delta_s": None,
+                    "stackup_hints": [],
                 }
                 design_depth = depth
             elif current_design is not None:
@@ -174,11 +225,21 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
                     sweeps = current_design["setups"].setdefault(current_setup, [])
                     if block not in sweeps and len(sweeps) < STATIC_MAX_ITEMS:
                         sweeps.append(block)
+                    current_sweep_detail = {"setup": current_setup, "name": block}
+                    sweep_detail_depth = depth
             continue
 
         end_m = _END_RE.match(line)
         if end_m:
             depth = len(stack)
+            if depth == layer_depth:
+                _finish_layer()
+                layer_depth = -1
+            if depth == in_stackup_depth:
+                in_stackup_depth = -1
+            if depth == sweep_detail_depth:
+                _finish_sweep()
+                sweep_detail_depth = -1
             if depth == bound_depth:
                 _finish_bound()
                 bound_depth = -1
@@ -224,6 +285,33 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
                     project_vars[vname] = vexpr
             continue
 
+        if current_layer is not None:
+            lm = _LAYER_KV_RE.match(line)
+            if lm:
+                key, val = lm.group(1).lower(), lm.group(2).strip()[:120]
+                if val:
+                    if key == "layertype":
+                        key = "type"
+                    current_layer[key] = _parse_num(val) if key == "permittivity" else val
+            continue
+
+        if current_sweep_detail is not None:
+            rm = _RANGE_KV_RE.match(line)
+            if rm:
+                key, val = rm.group(1), rm.group(2).strip()[:120]
+                if val:
+                    if key == "RangeStart":
+                        current_sweep_detail["start"] = val
+                    elif key == "RangeEnd":
+                        current_sweep_detail["stop"] = val
+                    elif key == "RangeCount":
+                        current_sweep_detail["count"] = _parse_num(val)
+                    elif key == "RangeStep":
+                        current_sweep_detail["step"] = val
+                    elif key == "Type":
+                        current_sweep_detail["sweep_type"] = val
+            continue
+
         if current_bound is not None:
             if len(stack) == bound_depth:
                 bt = _BOUND_TYPE_RE.match(line)
@@ -235,6 +323,15 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
             continue
 
         if current_design is not None:
+            if current_setup is not None:
+                mds = _MAX_DELTA_S_RE.match(line)
+                if mds:
+                    val = _parse_num(mds.group(1))
+                    if current_design["max_delta_s"] is None:
+                        current_design["max_delta_s"] = val
+                    if project_max_delta_s is None:
+                        project_max_delta_s = val
+                    continue
             nm = _NAME_RE.match(line)
             if nm and len(stack) == design_depth and not current_design["name"]:
                 current_design["name"] = nm.group(1)
@@ -272,6 +369,9 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
         "aedt_version": aedt_version,
         "project_variables": project_vars,
         "materials": materials,
+        "sweeps": all_sweeps,
+        "max_delta_s": project_max_delta_s,
+        "stackup_hints": stackup_hints,
         "designs": designs,
     }
 
@@ -525,6 +625,9 @@ def _static_drafts(ctx: ExtractContext, parsed: dict[str, Any]) -> Iterable[Asse
     designs = parsed.get("designs") or []
     materials = parsed.get("materials") or []
     proj_vars = parsed.get("project_variables") or {}
+    proj_sweeps = parsed.get("sweeps") or []
+    proj_max_delta_s = parsed.get("max_delta_s")
+    proj_stackup = parsed.get("stackup_hints") or []
     root_text = " ".join(
         [
             rec.name,
@@ -533,6 +636,8 @@ def _static_drafts(ctx: ExtractContext, parsed: dict[str, Any]) -> Iterable[Asse
             *(d["type"] for d in designs),
             *materials,
             *(f"{k} = {v}" for k, v in proj_vars.items()),
+            *(f"{s.get('name', '')} {s.get('start', '')}-{s.get('stop', '')}" for s in proj_sweeps),
+            *(str(h.get("material") or h.get("name") or "") for h in proj_stackup),
         ]
     )
     yield AssetDraft(
@@ -547,6 +652,9 @@ def _static_drafts(ctx: ExtractContext, parsed: dict[str, Any]) -> Iterable[Asse
             "n_designs": len(designs),
             "materials": materials,
             "project_variables": proj_vars,
+            **({"sweeps": proj_sweeps} if proj_sweeps else {}),
+            **({"max_delta_s": proj_max_delta_s} if proj_max_delta_s is not None else {}),
+            **({"stackup_hints": proj_stackup} if proj_stackup else {}),
             "read_from": "static text parse (no AEDT runtime)",
             "note": "parsed statically without AEDT; enable ansys_read with PyAEDT for L2 geometry/results",
         },
@@ -564,6 +672,9 @@ def _static_drafts(ctx: ExtractContext, parsed: dict[str, Any]) -> Iterable[Asse
         excitations = design.get("excitations") or []
         boundaries = design.get("boundaries") or []
         setups = design.get("setups") or {}
+        sweep_details = design.get("sweep_details") or []
+        max_delta_s = design.get("max_delta_s")
+        stackup_hints = design.get("stackup_hints") or []
         text = " ".join(
             [
                 raw_name,
@@ -590,6 +701,9 @@ def _static_drafts(ctx: ExtractContext, parsed: dict[str, Any]) -> Iterable[Asse
                 "excitations": excitations,
                 "boundaries": boundaries,
                 "setups": setups,
+                **({"sweep_details": sweep_details} if sweep_details else {}),
+                **({"max_delta_s": max_delta_s} if max_delta_s is not None else {}),
+                **({"stackup_hints": stackup_hints} if stackup_hints else {}),
                 "materials": materials,
             },
             tags=["design", "aedt", "static"],

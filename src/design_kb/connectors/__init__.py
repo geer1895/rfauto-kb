@@ -24,6 +24,7 @@ from .rfauto_knowledge import RfautoKnowledgeConnector
 from .rfauto_point import RfautoPointConnector
 from .rfauto_run import RfautoRunConnector
 from .scripts import ScriptConnector
+from .sonnet import SonnetConnector
 from .sparam_file import SParamFileConnector
 from .structured import StructuredDataConnector
 from .tables import ArrayConnector, TableConnector
@@ -56,6 +57,7 @@ BUILTIN = (
     CadConnector(),
     GdsConnector(),
     AnsysConnector(),
+    SonnetConnector(),
     SParamFileConnector(),
     NetlistConnector(),
     CstConnector(),
@@ -114,6 +116,7 @@ __all__ = [
     "RfautoRunConnector",
     "SParamFileConnector",
     "ScriptConnector",
+    "SonnetConnector",
     "StructuredDataConnector",
     "SvgConnector",
     "TableConnector",

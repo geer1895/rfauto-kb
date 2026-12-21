@@ -30,12 +30,46 @@ import re
 from typing import Any
 
 from .citations import verify_citations
-from .store import Store
+from .ids import short_id
+from .store import Store, utcnow, utcnow_precise
 from .textutil import meaningful, tokenize
 
 EDGE_REL = "supported_by"
 EDGE_METHOD = "design note evidence"
 _PENDING_SUPERSEDE_PREFIX = "pending_supersede:"
+
+
+def _note_columns(store: Store) -> set[str]:
+    """Return column names present on ``design_notes`` (handles older test schemas gracefully)."""
+    return {row[1] for row in store.conn.execute("PRAGMA table_info(design_notes)")}
+
+
+def _has_table(store: Store, name: str) -> bool:
+    return (
+        store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _enrich_confidence(note: dict[str, Any]) -> dict[str, Any]:
+    """Attach derived ``confidence_state`` and normalized outcome counters to a note dict."""
+    out = dict(note)
+    validated_count = int(out.get("validated_count") or 0)
+    refuted_count = int(out.get("refuted_count") or 0)
+    out["validated_count"] = validated_count
+    out["refuted_count"] = refuted_count
+    if out.get("superseded_by") or out.get("valid_until") or out.get("status") == "superseded":
+        state = "superseded"
+    elif refuted_count > 0 and refuted_count >= validated_count:
+        state = "contested"
+    elif validated_count > refuted_count:
+        state = "validated"
+    else:
+        state = "active"
+    out["confidence_state"] = state
+    return out
 
 
 def _atomic(store: Store):
@@ -118,6 +152,7 @@ def add_note(
     origin: str = "person",
     model: str = "",
     expected_path: str | None = None,
+    valid_from: str | None = None,
 ) -> dict[str, Any]:
     """Verify the evidence, then record the note and, for a person's note, its links.
 
@@ -130,7 +165,8 @@ def add_note(
     once: its ``supported_by`` edges are written. A model's note waits as
     ``pending_review`` with no edges until :func:`approve_note` is called on it.
 
-    Returns the note as the store records it (with its ``evidence`` list).
+    Returns the note as the store records it (with its ``evidence`` list and
+    derived ``confidence_state``).
     """
     claims = _pairs(evidence, expected_path)
     if not claims:
@@ -144,9 +180,14 @@ def add_note(
             claim, pairs, scope_template=scope_template, scope_band=scope_band,
             origin=origin, model=model,
         )
+        if "valid_from" in _note_columns(store):
+            store.conn.execute(
+                "UPDATE design_notes SET valid_from = COALESCE(?, valid_at) WHERE note_id = ?",
+                (valid_from, note_id),
+            )
         if origin == "person":
             store.set_edges(_edge_rows(note_id, [asset_id for asset_id, _quote in pairs]))
-    return store.get_note(note_id)  # type: ignore[return-value]
+    return _enrich_confidence(store.get_note(note_id))  # type: ignore[arg-type]
 
 
 def _extract_pending_supersede(reason: str) -> str | None:
@@ -185,8 +226,13 @@ def approve_note(store: Store, note_id: str, *, reason: str = "") -> dict[str, A
             old = store.get_note(replaces_id)
             if old is not None and old["status"] != "superseded":
                 store.supersede_note(replaces_id, note_id, reason or f"superseded by approved note {note_id}")
+                if "valid_until" in _note_columns(store):
+                    store.conn.execute(
+                        "UPDATE design_notes SET valid_until = COALESCE(valid_until, invalid_at) WHERE note_id = ?",
+                        (replaces_id,),
+                    )
                 store.clear_edges([f"note:{replaces_id}"])
-    return store.get_note(note_id)  # type: ignore[return-value]
+    return _enrich_confidence(store.get_note(note_id))  # type: ignore[arg-type]
 
 
 def reject_note(store: Store, note_id: str, *, reason: str = "") -> dict[str, Any]:
@@ -197,7 +243,7 @@ def reject_note(store: Store, note_id: str, *, reason: str = "") -> dict[str, An
     with _atomic(store):
         store.set_note_status(note_id, "rejected", reason)
         store.clear_edges([f"note:{note_id}"])
-    return store.get_note(note_id)  # type: ignore[return-value]
+    return _enrich_confidence(store.get_note(note_id))  # type: ignore[arg-type]
 
 
 def supersede(
@@ -243,16 +289,128 @@ def supersede(
                 reason=pending_reason,
             )
         return {
-            "old": store.get_note(old_note_id),
-            "new": store.get_note(new_id),
+            "old": _enrich_confidence(store.get_note(old_note_id)),  # type: ignore[arg-type]
+            "new": _enrich_confidence(store.get_note(new_id)),  # type: ignore[arg-type]
             "pending_supersede": True,
         }
     with _atomic(store):
         new = add_note(store, claim, evidence, **scope)
         if not store.supersede_note(old_note_id, new["note_id"], reason):
             raise ValueError(f"could not retire note {old_note_id}")
+        if "valid_until" in _note_columns(store):
+            store.conn.execute(
+                "UPDATE design_notes SET valid_until = COALESCE(valid_until, invalid_at) WHERE note_id = ?",
+                (old_note_id,),
+            )
         store.clear_edges([f"note:{old_note_id}"])
-    return {"old": store.get_note(old_note_id), "new": store.get_note(new["note_id"])}
+    return {
+        "old": _enrich_confidence(store.get_note(old_note_id)),  # type: ignore[arg-type]
+        "new": _enrich_confidence(store.get_note(new["note_id"])),  # type: ignore[arg-type]
+    }
+
+
+def supersede_note(
+    store: Store,
+    old_note_id: str,
+    new_note_id: str,
+    *,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Retire ``old_note_id`` in favour of an existing ``new_note_id``.
+
+    Sets ``superseded_by`` and ``valid_until`` (plus ``invalid_at`` and
+    ``status='superseded'``) on the old note and cuts its graph edges.
+    """
+    if old_note_id == new_note_id:
+        raise ValueError("a note cannot supersede itself")
+    old = _note(store, old_note_id)
+    _note(store, new_note_id)
+    if old["status"] == "superseded":
+        raise ValueError(
+            f"note {old_note_id} is already superseded by {old['superseded_by']}"
+        )
+    now = utcnow()
+    cols = _note_columns(store)
+    with _atomic(store):
+        if not store.supersede_note(old_note_id, new_note_id, reason):
+            raise ValueError(f"could not retire note {old_note_id}")
+        updates: list[str] = []
+        params: list[Any] = []
+        if "valid_until" in cols:
+            updates.append("valid_until = ?")
+            params.append(now)
+        if "superseded_by" in cols:
+            updates.append("superseded_by = ?")
+            params.append(new_note_id)
+        if updates:
+            params.append(old_note_id)
+            store.conn.execute(
+                f"UPDATE design_notes SET {', '.join(updates)} WHERE note_id = ?",
+                params,
+            )
+        store.clear_edges([f"note:{old_note_id}"])
+    return _enrich_confidence(store.get_note(old_note_id))  # type: ignore[arg-type]
+
+
+def record_note_outcome(
+    store: Store,
+    note_id: str,
+    *,
+    validated: bool,
+    run_id: str = "",
+    notes: str = "",
+) -> dict[str, Any]:
+    """Record a validation or refutation outcome against a design note.
+
+    Updates ``validated_count`` / ``refuted_count`` on ``design_notes`` (when
+    present on the schema) and writes a durable ``outcome_receipts`` row so
+    evidence history survives full graph rebuilds.
+    """
+    note = _note(store, note_id)
+    cols = _note_columns(store)
+    outcome = "validated_by" if validated else "refuted_by"
+    src_id = f"note:{note_id}"
+    dst_id = f"run:{run_id}" if run_id else src_id
+    if run_id:
+        row = store.conn.execute(
+            "SELECT asset_id FROM assets WHERE kind = 'design_run' "
+            "AND json_extract(fields_json, '$.run_id') = ? LIMIT 1",
+            (run_id,),
+        ).fetchone()
+        if row is not None:
+            dst_id = str(row[0])
+    new_count = (
+        int(note.get("validated_count") or 0) + 1
+        if validated
+        else int(note.get("refuted_count") or 0) + 1
+    )
+    receipt_id: str | None = None
+    with _atomic(store):
+        col = "validated_count" if validated else "refuted_count"
+        if col in cols:
+            store.conn.execute(
+                f"UPDATE design_notes SET {col} = COALESCE({col}, 0) + 1, updated_at = ? WHERE note_id = ?",
+                (utcnow(), note_id),
+            )
+        if _has_table(store, "outcome_receipts"):
+            rid = (
+                short_id("receipt", src_id, dst_id, outcome, run_id)
+                if run_id
+                else short_id("receipt", src_id, dst_id, outcome, utcnow_precise(), str(new_count))
+            )
+            receipt_id = store.record_outcome_receipt(
+                src_id,
+                dst_id,
+                outcome,
+                run_id=run_id,
+                notes=notes,
+                receipt_id=rid,
+            )
+            store.set_edges([(src_id, dst_id, outcome, 1.0, "outcome_receipts")])
+    refreshed = _enrich_confidence(store.get_note(note_id))  # type: ignore[arg-type]
+    if receipt_id is not None:
+        refreshed["receipt_id"] = receipt_id
+    return refreshed
 
 
 def record_note_from_model(
@@ -385,7 +543,7 @@ def _word_overlap(query_words: set[str], claim: str) -> int:
 
 def _with_provenance(store: Store, note: dict[str, Any]) -> dict[str, Any]:
     """Attach to each evidence item the asset it quotes, so a reader can check it."""
-    out = dict(note)
+    out = _enrich_confidence(note)
     out["evidence"] = []
     for item in note["evidence"]:
         enriched = dict(item)

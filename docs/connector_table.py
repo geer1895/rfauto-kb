@@ -117,6 +117,10 @@ DETAILS: dict[str, dict[str, str]] = {
         "level": "L1",
         "about": "CST Studio Suite files: text .par/.mcs/.mod parsed statically; binary .cst/.mws/.sig/.mod cataloged with folder hints",
     },
+    "sonnet": {
+        "level": "L1",
+        "about": "Sonnet EM text project files (.son): box size, dielectric stackup, metal layers, ports, and frequency sweeps without a vendor license",
+    },
     "gds": {
         "level": "L1",
         "about": "GDSII walked record-by-record and OASIS through gdstk: cells, references, layers, unit, extent "

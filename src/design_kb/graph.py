@@ -964,8 +964,109 @@ def ppr_expand(
             path.append({"id": walker, "rel": notation})
             walker = previous
         path.reverse()
-        results.append({"id": node, "score": mass, "hops": dist[node], "path": path})
+        path_summary = " -> ".join(step["rel"] for step in path)
+        results.append({
+            "id": node,
+            "score": mass,
+            "hops": dist[node],
+            "path": path,
+            "path_summary": path_summary,
+        })
     return results
+
+
+def _node_label(store: Store, node_id: str, cache: dict[str, str]) -> str:
+    """Compact human-readable label for a graph node (asset kind or ``design_note``)."""
+    if node_id in cache:
+        return cache[node_id]
+    if node_id.startswith(_NOTE_PREFIX):
+        label = "design_note"
+    else:
+        row = store.conn.execute(
+            "SELECT kind FROM assets WHERE asset_id = ?", (node_id,)
+        ).fetchone()
+        label = str(row[0]) if row is not None and row[0] else node_id
+    cache[node_id] = label
+    return label
+
+
+def explain_path(
+    store: Store,
+    src_id: str,
+    dst_id: str,
+    *,
+    max_hops: int = 4,
+    skip: Sequence[str] = (REL_NEAR_DUPLICATE,),
+) -> dict[str, Any]:
+    """Shortest undirected BFS path between ``src_id`` and ``dst_id`` over ``asset_edges``.
+
+    Uses the cached adjacency lists. Returns
+    ``{"found", "hops", "nodes", "edges", "summary"}`` where each edge is
+    ``{"src", "rel", "dst"}`` and backward edges are prefixed with ``~``.
+    """
+    src = str(src_id or "")
+    dst = str(dst_id or "")
+    not_found: dict[str, Any] = {
+        "found": False, "hops": -1, "nodes": [], "edges": [], "summary": "",
+    }
+    if not src or not dst or max_hops < 0:
+        return not_found
+    if src == dst:
+        label = _node_label(store, src, {})
+        return {"found": True, "hops": 0, "nodes": [src], "edges": [], "summary": label}
+
+    out_adj, in_adj = _adjacency(store, frozenset(skip))
+    visited: set[str] = {src}
+    parent: dict[str, tuple[str, str]] = {}
+    queue: list[tuple[str, int]] = [(src, 0)]
+    head = 0
+    found = False
+    while head < len(queue):
+        node, depth = queue[head]
+        head += 1
+        if depth >= max_hops:
+            continue
+        forward = [(other, rel, False) for other, rel, _w in out_adj.get(node, [])]
+        backward = [(other, rel, True) for other, rel, _w in in_adj.get(node, [])]
+        for other, rel, is_back in sorted(forward + backward, key=lambda part: (part[0], part[2], part[1])):
+            if other in visited:
+                continue
+            visited.add(other)
+            parent[other] = (node, f"~{rel}" if is_back else rel)
+            if other == dst:
+                found = True
+                break
+            queue.append((other, depth + 1))
+        if found:
+            break
+
+    if not found:
+        return not_found
+
+    nodes: list[str] = []
+    edges: list[dict[str, str]] = []
+    walker = dst
+    while walker != src:
+        prev, notation = parent[walker]
+        nodes.append(walker)
+        edges.append({"src": prev, "rel": notation, "dst": walker})
+        walker = prev
+    nodes.append(src)
+    nodes.reverse()
+    edges.reverse()
+
+    label_cache: dict[str, str] = {}
+    parts = [_node_label(store, nodes[0], label_cache)]
+    for edge in edges:
+        parts.append(edge["rel"])
+        parts.append(_node_label(store, edge["dst"], label_cache))
+    return {
+        "found": True,
+        "hops": len(edges),
+        "nodes": nodes,
+        "edges": edges,
+        "summary": " -> ".join(parts),
+    }
 
 
 # ------------------------------------------------------------------- neighbours
@@ -977,6 +1078,7 @@ def neighbors(store: Store, seeds: Sequence[str], *, hops: int = 1, limit: int =
     if not seed_set or hops < 0 or limit <= 0:
         return empty
     why: dict[str, tuple[int, str]] = {seed: (0, "seed") for seed in seed_set}
+    parent_rel: dict[str, tuple[str, str]] = {}
     found: dict[tuple[str, str, str], dict[str, Any]] = {}
     frontier = seed_set
     for depth in range(1, hops + 1):
@@ -991,11 +1093,26 @@ def neighbors(store: Store, seeds: Sequence[str], *, hops: int = 1, limit: int =
             })
             if dst not in why:
                 why[dst] = (depth, f"via {rel} from {src}")
+                parent_rel[dst] = (src, rel)
                 reached.append(dst)
             if src not in why:
                 why[src] = (depth, f"via ~{rel} from {dst}")
+                parent_rel[src] = (dst, f"~{rel}")
                 reached.append(src)
         frontier = sorted(set(reached))
+
+    def _rel_chain(node: str) -> list[str]:
+        chain: list[str] = []
+        walker = node
+        seen: set[str] = set()
+        while walker in parent_rel and walker not in seen:
+            seen.add(walker)
+            prev, notation = parent_rel[walker]
+            chain.append(notation)
+            walker = prev
+        chain.reverse()
+        return chain
+
     kind_title: dict[str, tuple[str, str]] = {}
     asset_ids = [node for node in sorted(why) if not node.startswith(_NOTE_PREFIX)]
     for chunk in _chunk_list(asset_ids):
@@ -1009,15 +1126,22 @@ def neighbors(store: Store, seeds: Sequence[str], *, hops: int = 1, limit: int =
         if len(nodes) >= limit:
             break
         depth, reached_via = why[node]
+        chain = _rel_chain(node)
         if node.startswith(_NOTE_PREFIX):
             note = store.get_note(node[len(_NOTE_PREFIX):])
             if note is not None:
                 notes.append(note)
-            nodes.append({"id": node, "kind": "design_note",
-                          "title": (note or {}).get("claim", ""), "hops": depth, "why": reached_via})
+            nodes.append({
+                "id": node, "kind": "design_note",
+                "title": (note or {}).get("claim", ""),
+                "hops": depth, "why": reached_via, "path": chain,
+            })
         else:
             kind, title = kind_title.get(node, ("unknown", ""))
-            nodes.append({"id": node, "kind": kind, "title": title, "hops": depth, "why": reached_via})
+            nodes.append({
+                "id": node, "kind": kind, "title": title,
+                "hops": depth, "why": reached_via, "path": chain,
+            })
     kept = {item["id"] for item in nodes}
     edges = sorted(
         (entry for key, entry in found.items() if key[0] in kept and key[1] in kept),
