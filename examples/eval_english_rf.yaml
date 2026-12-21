@@ -1,0 +1,366 @@
+# English RF/Microwave retrieval evaluation suite (42 queries, 7 categories).
+#
+# IMPORTANT: the corpus these queries refer to is 100% synthetic and public.
+# It is built deterministically inside tests/test_english_rf_eval.py with zero
+# NDA or proprietary engineering data. To score your own library, copy this
+# format and replace expect_files with paths relative to your corpus root.
+#
+# Run with:
+#   pytest tests/test_english_rf_eval.py -q -s
+version: 1
+description: >-
+  Public zero-NDA 42-query English RF/Microwave engineering evaluation suite
+  covering IEEE topologies, datasheets and laminates, UK/US spelling variants,
+  acronyms, unit equivalence, LaTeX formulas, and part numbers / CAD-EDA formats.
+queries:
+  # ------------------------------------------------------------------ 1. IEEE topologies (6)
+  - id: topo-siw-bpf
+    category: ieee_topologies
+    query: SIW bandpass filter inductive iris cavity width
+    expect_files:
+      - notes/siw_bandpass_filter.md
+    expect_terms: [SIW, bandpass, iris]
+    note: Substrate-integrated waveguide bandpass filter at X-band.
+
+  - id: topo-hairpin-filter
+    category: ieee_topologies
+    query: hairpin microstrip filter coupled resonators spurious suppression
+    expect_files:
+      - notes/hairpin_microstrip_filter.md
+    expect_terms: [hairpin, resonator]
+    note: 5th-order Chebyshev hairpin filter at 2.4 GHz.
+
+  - id: topo-wilkinson-divider
+    category: ieee_topologies
+    query: Wilkinson power divider isolation resistor amplitude balance
+    expect_files:
+      - notes/wilkinson_power_divider.md
+      - datasheets/wd_2242_datasheet.md
+    expect_terms: [Wilkinson, isolation]
+    note: Equal-split Wilkinson divider design note and component sheet.
+
+  - id: topo-branchline-coupler
+    category: ieee_topologies
+    query: quadrature branch-line coupler 90 degree hybrid phase imbalance
+    expect_files:
+      - notes/branchline_quadrature_coupler.md
+    expect_terms: [branch-line, quadrature]
+    note: Single-section 90-degree quadrature hybrid coupler.
+
+  - id: topo-patch-antenna-rad
+    category: ieee_topologies
+    query: patch antenna radiation characteristics HPBW SLL XPD
+    expect_files:
+      - notes/patch_antenna_design.md
+      - models/patch_2g4_pattern.ffd
+    expect_terms: [HPBW, XPD]
+    note: Patch antenna radiation note and HFSS far-field pattern.
+
+  - id: topo-rat-race-ring
+    category: ieee_topologies
+    query: rat-race hybrid ring sum difference port isolation
+    expect_files:
+      - notes/rat_race_hybrid_ring.md
+    expect_terms: [rat-race, hybrid]
+    note: 180-degree rat-race hybrid ring coupler at 5.8 GHz.
+
+  # -------------------------------------------------------- 2. Datasheets & laminates (6)
+  - id: ds-ro4350b-specs
+    category: datasheets_laminates
+    query: RO4350B laminate dielectric constant thickness CTE
+    expect_files:
+      - datasheets/ro4350b_laminate.yaml
+      - datasheets/substrate_comparison_matrix.csv
+    expect_terms: [RO4350B, "3.48"]
+    note: Standard hydrocarbon ceramic laminate specs.
+
+  - id: ds-ro4003c-loss
+    category: datasheets_laminates
+    query: RO4003C loss tangent dissipation factor 10 GHz
+    expect_files:
+      - datasheets/ro4003c_laminate.yaml
+      - datasheets/substrate_comparison_matrix.csv
+    expect_terms: [RO4003C, "0.0027"]
+    note: Low-loss RO4003C laminate dissipation factor.
+
+  - id: ds-duroid-5880
+    category: datasheets_laminates
+    query: RT/duroid 5880 low-Dk PTFE microfiber laminate
+    expect_files:
+      - datasheets/rt_duroid_5880.yaml
+      - datasheets/substrate_comparison_matrix.csv
+    expect_terms: ["5880", PTFE]
+    note: Ultra-low permittivity PTFE composite substrate.
+
+  - id: ds-fr4-tradeoffs
+    category: datasheets_laminates
+    query: FR-4 high-frequency trade-offs fiber weave skew loss
+    expect_files:
+      - notes/fr4_high_freq_tradeoffs.md
+      - datasheets/substrate_comparison_matrix.csv
+    expect_terms: [FR-4, weave]
+    note: FR-4 dielectric dispersion and loss penalties above 2 GHz.
+
+  - id: ds-qfn16-lna
+    category: datasheets_laminates
+    query: QFN-16 LNA datasheet NF IIP3 P1dB
+    expect_files:
+      - datasheets/lna_qfn16_datasheet.yaml
+    expect_terms: [QFN-16, IIP3, P1dB]
+    note: Low-noise amplifier packaged RF datasheet.
+
+  - id: ds-gan-pa
+    category: datasheets_laminates
+    query: GaN PA PAE P1dB EVM drain bias
+    expect_files:
+      - datasheets/gan_pa_module.yaml
+    expect_terms: [GaN, PAE, EVM]
+    note: Gallium nitride power amplifier module datasheet.
+
+  # ------------------------------------------------------------ 3. UK vs US spelling (6)
+  - id: spell-analyser-vna
+    category: uk_us_spelling
+    query: vector network analyser calibration
+    expect_files:
+      - notes/vna_trl_calibration.md
+    expect_terms: [analyzer, calibration]
+    note: UK "analyser" must match US "analyzer" document.
+
+  - id: spell-centre-freq
+    category: uk_us_spelling
+    query: centre frequency shift thermal drift
+    expect_files:
+      - notes/center_frequency_drift.md
+    expect_terms: [center, drift]
+    note: UK "centre" must match US "center" document.
+
+  - id: spell-polarisation-purity
+    category: uk_us_spelling
+    query: polarisation purity axial ratio array
+    expect_files:
+      - notes/polarization_purity_array.md
+      - notes/patch_antenna_design.md
+    expect_terms: [polarization, purity]
+    note: UK "polarisation" must match US "polarization" document.
+
+  - id: spell-optimisation-stub
+    category: uk_us_spelling
+    query: optimisation of stub length matching
+    expect_files:
+      - notes/stub_length_optimization.md
+    expect_terms: [optimization, stub]
+    note: UK "optimisation" must match US "optimization" document.
+
+  - id: spell-modelling-dispersion
+    category: uk_us_spelling
+    query: modelling substrate dispersion microstrip
+    expect_files:
+      - notes/substrate_dispersion_modeling.md
+    expect_terms: [modeling, dispersion]
+    note: UK "modelling" must match US "modeling" document.
+
+  - id: spell-millimetre-wave
+    category: uk_us_spelling
+    query: millimetre-wave transition loss GCPW
+    expect_files:
+      - notes/mmwave_transition_loss.md
+    expect_terms: [millimeter-wave, transition]
+    note: UK "millimetre" must match US "millimeter" document.
+
+  # -------------------------------------------------------------------- 4. Acronyms (6)
+  - id: acr-vna-trl
+    category: acronyms
+    query: VNA TRL calibration reference plane
+    expect_files:
+      - notes/vna_trl_calibration.md
+    expect_terms: [thru-reflect-line, calibration]
+    note: VNA / TRL acronyms matched to calibration procedure note.
+
+  - id: acr-lna-nf
+    category: acronyms
+    query: LNA noise figure 0.95 dB
+    expect_files:
+      - datasheets/lna_qfn16_datasheet.yaml
+    expect_terms: [noise, "0.95"]
+    note: LNA noise figure matched to low-noise amplifier datasheet.
+
+  - id: acr-pa-pae-p1db
+    category: acronyms
+    query: PA PAE P1dB saturated power
+    expect_files:
+      - datasheets/gan_pa_module.yaml
+    expect_terms: [PAE, P1dB]
+    note: PA power-added efficiency and 1 dB compression point.
+
+  - id: acr-bpf-fbw
+    category: acronyms
+    query: BPF fractional bandwidth ripple stopband
+    expect_files:
+      - datasheets/bpf_xband_spec.md
+      - notes/siw_bandpass_filter.md
+    expect_terms: [fractional, bandwidth]
+    note: BPF acronym matched to bandpass filter specification.
+
+  - id: acr-tdr-discontinuity
+    category: acronyms
+    query: TDR impedance discontinuity launch pad
+    expect_files:
+      - notes/tdr_impedance_discontinuity.md
+    expect_terms: [reflectometry, discontinuity]
+    note: TDR acronym matched to time-domain reflectometry note.
+
+  - id: acr-gcpw-via-fence
+    category: acronyms
+    query: GCPW via fence radiation leakage
+    expect_files:
+      - notes/mmwave_transition_loss.md
+    expect_terms: [coplanar, fence]
+    note: GCPW acronym matched to grounded coplanar waveguide note.
+
+  # ----------------------------------------------------------- 5. Unit equivalence (6)
+  - id: unit-2400mhz
+    category: unit_equivalence
+    query: 2400 MHz hairpin bandpass filter
+    expect_files:
+      - notes/hairpin_microstrip_filter.md
+    expect_terms: ["2.4 GHz"]
+    note: 2400 MHz query must match document written as 2.4 GHz.
+
+  - id: unit-5800mhz
+    category: unit_equivalence
+    query: 5800 MHz rat-race hybrid ring
+    expect_files:
+      - notes/rat_race_hybrid_ring.md
+    expect_terms: ["5.8 GHz"]
+    note: 5800 MHz query must match document written as 5.8 GHz.
+
+  - id: unit-20mil
+    category: unit_equivalence
+    query: 20 mil RO4350B laminate thickness
+    expect_files:
+      - datasheets/ro4350b_laminate.yaml
+    expect_terms: ["0.508"]
+    note: 20 mil query must match document written as 0.508 mm.
+
+  - id: unit-10mil
+    category: unit_equivalence
+    query: 10 mil RO4003C laminate thickness
+    expect_files:
+      - datasheets/ro4003c_laminate.yaml
+    expect_terms: ["0.254"]
+    note: 10 mil query must match document written as 0.254 mm.
+
+  - id: unit-50ohm-symbol
+    category: unit_equivalence
+    query: "50 Ω impedance discontinuity launch"
+    expect_files:
+      - notes/tdr_impedance_discontinuity.md
+    expect_terms: ["50 ohm"]
+    note: Unicode Omega symbol must match ASCII "50 ohm".
+
+  - id: unit-3db-compact
+    category: unit_equivalence
+    query: 3dB branch-line coupler split
+    expect_files:
+      - notes/branchline_quadrature_coupler.md
+    expect_terms: ["3 dB"]
+    note: Compact "3dB" must match spaced "3 dB".
+
+  # ------------------------------------------------------------- 6. LaTeX formulas (6)
+  - id: latex-eps-r
+    category: latex_formulas
+    query: '\varepsilon_r = 3.48 permittivity RO4350B'
+    expect_files:
+      - datasheets/ro4350b_laminate.yaml
+    expect_terms: ["3.48"]
+    note: LaTeX relative permittivity expression matched to laminate datasheet.
+
+  - id: latex-tan-delta
+    category: latex_formulas
+    query: 'tan\delta = 0.0037 dissipation RO4350B'
+    expect_files:
+      - datasheets/ro4350b_laminate.yaml
+    expect_terms: ["0.0037"]
+    note: LaTeX loss tangent expression matched to laminate datasheet.
+
+  - id: latex-s11-return-loss
+    category: latex_formulas
+    query: 'S_{11} < -20 dB matching patch antenna'
+    expect_files:
+      - notes/patch_antenna_design.md
+    expect_terms: ["-20 dB"]
+    note: LaTeX S11 inequality matched to return loss spec in prose.
+
+  - id: latex-lambda-quarter
+    category: latex_formulas
+    query: '\lambda/4 transformer impedance matching'
+    expect_files:
+      - notes/lambda4_transformer_notes.md
+      - notes/wilkinson_power_divider.md
+    expect_terms: [transformer]
+    note: LaTeX quarter-wavelength notation matched to transformer design note.
+
+  - id: latex-z0-microstrip
+    category: latex_formulas
+    query: 'Z_0 = 50 microstrip transformer reference'
+    expect_files:
+      - notes/lambda4_transformer_notes.md
+    expect_terms: ["50 ohm"]
+    note: LaTeX characteristic impedance notation matched to microstrip note.
+
+  - id: latex-f0-resonance
+    category: latex_formulas
+    query: 'f_0 = 2.4 GHz resonance patch antenna'
+    expect_files:
+      - notes/patch_antenna_design.md
+    expect_terms: ["2.4 GHz"]
+    note: LaTeX resonant frequency expression matched to patch antenna note.
+
+  # --------------------------------------------------- 7. Part numbers & formats (6)
+  - id: fmt-part-wd2242
+    category: part_numbers_and_formats
+    query: WD-2242 part code specification
+    expect_files:
+      - datasheets/wd_2242_datasheet.md
+    expect_terms: [WD-2242]
+    note: Hyphenated component part number exact recall.
+
+  - id: fmt-camelcase-id
+    category: part_numbers_and_formats
+    query: MicrostripPatchFeed
+    expect_files:
+      - notes/patch_antenna_design.md
+    expect_terms: [MicrostripPatchFeed]
+    note: CamelCase engineering identifier recall.
+
+  - id: fmt-touchstone-s2p
+    category: part_numbers_and_formats
+    query: Touchstone .s2p insertion loss bandpass
+    expect_files:
+      - models/bpf_2g4_measured.s2p
+    expect_terms: [s2p]
+    note: Touchstone 2.0 2-port S-parameter file recall.
+
+  - id: fmt-step-cad
+    category: part_numbers_and_formats
+    query: STEP .step CAD housing shielding
+    expect_files:
+      - models/rf_cavity_housing.step
+    expect_terms: [RF_Cavity_Housing]
+    note: ISO-10303-21 STEP mechanical CAD enclosure file.
+
+  - id: fmt-ipc2581-cvg
+    category: part_numbers_and_formats
+    query: IPC-2581 .cvg stackup RO4350B
+    expect_files:
+      - models/rf_evb_stackup.cvg
+    expect_terms: [IPC-2581, L1_RF_TOP]
+    note: IPC-2581 XML PCB stackup exchange file.
+
+  - id: fmt-ibis-ibs
+    category: part_numbers_and_formats
+    query: IBIS .ibs package RLC parasitics
+    expect_files:
+      - models/lna_pkg_model.ibs
+    expect_terms: [IBIS, R_pkg]
+    note: IBIS behavioral buffer model with package RLC values.

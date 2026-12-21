@@ -99,6 +99,41 @@ class TokenHashingEncoder:
         return self.encode(texts)
 
 
+_ONNX_PROVIDER_ALIASES: dict[str, str] = {
+    "dml": "DmlExecutionProvider",
+    "directml": "DmlExecutionProvider",
+    "cuda": "CUDAExecutionProvider",
+    "coreml": "CoreMLExecutionProvider",
+    "openvino": "OpenVINOExecutionProvider",
+}
+_ONNX_AUTO_ORDER: tuple[str, ...] = (
+    "CUDAExecutionProvider",
+    "DmlExecutionProvider",
+    "CoreMLExecutionProvider",
+    "OpenVINOExecutionProvider",
+)
+
+
+def resolve_onnx_providers(onnxruntime_mod: Any, preference: str = "") -> list[str]:
+    """Resolve ONNX Runtime execution providers strictly against available ones, with CPU fallback."""
+    raw = (preference or os.environ.get("DKB_ONNX_PROVIDER", "")).strip().lower()
+    if not raw or raw == "cpu":
+        return ["CPUExecutionProvider"]
+    try:
+        available = list(onnxruntime_mod.get_available_providers())
+    except Exception:
+        available = []
+    avail_set = set(available)
+    if raw == "auto":
+        candidates = [ep for ep in _ONNX_AUTO_ORDER if ep in avail_set]
+    else:
+        mapped = _ONNX_PROVIDER_ALIASES.get(raw)
+        candidates = [mapped] if (mapped and mapped in avail_set) else []
+    if "CPUExecutionProvider" not in candidates:
+        candidates.append("CPUExecutionProvider")
+    return candidates
+
+
 def _onnx_session_options(onnxruntime: Any) -> Any:
     """Create tuned CPU SessionOptions with graph optimizations and bounded thread count."""
     opts = onnxruntime.SessionOptions()
@@ -145,7 +180,7 @@ _SPECIAL_TOKENS = frozenset({"<s>", "</s>", "<pad>", "[CLS]", "[SEP]", "[PAD]", 
 class OnnxEncoder:
     """A sentence-embedding model in ONNX form, from a folder that holds ``model.onnx`` and ``tokenizer.json``."""
 
-    def __init__(self, model_dir: Path) -> None:
+    def __init__(self, model_dir: Path, *, provider: str = "") -> None:
         try:
             import numpy as np
             import onnxruntime
@@ -171,8 +206,9 @@ class OnnxEncoder:
         self.session = onnxruntime.InferenceSession(
             str(model_path),
             sess_options=_onnx_session_options(onnxruntime),
-            providers=["CPUExecutionProvider"],
+            providers=resolve_onnx_providers(onnxruntime, provider),
         )
+        self.active_providers = list(self.session.get_providers())
         self.name = str(meta.get("name") or f"onnx:{folder.name}")
         self.max_length = int(meta.get("max_length") or 256)
         self.pooling = str(meta.get("pooling") or "mean").lower()
@@ -200,6 +236,11 @@ class OnnxEncoder:
     @property
     def supports_multi_head(self) -> bool:
         return self.supports_sparse or self.supports_colbert
+
+    @property
+    def token_embedding_space(self) -> str:
+        """Projection space emitted by ``encode_token_embeddings`` by default."""
+        return "colbert" if self.supports_colbert else "dense"
 
     def _resolve_pad_id(self) -> int:
         for tok in ("<pad>", "[PAD]"):
@@ -393,11 +434,24 @@ class OnnxEncoder:
         text: str,
         *,
         max_length: int = 4096,
+        prefer_space: str = "auto",
     ) -> tuple[list[tuple[int, int]], list[list[float]]]:
         """Return ``(char_offsets, token_vectors)`` from a single ONNX pass for late chunking."""
+        space = (prefer_space or "auto").strip().lower()
+        if space not in ("auto", "dense", "colbert"):
+            raise ValueError(f"unknown prefer_space {prefer_space!r}; expected auto, dense, or colbert")
+        if space == "colbert":
+            if not self.supports_colbert:
+                raise RuntimeError(
+                    f"encoder {self.name} does not expose a 'colbert_vecs' output head"
+                )
+            out_name = "colbert_vecs"
+        elif space == "dense":
+            out_name = self._out_name
+        else:
+            out_name = "colbert_vecs" if self.supports_colbert else self._out_name
         if not text:
             return [], []
-        out_name = "colbert_vecs" if self.supports_colbert else self._out_name
         restore_trunc = int(max_length) != self.max_length
         if restore_trunc:
             self.tokenizer.enable_truncation(max_length=int(max_length))
@@ -447,17 +501,17 @@ class OnnxEncoder:
         return self._encode_raw(prefixed)
 
 
-def encoder_from(spec: str) -> Encoder:
+def encoder_from(spec: str, *, provider: str = "") -> Encoder:
     """``"hashing"`` for the built-in one; anything else is a folder that holds a model."""
     if spec in ("hashing", "token-hashing", ""):
         return TokenHashingEncoder()
-    return OnnxEncoder(Path(spec).expanduser())
+    return OnnxEncoder(Path(spec).expanduser(), provider=provider)
 
 
 @lru_cache(maxsize=4)
-def encoder_cached(spec: str) -> Encoder:
+def encoder_cached(spec: str, provider: str = "") -> Encoder:
     """Reuse a loaded encoder across queries within the same process."""
-    return encoder_from(spec)
+    return encoder_from(spec, provider=provider)
 
 
 class Reranker(Protocol):
@@ -469,7 +523,7 @@ class Reranker(Protocol):
 class OnnxReranker:
     """A cross-encoder reranker in ONNX form, loaded strictly from a local folder."""
 
-    def __init__(self, model_dir: Path) -> None:
+    def __init__(self, model_dir: Path, *, provider: str = "") -> None:
         try:
             import numpy as np
             import onnxruntime
@@ -498,8 +552,9 @@ class OnnxReranker:
         self.session = onnxruntime.InferenceSession(
             str(model_path),
             sess_options=_onnx_session_options(onnxruntime),
-            providers=["CPUExecutionProvider"],
+            providers=resolve_onnx_providers(onnxruntime, provider),
         )
+        self.active_providers = list(self.session.get_providers())
         self._input_names = {given.name for given in self.session.get_inputs()}
         self._out_name = self.session.get_outputs()[0].name
         self._pad_id = 1
@@ -559,18 +614,18 @@ class OnnxReranker:
         return out
 
 
-def reranker_from(spec: str) -> Reranker | None:
+def reranker_from(spec: str, *, provider: str = "") -> Reranker | None:
     """Return a local ONNX cross-encoder reranker, or None when unconfigured."""
     cleaned = (spec or "").strip()
     if not cleaned:
         return None
-    return OnnxReranker(Path(cleaned).expanduser())
+    return OnnxReranker(Path(cleaned).expanduser(), provider=provider)
 
 
 @lru_cache(maxsize=4)
-def reranker_cached(spec: str) -> Reranker | None:
+def reranker_cached(spec: str, provider: str = "") -> Reranker | None:
     """Reuse a loaded reranker across queries within the same process."""
-    return reranker_from(spec)
+    return reranker_from(spec, provider=provider)
 
 
 def _encode_queries(encoder: Encoder, texts: list[str]) -> list[list[float]]:

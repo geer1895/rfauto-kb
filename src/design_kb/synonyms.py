@@ -31,11 +31,11 @@ SynonymGroup = tuple[str, ...]
 DEFAULT_SYNONYM_GROUPS: tuple[SynonymGroup, ...] = (
     ("两节分支线耦合器", "两节分支线", "two-section branchline", "branchline_2sect"),
     ("分支线耦合器", "branchline coupler", "branchline", "branch-line", "90度耦合器", "quadrature hybrid"),
-    ("介电常数", "相对介电常数", "permittivity", "dielectric constant", "eps_r", "nrw", "nrw_extract"),
-    ("损耗角正切", "loss tangent", "tan_delta"),
+    ("介电常数", "相对介电常数", "permittivity", "dielectric constant", "eps_r", "nrw", "nrw_extract", "dk", "er"),
+    ("损耗角正切", "loss tangent", "tan_delta", "df", "dissipation factor"),
     ("特征阻抗", "特性阻抗", "characteristic impedance", "z0"),
-    ("反射系数", "回波损耗", "return loss", "s11"),
-    ("插入损耗", "插损", "insertion loss", "s21"),
+    ("反射系数", "回波损耗", "return loss", "s11", "rl"),
+    ("插入损耗", "插损", "insertion loss", "s21", "il"),
     ("隔离度", "isolation", "s32", "s41"),
     ("驻波比", "vswr"),
     ("谐振频率", "共振点", "resonant frequency", "f0"),
@@ -45,6 +45,7 @@ DEFAULT_SYNONYM_GROUPS: tuple[SynonymGroup, ...] = (
     ("功分器", "功率分配器", "power divider", "wilkinson"),
     ("贴片天线", "微带天线", "patch antenna", "patch"),
     ("微带线", "microstrip", "mline"),
+    ("gcpw", "grounded coplanar waveguide", "cbcpw", "conductor-backed coplanar waveguide"),
     ("共面波导", "coplanar waveguide", "cpw"),
     ("名义参数", "nominal", "名义值", "标称", "nominal parameters"),
     ("series and shunt", "series_w_mm", "shunt_w_mm", "arm_len_mm"),
@@ -56,6 +57,59 @@ DEFAULT_SYNONYM_GROUPS: tuple[SynonymGroup, ...] = (
     ("误差容限", "PassivityErrorTolerance"),
     ("插值扫频", "Interpolating"),
     ("只读", "read-only"),
+    # Instruments & calibration
+    ("vna", "vector network analyzer", "vector network analyser", "network analyzer", "network analyser"),
+    ("sna", "scalar network analyzer", "scalar network analyser"),
+    ("spectrum analyzer", "spectrum analyser"),
+    ("tdr", "time domain reflectometry", "time-domain reflectometry"),
+    ("trl", "thru-reflect-line", "thru reflect line"),
+    ("solt", "short-open-load-thru", "short open load thru"),
+    ("de-embedding", "deembedding", "de-embed", "fixture removal"),
+    # Active & passive blocks
+    ("lna", "low noise amplifier", "low-noise amplifier"),
+    ("pa", "power amplifier"),
+    ("bpf", "bandpass filter", "band-pass filter"),
+    ("lpf", "lowpass filter", "low-pass filter"),
+    ("hpf", "highpass filter", "high-pass filter"),
+    ("bsf", "bandstop filter", "band-stop filter", "notch filter"),
+    ("vco", "voltage controlled oscillator", "voltage-controlled oscillator"),
+    ("pll", "phase-locked loop", "phase locked loop"),
+    ("spdt", "rf switch", "single-pole double-throw"),
+    ("balun", "balanced-to-unbalanced"),
+    ("circulator", "isolator", "rf isolator"),
+    ("directional coupler", "coupled-line coupler", "coupled line coupler"),
+    # RF metrics
+    ("nf", "noise figure", "noise factor"),
+    ("iip3", "oip3", "ip3", "third order intercept", "third-order intercept"),
+    ("p1db", "1db compression", "1-db compression", "compression point"),
+    ("pae", "power added efficiency", "power-added efficiency"),
+    ("evm", "error vector magnitude"),
+    ("aclr", "acpr", "adjacent channel leakage", "adjacent channel power ratio"),
+    ("gd", "group delay"),
+    ("fbw", "fractional bandwidth", "relative bandwidth"),
+    # Antenna & propagation
+    ("hpbw", "half power beamwidth", "half-power beamwidth", "3db beamwidth", "3-db beamwidth"),
+    ("sll", "sidelobe level", "side lobe level", "side-lobe level"),
+    ("fbr", "front to back ratio", "front-to-back ratio"),
+    ("xpd", "cross polarization", "cross polarisation", "cross-pol"),
+    ("axial ratio", "circularity"),
+    ("eirp", "effective isotropic radiated power"),
+    ("rhcp", "lhcp", "circular polarization", "circular polarisation"),
+    # Substrates, transmission lines & packaging
+    ("siw", "substrate integrated waveguide", "substrate-integrated waveguide"),
+    ("ltcc", "low temperature co-fired ceramic", "low-temperature co-fired ceramic"),
+    ("mmic", "monolithic microwave integrated circuit"),
+    ("pdk", "process design kit"),
+    ("ro4350b", "rogers 4350b", "4350b"),
+    ("ro4003c", "rogers 4003c", "4003c"),
+    ("rt/duroid 5880", "duroid 5880", "ro5880", "rt5880"),
+    ("fr-4", "fr4", "flame retardant 4"),
+    # Engineering & datasheet terms
+    ("dut", "device under test"),
+    ("pcb", "printed circuit board"),
+    ("bom", "bill of materials"),
+    ("eval", "evaluation board", "evb"),
+    ("rev", "revision"),
 )
 
 _ASCII_WORD = re.compile(r"^[a-z0-9_.\-+]+$", re.IGNORECASE)
@@ -159,8 +213,14 @@ def expand_terms(
     extra_groups: tuple[SynonymGroup, ...] = (),
     base_groups: tuple[SynonymGroup, ...] = DEFAULT_SYNONYM_GROUPS,
     max_added: int = 10,
+    normalize_formulas: bool = True,
 ) -> ExpandedQuery:
-    """Return bounded domain aliases triggered by non-subsumed spans in ``query_text``."""
+    """Return bounded domain aliases triggered by non-subsumed spans in ``query_text``.
+
+    When ``normalize_formulas`` is true (default), also pulls bounded query-time
+    equivalents (UK/US spellings, unit conversions, LaTeX/RF symbols, part-number
+    variants, and CamelCase splits) from ``formula_normalizer``.
+    """
     raw = (query_text or "").strip()
     if not raw or max_added <= 0:
         return ExpandedQuery(original=raw, added_terms=(), expanded=raw, matched_groups=())
@@ -193,6 +253,22 @@ def expand_terms(
             cands.append(candidate)
         if cands:
             group_candidates.append(cands)
+
+    if normalize_formulas:
+        from .formula_normalizer import normalize_query_text
+
+        norm = normalize_query_text(raw)
+        eq_cands: list[str] = []
+        queued = {item.lower() for grp in group_candidates for item in grp}
+        for eq in norm.get("equivalents", ()):
+            low = eq.lower()
+            if _contains_term(lowered, eq) or low in queued or low in seen_added:
+                continue
+            queued.add(low)
+            eq_cands.append(eq)
+        if eq_cands:
+            matched_labels.append("formula_normalizer")
+            group_candidates.append(eq_cands)
 
     # Fair round-robin fill across matched groups so early groups cannot starve later concepts.
     round_idx = 0

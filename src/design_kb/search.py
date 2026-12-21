@@ -942,16 +942,271 @@ def _small_set_filtered_search(
     return hits, total
 
 
+def _build_sql_for_terms(query: SearchQuery, terms: list[str]) -> _Sql:
+    """Build SQL pieces matching ``query`` filters using an explicit list of FTS5 terms."""
+    sql = _Sql()
+    clauses: list[str] = []
+    params: list[Any] = []
+    if terms:
+        values = ", ".join(f"({index}, ?)" for index in range(len(terms)))
+        sql.ctes = [
+            f"query_terms(ord, token) AS (VALUES {values})",
+            "coverage AS MATERIALIZED (SELECT f.asset_id, COUNT(*) AS covered FROM query_terms "
+            "JOIN assets_fts f ON assets_fts MATCH query_terms.token GROUP BY f.asset_id)",
+        ]
+        sql.terms = list(terms)
+        sql.expression = " OR ".join(terms)
+        sql.order = "cov.covered DESC, r.rank, a.asset_id"
+        needed = math.ceil(query.min_coverage * len(terms) - 1e-9)
+        if needed > 1:
+            clauses.append("cov.covered >= ?")
+            params.append(needed)
+    if query.kinds:
+        clauses.append(f"a.kind IN ({','.join('?' * len(query.kinds))})")
+        params.extend(query.kinds)
+    for condition in query.where:
+        condition_sql, values = _field_condition(*condition)
+        clauses.append(condition_sql)
+        params.extend(values)
+    file_sql, file_params = _file_filter(query)
+    if file_sql:
+        clauses.append(file_sql)
+        params.extend(file_params)
+    sql.where = " AND ".join(clauses) if clauses else "1 = 1"
+    sql.params = params
+    return sql
+
+
+def _high_idf_plan(
+    store: Store,
+    terms: list[str],
+    *,
+    keep_k: int = 6,
+    min_total_assets: int = 2000,
+) -> tuple[list[str], dict[str, int], int] | None:
+    """Compute ``(narrow_terms, df_by_term, total_assets)`` for Stage-1 high-IDF FTS tightening."""
+    if len(terms) <= keep_k:
+        return None
+    total_row = store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()
+    total_assets = int(total_row[0]) if total_row else 0
+    if total_assets < min_total_assets or total_assets <= 0:
+        return None
+
+    parsed = [_parse_match_term(term) for term in terms]
+    probe_tokens: list[str] = []
+    stems: list[str] = []
+    for raw, is_pref in parsed:
+        if not raw:
+            stems.append("")
+            continue
+        probe_tokens.append(raw)
+        if not is_pref and raw.isascii() and raw.isalpha():
+            stem = _porter_stem(raw)
+            stems.append(stem)
+            probe_tokens.append(stem)
+        else:
+            stems.append(raw)
+    df_map = store.fts_term_df(probe_tokens)
+    if not df_map:
+        return None
+
+    scored: list[tuple[int, int, int, int, str, int]] = []
+    df_by_term: dict[str, int] = {}
+    positive_dfs: list[int] = []
+    for idx, (term, (raw, is_pref), stem) in enumerate(zip(terms, parsed, stems, strict=True)):
+        if not raw:
+            df_by_term[term] = 0
+            continue
+        if is_pref:
+            est_df = df_map.get(raw, 0)
+            for tok, cnt in df_map.items():
+                if tok.startswith(raw) and cnt > est_df:
+                    est_df = cnt
+            df = est_df
+        else:
+            df = max(df_map.get(raw, 0), df_map.get(stem, 0))
+        df_by_term[term] = df
+        if df > 0:
+            positive_dfs.append(df)
+        is_single_cjk = len(raw) == 1 and bool(_CJK_CHAR.match(raw))
+        is_broad_single_cjk = is_single_cjk and df > 0.02 * total_assets
+        if df > 0:
+            if not is_broad_single_cjk and df <= 0.15 * total_assets:
+                tier = 0
+                sub = 0
+            else:
+                tier = 1
+                sub = 1 if is_single_cjk else 0
+        else:
+            tier = 2
+            sub = 0 if is_pref else 1
+        scored.append((tier, sub, df, idx, term, df))
+
+    if not positive_dfs:
+        return None
+    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    # Keep at least keep_k terms; on long (>10-term) queries keep adding rare
+    # positive-DF tier-0 terms (up to 10) while cumulative DF is tiny so sparse
+    # cross-word CJK bigrams (df=1..14) do not starve Stage-1 into Stage-2.
+    max_k = max(keep_k, 10) if len(scored) > 10 else keep_k
+    chosen: list[tuple[int, int, int, int, str, int]] = []
+    cum_df = 0
+    for item in scored:
+        if len(chosen) >= max_k:
+            break
+        if len(chosen) >= keep_k:
+            if item[0] != 0 or item[5] <= 0 or cum_df >= 250:
+                break
+        chosen.append(item)
+        if item[5] > 0:
+            cum_df += item[5]
+    sum_all_df = sum(positive_dfs)
+    max_all_df = max(positive_dfs)
+    sum_narrow_df = sum(item[5] for item in chosen if item[5] > 0)
+    if not (sum_narrow_df < 0.40 * sum_all_df or max_all_df > 0.10 * total_assets):
+        return None
+    chosen.sort(key=lambda item: item[3])
+    narrow_terms = [item[4] for item in chosen]
+    return narrow_terms, df_by_term, total_assets
+
+
+def _high_idf_narrow_terms(
+    store: Store,
+    terms: list[str],
+    *,
+    keep_k: int = 6,
+    min_total_assets: int = 2000,
+) -> list[str] | None:
+    """Return high-IDF Stage-1 subset of FTS5 terms when tightening saves substantial scan work."""
+    plan = _high_idf_plan(store, terms, keep_k=keep_k, min_total_assets=min_total_assets)
+    return plan[0] if plan is not None else None
+
+
+def _doc_token_sets(row: Any) -> tuple[set[str], set[str]]:
+    """Build ``(tokens, porter_stems)`` across title, body (+ context_preamble), and tags."""
+    title_toks = tokenize(row["title"] or "")
+    try:
+        fields_obj = json.loads(row["fields_json"] or "{}")
+    except (TypeError, ValueError):
+        fields_obj = {}
+    preamble = fields_obj.get("context_preamble", "") if isinstance(fields_obj, dict) else ""
+    raw_body = row["text"] or ""
+    body_text = f"{preamble}\n{raw_body}" if isinstance(preamble, str) and preamble else raw_body
+    body_toks = tokenize(body_text)
+    try:
+        tags_raw = json.loads(row["tags_json"] or "[]")
+    except (TypeError, ValueError):
+        tags_raw = []
+    tags_str = " ".join(str(t) for t in tags_raw) if isinstance(tags_raw, list) else ""
+    tags_toks = tokenize(tags_str)
+    all_toks = set(title_toks) | set(body_toks) | set(tags_toks)
+    all_stems = {_porter_stem(t) for t in all_toks if t.isascii() and t.isalpha()}
+    return all_toks, all_stems
+
+
 def _run_search(
-    store: Store, query: SearchQuery, *, count_total: bool = True
+    store: Store,
+    query: SearchQuery,
+    *,
+    count_total: bool = True,
+    _turbo_min_assets: int = 2000,
+    _fts_meta: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Internal search runner with optional skip of ``COUNT(*) OVER()`` for discarded totals."""
     fast = _small_set_filtered_search(store, query, count_total=count_total)
     if fast is not None:
+        if _fts_meta is not None:
+            _fts_meta["fts_stage"] = "small_set_filter"
         return fast
+
+    conn = store.conn
+    relaxed_from_stage1 = False
+    if query.text and query.min_coverage <= 0.0:
+        full_terms = match_terms(query.text)
+        plan = _high_idf_plan(store, full_terms, min_total_assets=_turbo_min_assets)
+        if plan is not None:
+            narrow_terms, df_by_term, total_assets = plan
+            stage1_sql = _build_sql_for_terms(query, narrow_terms)
+            stage1_limit = max(int(query.limit) + int(query.offset), 60)
+            if not count_total and not stage1_sql.params:
+                # Single-pass BM25 fast path skips the per-term coverage CTE and
+                # COUNT(*) OVER() window when exact total counts are discarded.
+                s1_rows = conn.execute(
+                    "WITH ranked AS MATERIALIZED ("
+                    f"SELECT asset_id, {_RANK} AS rank FROM assets_fts "
+                    "WHERE assets_fts MATCH ? ORDER BY rank LIMIT ?"
+                    ") SELECT a.asset_id, a.kind, a.title, a.level, "
+                    "a.method, a.locator, a.text, a.fields_json, a.tags_json, a.evidence_json, "
+                    "r.rank AS score, 0 AS covered "
+                    "FROM ranked r JOIN assets a ON a.asset_id = r.asset_id",
+                    (stage1_sql.expression, stage1_limit),
+                ).fetchall()
+            else:
+                total_col = ", COUNT(*) OVER() AS _total_rows " if count_total else " "
+                s1_rows = conn.execute(
+                    f"{stage1_sql.with_clause(ranked=True)}SELECT a.asset_id, a.kind, a.title, a.level, "
+                    "a.method, a.locator, a.text, a.fields_json, a.tags_json, a.evidence_json, "
+                    "r.rank AS score, cov.covered AS covered"
+                    f"{total_col}"
+                    f"FROM assets a {_COVERED} JOIN ranked r ON r.asset_id = a.asset_id "
+                    f"WHERE {stage1_sql.where} ORDER BY {stage1_sql.order} LIMIT ? OFFSET 0",
+                    (*stage1_sql.params_for(ranked=True), stage1_limit),
+                ).fetchall()
+            need_rows = min(max(int(query.limit) + int(query.offset), 20), 60)
+            narrow_set = set(narrow_terms)
+            has_specific_dropped = any(
+                0 < df_by_term.get(t, 0) <= 0.05 * total_assets
+                for t in full_terms
+                if t not in narrow_set
+            )
+            if len(s1_rows) >= need_rows or (len(s1_rows) > 0 and not has_specific_dropped):
+                rescored: list[tuple[int, float, str, Any]] = []
+                for row in s1_rows:
+                    all_toks, all_stems = _doc_token_sets(row)
+                    true_covered = sum(
+                        1 for term in full_terms if _term_matches_doc(term, all_toks, all_stems)
+                    )
+                    rescored.append((-true_covered, float(row["score"]), str(row["asset_id"]), row))
+                rescored.sort(key=lambda item: (item[0], item[1], item[2]))
+                start = max(int(query.offset), 0)
+                end = start + max(int(query.limit), 0)
+                page = rescored[start:end]
+                hits = [
+                    _hit(
+                        {
+                            "asset_id": row["asset_id"],
+                            "kind": row["kind"],
+                            "title": row["title"],
+                            "level": row["level"],
+                            "method": row["method"],
+                            "locator": row["locator"],
+                            "text": row["text"],
+                            "fields_json": row["fields_json"],
+                            "tags_json": row["tags_json"],
+                            "evidence_json": row["evidence_json"],
+                            "score": score,
+                            "covered": -neg_cov,
+                        },
+                        query.text,
+                        len(full_terms),
+                    )
+                    for neg_cov, score, _aid, row in page
+                ]
+                for asset_id, files in store.asset_files([hit["asset_id"] for hit in hits]).items():
+                    for hit in hits:
+                        if hit["asset_id"] == asset_id:
+                            hit["files"] = files
+                total = int(s1_rows[0]["_total_rows"]) if (count_total and s1_rows) else len(hits)
+                if _fts_meta is not None:
+                    _fts_meta["fts_stage"] = "stage1_high_idf"
+                    _fts_meta["fts_narrow_terms"] = list(narrow_terms)
+                return hits, total
+            relaxed_from_stage1 = True
+            if _fts_meta is not None:
+                _fts_meta["fts_narrow_terms"] = list(narrow_terms)
+
     sql = build_query(store, query)
     covered = _COVERED if sql.has_text else ""
-    conn = store.conn
     total_col = ", COUNT(*) OVER() AS _total_rows " if count_total else " "
     rows = conn.execute(
         f"{sql.with_clause(ranked=True)}SELECT a.asset_id, a.kind, a.title, a.level, a.method, a.locator, a.text, "
@@ -981,6 +1236,8 @@ def _run_search(
         for hit in hits:
             if hit["asset_id"] == asset_id:
                 hit["files"] = files
+    if _fts_meta is not None:
+        _fts_meta["fts_stage"] = "stage2_full" if relaxed_from_stage1 else "full"
     return hits, total
 
 
@@ -1244,14 +1501,20 @@ def fold_copies(store: Store, hits: list[dict[str, Any]]) -> list[dict[str, Any]
     return _mark_copies(store, out, clusters)
 
 
-def _word_page(store: Store, query: SearchQuery, alias_text: str) -> tuple[list[dict[str, Any]], int]:
+def _word_page(
+    store: Store,
+    query: SearchQuery,
+    alias_text: str,
+    *,
+    _fts_meta: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
     """A page of word hits with copies folded. More is ranked than asked for, so folding leaves the page full."""
     need = max(query.limit + query.offset, 1)
     wide = replace(query, limit=min(max(need * 3, 12), 500), offset=0)
     if alias_text:
-        hits, total = _word_search_with_aliases(store, wide, alias_text)
+        hits, total = _word_search_with_aliases(store, wide, alias_text, _fts_meta=_fts_meta)
     else:
-        hits, total = run_search(store, wide)
+        hits, total = _run_search(store, wide, count_total=True, _fts_meta=_fts_meta)
     return fold_copies(store, hits)[query.offset : query.offset + query.limit], total
 
 
@@ -1376,12 +1639,18 @@ def _dedupe_items(
     return out
 
 
-def _word_search_with_aliases(store: Store, query: SearchQuery, alias_text: str) -> tuple[list[dict[str, Any]], int]:
+def _word_search_with_aliases(
+    store: Store,
+    query: SearchQuery,
+    alias_text: str,
+    *,
+    _fts_meta: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
     """Supplement low-coverage word hits with alias hits without demoting strong exact matches."""
     need = max(query.limit + query.offset, 1)
     pool = max(need * 2, 40)
-    primary, total = run_search(store, replace(query, limit=pool, offset=0))
-    alias_hits, alias_total = run_search(store, replace(query, text=alias_text, limit=pool, offset=0))
+    primary, total = _run_search(store, replace(query, limit=pool, offset=0), count_total=True, _fts_meta=_fts_meta)
+    alias_hits, alias_total = _run_search(store, replace(query, text=alias_text, limit=pool, offset=0), count_total=False)
     if not alias_hits:
         return primary[query.offset : query.offset + query.limit], total
     strong = [hit for hit in primary if float(hit.get("coverage") or 0.0) >= 0.5]
@@ -1443,22 +1712,25 @@ def _hybrid_search_impl(
         raise ValueError(f"unknown search mode {mode!r}; expected auto, word, vector, or hybrid")
     t_start = time.perf_counter() if _xray is not None else 0.0
     stages_ms: dict[str, float] = {} if _xray is not None else {}
+    fts_meta: dict[str, Any] | None = {} if _xray is not None else None
 
     if not query.text or query.min_coverage > 0:
         t0 = time.perf_counter() if _xray is not None else 0.0
         if query.min_coverage > 0 and query.text:
             need = max(query.limit + query.offset, 1)
             wide = replace(query, limit=min(max(need * 3, 12), 500), offset=0)
-            hits, total = run_search(store, wide)
+            hits, total = _run_search(store, wide, count_total=True, _fts_meta=fts_meta)
             hits = fold_copies(store, hits)[query.offset : query.offset + query.limit]
         else:
-            hits, total = run_search(store, query)
+            hits, total = _run_search(store, query, count_total=True, _fts_meta=fts_meta)
         if _xray is not None:
             stages_ms["word_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
             stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
             _xray.update({
                 "query": query.text or "",
                 "mode": "word",
+                "fts_stage": (fts_meta or {}).get("fts_stage", "full"),
+                **({"fts_narrow_terms": fts_meta["fts_narrow_terms"]} if fts_meta and "fts_narrow_terms" in fts_meta else {}),
                 "weights": {"word": 1.0, "vec": 0.0, "alias_word": 0.0, "alias_vec": 0.0, "sparse": 0.0},
                 "expanded_aliases": [],
                 "pruned_aliases": [],
@@ -1501,13 +1773,15 @@ def _hybrid_search_impl(
     has_vectors = encoder is not None and store.vector_count(encoder.name) > 0
     if mode == "word" or (mode == "auto" and not has_vectors):
         t0 = time.perf_counter() if _xray is not None else 0.0
-        hits, total = _word_page(store, query, alias_text)
+        hits, total = _word_page(store, query, alias_text, _fts_meta=fts_meta)
         if _xray is not None:
             stages_ms["word_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
             stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
             _xray.update({
                 "query": query.text,
                 "mode": "word",
+                "fts_stage": (fts_meta or {}).get("fts_stage", "full"),
+                **({"fts_narrow_terms": fts_meta["fts_narrow_terms"]} if fts_meta and "fts_narrow_terms" in fts_meta else {}),
                 "weights": {"word": 1.0, "vec": 0.0, "alias_word": 0.0, "alias_vec": 0.0, "sparse": 0.0},
                 "expanded_aliases": expanded_terms,
                 "pruned_aliases": [],
@@ -1619,7 +1893,7 @@ def _hybrid_search_impl(
 
     pool = max(need * 2, 60)
     t_w = time.perf_counter() if _xray is not None else 0.0
-    word_hits, word_total = run_search(store, replace(query, limit=pool, offset=0))
+    word_hits, word_total = _run_search(store, replace(query, limit=pool, offset=0), count_total=True, _fts_meta=fts_meta)
     if _xray is not None:
         stages_ms["word_ms"] = round((time.perf_counter() - t_w) * 1000.0, 3)
 
@@ -1660,6 +1934,8 @@ def _hybrid_search_impl(
             _xray.update({
                 "query": query.text,
                 "mode": "hybrid",
+                "fts_stage": (fts_meta or {}).get("fts_stage", "full"),
+                **({"fts_narrow_terms": fts_meta["fts_narrow_terms"]} if fts_meta and "fts_narrow_terms" in fts_meta else {}),
                 "weights": {"word": 1.0, "vec": 0.0, "alias_word": 0.0, "alias_vec": 0.0, "sparse": 0.0},
                 "expanded_aliases": expanded_terms,
                 "pruned_aliases": pruned_alias_terms,
@@ -2041,6 +2317,8 @@ def _hybrid_search_impl(
         _xray.update({
             "query": query.text,
             "mode": "hybrid",
+            "fts_stage": (fts_meta or {}).get("fts_stage", "full"),
+            **({"fts_narrow_terms": fts_meta["fts_narrow_terms"]} if fts_meta and "fts_narrow_terms" in fts_meta else {}),
             "weights": {
                 "word": w_word,
                 "vec": w_vec,

@@ -70,9 +70,27 @@ def tokenize(text: str) -> list[str]:
     return tokens
 
 
+def extra_rf_tokens(text: str) -> list[str]:
+    """Additive RF formula, unit, spelling, part-number, and CamelCase index tokens."""
+    from .formula_normalizer import normalize_index_tokens
+
+    return normalize_index_tokens(text)
+
+
 def token_string(text: str) -> str:
-    """Whitespace-joined tokens, the form stored in the full-text index."""
-    return " ".join(tokenize(text))
+    """Whitespace-joined tokens, the form stored in the full-text index.
+
+    Keeps the exact output of ``tokenize(text)`` first and appends only new
+    additive normalized RF tokens not already emitted by ``tokenize(text)``.
+    """
+    base = tokenize(text)
+    if not base:
+        return ""
+    seen = set(base)
+    extras = [tok for tok in extra_rf_tokens(text) if tok not in seen]
+    if not extras:
+        return " ".join(base)
+    return " ".join([*base, *extras])
 
 
 def text_hash(text: str) -> str:

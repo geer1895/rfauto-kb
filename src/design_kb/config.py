@@ -102,6 +102,8 @@ class ModelSettings:
     # Where vectors are looked up: empty (an approximate index when its extra is installed, else the
     # exact in-memory scan), "flat" (always the exact scan), "usearch" or "sqlite-vec".
     vector_index: str = ""
+    # Preferred ONNX Runtime execution provider: empty/"cpu", "dml", "cuda", "coreml", "openvino", or "auto".
+    onnx_provider: str = ""
 
 
 @dataclass

@@ -61,6 +61,15 @@ def _doc_header(rows: Sequence[Any], max_chars: int = 240) -> tuple[str, str]:
     return "", ""
 
 
+def _call_token_embeddings(
+    token_fn: Any, full_text: str, *, max_length: int, prefer_space: str
+) -> tuple[list[tuple[int, int]], list[list[float]]]:
+    try:
+        return token_fn(full_text, max_length=max_length, prefer_space=prefer_space)
+    except TypeError:
+        return token_fn(full_text, max_length=max_length)
+
+
 def late_chunk_file(
     store: Store,
     file_id: str,
@@ -71,8 +80,19 @@ def late_chunk_file(
     namespace: str = "late",
     max_asset_chars: int = 600,
     dry_run: bool = False,
+    space: str = "dense",
 ) -> dict[str, Any]:
-    """Compute contextualized vectors for a file's short assets without mutating ``assets``."""
+    """Compute contextualized vectors for a file's short assets without mutating ``assets``.
+
+    ``space`` strictly separates ``"dense"`` pooled vectors (stored in ``asset_vectors``)
+    from ``"colbert"`` token matrices (stored via ``store.set_colbert_vectors``).
+    When ``space="dense"`` and an encoder emits ColBERT-space token embeddings, pooled
+    ColBERT vectors are never written into ``asset_vectors`` (contextual-window dense
+    passages are encoded instead).
+    """
+    norm_space = (space or "dense").strip().lower()
+    if norm_space not in ("dense", "colbert"):
+        raise ValueError(f"unknown late chunking space {space!r}; expected 'dense' or 'colbert'")
     encoder_key = _encoder_key(encoder, namespace)
     rows = store.conn.execute(
         "SELECT a.asset_id, a.kind, a.title, a.text, fa.ordinal "
@@ -87,6 +107,7 @@ def late_chunk_file(
             "file_id": str(file_id),
             "namespace": namespace,
             "encoder_key": encoder_key,
+            "space": norm_space,
             "mode": "empty",
             "assets_total": 0,
             "assets_eligible": 0,
@@ -122,6 +143,7 @@ def late_chunk_file(
             "file_id": str(file_id),
             "namespace": namespace,
             "encoder_key": encoder_key,
+            "space": norm_space,
             "mode": "none_eligible",
             "assets_total": len(rows),
             "assets_eligible": 0,
@@ -133,10 +155,66 @@ def late_chunk_file(
     token_fn = getattr(encoder, "encode_token_embeddings", None)
     offsets: list[tuple[int, int]] | None = None
     token_vecs: list[list[float]] | None = None
+
+    if norm_space == "colbert":
+        pooled_count = 0
+        skipped_count = 0
+        setter = getattr(store, "set_colbert_vectors", None)
+        if not dry_run and not callable(setter):
+            raise NotImplementedError(
+                "Store does not implement set_colbert_vectors(asset_id, encoder_key, vectors)"
+            )
+        if callable(token_fn):
+            try:
+                offsets, token_vecs = _call_token_embeddings(
+                    token_fn, full_text, max_length=max_tokens, prefer_space="colbert"
+                )
+                if not (offsets and token_vecs and len(offsets) == len(token_vecs)):
+                    offsets, token_vecs = None, None
+            except (RuntimeError, NotImplementedError):
+                offsets, token_vecs = None, None
+        if offsets is not None and token_vecs is not None:
+            for row, start_char, end_char, _block in eligible:
+                selected = [
+                    vec
+                    for (off_s, off_e), vec in zip(offsets, token_vecs, strict=True)
+                    if off_e > off_s and off_e > start_char and off_s < end_char
+                ]
+                if not selected:
+                    skipped_count += 1
+                    continue
+                norm_vecs = [_unit([float(v) for v in vec]) for vec in selected]
+                if not dry_run and callable(setter):
+                    setter(str(row["asset_id"]), encoder_key, norm_vecs)
+                pooled_count += 1
+        else:
+            skipped_count = len(eligible)
+        if not dry_run and pooled_count > 0:
+            store.commit()
+        return {
+            "file_id": str(file_id),
+            "namespace": namespace,
+            "encoder_key": encoder_key,
+            "space": "colbert",
+            "mode": "late_chunking_colbert",
+            "assets_total": len(rows),
+            "assets_eligible": len(eligible),
+            "assets_pooled": pooled_count,
+            "assets_skipped": skipped_count,
+            "dry_run": dry_run,
+        }
+
+    enc_space = str(getattr(encoder, "token_embedding_space", "dense") or "dense").strip().lower()
+    space_guard: str | None = None
     mode = "contextual_window"
-    if callable(token_fn):
+    if enc_space == "colbert":
+        # Strict dense vs ColBERT projection space separation: never pool ColBERT vectors into dense storage.
+        space_guard = "avoided_colbert_to_dense_mix"
+    elif callable(token_fn):
         try:
-            offsets, token_vecs = token_fn(full_text, max_length=max_tokens)
+            offsets, token_vecs = _call_token_embeddings(
+                token_fn, full_text, max_length=max_tokens, prefer_space="dense"
+            )
             if offsets and token_vecs and len(offsets) == len(token_vecs):
                 mode = "late_chunking"
             else:
@@ -184,10 +262,11 @@ def late_chunk_file(
         store.commit()
         invalidate_index(store, encoder_key)
 
-    return {
+    result: dict[str, Any] = {
         "file_id": str(file_id),
         "namespace": namespace,
         "encoder_key": encoder_key,
+        "space": "dense",
         "mode": mode,
         "assets_total": len(rows),
         "assets_eligible": len(eligible),
@@ -195,6 +274,9 @@ def late_chunk_file(
         "assets_skipped": skipped_count,
         "dry_run": dry_run,
     }
+    if space_guard is not None:
+        result["space_guard"] = space_guard
+    return result
 
 
 def late_chunk_library(
@@ -205,8 +287,12 @@ def late_chunk_library(
     max_siblings_per_file: int = 40,
     namespace: str = "late",
     dry_run: bool = False,
+    space: str = "dense",
 ) -> dict[str, Any]:
-    """Run late chunking across library files, skipping mega-index files (P-112)."""
+    """Run late chunking across library files, skipping mega-index files."""
+    norm_space = (space or "dense").strip().lower()
+    if norm_space not in ("dense", "colbert"):
+        raise ValueError(f"unknown late chunking space {space!r}; expected 'dense' or 'colbert'")
     encoder_key = _encoder_key(encoder, namespace)
     file_rows = store.conn.execute(
         "SELECT file_id, COUNT(*) AS n_assets FROM file_assets "
@@ -229,6 +315,7 @@ def late_chunk_library(
             encoder,
             namespace=namespace,
             dry_run=dry_run,
+            space=norm_space,
         )
         files_processed += 1
         assets_pooled += int(res["assets_pooled"])
@@ -236,6 +323,7 @@ def late_chunk_library(
     return {
         "namespace": namespace,
         "encoder_key": encoder_key,
+        "space": norm_space,
         "files_processed": files_processed,
         "files_skipped_mega": files_skipped_mega,
         "assets_pooled": assets_pooled,
