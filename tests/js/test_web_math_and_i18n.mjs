@@ -291,3 +291,35 @@ test('i18n includes Loop Bench v6.0 keys in both zh and en', () => {
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
   }
 });
+
+test('i18n includes Loop Bench v6.1 keys and updated 24-feature copy in both zh and en', () => {
+  const required = [
+    'search.federated',
+    'search.libPrimary',
+    'search.ftsStage',
+    'curves.hygieneTitle',
+    'curves.hygieneBadge',
+    'curves.hygieneNorm',
+    'curves.hygieneRecip',
+    'curves.hygieneMono',
+    'curves.hygieneUnit',
+    'pareto.robTitle',
+    'pareto.robDerivedBadge',
+    'pareto.robPlateau',
+    'pareto.robModerate',
+    'pareto.robCliff',
+    'lab.xrayFtsStage',
+    'lab.secModelsDoctor',
+    'lab.btnModelsDoctor',
+    'lab.doctorEps',
+    'lab.doctorParsers',
+  ];
+  for (const key of required) {
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
+  }
+  assert.match(DICT.zh['guide.title'], /v6\.1/);
+  assert.match(DICT.en['guide.title'], /v6\.1/);
+  assert.match(DICT.zh['lab.secFeatures'], /24/);
+  assert.match(DICT.en['lab.secFeatures'], /24/);
+});

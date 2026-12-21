@@ -1368,3 +1368,107 @@ def sparse_embed(store: Store, encoder: Any, **kwargs: Any) -> dict[str, int]:
     from .multi_head import embed_sparse
 
     return embed_sparse(store, encoder, **kwargs)
+
+
+def robustness_atlas_report(
+    store: Store,
+    *,
+    template: str,
+    metric: str = "s11_max_db",
+    radius_pct: float = 0.08,
+    top_k: int = 10,
+    allow_fake: bool = False,
+) -> dict[str, Any]:
+    """Compute empirical neighborhood robustness rankings for ``template``."""
+    from .robustness import compute_robustness_atlas
+
+    report = compute_robustness_atlas(
+        store,
+        template=template,
+        metric=metric,
+        radius_pct=radius_pct,
+        top_k=top_k,
+        allow_fake=allow_fake,
+    )
+    return {"ok": True, **report}
+
+
+def sparam_hygiene_report(
+    store: Store | None,
+    target: str | None = None,
+    *,
+    path: Path | str | None = None,
+    use_numpy: bool = True,
+) -> dict[str, Any]:
+    """Audit S-parameter passivity, reciprocity, and sweep hygiene for an asset or file."""
+    from .sparam_hygiene import inspect_sparam_asset, inspect_sparam_file
+
+    if path is not None:
+        report = inspect_sparam_file(path, use_numpy=use_numpy)
+    elif target:
+        if store is None:
+            raise ValueError("store is required when inspecting by asset_id")
+        report = inspect_sparam_asset(store, target, use_numpy=use_numpy)
+    else:
+        raise ValueError("either target asset_id or path must be provided")
+    return {"ok": True, **report}
+
+
+def federated_search_assets(
+    store: Store,
+    query: SearchQuery | str,
+    attached_specs: Any,
+    *,
+    mode: str = "auto",
+    limit: int = 20,
+    rrf_k: int = 60,
+    encoder: Any = None,
+    reranker: Any = None,
+    expand: bool = True,
+) -> dict[str, Any]:
+    """Run read-only federated search across the primary library and attached libraries."""
+    from .federation import federated_search
+
+    sq = SearchQuery(text=query, limit=limit) if isinstance(query, str) else query
+    res = federated_search(
+        store,
+        sq,
+        attached_specs,
+        mode=mode,
+        limit=limit,
+        rrf_k=rrf_k,
+        encoder=encoder,
+        reranker=reranker,
+        expand=expand,
+    )
+    return {"ok": True, **res}
+
+
+def compat_scan_report(folder: Path | str, *, max_files: int = 50_000) -> dict[str, Any]:
+    """Inspect a folder read-only and report connector compatibility and extra hints."""
+    from .compat import inspect_folder_compat
+
+    report = inspect_folder_compat(Path(folder), max_files=max_files)
+    ok = "error" not in report
+    return {"ok": ok, **report}
+
+
+def models_doctor_report(config: Any) -> dict[str, Any]:
+    """Inspect ONNX Runtime providers, local model folders, and optional parsers offline."""
+    from .compat import models_doctor
+
+    report = models_doctor(config)
+    return {"ok": True, **report}
+
+
+def duckdb_analytics_report(
+    store: Store,
+    *,
+    use_duckdb: bool = False,
+    template: str | None = None,
+) -> dict[str, Any]:
+    """Compute per-template facet analytics via optional read-only DuckDB or SQLite fallback."""
+    from .duckdb_bridge import facet_analytics_summary
+
+    report = facet_analytics_summary(store, use_duckdb=use_duckdb, template=template)
+    return {"ok": True, **report}

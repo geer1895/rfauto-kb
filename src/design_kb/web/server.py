@@ -1,9 +1,12 @@
-"""Read-only local loopback HTTP server for the Loop Bench v6.0 web workbench."""
+"""Read-only local loopback HTTP server for the Loop Bench v6.1 web workbench."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
+import re
+import shutil
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,6 +57,7 @@ from . import demo_fallback
 MAX_POST_BYTES = 16 * 1024 * 1024  # 16 MiB hard cap on POST bodies
 MAX_SKETCH_POST_BYTES = 64 * 1024  # 64 KiB cap on sketch-search POST bodies
 _MAX_CURVE_POINTS = 500
+_SAFE_METRIC_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _STATIC_DIR = (Path(__file__).resolve().parent.parent / "web_static").resolve()
 
 _CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'"
@@ -746,7 +750,7 @@ def _perf_stats_payload(store: Store, lock: threading.RLock, config: LibraryConf
         "counts": counts,
         "vector_index": config.models.vector_index or "auto",
         "schema_version": schema_version,
-        "ui_version": "6.0",
+        "ui_version": "6.1",
         "demo_fallback": False,
     }
 
@@ -851,8 +855,8 @@ def build_app(
                     data["templates"] = _known_templates(store)
                 is_demo = int(data.get("assets") or 0) == 0
                 data["demo_fallback"] = is_demo
-                data["ui_version"] = "6.0"
-                data["workbench"] = "Loop Bench v6.0"
+                data["ui_version"] = "6.1"
+                data["workbench"] = "Loop Bench v6.1"
                 data["models"] = {
                     "vector_encoder": config.models.vector_encoder,
                     "reranker": config.models.reranker,
@@ -877,13 +881,19 @@ def build_app(
                     if expand_param
                     else config.search.query_expansion
                 )
+                want_federated = _parse_bool((qs.get("federated") or [""])[0])
                 try:
                     limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
                     offset = max(0, int((qs.get("offset") or ["0"])[0]))
                 except ValueError:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit and offset must be integers"})
                     return
-                if _is_empty():
+                use_federated = (
+                    want_federated
+                    and config.feature_enabled("multi_lib_federation")
+                    and bool(config.attached_libraries)
+                )
+                if _is_empty() and not use_federated:
                     self._send_json(
                         HTTPStatus.OK,
                         demo_fallback.demo_search(q=q, kinds=kinds or None, limit=limit, offset=offset),
@@ -899,19 +909,39 @@ def build_app(
                     return
                 with lock:
                     try:
-                        res = search_assets(
-                            store,
-                            text=q,
-                            kinds=kinds or None,
-                            roots=roots or None,
-                            limit=limit,
-                            offset=offset,
-                            encoder=enc,
-                            reranker=rr,
-                            mode=mode,
-                            expand=use_expand,
-                            extra_synonyms=extra,
-                        )
+                        if use_federated:
+                            from ..federation import federated_search
+
+                            res = federated_search(
+                                store,
+                                SearchQuery(
+                                    text=q,
+                                    kinds=kinds or None,
+                                    roots=roots or None,
+                                    limit=limit,
+                                    offset=offset,
+                                ),
+                                config.attached_libraries,
+                                mode=mode,
+                                limit=limit,
+                                encoder=enc,
+                                reranker=rr,
+                                expand=use_expand,
+                            )
+                        else:
+                            res = search_assets(
+                                store,
+                                text=q,
+                                kinds=kinds or None,
+                                roots=roots or None,
+                                limit=limit,
+                                offset=offset,
+                                encoder=enc,
+                                reranker=rr,
+                                mode=mode,
+                                expand=use_expand,
+                                extra_synonyms=extra,
+                            )
                     except (ValueError, RuntimeError, OSError) as exc:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "total": 0, "hits": []})
                         return
@@ -1627,7 +1657,7 @@ def build_app(
                 )
                 return
 
-            # ---- Loop Bench v6.0 Endpoints ----
+            # ---- Loop Bench v6.0 / v6.1 Endpoints ----
 
             if path == "/api/features":
                 try:
@@ -1899,6 +1929,122 @@ def build_app(
                         include_resolved=include_resolved,
                     )
                 self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/robustness":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "query parameter template is required"})
+                    return
+                metric = (qs.get("metric") or ["s11_max_db"])[0].strip() or "s11_max_db"
+                if not _SAFE_METRIC_RE.match(metric):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"invalid metric identifier: {metric!r}"})
+                    return
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                try:
+                    raw_radius = _parse_float((qs.get("radius_pct") or [""])[0])
+                    radius_pct = 0.08 if raw_radius is None else raw_radius
+                    if radius_pct <= 0.0 or radius_pct > 5.0:
+                        raise ValueError("radius_pct must be in (0, 5.0]")
+                    top_k = max(1, min(int((qs.get("top_k") or ["10"])[0]), 50))
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if _is_empty():
+                    self._send_json(
+                        HTTPStatus.OK,
+                        demo_fallback.demo_robustness(
+                            template,
+                            metric=metric,
+                            radius_pct=radius_pct,
+                            top_k=top_k,
+                        ),
+                    )
+                    return
+                from ..robustness import compute_robustness_atlas
+
+                with lock:
+                    res = compute_robustness_atlas(
+                        store,
+                        template=template,
+                        metric=metric,
+                        radius_pct=radius_pct,
+                        top_k=top_k,
+                        allow_fake=allow_fake,
+                    )
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/sparam-hygiene":
+                if "path" in qs or "file" in qs:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "arbitrary filesystem paths are not allowed; pass asset_id only"},
+                    )
+                    return
+                asset_id = (qs.get("asset_id") or [""])[0].strip()
+                if not asset_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "query parameter asset_id is required"})
+                    return
+                if _is_empty():
+                    code, payload = demo_fallback.demo_sparam_hygiene(asset_id)
+                    self._send_json(code, payload)
+                    return
+                from ..sparam_hygiene import inspect_sparam_asset
+
+                try:
+                    with lock:
+                        res = inspect_sparam_asset(store, asset_id)
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                except (ValueError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/models-doctor":
+                try:
+                    from ..compat import models_doctor
+
+                    payload = models_doctor(config)
+                except ImportError:
+                    providers: list[str] = []
+                    ort_installed = importlib.util.find_spec("onnxruntime") is not None
+                    if ort_installed:
+                        try:
+                            import onnxruntime as _ort
+
+                            providers = list(_ort.get_available_providers())
+                        except Exception:
+                            providers = []
+                    parsers = {
+                        mod: {"available": importlib.util.find_spec(mod) is not None, "kind": "python"}
+                        for mod in ("pypdf", "pdfplumber", "pypdfium2", "rapidocr_onnxruntime", "docling", "PIL", "duckdb", "watchdog")
+                    }
+                    parsers["mineru"] = {"available": bool(shutil.which("mineru") or shutil.which("magic-pdf")), "kind": "cli"}
+                    parsers["marker_single"] = {"available": bool(shutil.which("marker_single")), "kind": "cli"}
+                    payload = {
+                        "fallback": True,
+                        "onnxruntime": {
+                            "installed": ort_installed,
+                            "version": None,
+                            "available_providers": providers,
+                            "configured_provider": "",
+                            "resolved_providers": [],
+                            "error": None,
+                        },
+                        "vector_encoder": {"configured": bool(config.models.vector_encoder), "spec": config.models.vector_encoder or ""},
+                        "reranker": {"configured": bool(config.models.reranker), "spec": config.models.reranker or ""},
+                        "parsers": parsers,
+                        "recommended_extras": [],
+                        "notes": ["compat.models_doctor module not yet installed; showing runtime probe fallback"],
+                    }
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, payload)
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})

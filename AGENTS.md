@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.5.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.6.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -13,8 +13,10 @@
 ## Essential Commands
 
 ```bash
-# Health & demo (always isolated to your chosen --home)
+# Health, compatibility & demo (always isolated to your chosen --home)
 dkb --home /path/to/lib doctor
+dkb --home /path/to/lib compat
+dkb --home /path/to/lib models doctor
 dkb demo --dir /path/to/demo
 
 # Scan / read single file (source root is never modified)
@@ -35,17 +37,19 @@ dkb --home /path/to/lib graph explain SRC_ID DST_ID --json
 dkb --home /path/to/lib dimensionless --f0 5.8 --er 3.55 --template wilkinson_power_divider --json
 dkb --home /path/to/lib fidelity-bias wilkinson_power_divider --json
 dkb --home /path/to/lib hypergraph impact wilkinson_power_divider --from-substrate ro4350b --to-substrate fr4 --json
+dkb --home /path/to/lib robustness wilkinson_power_divider --json
+dkb --home /path/to/lib sparam-hygiene ASSET_ID --json
 dkb --home /path/to/lib eval FILE --json   # exits 1 if thresholds fail
 
-# Modular features & plugins (18 built-in: 10 Default ON, 8 Default OFF)
+# Modular features & plugins (24 built-in: 14 Default ON, 10 Default OFF)
 dkb --home /path/to/lib features list
-dkb --home /path/to/lib features enable late_chunking
+dkb --home /path/to/lib features enable multi_lib_federation
 dkb --home /path/to/lib features disable raptor_llm_tree
 
 # Interfaces
 dkb --home /path/to/lib mcp --profile compact   # 7-tool compact surface for local models
-dkb --home /path/to/lib mcp --profile full      # full 41-tool surface
-dkb --home /path/to/lib serve --port 8766       # Loop Bench v6.0 local web UI
+dkb --home /path/to/lib mcp --profile full      # full 44-tool surface
+dkb --home /path/to/lib serve --port 8766       # Loop Bench v6.1 local web UI
 ```
 
 Note: always pass `--home` **before** the subcommand.

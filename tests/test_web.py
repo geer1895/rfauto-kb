@@ -120,7 +120,7 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         code, _, raw = _get(f"{base}/api/status")
         st = json.loads(raw)
         assert code == 200 and st["demo_fallback"] is True and "wilkinson_power_divider" in st["templates"]
-        assert st.get("ui_version") == "6.0"
+        assert st.get("ui_version") == "6.1"
 
         code, _, raw = _get(f"{base}/api/case?template=wilkinson_power_divider")
         card = json.loads(raw)
@@ -251,8 +251,42 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         code, hdrs, raw = _get(f"{base}/api/perf-stats")
         _assert_security_headers(hdrs)
         ps = json.loads(raw)
-        assert code == 200 and ps["demo_fallback"] is True and ps["ui_version"] == "6.0"
+        assert code == 200 and ps["demo_fallback"] is True and ps["ui_version"] == "6.1"
         assert ps["counts"]["antenna_patterns"] == 1 and "hyperedges" in ps["counts"]
+
+        # Wave 29B v6.1 endpoints in demo fallback mode
+        code, hdrs, raw = _get(f"{base}/api/robustness?template=wilkinson_power_divider&top_k=5")
+        _assert_security_headers(hdrs)
+        rob = json.loads(raw)
+        assert code == 200 and rob["demo_fallback"] is True and rob["derived"] is True
+        assert rob["not_a_solver_result"] is True and rob["tier_counts"]["plateau"] >= 1
+        assert rob["designs"][0]["robustness_tier"] == "plateau"
+
+        code, _, _ = _get(f"{base}/api/robustness")
+        assert code == 400
+
+        code, _, _ = _get(f"{base}/api/robustness?template=wilkinson_power_divider&metric=bad;drop")
+        assert code == 400
+
+        code, hdrs, raw = _get(f"{base}/api/sparam-hygiene?asset_id=demo-curve-wpd-24")
+        _assert_security_headers(hdrs)
+        hyg = json.loads(raw)
+        assert code == 200 and hyg["demo_fallback"] is True and hyg["is_health_verdict"] is False
+        assert hyg["derived"] is True and hyg["not_a_solver_result"] is True
+        assert hyg["max_singular_value"] is not None
+
+        code, _, _ = _get(f"{base}/api/sparam-hygiene?path=secret.s2p")
+        assert code == 400
+
+        code, _, _ = _get(f"{base}/api/sparam-hygiene?asset_id=missing-curve")
+        assert code == 404
+
+        code, hdrs, raw = _get(f"{base}/api/models-doctor")
+        _assert_security_headers(hdrs)
+        doc = json.loads(raw)
+        assert code == 200 and isinstance(doc, dict)
+        assert "onnxruntime" in doc and "available_providers" in doc["onnxruntime"]
+        assert "parsers" in doc and isinstance(doc["parsers"], dict)
 
         code, _, _ = _get(f"{base}/api/graph/does-not-exist")
         assert code == 404
@@ -1125,7 +1159,119 @@ def test_v5_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
         ps = json.loads(raw)
         assert code == 200 and ps["demo_fallback"] is False and ps["db_bytes"] > 0
         assert ps["counts"]["antenna_patterns"] == 1 and ps["counts"]["hyperedges"] >= 2
-        assert ps["ui_version"] == "6.0" and ps["schema_version"] == 11
+        assert ps["ui_version"] == "6.1" and ps["schema_version"] == 11
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_store.close()
+
+
+def test_v61_robustness_sparam_hygiene_models_doctor_and_federated_search(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
+    data.mkdir()
+    s2p_path = data / "dut.s2p"
+    s2p_path.write_text(
+        "# GHz S MA R 50\n"
+        "2.0 0.25 10 0.85 -40 0.85 -40 0.25 12\n"
+        "2.4 0.08 5  0.94 -60 0.94 -60 0.08 8\n"
+        "2.8 0.22 -10 0.86 -80 0.86 -80 0.22 -8\n",
+        encoding="utf-8",
+    )
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(RootConfig(name="docs", path=data))
+
+    def _run_draft(run_id: str, arm_len: float, s11: float, feasible: bool) -> AssetDraft:
+        return AssetDraft(
+            kind="design_run",
+            title=f"Run {run_id}",
+            text=f"wilkinson run {run_id} arm_len={arm_len} s11={s11}",
+            fields={
+                "run_id": run_id,
+                "template_family": "wilkinson_power_divider",
+                "fidelity_tier": "hfss",
+                "feasible": feasible,
+                "params": {"arm_len_mm": arm_len, "r_iso_ohm": 100.0},
+                "metrics": {"s11_max_db": s11, "s21_min_db": -3.2},
+            },
+        )
+
+    _seed(
+        store,
+        data,
+        "knowledge/rob_runs.json",
+        [
+            _run_draft("r1", 19.5, -24.0, True),
+            _run_draft("r2", 19.6, -23.5, True),
+            _run_draft("r3", 19.7, -23.8, True),
+            _run_draft("r4", 20.0, -24.1, True),
+        ],
+    )
+    store.rebuild_design_facets()
+    sparam_id = store.conn.execute("SELECT asset_id FROM assets WHERE kind = 's_param'").fetchone()[0]
+    store.commit()
+    store.close()
+
+    # Build a second read-only attached library for federated search verification.
+    att_home = tmp_path / "attached_lib"
+    att_data = tmp_path / "attached_data"
+    att_home.mkdir()
+    att_data.mkdir()
+    (att_data / "att_note.md").write_text(
+        "# Attached Wilkinson Note\nwilkinson federated antenna matching study\n",
+        encoding="utf-8",
+    )
+    att_store, att_ing = make_ingestor(att_home)
+    att_ing.scan(RootConfig(name="ext", path=att_data))
+    att_store.commit()
+    att_store.close()
+
+    from design_kb.config import AttachedLibraryConfig
+
+    LibraryConfig(
+        home=home,
+        roots=[RootConfig(name="docs", path=data)],
+        features={"multi_lib_federation": True},
+        attached_libraries=[AttachedLibraryConfig(name="extlib", path=att_home, allow_nda=False, enabled=True)],
+    ).save()
+
+    server, srv_store = build_app(home, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+
+        code, hdrs, raw = _get(f"{base}/api/robustness?template=wilkinson_power_divider&radius_pct=0.08&top_k=4")
+        _assert_security_headers(hdrs)
+        rob = json.loads(raw)
+        assert code == 200 and rob["derived"] is True and rob["not_a_solver_result"] is True
+        assert rob["n_feasible_candidates"] == 4 and rob["designs"][0]["robustness_tier"] == "plateau"
+
+        code, hdrs, raw = _get(f"{base}/api/sparam-hygiene?asset_id={sparam_id}")
+        _assert_security_headers(hdrs)
+        hyg = json.loads(raw)
+        assert code == 200 and hyg["is_health_verdict"] is False and hyg["source"] == "file"
+        assert hyg["n_ports"] == 2 and hyg["n_points"] == 3 and hyg["freq_monotonic_strict"] is True
+        assert hyg["max_singular_value"] is not None
+
+        code, _, _ = _get(f"{base}/api/sparam-hygiene?asset_id=no-such-asset")
+        assert code == 404
+
+        code, _, _ = _get(f"{base}/api/sparam-hygiene?asset_id={sparam_id}&file=dut.s2p")
+        assert code == 400
+
+        code, hdrs, raw = _get(f"{base}/api/models-doctor")
+        _assert_security_headers(hdrs)
+        doc = json.loads(raw)
+        assert code == 200 and isinstance(doc, dict)
+
+        code, hdrs, raw = _get(f"{base}/api/search?q=wilkinson&mode=word&federated=1")
+        _assert_security_headers(hdrs)
+        fed = json.loads(raw)
+        assert code == 200 and fed["federated"] is True
+        aliases = {h.get("library_alias") for h in fed["hits"]}
+        assert "primary" in aliases and "extlib" in aliases
     finally:
         server.shutdown()
         server.server_close()

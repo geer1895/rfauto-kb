@@ -4,6 +4,24 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.6.0 - 2026-12-21
+
+Major multilingual retrieval, 40-connector dialect hardening, empirical robustness & S-parameter telemetry, multi-library federation, DuckDB analytics opt-in, MCP token budgeting, CLI/model diagnostics, 24 built-in features (14 Default ON / 10 Default OFF), 44/7 MCP tools, and Loop Bench v6.1.
+
+### Added
+
+- **English & Bilingual RF Retrieval Engine (`formula_normalizer.py`, `synonyms.py`, `examples/eval_english_rf.yaml`)**: formula, unit, and UK/US spelling normalization before lexical indexing; expanded built-in synonyms to 75 bilingual RF/microwave groups; added 42-query zero-NDA `examples/eval_english_rf.yaml` evaluation suite across 7 categories.
+- **High-IDF FTS5 Turbo & ONNX Execution Provider Controls (`search.py`, `vectors.py`, `config.py`, `late_chunking.py`)**: two-stage high-IDF FTS5 narrowing (`fts_stage`: `stage1_high_idf` / `stage2_full` / `full`) with automatic fallback; configurable ONNX execution providers and P-114 space guard in local vector indexing; improved late-chunking integration.
+- **RF Brain v2, Robustness Atlas & S-Param Physical-Consistency Telemetry (`failure_radar.py`, `em_manifold.py`, `robustness.py`, `sparam_hygiene.py`)**: upgraded Failure Radar v2 and EM Manifold v2; added empirical neighbor robustness flatness ranking (`plateau` / `moderate` / `cliff`, `derived=True`, `not_a_solver_result=True`); added factual S-parameter physical-consistency telemetry (`||S||₂`, reciprocity deviation, frequency monotonicity, unit-mismatch hints, explicitly `is_health_verdict=False`).
+- **Read-Only Multi-Library Federation, DuckDB Analytics & MCP Token Budget (`federation.py`, `duckdb_bridge.py`, `mcp_budget.py`)**: opt-in read-only federated search across `[[attached_libraries]]` with strict NDA isolation and RRF merging; opt-in `duckdb_analytics` bridge for large library aggregations; default-on `mcp_token_budget` payload compaction; expanded MCP `full` profile to **44 tools** (keeping `compact` lean at **7 tools**).
+- **24 Built-In Feature Flags (`features.py`)**: expanded from 18 to **24 declarative features** (**14 Default ON**, **10 Default OFF**) adding `formula_normalizer`, `robustness_atlas`, `sparam_hygiene`, `mcp_token_budget` (ON) and `multi_lib_federation`, `duckdb_analytics` (OFF).
+- **Loop Bench v6.1 (`web/` + `web_static/`)**: bumped `ui_version` to `"6.1"`, added read-only `GET /api/robustness`, `GET /api/sparam-hygiene` (`asset_id` only, no raw filesystem path), `GET /api/models-doctor`, and optional `federated=1` on `GET /api/search`; added Pareto Robustness Flatness badge strip, Curves S-Param Telemetry strip (`"Telemetry (not a verdict)"`), Search library source pills & Retrieval X-Ray FTS Turbo stage pills, Models Doctor status card, and updated 24-feature matrix with full `ZH`/`EN` i18n parity and strict CSP.
+- **Compatibility & Diagnostics Surface**: wired `dkb compat`, `dkb models doctor`, `dkb robustness`, and `dkb sparam-hygiene` entry points in CLI/documentation for release verification.
+
+### Fixed & Hardened
+
+- **40-Connector Dialect Hardening & Golden E2E Matrix (`docs/connectors.md`, `tests/test_connector_golden_matrix.py`)**: hardened Touchstone/VNA CSV, ADS, CAD, PCB, IPC-2581, and instrument dialect parsers; fixed ReDoS-prone regex patterns; verified a 40/40 golden E2E + fuzz matrix with documented depth tiers in `docs/connectors.md`.
+
 ## 0.5.0 - 2026-12-21
 
 Modular feature-toggle plugin architecture (18 built-in features: 10 Default ON / 8 Default OFF), Loop Bench v6.0 RF Lab cockpit, MCP 41-tool full profile, Retrieval X-Ray & PageIndex tree navigation, BGE-M3 multi-head & late-chunking opt-ins, live file watcher, multimodal report/plot bridges, RF Physical Brain, and signed `.dkbpack` v2 packs.

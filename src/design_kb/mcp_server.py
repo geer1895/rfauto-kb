@@ -55,7 +55,8 @@ INSTRUCTIONS_FULL = (
     "evolution and empirical what-if deltas, dkb_auto_dossier exports reproducible design dossiers, "
     "dkb_bench_diagnose performs multimodal bench co-diagnosis, dkb_robustness computes "
     "empirical neighborhood robustness atlases, dkb_sparam_hygiene audits S-parameter passivity, "
-    "reciprocity and sweep hygiene, and dkb_record_note "
+    "reciprocity and sweep hygiene, dkb_compat inspects folder compatibility and optional parser "
+    "recommendations read-only, and dkb_record_note "
     "proposes an evidence-checked note for human review. Heavy read tools accept optional "
     "max_tokens to compact oversized responses within a caller budget. Use dkb_verify_citations to check verbatim "
     "quotes and parameter provenance before citing them. Clients invoking on-demand reads or large "
@@ -145,6 +146,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         browse_document_tree,
         compare_curves,
         compare_design_assets,
+        compat_scan_report,
         consolidate_library,
         consolidate_template,
         design_lineage_timeline,
@@ -167,7 +169,9 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         nearest_eval,
         prior_pack,
         read_single_file,
+        robustness_atlas_report,
         search_assets,
+        sparam_hygiene_report,
         verify_answer_citations,
         waveform_features,
         waveform_search,
@@ -192,7 +196,8 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             return None
         from .vectors import encoder_cached
 
-        return encoder_cached(spec)
+        prov = config.models.onnx_provider
+        return encoder_cached(spec, provider=prov) if prov else encoder_cached(spec)
 
     def get_reranker():
         spec = config.models.reranker
@@ -200,7 +205,8 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             return None
         from .vectors import reranker_cached
 
-        return reranker_cached(spec)
+        prov = config.models.onnx_provider
+        return reranker_cached(spec, provider=prov) if prov else reranker_cached(spec)
 
     def parse(conditions: list[str] | None) -> list[tuple[str, str, str]]:
         from .search import parse_where
@@ -1565,17 +1571,15 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             """Compute empirical neighborhood robustness atlas for ``template``."""
             with lock:
                 try:
-                    from .robustness import compute_robustness_atlas
-
-                    res = compute_robustness_atlas(
+                    res = robustness_atlas_report(
                         store,
-                        template,
+                        template=template,
                         metric=metric,
                         radius_pct=radius_pct,
                         top_k=top_k,
                         allow_fake=allow_fake,
                     )
-                    return _apply_budget({"ok": True, **res}, max_tokens)
+                    return _apply_budget(res, max_tokens)
                 except (ValueError, RuntimeError, OSError, ImportError) as exc:
                     return {"ok": False, "error": str(exc), "template": template}
 
@@ -1584,12 +1588,17 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             """Audit an S-parameter asset for passivity, reciprocity, and sweep hygiene."""
             with lock:
                 try:
-                    from .sparam_hygiene import inspect_sparam_asset
-
-                    res = inspect_sparam_asset(store, asset_id)
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError, ImportError) as exc:
+                    return sparam_hygiene_report(store, asset_id)
+                except (KeyError, ValueError, RuntimeError, OSError, ImportError) as exc:
                     return {"ok": False, "error": str(exc), "asset_id": asset_id}
+
+        @server.tool()
+        def dkb_compat(folder: str, max_files: int = 50_000) -> dict[str, Any]:
+            """Inspect a folder read-only and report connector compatibility and extra hints."""
+            try:
+                return compat_scan_report(folder, max_files=max_files)
+            except (ValueError, RuntimeError, OSError) as exc:
+                return {"ok": False, "error": str(exc), "folder": folder}
 
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
     register(server, store, lock=lock, profile=profile)
@@ -1632,7 +1641,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1", help="http only. Loopback by default.")
     parser.add_argument("--port", type=int, default=8765, help="http only.")
     parser.add_argument("--profile", choices=("compact", "full"), default="full",
-                        help="Tool profile: compact (7 core tools) or full (all 43 tools).")
+                        help="Tool profile: compact (7 core tools) or full (all 44 tools).")
     parser.add_argument("--print-config", action="store_true",
                         help="Print a client registration snippet and exit.")
     args = parser.parse_args(argv)

@@ -1,5 +1,5 @@
-// Loop Bench v6.0 — RF Lab Cockpit (X-Ray, Sketch-to-Design, Failure Radar,
-// Knowledge-Gap Heatmap, Design Lineage + What-If, Auto-Dossier, Feature Flags).
+// Loop Bench v6.1 — RF Lab Cockpit (X-Ray, Sketch-to-Design, Failure Radar,
+// Knowledge-Gap Heatmap, Design Lineage + What-If, Auto-Dossier, Models Doctor, Feature Flags).
 // Pure vanilla ES module: zero CDN, zero unsafe DOM sinks, zero top-level DOM access.
 
 import { t } from './i18n.js';
@@ -107,6 +107,11 @@ function renderXrayResult(container, data, openAsset) {
     .filter(([, v]) => Number.isFinite(Number(v)))
     .map(([k, v]) => ['', `${k}: ${fmtNum(v, 2)} ms`]);
   if (xray.mode) timingItems.unshift(['status-pill', `mode: ${xray.mode}`]);
+  const ftsStage = xray.fts_stage || data.fts_stage;
+  if (ftsStage) {
+    const isTurbo = ftsStage === 'stage1_high_idf' || ftsStage === 'stage2_full';
+    timingItems.push([isTurbo ? 'fts-pill fts-pill-turbo' : 'fts-pill', `${t('lab.xrayFtsStage')}: ${ftsStage}`]);
+  }
   if (data.demo_fallback) timingItems.push(['lab-pill-warn', 'demo_fallback']);
   renderBadgeRow(container, timingItems);
 
@@ -545,6 +550,70 @@ function renderConflicts(container, data) {
   }
 }
 
+function renderModelsDoctor(container, data) {
+  clearEl(container);
+  if (!data || data.error) {
+    container.appendChild(makeEl('div', 'empty', (data && data.error) || t('common.none')));
+    return;
+  }
+  const badges = [];
+  if (data.fallback) badges.push(['lab-pill-warn', t('lab.doctorFallback')]);
+  const ort = data.onnxruntime && typeof data.onnxruntime === 'object' ? data.onnxruntime : {};
+  const ortOk = Boolean(ort.installed);
+  const ortLabel = ortOk && ort.version ? `onnxruntime ${ort.version}` : `onnxruntime: ${ortOk ? t('lab.doctorReady') : t('lab.doctorMissing')}`;
+  badges.push([ortOk ? 'lab-pill-ok' : '', ortLabel]);
+  if (ort.configured_provider) badges.push(['', `EP: ${ort.configured_provider}`]);
+  renderBadgeRow(container, badges);
+
+  const grid = makeEl('div', 'doc-grid');
+
+  const epCard = makeEl('div', 'lab-subcard');
+  epCard.appendChild(makeEl('strong', '', t('lab.doctorEps')));
+  const providers = Array.isArray(ort.available_providers) ? ort.available_providers : [];
+  const epRow = makeEl('div', 'chips lab-cite-row');
+  if (providers.length) {
+    for (const ep of providers) {
+      epRow.appendChild(makeEl('span', 'pill mono lab-pill-ok', String(ep)));
+    }
+  } else {
+    epRow.appendChild(makeEl('span', 'meta', t('common.none')));
+  }
+  epCard.appendChild(epRow);
+  grid.appendChild(epCard);
+
+  const fmtModel = (val) => {
+    if (!val) return 'off';
+    if (typeof val === 'string') return val;
+    if (val.configured) return val.spec || 'configured';
+    return 'off';
+  };
+  const mCard = makeEl('div', 'lab-subcard');
+  mCard.appendChild(makeEl('strong', '', t('lab.doctorModels')));
+  const mList = makeEl('ul', 'compact-list mono');
+  mList.appendChild(makeEl('li', '', `encoder: ${fmtModel(data.vector_encoder)}`));
+  mList.appendChild(makeEl('li', '', `reranker: ${fmtModel(data.reranker)}`));
+  mCard.appendChild(mList);
+  grid.appendChild(mCard);
+
+  const pCard = makeEl('div', 'lab-subcard');
+  pCard.appendChild(makeEl('strong', '', t('lab.doctorParsers')));
+  const parsers = data.parsers && typeof data.parsers === 'object' ? data.parsers : {};
+  const pEntries = Object.entries(parsers);
+  const pRow = makeEl('div', 'chips lab-cite-row');
+  if (pEntries.length) {
+    for (const [name, info] of pEntries) {
+      const ready = typeof info === 'boolean' ? info : Boolean(info && (info.available || info.installed || info.ready));
+      pRow.appendChild(makeEl('span', ready ? 'pill mono lab-pill-ok' : 'pill mono', `${name}: ${ready ? t('lab.doctorReady') : t('lab.doctorMissing')}`));
+    }
+  } else {
+    pRow.appendChild(makeEl('span', 'meta', t('common.none')));
+  }
+  pCard.appendChild(pRow);
+  grid.appendChild(pCard);
+
+  container.appendChild(grid);
+}
+
 function renderFeatureMatrix(container, data) {
   clearEl(container);
   if (!data || data.error) {
@@ -581,6 +650,10 @@ function renderFeatureMatrix(container, data) {
       tr.appendChild(makeEl('td', 'mono', f.feature_id));
       const tdSt = makeEl('td');
       tdSt.appendChild(makeEl('span', f.enabled ? 'pill lab-pill-ok' : 'pill', f.enabled ? 'ON' : 'OFF'));
+      if (f.source && f.source !== 'default') {
+        tdSt.appendChild(document.createTextNode(' '));
+        tdSt.appendChild(makeEl('span', 'pill mono', f.source));
+      }
       tr.appendChild(tdSt);
       tr.appendChild(makeEl('td', '', f.category || '-'));
       const missing = Array.isArray(f.missing_extras) ? f.missing_extras : [];
@@ -609,6 +682,7 @@ export function initLabView({ openAsset }) {
   let lastGap = null;
   let lastConflicts = null;
   let lastFeatures = null;
+  let lastModelsDoctor = null;
 
   const tplSel = document.getElementById('labTpl');
   const xrayInput = document.getElementById('labXrayQ');
@@ -623,6 +697,7 @@ export function initLabView({ openAsset }) {
   const dossierBody = document.getElementById('labDossierBody');
   const conflictsBody = document.getElementById('labConflictsBody');
   const featuresBody = document.getElementById('labFeaturesBody');
+  const modelsDoctorBody = document.getElementById('labModelsDoctorBody');
 
   function getTemplate() {
     return (tplSel && tplSel.value) || (state.templates && state.templates[0]) || 'wilkinson_power_divider';
@@ -793,12 +868,19 @@ export function initLabView({ openAsset }) {
     if (featuresBody) renderFeatureMatrix(featuresBody, lastFeatures);
   }
 
+  async function loadModelsDoctor() {
+    const { data } = await fetchJson('/api/models-doctor');
+    lastModelsDoctor = data;
+    if (modelsDoctorBody) renderModelsDoctor(modelsDoctorBody, lastModelsDoctor);
+  }
+
   async function loadAll() {
     await Promise.all([
       runXray(),
       loadRadarAndGap(),
       loadLineage(),
       loadDossierAndConflicts(),
+      loadModelsDoctor(),
       loadFeatures(),
     ]);
   }
@@ -816,6 +898,7 @@ export function initLabView({ openAsset }) {
   document.getElementById('btnLabRefreshAll')?.addEventListener('click', loadAll);
   document.getElementById('btnLabLineage')?.addEventListener('click', loadLineage);
   document.getElementById('btnLabDossier')?.addEventListener('click', loadDossierAndConflicts);
+  document.getElementById('btnLabModelsDoctor')?.addEventListener('click', loadModelsDoctor);
   document.getElementById('btnLabFeatures')?.addEventListener('click', loadFeatures);
 
   return {
@@ -829,6 +912,7 @@ export function initLabView({ openAsset }) {
       if (lineageData) rerenderLineage();
       if (dossierData) rerenderDossier();
       if (lastConflicts && conflictsBody) renderConflicts(conflictsBody, lastConflicts);
+      if (lastModelsDoctor && modelsDoctorBody) renderModelsDoctor(modelsDoctorBody, lastModelsDoctor);
       if (lastFeatures && featuresBody) renderFeatureMatrix(featuresBody, lastFeatures);
     },
   };

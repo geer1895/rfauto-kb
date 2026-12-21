@@ -340,6 +340,87 @@ def register(
         if not report["ok"]:
             raise typer.Exit(code=1)
 
+    @models_app.command("doctor")
+    def models_doctor_cmd(
+        ctx: typer.Context,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Inspect ONNX Runtime providers, local model folders, and optional parsers offline."""
+        from ..service import models_doctor_report
+
+        session: Session = ctx.obj
+        try:
+            report = models_doctor_report(session.config())
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        ort = report["onnxruntime"]
+        typer.echo(
+            f"onnxruntime: installed={ort['installed']} version={ort.get('version') or '-'} "
+            f"configured_provider={ort.get('configured_provider') or 'cpu'} "
+            f"available={ort.get('available_providers') or []}"
+        )
+        vec = report["vector_encoder"]
+        rr = report["reranker"]
+        typer.echo(
+            f"vector_encoder: spec={vec.get('spec') or 'hashing'} exists={vec.get('exists')} "
+            f"sparse={vec.get('supports_sparse')} colbert={vec.get('supports_colbert')} "
+            f"space={vec.get('token_embedding_space') or '-'} providers={vec.get('active_providers') or []}"
+        )
+        if vec.get("error"):
+            typer.echo(f"  note: {vec['error']}")
+        typer.echo(
+            f"reranker: spec={rr.get('spec') or 'off'} exists={rr.get('exists')} "
+            f"providers={rr.get('active_providers') or []}"
+        )
+        if rr.get("error"):
+            typer.echo(f"  note: {rr['error']}")
+        avail = [k for k, v in report["parsers"].items() if v.get("available")]
+        miss = [k for k, v in report["parsers"].items() if not v.get("available")]
+        typer.echo(f"parsers available ({len(avail)}): {', '.join(avail) or '-'}")
+        typer.echo(f"parsers missing ({len(miss)}): {', '.join(miss) or '-'}")
+        for rec in report.get("recommended_extras") or []:
+            typer.echo(f"recommended [{rec['extra']}]: {rec['install']}")
+
+    @app.command("compat")
+    def compat_cmd(
+        ctx: typer.Context,
+        folder: Annotated[Path, typer.Argument(help="Folder to inspect strictly read-only.")],
+        max_files: Annotated[int, typer.Option("--max-files", help="Maximum number of files to inspect.")] = 50_000,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Inspect a folder read-only and report connector compatibility and extra hints."""
+        from ..service import compat_scan_report
+
+        session: Session = ctx.obj
+        session.close()
+        report = compat_scan_report(folder, max_files=max_files)
+        if json_output:
+            _emit(report, True)
+            if not report.get("ok"):
+                raise typer.Exit(code=1)
+            return
+        if not report.get("ok"):
+            typer.secho(str(report.get("error") or "compatibility scan failed"), err=True)
+            raise typer.Exit(code=1)
+        typer.echo(
+            f"compat: {_n(report['total_files'])} file(s), {_n(report['total_bytes'])} byte(s)"
+            + (" [truncated]" if report.get("truncated") else "")
+        )
+        for cid, info in report.get("by_connector", {}).items():
+            exts = ", ".join(info.get("sample_exts") or [])
+            typer.echo(
+                f"  {cid:18s} {_n(info['count']):>7s}  {info.get('verification_depth', ''):28s}  {exts}"
+            )
+        cat_exts = report.get("catalog_only_exts") or []
+        if cat_exts:
+            shown = ", ".join(f"{item['ext']} ({item['count']})" for item in cat_exts[:15])
+            typer.echo(f"catalog-only exts: {shown}")
+        for rec in report.get("recommended_extras") or []:
+            typer.echo(f"recommended [{rec['extra']}]: {rec['install']}  -- {rec['reason']}")
+
     @app.command()
     def review(
         ctx: typer.Context,
@@ -1331,11 +1412,13 @@ def register(
             store = session.store()
             enc_name = (encoder or "").strip()
             if not enc_name:
-                spec = (session.config().models.vector_encoder or "").strip()
+                cfg = session.config()
+                spec = (cfg.models.vector_encoder or "").strip()
                 if spec:
                     from ..vectors import encoder_cached
 
-                    enc_name = encoder_cached(spec).name
+                    prov = cfg.models.onnx_provider
+                    enc_name = (encoder_cached(spec, provider=prov) if prov else encoder_cached(spec)).name
                 else:
                     row = store.conn.execute("SELECT encoder FROM asset_vectors LIMIT 1").fetchone()
                     enc_name = str(row[0]) if row else "hashing"

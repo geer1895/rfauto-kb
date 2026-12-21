@@ -50,7 +50,7 @@
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # 核心：目录、FTS5、结构化分面、先验、波形指纹
-pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 41 工具模式）
+pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 44 工具模式）
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与本地 OCR
 pip install -e ".[all]"                # 全部宽松许可证可选依赖（不含 AEDT 许可）
 ```
@@ -71,17 +71,17 @@ dkb --home dkb-demo-library serve --port 8780
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
 
-## 0.5.0 主要更新
+## 0.6.0 主要更新
 
-- **模块化插件与功能开关架构（`dkb features`）**：18 项内置能力清晰划分为 10 项默认开启与 8 项默认关闭，支持通过 CLI、`dkb.toml [features]` 或环境变量 `DKB_FEATURE_<ID>=1/0` 动态切换；第三方插件通过 `design_kb.plugins` 入口点扩展。
-- **Loop Bench v6.0 RF Lab 驾驶舱（`dkb serve`）**：新增 **实验室外脑 (RF Lab)** 标签页，集成检索 X-Ray 分数条、拖拽式 Sketch-to-Design S11 草图画布、失败原型雷达、知识盲区 SVG 热图、设计血缘时间机与 What-If 雅可比近似、证据锁定自动档案（Markdown/LaTeX + 引文证书）、双时态冲突列表与实时 18 项开关矩阵，对应 10 个新增 `/api/*` 接口。
-- **MCP 41 工具完整面**：`full` 模式扩展至 41 个工具，`compact` 模式继续保持 7 个精简工具面向本地模型。
-- **检索透明化、目录树与可选高阶检索**：新增检索 X-Ray（`GET /api/search/explain`）、确定性 PageIndex 目录树（`GET /api/tree`），以及默认关闭的 BGE-M3 多头混合检索、延迟分块与 LLM 抽象式 RAPTOR 摘要树。
-- **实时监听、多模态解析与签名 `.dkbpack` v2**：新增可选 `dkb watch` 文件监听、本地 MinerU/Marker PDF 桥接、视觉页索引、位图曲线数字化、台架/PCB 照片辅助诊断、RF 物理外脑模块（失败雷达、电磁流形、知识盲区、设计血缘、自动档案）与完整性签名的 `.dkbpack` v2 便携包。
+- **英文与中英双语 RF 检索增强（`formula_normalizer`、75 组同义词）**：词法索引前归一化射频公式、单位与英美拼写变体；新增零 NDA 的 42 问英文 RF 评测集（`examples/eval_english_rf.yaml`）与两阶段高 IDF FTS5 加速检索（`fts_stage`：`stage1_high_idf` / `stage2_full` / `full`）。
+- **40 连接器黄金端到端矩阵与深度分级**：加固 ADS、CAD、PCB、IPC-2581、仪表、Touchstone 与 VNA CSV 方言解析器，修复 ReDoS 正则隐患，并通过 40/40 黄金样例 + 模糊测试矩阵（解析深度分级见 [docs/connectors.md](docs/connectors.md)）。
+- **RF 物理外脑 v2、鲁棒性图谱与 S 参数遥测**：升级 `failure_radar` v2 与 `em_manifold` v2；新增经验邻域鲁棒性平坦度排行（`dkb robustness`，`plateau` / `moderate` / `cliff`）及纯事实 S 参数一致性遥测（`dkb sparam-hygiene`，`||S||₂`、互易偏差、频率单调性与单位提示，显式标注 `is_health_verdict=False`）。
+- **多库联邦、DuckDB 可选加速、令牌预算与兼容诊断**：支持严格 NDA 隔离的只读多库联邦检索（`multi_lib_federation`）、可选 `duckdb_analytics` 聚合加速、默认开启的 `mcp_token_budget` 响应压缩、**`dkb compat`**、**`dkb models doctor`** 以及 ONNX 执行后端（EP）配置与 P-114 空间守卫。
+- **Loop Bench v6.1 与 MCP 44/7 工具面**：工作台升级至 `v6.1`，新增 Pareto 鲁棒性平坦度徽章、曲线页 S 参数遥测条、检索页主库/挂载库来源标签、Retrieval X-Ray 的 FTS Turbo 阶段标签与 Models Doctor 自检卡片；MCP `full` 模式扩展至 **44 工具**（`compact` 保持 **7 工具**）。
 
-## 模块化插件与功能开关（默认开启 vs 默认关闭）
+## 模块化插件与功能开关（24 项：14 默认开启，10 默认关闭）
 
-全部 18 项内置特性在 `design_kb.features` 中以纯元数据注册（零隐式可选依赖导入）。第三方扩展可通过 `design_kb.plugins` entry point 组挂载自定义特性。
+全部 24 项内置特性在 `design_kb.features` 中以纯元数据注册（零隐式可选依赖导入）。第三方扩展可通过 `design_kb.plugins` entry point 组挂载自定义特性。
 
 | Feature ID | 类别 | 默认状态 | 可选依赖 / CLI | 一句话用途 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -95,6 +95,10 @@ dkb --home dkb-demo-library serve --port 8780
 | `auto_dossier` | automation | **开启** | — | 汇总分面、波形与笔记生成带引文证书的结构化档案。 |
 | `pack_signing` | federation | **开启** | — | 为导出的 `.dkbpack` v2 知识包提供完整性签名与校验。 |
 | `sketch_search` | retrieval | **开启** | — | 支持基于目标掩膜草图检索相似的 S 参数曲线。 |
+| `formula_normalizer` | retrieval | **开启** | — | 在词法索引前归一化射频公式、单位与符号表达。 |
+| `robustness_atlas` | rf_brain | **开启** | — | 评估已记录射频设计点在参数邻域内的经验鲁棒性。 |
+| `sparam_hygiene` | rf_brain | **开启** | — | 检查 S 参数资产的无源性、互易性与扫频数据卫生。 |
+| `mcp_token_budget` | automation | **开启** | — | 按调用方令牌预算自动压缩过大的 MCP 工具响应。 |
 | `late_chunking` | retrieval | 关闭 | — | 在分段池化前执行保留上下文语义的延迟分块。 |
 | `bge_m3_multi_head` | retrieval | 关闭 | `vectors` | 基于本地 ONNX BGE-M3 的稠密与稀疏多头混合检索。 |
 | `visual_page_index` | multimodal | 关闭 | `ocr`, `pillow` | 为 PDF 与报告页面建立多块视觉向量索引。 |
@@ -103,12 +107,14 @@ dkb --home dkb-demo-library serve --port 8780
 | `bench_photo_diag` | multimodal | 关闭 | `pillow` | 辅助结合设计笔记诊断实测台架与 PCB 照片。 |
 | `file_watcher` | automation | 关闭 | `watchdog` | 使用 watchdog 监听设计根目录以触发增量入库。 |
 | `raptor_llm_tree` | memory | 关闭 | — | 启用可选的大模型抽象式 RAPTOR 层级摘要生成。 |
+| `multi_lib_federation` | federation | 关闭 | — | 跨多个已挂载的本地 design-kb 库执行只读联邦查询。 |
+| `duckdb_analytics` | performance | 关闭 | `duckdb` | 使用 DuckDB 加速库内大规模分析聚合查询。 |
 
 命令行管理示例：
 
 ```bash
 dkb --home <lib> features list
-dkb --home <lib> features enable bge_m3_multi_head
+dkb --home <lib> features enable multi_lib_federation
 dkb --home <lib> features disable raptor_llm_tree
 ```
 
@@ -116,12 +122,18 @@ dkb --home <lib> features disable raptor_llm_tree
 
 ```toml
 [features]
-late_chunking = true
-file_watcher = true
+multi_lib_federation = true
+duckdb_analytics = true
 auto_dossier = false
 ```
 
-临时覆盖可使用环境变量 `DKB_FEATURE_<ID>=1` 或 `0`（例如 `DKB_FEATURE_LATE_CHUNKING=1`）。优先级从低到高为：默认值 < `dkb.toml [features]` < `DKB_FEATURE_<ID>`。
+临时覆盖可使用环境变量 `DKB_FEATURE_<ID>=1` 或 `0`（例如 `DKB_FEATURE_MULTI_LIB_FEDERATION=1`）。优先级从低到高为：默认值 < `dkb.toml [features]` < `DKB_FEATURE_<ID>`。
+
+## 0.5.0 主要更新
+
+- **模块化插件与功能开关架构（`dkb features`）**：首版 18 项内置特性注册表（10 默认开启 / 8 默认关闭）与 `design_kb.plugins` 扩展点。
+- **Loop Bench v6.0 RF Lab 驾驶舱（`dkb serve`）**：检索 X-Ray 分数条、拖拽式 Sketch-to-Design S11 画布、失败原型雷达、知识盲区热图、设计血缘时间机与 What-If、证据锁定自动档案与双时态冲突列表。
+- **MCP 41 工具完整面与签名 `.dkbpack` v2**：扩展 `full` 模式至 41 工具（`compact` 7 工具），并引入完整性签名 `.dkbpack` v2、可选 `dkb watch`、MinerU/Marker CLI 桥接、视觉页索引、位图曲线数字化与台架照片诊断。
 
 ## 0.4.0 主要更新
 

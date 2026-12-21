@@ -38,6 +38,7 @@ export function initChartsView({ openAsset }) {
   const chkShowQ = document.getElementById('chkSmithQ');
   const chkShowY = document.getElementById('chkSmithY');
   const cCompare = document.getElementById('cCompare');
+  const cHygiene = document.getElementById('cHygiene');
   const cWf = document.getElementById('cWf');
 
   function makeMiniKpi(label, val, cls = '') {
@@ -61,7 +62,10 @@ export function initChartsView({ openAsset }) {
       for (const c of plottedCurves) {
         const b = makeEl('button', 'chip' + (state.lastWfAssetId === c.asset_id ? ' active' : ''), c.title || c.asset_id);
         b.type = 'button';
-        b.addEventListener('click', () => loadWaveformFeatures(c.asset_id, plottedCurves));
+        b.addEventListener('click', () => {
+          loadWaveformFeatures(c.asset_id, plottedCurves);
+          loadSParamHygiene(c.asset_id);
+        });
         pills.appendChild(b);
       }
       card.appendChild(pills);
@@ -119,6 +123,66 @@ export function initChartsView({ openAsset }) {
     }
     state.lastWfFeatures = data;
     renderWaveformFeatures(data, plottedCurves);
+  }
+
+  function renderSParamHygiene(data) {
+    if (!cHygiene) return;
+    clearEl(cHygiene);
+    if (!data) return;
+    const card = makeEl('div', 'rf-card hygiene-strip');
+    const head = makeEl('div', 'hygiene-head');
+    head.appendChild(makeEl('h4', '', t('curves.hygieneTitle')));
+    head.appendChild(makeEl('span', 'badge-warn', t('curves.hygieneBadge')));
+    if (data.source) head.appendChild(makeEl('span', 'pill', data.source));
+    if (data.svd_backend) head.appendChild(makeEl('span', 'pill mono', data.svd_backend));
+    card.appendChild(head);
+
+    if (data.error) {
+      card.appendChild(makeEl('div', 'src', t('common.error', { msg: data.error })));
+      cHygiene.appendChild(card);
+      return;
+    }
+
+    const kpis = makeEl('div', 'kpi-strip wf-kpi-strip');
+    const svVal = data.max_singular_value !== null && data.max_singular_value !== undefined
+      ? fmtNum(data.max_singular_value, 4)
+      : t('curves.hygieneNa');
+    kpis.appendChild(makeMiniKpi(t('curves.hygieneNorm'), svVal, data.exceeds_unitary_bound ? 'fail' : 'accent'));
+
+    const recipVal = data.max_reciprocity_dev_db !== null && data.max_reciprocity_dev_db !== undefined
+      ? `${fmtNum(data.max_reciprocity_dev_db, 1)} dB`
+      : t('curves.hygieneNa');
+    kpis.appendChild(makeMiniKpi(t('curves.hygieneRecip'), recipVal, data.asymmetric_matrix ? 'fail' : ''));
+
+    const monoVal = data.freq_monotonic_strict === true
+      ? t('curves.hygieneOk')
+      : (data.freq_monotonic_strict === false ? t('curves.hygieneWarn') : t('curves.hygieneNa'));
+    kpis.appendChild(makeMiniKpi(t('curves.hygieneMono'), monoVal, data.freq_monotonic_strict === false ? 'fail' : ''));
+
+    const unitVal = data.unit_mismatch_hint ? String(data.unit_mismatch_hint) : t('curves.hygieneOk');
+    kpis.appendChild(makeMiniKpi(t('curves.hygieneUnit'), unitVal, data.unit_mismatch_hint ? 'fail' : ''));
+    card.appendChild(kpis);
+
+    const flags = Array.isArray(data.flags) ? data.flags : [];
+    if (flags.length) {
+      const fRow = makeEl('div', 'chips');
+      for (const fl of flags) {
+        fRow.appendChild(makeEl('span', 'pill hygiene-flag', String(fl)));
+      }
+      card.appendChild(fRow);
+    }
+    cHygiene.appendChild(card);
+  }
+
+  async function loadSParamHygiene(assetId) {
+    if (!cHygiene || !assetId) return;
+    const { ok, data } = await api.sparamHygiene(assetId);
+    if (!ok || !data) {
+      state.lastHygieneData = { error: (data && data.error) || 'failed' };
+    } else {
+      state.lastHygieneData = data;
+    }
+    renderSParamHygiene(state.lastHygieneData);
   }
 
   function renderCompareResult(data) {
@@ -212,6 +276,7 @@ export function initChartsView({ openAsset }) {
     if (!curves.length) {
       renderEmpty(cBody, t('common.none'));
       clearEl(cWf);
+      if (cHygiene) clearEl(cHygiene);
       return;
     }
     const grid = makeEl('div', 'chart-grid');
@@ -266,6 +331,7 @@ export function initChartsView({ openAsset }) {
     drawCurves(curves, band, notes);
     if (curves.length) {
       loadWaveformFeatures(curves[0].asset_id, curves);
+      loadSParamHygiene(curves[0].asset_id);
     }
   }
 
@@ -387,7 +453,78 @@ export function initChartsView({ openAsset }) {
   const paD3 = document.getElementById('paD3');
   const paFake = document.getElementById('paFake');
   const paMeta = document.getElementById('paMeta');
+  const paRobustness = document.getElementById('paRobustness');
   const paBody = document.getElementById('paBody');
+
+  function renderRobustnessStrip(data) {
+    if (!paRobustness) return;
+    clearEl(paRobustness);
+    if (!data) return;
+    const card = makeEl('div', 'rf-card rob-strip');
+    const head = makeEl('div', 'rob-head');
+    head.appendChild(makeEl('h4', '', t('pareto.robTitle')));
+    const derivedBadge = makeEl('span', 'badge-warn', t('pareto.robDerivedBadge'));
+    derivedBadge.title = data.warning || t('pareto.robTooltip');
+    head.appendChild(derivedBadge);
+    card.appendChild(head);
+
+    if (data.error) {
+      card.appendChild(makeEl('div', 'src', t('common.error', { msg: data.error })));
+      paRobustness.appendChild(card);
+      return;
+    }
+
+    const tc = data.tier_counts || {};
+    const top = Array.isArray(data.designs) && data.designs.length ? data.designs[0] : null;
+    const row = makeEl('div', 'chips');
+    const tip = data.warning || t('pareto.robTooltip');
+
+    if (top && top.robustness_tier) {
+      const tier = String(top.robustness_tier).toLowerCase();
+      const cls = tier === 'plateau'
+        ? 'pill rob-badge-plateau'
+        : (tier === 'moderate' ? 'pill rob-badge-moderate' : 'pill rob-badge-cliff');
+      const scoreTxt = top.flatness_score !== null && top.flatness_score !== undefined
+        ? ` · ${fmtNum(top.flatness_score, 2)}`
+        : '';
+      const badge = makeEl('span', cls, `${tier.toUpperCase()}${scoreTxt}`);
+      badge.title = tip;
+      row.appendChild(badge);
+    }
+
+    const pPill = makeEl('span', 'pill rob-badge-plateau', `${t('pareto.robPlateau')}: ${tc.plateau ?? 0}`);
+    pPill.title = tip;
+    const mPill = makeEl('span', 'pill rob-badge-moderate', `${t('pareto.robModerate')}: ${tc.moderate ?? 0}`);
+    mPill.title = tip;
+    const cPill = makeEl('span', 'pill rob-badge-cliff', `${t('pareto.robCliff')}: ${tc.cliff ?? 0}`);
+    cPill.title = tip;
+    row.appendChild(pPill);
+    row.appendChild(mPill);
+    row.appendChild(cPill);
+    card.appendChild(row);
+
+    if (!data.n_feasible_candidates) {
+      card.appendChild(makeEl('div', 'src', t('pareto.robEmpty')));
+    } else if (data.warning) {
+      card.appendChild(makeEl('div', 'src', data.warning));
+    }
+    paRobustness.appendChild(card);
+  }
+
+  async function loadRobustness() {
+    if (!paRobustness) return;
+    const tpl = paTpl.value.trim();
+    if (!tpl) {
+      clearEl(paRobustness);
+      state.lastRobustnessData = null;
+      return;
+    }
+    const params = { template: tpl, top_k: '5' };
+    if (paFake && paFake.checked) params.allow_fake = '1';
+    const { ok, data } = await api.robustness(params);
+    state.lastRobustnessData = ok && data ? data : { error: (data && data.error) || 'failed' };
+    renderRobustnessStrip(state.lastRobustnessData);
+  }
 
   function clearPaMetrics() {
     for (const sel of [paM1, paM2, paM3]) {
@@ -446,6 +583,7 @@ export function initChartsView({ openAsset }) {
     if (metrics.length >= 1) paM1.value = metrics[0].metric;
     if (metrics.length >= 2) paM2.value = metrics[1].metric;
     if (metrics.length >= 3) paM3.value = metrics[2].metric;
+    loadRobustness();
   }
 
   async function doPareto() {
@@ -481,9 +619,11 @@ export function initChartsView({ openAsset }) {
     redrawChartsForTheme: () => {
       if (state.lastCurvesData) {
         drawCurves(state.lastCurvesData.curves, state.lastCurvesData.band, state.lastCurvesData.notes);
+        if (state.lastHygieneData) renderSParamHygiene(state.lastHygieneData);
         if (state.lastWfFeatures) renderWaveformFeatures(state.lastWfFeatures, state.lastCurvesData.curves);
       }
       if (state.lastCompareCurvesData) renderCompareResult(state.lastCompareCurvesData);
+      if (state.lastRobustnessData) renderRobustnessStrip(state.lastRobustnessData);
       if (state.lastParetoData) drawPareto(state.lastParetoData);
     },
   };

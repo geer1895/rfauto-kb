@@ -58,6 +58,9 @@ export const api = {
     return requestJson('/api/antenna-patterns' + qs);
   },
   perfStats: () => requestJson('/api/perf-stats'),
+  robustness: (params) => requestJson('/api/robustness?' + new URLSearchParams(params).toString()),
+  sparamHygiene: (assetId) => requestJson('/api/sparam-hygiene?' + new URLSearchParams({ asset_id: assetId }).toString()),
+  modelsDoctor: () => requestJson('/api/models-doctor'),
   verify: (citations) =>
     requestJson('/api/verify', {
       method: 'POST',

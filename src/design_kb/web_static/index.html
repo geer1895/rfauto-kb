@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>design-kb · Loop Bench v6.0</title>
+  <title>design-kb · Loop Bench v6.1</title>
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -17,7 +17,7 @@
         </svg>
       </div>
       <div class="brand-text">
-        <h1 class="brand-title">design-kb <span class="brand-ver">v6.0</span></h1>
+        <h1 class="brand-title">design-kb <span class="brand-ver">v6.1</span></h1>
         <span class="pill status-pill" id="stats" data-i18n="status.loading">加载中...</span>
       </div>
       <span class="pill demo-badge hidden" id="demoBadge" data-i18n="demo.badge">示例演示模式</span>
@@ -104,6 +104,10 @@
           </select>
           <input id="kind" class="w-sm" type="text" data-i18n-placeholder="search.kindPlaceholder" placeholder="kind (可选)">
           <input id="root" class="w-sm" type="text" data-i18n-placeholder="search.rootPlaceholder" placeholder="root (可选)">
+          <label class="chk-pill">
+            <input type="checkbox" id="chkFederated">
+            <span data-i18n="search.federated">联邦检索</span>
+          </label>
           <button type="button" class="btn-primary" id="btnSearch" data-i18n="search.btnSearch">检索</button>
           <button type="button" class="btn-sec" id="btnCtx" data-i18n="search.btnContext">Context Pack</button>
         </div>
@@ -252,6 +256,7 @@
         <div class="meta" id="cMeta" data-i18n="curves.metaIdle">列出库中 S 参数曲线，最多勾选 8 条绘制 dB 幅频响应与复数 Γ=S11 史密斯圆图。</div>
         <div id="cList"></div>
         <div id="cBody"></div>
+        <div id="cHygiene"></div>
         <div id="cCompare"></div>
         <div id="cWf"></div>
       </div>
@@ -303,6 +308,7 @@
           </div>
         </div>
         <div class="meta" id="paMeta" data-i18n="pareto.metaIdle">选择模板与至少两个目标，可选第 3 目标进行渐变色映射。</div>
+        <div id="paRobustness"></div>
         <div id="paBody"></div>
       </div>
     </section>
@@ -435,13 +441,13 @@
       </div>
     </section>
 
-    <!-- 7: RF Lab Cockpit (Loop Bench v6.0) -->
+    <!-- 7: RF Lab Cockpit (Loop Bench v6.1) -->
     <section class="pane" id="pane-lab">
       <div class="concept-bar">
         <span class="c-badge accent">L</span>
         <div class="c-text">
-          <strong data-i18n="lab.conceptTitle">RF Lab 实验室外脑 (Loop Bench v6.0)：</strong>
-          <span data-i18n="lab.conceptBody">整合检索 X-Ray 拆解、手绘草图搜设计、失败原型雷达、知识盲区热图、设计血缘时间机与 What-If、证据锁定自动档案、双时态冲突检测与 18 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
+          <strong data-i18n="lab.conceptTitle">RF Lab 实验室外脑 (Loop Bench v6.1)：</strong>
+          <span data-i18n="lab.conceptBody">整合检索 X-Ray 拆解、手绘草图搜设计、失败原型雷达、知识盲区热图、设计血缘时间机与 What-If、证据锁定自动档案、双时态冲突检测、模型自检与 24 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
         </div>
       </div>
 
@@ -515,7 +521,15 @@
 
       <div class="rf-card cockpit-grid">
         <div class="bar wf-head">
-          <h4 class="grow" data-i18n="lab.secFeatures">模块化插件与功能开关矩阵 (18 Features)</h4>
+          <h4 class="grow" data-i18n="lab.secModelsDoctor">模型与可选解析器自检 (Models Doctor)</h4>
+          <button type="button" class="btn-sec" id="btnLabModelsDoctor" data-i18n="lab.btnModelsDoctor">刷新自检</button>
+        </div>
+        <div id="labModelsDoctorBody"></div>
+      </div>
+
+      <div class="rf-card cockpit-grid">
+        <div class="bar wf-head">
+          <h4 class="grow" data-i18n="lab.secFeatures">模块化插件与功能开关矩阵 (24 Features)</h4>
           <button type="button" class="btn-sec" id="btnLabFeatures" data-i18n="lab.btnFeatures">刷新开关状态</button>
         </div>
         <div id="labFeaturesBody"></div>
@@ -551,7 +565,7 @@
   <!-- Interactive 3-Step Guide Dialog -->
   <dialog id="guideDlg" class="modal guide-modal">
     <div class="modal-head">
-      <strong data-i18n="guide.title">Loop Bench v6.0 快速导览</strong>
+      <strong data-i18n="guide.title">Loop Bench v6.1 快速导览</strong>
       <button type="button" class="btn-sec" id="guideClose" data-i18n="common.close">关闭</button>
     </div>
     <div class="guide-steps" id="guideSteps"></div>

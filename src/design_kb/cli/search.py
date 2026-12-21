@@ -450,6 +450,10 @@ def register(app: typer.Typer) -> None:
             bool,
             typer.Option("--colbert", help="Apply ColBERT MaxSim reranking when supported by the encoder."),
         ] = False,
+        attach_lib: Annotated[
+            list[Path] | None,
+            typer.Option("--attach-lib", help="Read-only peer library folder or sqlite DB for federated search. Repeatable."),
+        ] = None,
         json_output: JsonFlag = False,
     ) -> None:
         """Search the library. Uses hybrid word + vector ranking when vectors are available."""
@@ -466,7 +470,8 @@ def register(app: typer.Typer) -> None:
             total = 0
             linked: list[dict[str, Any]] = []
             xray: dict[str, Any] | None = None
-            if use_daemon and not explain and not sparse and not colbert:
+            fed_meta: dict[str, Any] | None = None
+            if use_daemon and not explain and not sparse and not colbert and not attach_lib:
                 from ..daemon import rpc_call
 
                 params: dict[str, Any] = {
@@ -508,7 +513,40 @@ def register(app: typer.Typer) -> None:
                     offset=offset,
                     min_coverage=min_coverage,
                 )
-                if explain:
+                if attach_lib:
+                    from ..federation import AttachedLibrarySpec
+                    from ..service import federated_search_assets
+
+                    specs: list[AttachedLibrarySpec] = []
+                    used_aliases: set[str] = set()
+                    for idx, raw_p in enumerate(attach_lib, start=1):
+                        base_alias = raw_p.stem if raw_p.suffix else (raw_p.name or f"lib{idx}")
+                        alias = base_alias
+                        suffix_n = 2
+                        while alias in used_aliases:
+                            alias = f"{base_alias}_{suffix_n}"
+                            suffix_n += 1
+                        used_aliases.add(alias)
+                        specs.append(AttachedLibrarySpec(name=alias, path=raw_p, allow_nda=False, enabled=True))
+                    fed = federated_search_assets(
+                        store,
+                        sq,
+                        specs,
+                        mode=mode,
+                        limit=limit,
+                        encoder=encoder,
+                        reranker=reranker,
+                        expand=use_expand,
+                    )
+                    hits = list(fed.get("hits") or [])
+                    total = int(fed.get("total") or 0)
+                    fed_meta = {
+                        "federated": True,
+                        "libraries": fed.get("libraries") or [],
+                        "errors": fed.get("errors") or [],
+                    }
+                    linked = []
+                elif explain:
                     from ..service import explain_search_query
 
                     explained = explain_search_query(
@@ -551,6 +589,8 @@ def register(app: typer.Typer) -> None:
             payload: dict[str, Any] = {"total": total, "hits": hits, "linked": linked}
             if xray is not None:
                 payload["xray"] = xray
+            if fed_meta is not None:
+                payload.update(fed_meta)
             _emit(payload, True)
             return
         typer.echo(f"{_n(total)} hit(s); showing {len(hits)}")
@@ -559,12 +599,14 @@ def register(app: typer.Typer) -> None:
             stage_str = ", ".join(f"{k}={v:.2f}ms" for k, v in stages.items()) if isinstance(stages, dict) else ""
             typer.echo(f"xray: mode={xray.get('mode', mode)}  total_ms={xray.get('total_ms', '?')}  {stage_str}")
         for index, hit in enumerate(hits, start=offset + 1):
-            where_ = hit["files"][0] if hit["files"] else {}
+            where_ = hit["files"][0] if hit.get("files") else {}
             location = f"{where_.get('root', '?')}:{where_.get('rel_path', '?')}"
-            held = f", {hit['covered']['terms']}/{hit['covered']['of']} words" if hit["covered"] else ""
+            lib_tag = f" @{hit['library_alias']}" if hit.get("library_alias") else ""
+            cov = hit.get("covered")
+            held = f", {cov['terms']}/{cov['of']} words" if cov else ""
             sim = f", sim {hit['similarity']:.3f}" if "similarity" in hit else ""
             rr = f", rr {hit['rerank_score']:.3f}" if "rerank_score" in hit else ""
-            typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']}{held}{sim}{rr})")
+            typer.echo(f"\n{index}. [{hit['kind']}]{lib_tag} {hit['title']}  (L{hit['level']}, {hit['method']}{held}{sim}{rr})")
             typer.echo(f"   {location}  {hit['locator']}  id={hit['asset_id']}")
             if hit["snippet"]:
                 typer.echo(f"   {hit['snippet']}")
@@ -700,8 +742,10 @@ def register(app: typer.Typer) -> None:
         session: Session = ctx.obj
         t0 = time.perf_counter()
         try:
-            spec = encoder or session.config().models.vector_encoder or "hashing"
-            enc = encoder_cached(spec)
+            cfg = session.config()
+            spec = encoder or cfg.models.vector_encoder or "hashing"
+            prov = cfg.models.onnx_provider
+            enc = encoder_cached(spec, provider=prov) if prov else encoder_cached(spec)
             store = session.store()
             if late_chunking:
                 from ..service import late_chunk_embed
@@ -776,8 +820,11 @@ def register(app: typer.Typer) -> None:
 
         session: Session = ctx.obj
         try:
-            spec = encoder or session.config().models.vector_encoder or "hashing"
-            found = nearest(session.store(), encoder_from(spec), query, k)
+            cfg = session.config()
+            spec = encoder or cfg.models.vector_encoder or "hashing"
+            prov = cfg.models.onnx_provider
+            enc = encoder_from(spec, provider=prov) if prov else encoder_from(spec)
+            found = nearest(session.store(), enc, query, k)
         except (RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=1) from exc

@@ -18,6 +18,7 @@ export function initSearchView({ openAsset }) {
   const modeEl = document.getElementById('mode');
   const kindEl = document.getElementById('kind');
   const rootEl = document.getElementById('root');
+  const fedEl = document.getElementById('chkFederated');
   const metaEl = document.getElementById('meta');
   const resEl = document.getElementById('results');
 
@@ -25,6 +26,7 @@ export function initSearchView({ openAsset }) {
     const params = { q: qEl.value.trim(), mode: modeEl.value, limit: '20' };
     if (kindEl.value.trim()) params.kind = kindEl.value.trim();
     if (rootEl.value.trim()) params.root = rootEl.value.trim();
+    if (fedEl && fedEl.checked) params.federated = '1';
     metaEl.textContent = t('common.loading');
     const t0 = performance.now();
     const { data } = await api.search(params);
@@ -34,7 +36,9 @@ export function initSearchView({ openAsset }) {
       return;
     }
     const hits = data.hits || [];
-    metaEl.textContent = t('search.metaHits', { total: (data.total || 0).toLocaleString(), shown: hits.length, ms });
+    const stageSuffix = data.fts_stage ? ` · ${t('search.ftsStage')}: ${data.fts_stage}` : '';
+    const fedSuffix = data.federated ? ` · ${t('search.federated')}` : '';
+    metaEl.textContent = t('search.metaHits', { total: (data.total || 0).toLocaleString(), shown: hits.length, ms }) + stageSuffix + fedSuffix;
     clearEl(resEl);
     if (!hits.length) {
       renderEmpty(resEl, t('search.empty'));
@@ -45,6 +49,11 @@ export function initSearchView({ openAsset }) {
       const head = makeEl('div', 'hit-head');
       const left = makeEl('div', 'hit-left');
       left.appendChild(makeEl('span', 'kind', h.kind));
+      if (data.federated || h.library_alias) {
+        const isPrimary = !h.library_alias || h.library_alias === 'primary';
+        const libLabel = isPrimary ? t('search.libPrimary') : h.library_alias;
+        left.appendChild(makeEl('span', isPrimary ? 'pill lib-pill' : 'pill lib-pill lib-pill-attached', libLabel));
+      }
       left.appendChild(makeEl('span', 'title', h.title));
       head.appendChild(left);
       head.appendChild(makeEl('span', 'scores', fmtScores(h)));

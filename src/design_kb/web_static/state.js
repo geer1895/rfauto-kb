@@ -18,6 +18,8 @@ export const state = {
   lastJacobianData: null,
   lastConsolidateData: null,
   lastCompareCurvesData: null,
+  lastHygieneData: null,
+  lastRobustnessData: null,
   lastWfFeatures: null,
   lastWfAssetId: null,
   lastGraphData: null,

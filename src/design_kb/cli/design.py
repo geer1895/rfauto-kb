@@ -1126,3 +1126,76 @@ def register(app: typer.Typer) -> None:
                 typer.echo(f"  - [{item.get('priority', '?')}] {item.get('action', item.get('title', item))}")
             else:
                 typer.echo(f"  - {item}")
+
+    @app.command("robustness")
+    def robustness_cmd(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Option("--template", help="Template family, e.g. wilkinson_power_divider.")],
+        metric: Annotated[str, typer.Option("--metric", help="Recorded metric name to evaluate flatness on.")] = "s11_max_db",
+        radius_pct: Annotated[float, typer.Option("--radius-pct", help="Relative parameter neighborhood radius.")] = 0.08,
+        top_k: Annotated[int, typer.Option("--top-k", help="Maximum feasible designs to return.")] = 10,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Compute empirical neighborhood robustness atlas for a template family."""
+        from ..service import robustness_atlas_report
+
+        session: Session = ctx.obj
+        try:
+            report = robustness_atlas_report(
+                session.store(),
+                template=template,
+                metric=metric,
+                radius_pct=radius_pct,
+                top_k=top_k,
+                allow_fake=allow_fake,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"robustness {report['template']} ({report['metric']}): "
+            f"ranked={report['n_ranked']}/{report['n_feasible_candidates']} feasible  "
+            f"tiers={report['tier_counts']}"
+        )
+        for item in report.get("designs") or []:
+            typer.echo(
+                f"  [{item['robustness_tier']:22s}] score={item['flatness_score']}  "
+                f"metric={item['metric_value']}  id={item['asset_id']}"
+            )
+
+    @app.command("sparam-hygiene")
+    def sparam_hygiene_cmd(
+        ctx: typer.Context,
+        target: Annotated[str, typer.Argument(help="Local S-parameter file path (.sNp/.ts/.csv) or indexed asset_id.")],
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Audit S-parameter passivity, reciprocity, and sweep hygiene (factual telemetry only)."""
+        from ..service import sparam_hygiene_report
+
+        session: Session = ctx.obj
+        candidate = Path(target)
+        try:
+            if candidate.is_file():
+                session.close()
+                report = sparam_hygiene_report(None, path=candidate)
+            else:
+                report = sparam_hygiene_report(session.store(), target)
+        except (KeyError, ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"sparam-hygiene: ports={report.get('n_ports')}  points={report.get('n_points')}  "
+            f"max_sv={report.get('max_singular_value')}  max_recip_db={report.get('max_reciprocity_dev_db')}  "
+            f"flags={report.get('flags') or []}"
+        )

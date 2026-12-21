@@ -50,7 +50,7 @@ Think of **`rfauto-kb`** as **a private, offline library of your past RF designs
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # core: catalog, FTS5, structured facets, priors, waveforms
-pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 41-tool profiles)
+pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 44-tool profiles)
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and local OCR
 pip install -e ".[all]"                # all permissively licensed optional extras (no AEDT license required)
 ```
@@ -71,17 +71,17 @@ dkb --home dkb-demo-library serve --port 8780
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
-## What's New in 0.5.0
+## What's New in 0.6.0
 
-- **Modular Plugin & Feature-Toggle Architecture (`dkb features`)**: 18 built-in features cleanly divided into 10 Default ON and 8 Default OFF, configurable via CLI, `dkb.toml [features]`, or `DKB_FEATURE_<ID>=1/0` env overrides. Third-party plugins register via the `design_kb.plugins` entry point.
-- **Loop Bench v6.0 RF Lab Cockpit (`dkb serve`)**: new **RF Lab** tab with Retrieval X-Ray stage score bars, pointer-drag Sketch-to-Design S11 canvas, Failure Archetype Radar, Knowledge-Gap SVG heatmap, Design Lineage time-machine + What-If Jacobian preview, Evidence-Locked Auto-Dossier (Markdown/LaTeX + citation certificate), Bi-temporal Conflict viewer, and live 18-feature toggle matrix backed by 10 new `/api/*` endpoints.
-- **MCP 41-Tool Full Profile**: expanded `full` profile to 41 tools while keeping the 7-tool `compact` profile lean for local models.
-- **Retrieval Transparency, Tree Index & Advanced Opt-Ins**: Retrieval X-Ray (`GET /api/search/explain`), deterministic PageIndex TOC tree (`GET /api/tree`), opt-in BGE-M3 multi-head dense + sparse retrieval, late chunking, and optional LLM-synthesized RAPTOR tree summaries.
-- **Live Watcher, Multimodal Bridges & Signed `.dkbpack` v2**: opt-in watchdog-backed `dkb watch`, MinerU/Marker PDF CLI bridge, multi-patch visual page index, raster plot digitizer, bench/PCB photo diagnostics, RF Physical Brain modules (Failure Radar, EM Manifold, Knowledge Gap, Design Lineage, Auto-Dossier), and integrity-signed `.dkbpack` v2 packs.
+- **English & Bilingual RF Retrieval (`formula_normalizer`, 75 synonym groups)**: normalizes RF formulas, units, and UK/US spelling variants before lexical indexing, backed by a 42-query zero-NDA English RF benchmark (`examples/eval_english_rf.yaml`) and two-stage high-IDF FTS5 turbo search (`fts_stage`: `stage1_high_idf` / `stage2_full` / `full`).
+- **40-Connector Verified Golden Matrix & Depth Tiers**: hardened ADS, CAD, PCB, IPC-2581, instrument, Touchstone, and VNA CSV dialect parsers, fixed ReDoS patterns, and verified a 40/40 golden E2E + fuzz matrix — see depth tiers in [docs/connectors.md](docs/connectors.md).
+- **RF Brain v2, Robustness Atlas & S-Param Hygiene**: upgraded `failure_radar` v2 and `em_manifold` v2; added empirical neighbor robustness rankings (`dkb robustness`, `plateau` / `moderate` / `cliff`) and factual S-parameter consistency telemetry (`dkb sparam-hygiene`, `||S||₂`, reciprocity, monotonicity, unit hints — explicitly `is_health_verdict=False`).
+- **Federation, DuckDB Opt-In, Token Budgets & Compatibility Tooling**: read-only multi-library federated search with strict NDA isolation (`multi_lib_federation`), opt-in `duckdb_analytics`, default-on `mcp_token_budget` compaction, **`dkb compat`**, **`dkb models doctor`**, and ONNX execution provider controls with P-114 space guards.
+- **Loop Bench v6.1 & MCP 44/7 Tools**: bumped workbench UI to `v6.1` with Pareto Robustness Flatness badges, Curves S-Param Telemetry strip, Search `Primary`/attached library pills, Retrieval X-Ray FTS Turbo stage pills, Models Doctor status card, and expanded MCP `full` profile to **44 tools** (`compact` remains **7 tools**).
 
-## Modular Plugins & Feature Toggles (Default ON vs Default OFF)
+## Modular Plugins & Feature Toggles (24 Features: 14 Default ON, 10 Default OFF)
 
-All 18 built-in capabilities are declared in `design_kb.features` with zero hidden optional imports. Third-party packages can extend this list via the `design_kb.plugins` entry point group.
+All 24 built-in capabilities are declared in `design_kb.features` with zero hidden optional imports. Third-party packages can extend this list via the `design_kb.plugins` entry point group.
 
 | Feature ID | Category | Default | Optional Extra / CLI | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
@@ -95,6 +95,10 @@ All 18 built-in capabilities are declared in `design_kb.features` with zero hidd
 | `auto_dossier` | automation | **ON** | — | Assemble structured Markdown/LaTeX dossiers with citation certificates. |
 | `pack_signing` | federation | **ON** | — | Sign and verify exported `.dkbpack` v2 knowledge packs. |
 | `sketch_search` | retrieval | **ON** | — | Match S-parameter curves from user-sketched target masks. |
+| `formula_normalizer` | retrieval | **ON** | — | Normalize RF formulas, units, and symbolic terms before lexical indexing. |
+| `robustness_atlas` | rf_brain | **ON** | — | Estimate empirical neighborhood robustness of recorded RF design points. |
+| `sparam_hygiene` | rf_brain | **ON** | — | Audit S-parameter assets for passivity, reciprocity, and sweep hygiene. |
+| `mcp_token_budget` | automation | **ON** | — | Compact oversized MCP tool payloads to stay within caller token budgets. |
 | `late_chunking` | retrieval | OFF | — | Context-preserving late chunking before per-segment pooling. |
 | `bge_m3_multi_head` | retrieval | OFF | `vectors` | Dense + sparse lexical retrieval via local ONNX BGE-M3. |
 | `visual_page_index` | multimodal | OFF | `ocr`, `pillow` | Store multi-patch visual embeddings for PDF/report pages. |
@@ -103,12 +107,14 @@ All 18 built-in capabilities are declared in `design_kb.features` with zero hidd
 | `bench_photo_diag` | multimodal | OFF | `pillow` | Assist inspection of bench/PCB measurement photos against notes. |
 | `file_watcher` | automation | OFF | `watchdog` | Watch configured roots with watchdog for incremental re-ingestion. |
 | `raptor_llm_tree` | memory | OFF | — | Enable optional LLM-synthesized abstractive RAPTOR tree summaries. |
+| `multi_lib_federation` | federation | OFF | — | Federate read-only queries across attached local design-kb libraries. |
+| `duckdb_analytics` | performance | OFF | `duckdb` | Accelerate large analytical aggregations over library tables with DuckDB. |
 
 Manage flags with the CLI:
 
 ```bash
 dkb --home <lib> features list
-dkb --home <lib> features enable bge_m3_multi_head
+dkb --home <lib> features enable multi_lib_federation
 dkb --home <lib> features disable raptor_llm_tree
 ```
 
@@ -116,12 +122,18 @@ Or configure them in `dkb.toml`:
 
 ```toml
 [features]
-late_chunking = true
-file_watcher = true
+multi_lib_federation = true
+duckdb_analytics = true
 auto_dossier = false
 ```
 
-For per-command overrides, set environment variable `DKB_FEATURE_<ID>=1` or `0` (for example, `DKB_FEATURE_LATE_CHUNKING=1`). Precedence is: default < `dkb.toml [features]` < `DKB_FEATURE_<ID>`.
+For per-command overrides, set environment variable `DKB_FEATURE_<ID>=1` or `0` (for example, `DKB_FEATURE_MULTI_LIB_FEDERATION=1`). Precedence is: default < `dkb.toml [features]` < `DKB_FEATURE_<ID>`.
+
+## Highlights from 0.5.0
+
+- **Modular Plugin & Feature-Toggle Architecture (`dkb features`)**: initial 18 built-in feature registry (10 Default ON / 8 Default OFF) with `design_kb.plugins` entry-point extensibility.
+- **Loop Bench v6.0 RF Lab Cockpit (`dkb serve`)**: Retrieval X-Ray stage score bars, Sketch-to-Design S11 canvas, Failure Archetype Radar, Knowledge-Gap SVG heatmap, Design Lineage time-machine + What-If Jacobian preview, Evidence-Locked Auto-Dossier, and Bi-temporal Conflict viewer.
+- **MCP 41-Tool Full Profile & Signed `.dkbpack` v2**: expanded `full` profile to 41 tools (`compact` 7 tools), plus integrity-signed `.dkbpack` v2 packs, opt-in `dkb watch`, MinerU/Marker CLI bridge, visual page index, raster plot digitizer, and bench photo diagnostics.
 
 ## Highlights from 0.4.0
 

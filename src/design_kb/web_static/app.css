@@ -1509,3 +1509,80 @@ select option {
 .mono {
   font-family: ui-monospace, Consolas, monospace;
 }
+
+/* ---- Loop Bench v6.1 Pills & Telemetry Strips ---- */
+
+.lib-pill {
+  border-color: var(--bezel);
+  color: var(--muted);
+  background: var(--raised);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.lib-pill-attached {
+  border-color: var(--copper);
+  color: var(--copper);
+  background: var(--partial-soft);
+}
+
+.fts-pill {
+  border-color: var(--bezel);
+  color: var(--muted);
+  background: var(--raised);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.fts-pill-turbo {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.rob-strip,
+.hygiene-strip {
+  margin: 8px 0 10px;
+}
+
+.rob-head,
+.hygiene-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.rob-badge-plateau {
+  border-color: var(--pass);
+  color: var(--pass);
+  background: var(--pass-soft);
+}
+
+.rob-badge-moderate {
+  border-color: var(--partial);
+  color: var(--partial);
+  background: var(--partial-soft);
+}
+
+.rob-badge-cliff {
+  border-color: var(--fail);
+  color: var(--fail);
+  background: var(--fail-soft);
+}
+
+.hygiene-flag {
+  border-color: var(--partial);
+  color: var(--partial);
+  background: var(--partial-soft);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+}
+
+.doc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}

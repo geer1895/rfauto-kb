@@ -82,7 +82,8 @@ def _configured_encoder(config: LibraryConfig, override: str | None = None) -> A
         return None
     from ..vectors import encoder_cached
 
-    return encoder_cached(spec)
+    prov = config.models.onnx_provider
+    return encoder_cached(spec, provider=prov) if prov else encoder_cached(spec)
 
 
 def _configured_reranker(config: LibraryConfig, *, enabled: bool = True) -> Any:
@@ -90,7 +91,8 @@ def _configured_reranker(config: LibraryConfig, *, enabled: bool = True) -> Any:
         return None
     from ..vectors import reranker_cached
 
-    return reranker_cached(config.models.reranker)
+    prov = config.models.onnx_provider
+    return reranker_cached(config.models.reranker, provider=prov) if prov else reranker_cached(config.models.reranker)
 
 
 def _read_json_file(path: Path) -> Any:

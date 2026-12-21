@@ -201,7 +201,8 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
                 from ..vectors import encoder_cached
 
                 spec = config.models.vector_encoder or "hashing"
-                encoder = encoder_cached(spec)
+                prov = config.models.onnx_provider
+                encoder = encoder_cached(spec, provider=prov) if prov else encoder_cached(spec)
                 roots_filter = [root] if root is not None else None
                 made = embed_assets(store, encoder, EMBED_KINDS, roots=roots_filter)
                 store.commit()

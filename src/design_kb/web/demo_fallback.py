@@ -1758,14 +1758,14 @@ def demo_perf_stats(base: dict[str, Any] | None = None) -> dict[str, Any]:
         },
         "vector_index": str(out.get("vector_index") or "auto"),
         "schema_version": int(out.get("schema_version") or 10),
-        "ui_version": "6.0",
+        "ui_version": "6.1",
         "demo_fallback": True,
         "not_a_solver_result": True,
     })
     return out
 
 
-# ---- Loop Bench v6.0 Demo Fallback Payloads ----
+# ---- Loop Bench v6.1 Demo Fallback Payloads ----
 
 
 def demo_search_explain(q: str) -> dict[str, Any]:
@@ -1813,6 +1813,7 @@ def demo_search_explain(q: str) -> dict[str, Any]:
         "xray": {
             "query": query,
             "mode": "hybrid",
+            "fts_stage": "stage1_high_idf",
             "weights": {
                 "word": 1.0,
                 "vec": 1.0,
@@ -2499,6 +2500,132 @@ def demo_note_conflicts(template: str | None = None) -> dict[str, Any]:
         "conflicts": conflicts,
         "n_notes_scanned": 2,
         "n_conflicts": len(conflicts),
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_robustness(
+    template: str | None = None,
+    *,
+    metric: str = "s11_max_db",
+    radius_pct: float = 0.08,
+    top_k: int = 10,
+) -> dict[str, Any]:
+    """Synthetic empirical robustness atlas payload for empty libraries."""
+    tpl = (template or DEMO_TEMPLATE).strip() or DEMO_TEMPLATE
+    designs = [
+        {
+            "asset_id": "demo-run-wpd-01",
+            "title": "Wilkinson 2.4 GHz nominal (RO4350B)",
+            "rel_path": "runs/wpd_01/summary.json",
+            "metric_value": -24.6,
+            "params": {"arm_len_mm": 19.6, "arm_w_mm": 0.92, "r_iso_ohm": 100.0},
+            "n_neighbors": 4,
+            "neighbor_mode": "radius",
+            "local_feasible_rate": 1.0,
+            "metric_std": 0.95,
+            "metric_range_db": 2.4,
+            "empirical_grad_norm": 12.4,
+            "flatness_score": 0.87,
+            "robustness_tier": "plateau",
+            "safe_window": {"arm_len_mm": [19.2, 20.1], "arm_w_mm": [0.89, 0.96], "r_iso_ohm": [98.0, 102.0]},
+            "neighbor_citations": [],
+        },
+        {
+            "asset_id": "demo-run-wpd-02",
+            "title": "Wilkinson 2.4 GHz compact",
+            "rel_path": "runs/wpd_02/summary.json",
+            "metric_value": -19.8,
+            "params": {"arm_len_mm": 18.8, "arm_w_mm": 0.85, "r_iso_ohm": 102.0},
+            "n_neighbors": 3,
+            "neighbor_mode": "radius",
+            "local_feasible_rate": 0.67,
+            "metric_std": 2.8,
+            "metric_range_db": 5.9,
+            "empirical_grad_norm": 38.0,
+            "flatness_score": 0.56,
+            "robustness_tier": "moderate",
+            "safe_window": {"arm_len_mm": [18.6, 19.0], "arm_w_mm": [0.84, 0.87]},
+            "neighbor_citations": [],
+        },
+        {
+            "asset_id": "demo-run-wpd-03",
+            "title": "Wilkinson 2.4 GHz narrow-band spike",
+            "rel_path": "runs/wpd_03/summary.json",
+            "metric_value": -26.2,
+            "params": {"arm_len_mm": 20.5, "arm_w_mm": 0.78, "r_iso_ohm": 97.5},
+            "n_neighbors": 3,
+            "neighbor_mode": "knn_fallback",
+            "local_feasible_rate": 0.33,
+            "metric_std": 6.4,
+            "metric_range_db": 12.1,
+            "empirical_grad_norm": 94.0,
+            "flatness_score": 0.31,
+            "robustness_tier": "cliff",
+            "safe_window": {"arm_len_mm": [20.45, 20.55]},
+            "neighbor_citations": [],
+        },
+    ]
+    limit = max(1, int(top_k))
+    return {
+        "template": tpl,
+        "metric": metric,
+        "radius_pct": float(radius_pct),
+        "allow_fake": False,
+        "n_total_template_evals": 14,
+        "n_feasible_candidates": 3,
+        "n_ranked": min(limit, len(designs)),
+        "tier_counts": {
+            "plateau": 1,
+            "moderate": 1,
+            "cliff": 1,
+            "insufficient_neighbors": 0,
+        },
+        "designs": designs[:limit],
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+        "derived_method": "empirical_local_neighbor_flatness_v1",
+        "warning": (
+            "Empirical flatness estimated from recorded neighbor evaluations only; "
+            "verify manufacturing tolerance with Monte Carlo EM simulation."
+        ),
+    }
+
+
+def demo_sparam_hygiene(asset_id: str) -> tuple[int, dict[str, Any]]:
+    """Synthetic factual S-parameter physical-consistency telemetry payload."""
+    if asset_id not in ("demo-curve-wpd-24", "demo-curve-wpd-24-meas"):
+        return 404, {"error": f"asset not found: {asset_id}", "demo_fallback": True}
+    is_meas = asset_id.endswith("-meas")
+    return 200, {
+        "source": "demo_fallback",
+        "asset_id": asset_id,
+        "rel_path": f"sparams/{asset_id}.s3p",
+        "parameter": "S",
+        "n_ports": 3,
+        "n_points": 201,
+        "f_min_hz": 1.8e9,
+        "f_max_hz": 3.0e9,
+        "freq_unit": "GHZ",
+        "max_singular_value": 0.9942 if not is_meas else 0.9885,
+        "max_sv_at_hz": 2.4e9,
+        "passivity_margin": 0.0058 if not is_meas else 0.0115,
+        "exceeds_unitary_bound": False,
+        "max_reciprocity_dev_db": -68.4 if not is_meas else -44.2,
+        "reciprocity_at_hz": 2.45e9,
+        "asymmetric_matrix": False,
+        "freq_monotonic_strict": True,
+        "duplicate_freq_count": 0,
+        "non_finite_count": 0,
+        "unit_mismatch_hint": None,
+        "zero_offdiagonal_flag": False,
+        "dc_extrapolation_risk": True,
+        "flags": ["dc_extrapolation_risk"],
+        "svd_backend": "stdlib_power_iter",
+        "is_health_verdict": False,
         "derived": True,
         "demo_fallback": True,
         "not_a_solver_result": True,

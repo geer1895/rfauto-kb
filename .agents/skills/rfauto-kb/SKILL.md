@@ -33,6 +33,7 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 Always place `--home <library_dir>` **before** the subcommand:
 
 - `dkb --home <lib> status` / `dkb --home <lib> doctor`
+- `dkb --home <lib> compat` / `dkb --home <lib> models doctor`
 - `dkb --home <lib> search "<query>" --json`
 - `dkb --home <lib> read <root> <rel_path> [--force] [--allow-aedt] --json`
 - `dkb --home <lib> case <template> [--band LO-HI] --json`
@@ -47,6 +48,8 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> dimensionless --f0 <ghz> --er <er> [--template <tpl>] --json`
 - `dkb --home <lib> fidelity-bias <template> --json`
 - `dkb --home <lib> hypergraph impact <template> [--from-substrate <s> --to-substrate <s>] --json`
-- `dkb --home <lib> features list` / `dkb --home <lib> features enable|disable <id>` (18 modular flags: 10 Default ON, 8 Default OFF)
-- `dkb --home <lib> mcp --profile compact` (7-tool surface for local models; `--profile full` for all 41 tools)
-- `dkb --home <lib> serve --port 8766` (Loop Bench v6.0 web UI; 40 built-in connectors)
+- `dkb --home <lib> robustness <template> [--metric <m>] [--radius-pct <r>] --json`
+- `dkb --home <lib> sparam-hygiene <asset_id> --json`
+- `dkb --home <lib> features list` / `dkb --home <lib> features enable|disable <id>` (24 modular flags: 14 Default ON, 10 Default OFF)
+- `dkb --home <lib> mcp --profile compact` (7-tool surface for local models; `--profile full` for all 44 tools)
+- `dkb --home <lib> serve --port 8766` (Loop Bench v6.1 web UI; 40 built-in connectors)
