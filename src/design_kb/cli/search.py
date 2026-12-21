@@ -1,0 +1,725 @@
+"""Inspection, retrieval, embedding, and waveform-search CLI commands."""
+
+from __future__ import annotations
+
+import csv
+import math
+import time
+from collections import defaultdict
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+
+from ..formats import FAMILY_ORDER, family_of
+from ..search import SearchQuery, parse_where, rebuild_fts, run_stats
+from .common import (
+    EMBED_KINDS,
+    JsonFlag,
+    Session,
+    _configured_encoder,
+    _configured_reranker,
+    _emit,
+    _indent,
+    _n,
+)
+
+
+def _load_curve_file(path: Path) -> tuple[list[float], list[float] | None, list[float] | None, int | None]:
+    """Load (freqs_hz, s11_db, s21_db, n_ports) from a Touchstone or S-parameter CSV file."""
+    from ..readers.sparams_csv import parse_port_column
+    from ..readers.touchstone import (
+        _FREQ_MULTIPLIER,
+        _MAX_BYTES,
+        TouchstoneInfo,
+        _detect_1x_layout,
+        iter_points_1x,
+        iter_points_2x,
+        parse_touchstone_stream,
+        ports_from_name,
+    )
+    from ..waveforms import _TS_EXTS, _pair_to_db_phase, _to_finite_float
+
+    if not path.is_file():
+        raise FileNotFoundError(f"curve file does not exist: {path}")
+    ext = path.suffix.lstrip(".").lower()
+
+    if ext in _TS_EXTS:
+        with open(path, "rb") as handle:
+            raw = handle.read(_MAX_BYTES)
+        if raw.startswith(b"\xef\xbb\xbf"):
+            raw = raw[3:]
+        text = raw.decode("latin-1")
+        hint = ports_from_name(path.name)
+        parsed = parse_touchstone_stream(text, n_ports_hint=hint)
+        option = parsed.get("option") or {"freq_unit": "GHZ", "parameter": "S", "format": "MA"}
+        parameter = str(option.get("parameter") or "S").upper()
+        data_format = str(option.get("format") or "MA").upper()
+        freq_unit = str(option.get("freq_unit") or "GHZ").upper()
+        if parameter != "S" or data_format not in ("DB", "MA", "RI"):
+            raise ValueError(f"unsupported Touchstone option: parameter={parameter}, format={data_format}")
+        freq_mult = _FREQ_MULTIPLIER.get(freq_unit, 1.0)
+        if parsed.get("version_2"):
+            point_iter, meta2 = iter_points_2x(parsed)
+            if not meta2.get("assembled") or not meta2.get("n_ports"):
+                raise ValueError("could not assemble Touchstone 2.0 points")
+            n_ports = int(meta2["n_ports"])
+        else:
+            rows = parsed.get("network_rows") or []
+            if not rows:
+                raise ValueError("Touchstone file has no data rows")
+            n_ports_opt, _lines, _guessed, filler_rows, _noise = _detect_1x_layout(rows, hint)
+            if n_ports_opt is None:
+                raise ValueError("could not detect port count in Touchstone file")
+            n_ports = int(n_ports_opt)
+            info = TouchstoneInfo(
+                n_ports=n_ports,
+                n_ports_from_name=hint,
+                freq_unit=freq_unit,
+                freq_multiplier=freq_mult,
+                parameter=parameter,
+                data_format=data_format,
+                columns=len(rows[0]),
+                version_2=False,
+            )
+            parsed["_filler_rows"] = filler_rows
+            point_iter, _ = iter_points_1x(parsed, info)
+        freqs_hz: list[float] = []
+        s11_db: list[float] = []
+        s21_db: list[float] = []
+        saw_s11 = False
+        saw_s21 = False
+        for freq_hz, names, pairs in point_iter:
+            if not math.isfinite(freq_hz):
+                continue
+            by_name = {n.lower(): p for n, p in zip(names, pairs, strict=True)}
+            p11 = by_name.get("s11") or by_name.get("s1_1")
+            p21 = (by_name.get("s21") or by_name.get("s2_1")) if n_ports >= 2 else None
+            if p11 is None and p21 is None:
+                continue
+            freqs_hz.append(float(freq_hz))
+            if p11 is not None:
+                db11, _ = _pair_to_db_phase(p11[0], p11[1], data_format)
+                s11_db.append(db11)
+                saw_s11 = True
+            else:
+                s11_db.append(math.nan)
+            if p21 is not None:
+                db21, _ = _pair_to_db_phase(p21[0], p21[1], data_format)
+                s21_db.append(db21)
+                saw_s21 = True
+            else:
+                s21_db.append(math.nan)
+        if len(freqs_hz) < 2 or not (saw_s11 or saw_s21):
+            raise ValueError("curve file does not contain at least 2 S11/S21 frequency points")
+        return freqs_hz, (s11_db if saw_s11 else None), (s21_db if saw_s21 else None), n_ports
+
+    if ext == "csv":
+        with open(path, encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle)
+            headers = next(reader, None)
+            if not headers:
+                raise ValueError("CSV curve file is empty")
+            headers = [c.strip() for c in headers]
+            freq_idx = 0
+            freq_scale = 1.0
+            for idx, col in enumerate(headers):
+                low = col.lower()
+                if low in ("freq_hz", "frequency_hz", "f_hz"):
+                    freq_idx, freq_scale = idx, 1.0
+                    break
+                if low in ("freq_ghz", "frequency_ghz", "f_ghz"):
+                    freq_idx, freq_scale = idx, 1e9
+                    break
+                if low in ("freq_mhz", "frequency_mhz", "f_mhz"):
+                    freq_idx, freq_scale = idx, 1e6
+                    break
+                if low in ("freq_khz", "frequency_khz", "f_khz"):
+                    freq_idx, freq_scale = idx, 1e3
+                    break
+                if low in ("freq", "frequency"):
+                    freq_idx, freq_scale = idx, 1.0
+                    break
+            re_cols: dict[tuple[int, int], int] = {}
+            im_cols: dict[tuple[int, int], int] = {}
+            mag_cols: dict[tuple[int, int], int] = {}
+            db_cols: dict[tuple[int, int], int] = {}
+            max_port = 0
+            for idx, col in enumerate(headers):
+                parsed_col = parse_port_column(col)
+                if parsed_col is None:
+                    continue
+                prefix, i, j = parsed_col
+                max_port = max(max_port, i, j)
+                if prefix == "re":
+                    re_cols[(i, j)] = idx
+                elif prefix == "im":
+                    im_cols[(i, j)] = idx
+                elif prefix == "mag":
+                    mag_cols[(i, j)] = idx
+                elif prefix == "db":
+                    db_cols[(i, j)] = idx
+            has_s11_ri = (1, 1) in re_cols and (1, 1) in im_cols
+            has_s11_db = (1, 1) in db_cols
+            has_s11_mag = (1, 1) in mag_cols
+            has_s21_ri = (2, 1) in re_cols and (2, 1) in im_cols
+            has_s21_db = (2, 1) in db_cols
+            has_s21_mag = (2, 1) in mag_cols
+            if not (has_s11_ri or has_s11_db or has_s11_mag or has_s21_ri or has_s21_db or has_s21_mag):
+                raise ValueError("CSV curve file must contain S11/S21 columns (re/im, db, or mag)")
+            freqs_hz = []
+            s11_db = []
+            s21_db = []
+            saw_s11 = False
+            saw_s21 = False
+            for row in reader:
+                if len(row) <= freq_idx:
+                    continue
+                f_val = _to_finite_float(row[freq_idx])
+                if f_val is None:
+                    continue
+                freqs_hz.append(f_val * freq_scale)
+                if has_s11_ri and len(row) > max(re_cols[(1, 1)], im_cols[(1, 1)]):
+                    rv = _to_finite_float(row[re_cols[(1, 1)]])
+                    iv = _to_finite_float(row[im_cols[(1, 1)]])
+                    if rv is not None and iv is not None:
+                        db, _ = _pair_to_db_phase(rv, iv, "RI")
+                        s11_db.append(db)
+                        saw_s11 = True
+                    else:
+                        s11_db.append(math.nan)
+                elif has_s11_db and len(row) > db_cols[(1, 1)]:
+                    dv = _to_finite_float(row[db_cols[(1, 1)]])
+                    s11_db.append(dv if dv is not None else math.nan)
+                    saw_s11 = saw_s11 or (dv is not None)
+                elif has_s11_mag and len(row) > mag_cols[(1, 1)]:
+                    mv = _to_finite_float(row[mag_cols[(1, 1)]])
+                    if mv is not None and mv > 0:
+                        s11_db.append(20.0 * math.log10(mv))
+                        saw_s11 = True
+                    else:
+                        s11_db.append(math.nan)
+                else:
+                    s11_db.append(math.nan)
+                if has_s21_ri and len(row) > max(re_cols[(2, 1)], im_cols[(2, 1)]):
+                    rv = _to_finite_float(row[re_cols[(2, 1)]])
+                    iv = _to_finite_float(row[im_cols[(2, 1)]])
+                    if rv is not None and iv is not None:
+                        db, _ = _pair_to_db_phase(rv, iv, "RI")
+                        s21_db.append(db)
+                        saw_s21 = True
+                    else:
+                        s21_db.append(math.nan)
+                elif has_s21_db and len(row) > db_cols[(2, 1)]:
+                    dv = _to_finite_float(row[db_cols[(2, 1)]])
+                    s21_db.append(dv if dv is not None else math.nan)
+                    saw_s21 = saw_s21 or (dv is not None)
+                elif has_s21_mag and len(row) > mag_cols[(2, 1)]:
+                    mv = _to_finite_float(row[mag_cols[(2, 1)]])
+                    if mv is not None and mv > 0:
+                        s21_db.append(20.0 * math.log10(mv))
+                        saw_s21 = True
+                    else:
+                        s21_db.append(math.nan)
+                else:
+                    s21_db.append(math.nan)
+        if len(freqs_hz) < 2 or not (saw_s11 or saw_s21):
+            raise ValueError("CSV curve file does not contain at least 2 S11/S21 frequency points")
+        return freqs_hz, (s11_db if saw_s11 else None), (s21_db if saw_s21 else None), (max_port or None)
+
+    raise ValueError(f"unsupported curve file format '.{ext}' (expected Touchstone .sNp/.ts or .csv)")
+
+
+def _show_note(session: Session, note_id: str, json_output: bool) -> None:
+    note = session.store().get_note(note_id)
+    if note is None:
+        typer.secho(f"no such note: note:{note_id}", err=True)
+        raise typer.Exit(code=1)
+    if json_output:
+        _emit({"asset_id": f"note:{note_id}", "kind": "design_note", **note}, True)
+        return
+    typer.echo(
+        f"[design_note] {note['claim']}  status {note['status']}  by {note['origin']}"
+        + (f" ({note['model']})" if note["model"] else "")
+    )
+    typer.echo(
+        f"  scope: template {note['scope_template'] or '(any)'} · band {note['scope_band'] or '(any)'}"
+        f" · valid from {note['valid_at']}"
+    )
+    if note["invalid_at"]:
+        typer.echo(
+            f"  no longer takes part since {note['invalid_at']}"
+            + (f", replaced by {note['superseded_by']}" if note["superseded_by"] else "")
+        )
+    if note["reason"]:
+        typer.echo(f"  reason: {note['reason']}")
+    typer.echo("  evidence:")
+    for item in note["evidence"]:
+        typer.echo(
+            f"    {item['asset_id']}{' (no longer in the library)' if not item['in_library'] else ''}: "
+            f"{item['quote']}"
+        )
+
+
+def register(app: typer.Typer) -> None:
+    """Attach inspection, search, embedding, and waveform commands."""
+
+    @app.command()
+    def status(ctx: typer.Context, json_output: JsonFlag = False) -> None:
+        """Counts of what is in the library."""
+        session: Session = ctx.obj
+        try:
+            data = session.store().status()
+        finally:
+            session.close()
+        if json_output:
+            _emit(data, True)
+            return
+        typer.echo(f"files {_n(data['files'])}  assets {_n(data['assets'])}")
+        typer.echo("files by status: " + ", ".join(f"{k} {_n(v)}" for k, v in data["files_by_status"].items()))
+        typer.echo("files by level:  " + ", ".join(f"L{k} {_n(v)}" for k, v in data["files_by_level"].items()))
+        typer.echo("assets by kind:  " + ", ".join(f"{k} {_n(v)}" for k, v in data["assets_by_kind"].items()))
+
+    @app.command()
+    def coverage(
+        ctx: typer.Context,
+        root: Annotated[str | None, typer.Argument(help="Root name; default: every root.")] = None,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """How far each kind of file was understood, and which kinds still have no connector."""
+        session: Session = ctx.obj
+        try:
+            store = session.store()
+            if root is None:
+                per_ext: dict[str, dict[str, Any]] = {}
+                for row in store.list_roots():
+                    for ext, stat in store.coverage(row["id"])["per_ext"].items():
+                        merged = per_ext.setdefault(
+                            ext,
+                            {"ext": ext, "count": 0, "max_level": 0, "by_status": {}, "by_level": {}},
+                        )
+                        merged["count"] += stat["count"]
+                        merged["max_level"] = max(merged["max_level"], stat["max_level"])
+                        for key in ("by_status", "by_level"):
+                            for name, count in stat[key].items():
+                                merged[key][name] = merged[key].get(name, 0) + count
+            else:
+                record = store.get_root(root)
+                if record is None:
+                    typer.secho(f"unknown root: {root}", err=True)
+                    raise typer.Exit(code=1)
+                per_ext = store.coverage(record["id"])["per_ext"]
+        finally:
+            session.close()
+        families: dict[str, dict[str, Any]] = {}
+        for ext, stat in per_ext.items():
+            family = family_of(ext)
+            bucket = families.setdefault(
+                family,
+                {"files": 0, "by_level": defaultdict(int), "by_status": defaultdict(int)},
+            )
+            bucket["files"] += stat["count"]
+            for key in ("by_level", "by_status"):
+                for name, count in stat[key].items():
+                    bucket[key][name] += count
+        if json_output:
+            _emit(
+                {
+                    "families": {
+                        name: {
+                            "files": bucket["files"],
+                            "by_level": dict(bucket["by_level"]),
+                            "by_status": dict(bucket["by_status"]),
+                        }
+                        for name, bucket in families.items()
+                    },
+                    "per_extension": per_ext,
+                },
+                True,
+            )
+            return
+        typer.echo(f"{'family':12s} {'files':>8s}  levels (ok files)            status")
+        for name in (*FAMILY_ORDER, *(f for f in families if f not in FAMILY_ORDER)):
+            bucket = families.get(name)
+            if not bucket:
+                continue
+            levels = "  ".join(f"L{level} {_n(bucket['by_level'].get(level, 0))}" for level in "01234")
+            state = ", ".join(f"{k} {_n(v)}" for k, v in sorted(bucket["by_status"].items()))
+            typer.echo(f"{name:12s} {_n(bucket['files']):>8s}  {levels}  {state}")
+        waiting = sorted(
+            ((ext, stat["count"]) for ext, stat in per_ext.items() if stat["max_level"] == 0),
+            key=lambda item: -item[1],
+        )
+        if waiting:
+            shown = ", ".join(f".{ext or '(none)'} {count}" for ext, count in waiting[:25])
+            more = "" if len(waiting) <= 25 else f"  … and {len(waiting) - 25} more"
+            typer.echo(f"\nno connector yet (level 0): {shown}{more}")
+
+    @app.command()
+    def stats(
+        ctx: typer.Context,
+        by: Annotated[str, typer.Option("--by", help="Field to group by, e.g. fidelity_tier.")],
+        kind: Annotated[list[str] | None, typer.Option("--kind", help="Asset kind. Repeatable.")] = None,
+        root: Annotated[list[str] | None, typer.Option("--root", help="Root name. Repeatable.")] = None,
+        where: Annotated[
+            list[str] | None,
+            typer.Option("--where", help="Field condition, e.g. real_solver=true. Repeatable."),
+        ] = None,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Count what a filter matches, grouped by one field. Missing values are kept."""
+        session: Session = ctx.obj
+        try:
+            conditions = [parse_where(item) for item in (where or [])]
+            groups = run_stats(
+                session.store(),
+                SearchQuery(kinds=list(kind or []), roots=list(root or []), where=conditions),
+                by,
+            )
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit({"by": by, "groups": groups}, True)
+            return
+        total = sum(group["count"] for group in groups)
+        width = max((len(str(group["value"])) for group in groups), default=4)
+        for group in groups:
+            value = "(not recorded)" if group["value"] is None else str(group["value"])
+            typer.echo(
+                f"{value:{width}s}  {_n(group['count']):>10s}  {group['count'] / total:6.1%}" if total else value
+            )
+        typer.echo(f"{'total':{width}s}  {_n(total):>10s}")
+
+    @app.command()
+    def search(
+        ctx: typer.Context,
+        query: Annotated[str | None, typer.Argument(help="Free text. Omit to filter only.")] = None,
+        kind: Annotated[list[str] | None, typer.Option("--kind", help="Asset kind. Repeatable.")] = None,
+        root: Annotated[list[str] | None, typer.Option("--root", help="Root name. Repeatable.")] = None,
+        ext: Annotated[list[str] | None, typer.Option("--ext", help="File extension. Repeatable.")] = None,
+        where: Annotated[
+            list[str] | None,
+            typer.Option("--where", help="Field condition, e.g. template=wilkinson or f0_ghz>=2. Repeatable."),
+        ] = None,
+        limit: Annotated[int, typer.Option("--limit")] = 20,
+        offset: Annotated[int, typer.Option("--offset")] = 0,
+        min_coverage: Annotated[
+            float,
+            typer.Option("--min-coverage", help="Keep only hits holding at least this share of the words (1 = every word)."),
+        ] = 0.0,
+        mode: Annotated[
+            str,
+            typer.Option("--mode", help="Retrieval mode: auto (hybrid when vectors exist), word, vector, or hybrid."),
+        ] = "auto",
+        expand: Annotated[
+            bool | None,
+            typer.Option("--expand/--no-expand", help="Use RF bilingual synonym query expansion (default: from config)."),
+        ] = None,
+        graph: Annotated[
+            bool,
+            typer.Option("--graph", help="Also list what the relations lead to from the best hits (after them)."),
+        ] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Search the library. Uses hybrid word + vector ranking when vectors are available."""
+        from ..search import hybrid_search
+        from ..synonyms import load_library_synonyms
+
+        session: Session = ctx.obj
+        try:
+            conditions = [parse_where(item) for item in (where or [])]
+            cfg = session.config()
+            encoder = _configured_encoder(cfg) if mode != "word" else None
+            reranker = _configured_reranker(cfg) if mode != "word" else None
+            use_expand = cfg.search.query_expansion if expand is None else expand
+            extra_synonyms = load_library_synonyms(cfg) if use_expand else ()
+            store = session.store()
+            hits, total = hybrid_search(
+                store,
+                SearchQuery(
+                    text=query,
+                    kinds=list(kind or []),
+                    roots=list(root or []),
+                    exts=list(ext or []),
+                    where=conditions,
+                    limit=limit,
+                    offset=offset,
+                    min_coverage=min_coverage,
+                ),
+                encoder=encoder,
+                reranker=reranker,
+                mode=mode,
+                expand=use_expand,
+                extra_synonyms=extra_synonyms,
+            )
+            linked = []
+            if graph and hits:
+                from ..search import related_hits
+
+                linked = related_hits(store, hits, query, kinds=list(kind or []), roots=list(root or []))
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit({"total": total, "hits": hits, "linked": linked}, True)
+            return
+        typer.echo(f"{_n(total)} hit(s); showing {len(hits)}")
+        for index, hit in enumerate(hits, start=offset + 1):
+            where_ = hit["files"][0] if hit["files"] else {}
+            location = f"{where_.get('root', '?')}:{where_.get('rel_path', '?')}"
+            held = f", {hit['covered']['terms']}/{hit['covered']['of']} words" if hit["covered"] else ""
+            sim = f", sim {hit['similarity']:.3f}" if "similarity" in hit else ""
+            rr = f", rr {hit['rerank_score']:.3f}" if "rerank_score" in hit else ""
+            typer.echo(f"\n{index}. [{hit['kind']}] {hit['title']}  (L{hit['level']}, {hit['method']}{held}{sim}{rr})")
+            typer.echo(f"   {location}  {hit['locator']}  id={hit['asset_id']}")
+            if hit["snippet"]:
+                typer.echo(f"   {hit['snippet']}")
+        if linked:
+            typer.echo(f"\nreached through the relations from the hits above ({len(linked)}):")
+            for hit in linked:
+                typer.echo(f"\n  [{hit['kind']}] {hit['title']}  id={hit['asset_id']}")
+                for step in hit["graph"]["path"]:
+                    typer.echo(f"      {step['rel']}  {step['id']}")
+
+    @app.command()
+    def get(
+        ctx: typer.Context,
+        asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`.")],
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Show one asset in full. A design note (its id starts with "note:") is shown the same way."""
+        session: Session = ctx.obj
+        try:
+            if asset_id.startswith("note:"):
+                _show_note(session, asset_id[len("note:"):], json_output)
+                return
+            asset = session.store().get_asset(asset_id)
+        finally:
+            session.close()
+        if asset is None:
+            typer.secho(f"no such asset: {asset_id}", err=True)
+            raise typer.Exit(code=1)
+        if json_output:
+            _emit(asset, True)
+            return
+        typer.echo(f"[{asset['kind']}] {asset['title']}  level L{asset['level']}  method {asset['method']}")
+        for item in asset["files"]:
+            typer.echo(f"  file: {item['root']}:{item['rel_path']}")
+        if asset["locator"]:
+            typer.echo(f"  locator: {asset['locator']}")
+        if asset["tags"]:
+            typer.echo(f"  tags: {', '.join(asset['tags'])}")
+        typer.echo("  fields:")
+        typer.echo(_indent(asset["fields"]))
+        if asset["text"]:
+            typer.echo("  text:")
+            typer.echo(_indent(asset["text"], limit=4000))
+
+    @app.command()
+    def context(
+        ctx: typer.Context,
+        query: Annotated[str, typer.Argument(help="A question in plain words, e.g. 'wilkinson @2.4GHz FR-4 hfss'.")],
+        budget: Annotated[int, typer.Option("--budget", help="Characters of material to gather.")] = 6000,
+        items: Annotated[int, typer.Option("--items", help="At most this many items.")] = 14,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: Annotated[bool, typer.Option("--json", help="Print the pack as JSON.")] = True,
+    ) -> None:
+        """Gather the material for one question: runs, recorded points and passages, each with its origin.
+
+        The question is read for a template family, a frequency, a substrate and
+        whether real-solver evidence is wanted. What is not recognised is searched
+        as free text. The pack says which facets it used.
+        """
+        from ..context import context_pack
+
+        session: Session = ctx.obj
+        try:
+            cfg = session.config()
+            encoder = _configured_encoder(cfg)
+            reranker = _configured_reranker(cfg)
+            pack = context_pack(
+                session.store(),
+                query,
+                budget_chars=budget,
+                max_items=items,
+                allow_fake=allow_fake,
+                encoder=encoder,
+                reranker=reranker,
+            )
+        finally:
+            session.close()
+        _emit(pack, json_output)
+
+    @app.command()
+    def embed(
+        ctx: typer.Context,
+        encoder: Annotated[
+            str | None,
+            typer.Option("--encoder", help='"hashing", or a folder holding model.onnx and tokenizer.json.'),
+        ] = None,
+        kind: Annotated[
+            list[str] | None,
+            typer.Option("--kind", help="Asset kinds to embed; repeatable."),
+        ] = None,
+        root: Annotated[
+            list[str] | None,
+            typer.Option("--root", help="Only embed assets belonging to these roots; repeatable."),
+        ] = None,
+        exclude_ext: Annotated[
+            list[str] | None,
+            typer.Option("--exclude-ext", help="Skip assets coming from these extensions; repeatable."),
+        ] = None,
+        max_file_assets: Annotated[
+            int | None,
+            typer.Option("--max-file-assets", help="Skip assets only present in files exceeding N assets."),
+        ] = None,
+        limit: Annotated[
+            int | None,
+            typer.Option("--limit", help="Maximum assets to embed in this run."),
+        ] = None,
+        include_copies: Annotated[
+            bool,
+            typer.Option("--include-copies", help="Also embed assets marked as copies of another (dkb dedup mark)."),
+        ] = False,
+    ) -> None:
+        """Give the library's text a vector from an encoder, for hybrid search and `dkb similar`. Optional.
+
+        Assets that `dkb dedup mark` found to be copies of another get none: they are the same text as
+        the asset standing for them.
+        """
+        from ..vectors import embed as embed_assets
+        from ..vectors import encoder_cached
+
+        session: Session = ctx.obj
+        t0 = time.perf_counter()
+        try:
+            spec = encoder or session.config().models.vector_encoder or "hashing"
+            enc = encoder_cached(spec)
+            store = session.store()
+            made = embed_assets(
+                store,
+                enc,
+                kind or EMBED_KINDS,
+                roots=root or None,
+                exclude_exts=exclude_ext or None,
+                max_file_assets=max_file_assets,
+                limit=limit,
+                skip_copies=not include_copies,
+            )
+            left = 0 if include_copies else store.count_copies_without_vector(enc.name, kind or EMBED_KINDS)
+            store.commit()
+        except (RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        typer.echo(f"{made} asset(s) embedded with {enc.name} in {time.perf_counter() - t0:.2f} s")
+        if left:
+            typer.echo(
+                f"{left:,} marked copy/copies left without a vector: the asset standing for them carries the text"
+            )
+
+    @app.command()
+    def similar(
+        ctx: typer.Context,
+        query: Annotated[str, typer.Argument(help="What is looked for, in plain words.")],
+        k: Annotated[int, typer.Option("--k", help="How many to return.")] = 10,
+        encoder: Annotated[
+            str | None,
+            typer.Option("--encoder", help='"hashing", or a folder holding a model.'),
+        ] = None,
+        json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = True,
+    ) -> None:
+        """The assets nearest to a text by vector. Needs `dkb embed` first; never downloads a model."""
+        from ..vectors import encoder_from
+        from ..vectors import similar as nearest
+
+        session: Session = ctx.obj
+        try:
+            spec = encoder or session.config().models.vector_encoder or "hashing"
+            found = nearest(session.store(), encoder_from(spec), query, k)
+        except (RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        _emit(found, json_output)
+
+    @app.command("reindex")
+    def reindex(ctx: typer.Context) -> None:
+        """Rebuild the full-text index from the assets table."""
+        session: Session = ctx.obj
+        try:
+            count = rebuild_fts(session.store())
+        finally:
+            session.close()
+        typer.echo(f"indexed {_n(count)} assets")
+
+    @app.command("wave-search")
+    def wave_search(
+        ctx: typer.Context,
+        f_min: Annotated[float | None, typer.Option("--f-min", help="Lower band edge in GHz.")] = None,
+        f_max: Annotated[float | None, typer.Option("--f-max", help="Upper band edge in GHz.")] = None,
+        s11_max: Annotated[float | None, typer.Option("--s11-max", help="Max allowed S11 in dB.")] = None,
+        s21_min: Annotated[float | None, typer.Option("--s21-min", help="Min allowed S21 in dB.")] = None,
+        s21_max: Annotated[float | None, typer.Option("--s21-max", help="Max allowed S21 in dB.")] = None,
+        curve_file: Annotated[
+            Path | None,
+            typer.Option("--curve-file", help="Touchstone (.sNp/.ts) or S-parameter CSV query curve."),
+        ] = None,
+        kind: Annotated[str, typer.Option("--kind", help="Curve search mode: similar | diagnose.")] = "similar",
+        ports: Annotated[int | None, typer.Option("--ports", help="Required port count.")] = None,
+        limit: Annotated[int, typer.Option("--limit", help="Maximum matches to return.")] = 20,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Search indexed S-parameter waveform signatures by mask or query curve."""
+        from ..service import waveform_search
+
+        session: Session = ctx.obj
+        try:
+            if curve_file is not None:
+                freqs_hz, s11_db, s21_db, detected_ports = _load_curve_file(curve_file)
+                result = waveform_search(
+                    session.store(),
+                    query_freqs_hz=freqs_hz,
+                    s11_db=s11_db,
+                    s21_db=s21_db,
+                    kind=kind,
+                    n_ports=ports if ports is not None else detected_ports,
+                    limit=limit,
+                )
+            else:
+                result = waveform_search(
+                    session.store(),
+                    f_min_ghz=f_min,
+                    f_max_ghz=f_max,
+                    s11_max_db=s11_max,
+                    s21_min_db=s21_min,
+                    s21_max_db=s21_max,
+                    n_ports=ports,
+                    limit=limit,
+                )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(result, True)
+            return
+        hits = result.get("hits") or []
+        typer.echo(f"mode={result.get('mode')}  {len(hits)} hit(s)")
+        for idx, hit in enumerate(hits, start=1):
+            if result.get("mode") == "curve":
+                score = hit.get("similarity", hit.get("rmse_db"))
+                typer.echo(f"{idx:2d}. {hit.get('asset_id')}  score={score}  ports={hit.get('n_ports')}")
+            else:
+                typer.echo(
+                    f"{idx:2d}. {hit.get('asset_id')}  violation_db={hit.get('violation_db')}  "
+                    f"margin_db={hit.get('margin_db')}  ports={hit.get('n_ports')}"
+                )

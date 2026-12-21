@@ -1,0 +1,325 @@
+"""Ingestion, root management, on-demand reading, and index-rebuild CLI commands."""
+
+from __future__ import annotations
+
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+
+from .. import __version__
+from ..config import LibraryConfig, RootConfig
+from ..connectors import default_registry
+from ..pipeline import Ingestor
+from .common import EMBED_KINDS, JsonFlag, Session, _emit, _n, _print
+
+
+def _format_scan(report: dict[str, Any]) -> str:
+    head = (
+        f"{report['root']}: seen {_n(report['seen'])}  skipped {_n(report['skipped'])}  "
+        f"ok {_n(report['ok'])}  empty {_n(report['empty'])}  "
+        f"degraded {_n(report.get('degraded', 0))}  failed {_n(report['failed'])}"
+    )
+    tail = (
+        f"  too_large {_n(report['too_large'])}  missing {_n(report['missing'])}  "
+        f"claimed {_n(report.get('claimed', 0))}  ignored {_n(report.get('ignored', 0))}  "
+        f"assets written {_n(report['assets_written'])}  "
+        f"hashed {report['bytes_hashed'] / 1e6:.1f} MB  in {report['seconds']} s"
+    )
+    note = "" if report["complete"] else "  (partial scan: missing files were not checked)"
+    if report.get("guarded"):
+        note += "  [write-protected during this scan]"
+    if report["dry_run"]:
+        tail = f"  would process {_n(report['would_process'])}  in {report['seconds']} s"
+    return head + tail + note
+
+
+def register(app: typer.Typer, roots_app: typer.Typer) -> None:
+    """Attach ingestion and root-management commands."""
+
+    @app.command()
+    def init(ctx: typer.Context) -> None:
+        """Create the library folder, its database and a default config file."""
+        session: Session = ctx.obj
+        try:
+            config = session.config()
+            config.home.mkdir(parents=True, exist_ok=True)
+            session.store()
+            if not config.path.exists():
+                config.save()
+            typer.echo(f"library ready at {config.home}")
+        finally:
+            session.close()
+
+    @app.command()
+    def doctor(ctx: typer.Context) -> None:
+        """Check that this Python can run design-kb, and list the loaded connectors."""
+        session: Session = ctx.obj
+        try:
+            fts5 = False
+            try:
+                probe = sqlite3.connect(":memory:")
+                probe.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
+                fts5 = True
+            except sqlite3.OperationalError:
+                pass
+            cfg = session.config()
+            registry = default_registry(cfg.connectors_disabled)
+            _print(
+                {
+                    "design_kb": __version__,
+                    "python": sys.version.split()[0],
+                    "sqlite": sqlite3.sqlite_version,
+                    "fts5": fts5,
+                    "library": str(cfg.home),
+                    "config_exists": cfg.path.is_file(),
+                    "connectors": [
+                        {"id": plugin.id, "version": plugin.version, "extensions": list(plugin.extensions)}
+                        for plugin in registry.all()
+                    ],
+                }
+            )
+            if not fts5:
+                typer.secho("FTS5 is missing: search will not work with this Python.", err=True)
+                raise typer.Exit(code=1)
+        finally:
+            session.close()
+
+    @roots_app.command("add")
+    def root_add(
+        ctx: typer.Context,
+        name: Annotated[str, typer.Argument(help="Short name used in commands.")],
+        path: Annotated[Path, typer.Argument(help="Folder to scan. Only ever read.")],
+        exclude: Annotated[
+            list[str] | None,
+            typer.Option("--exclude", help="Glob to skip, relative to the root. Repeatable."),
+        ] = None,
+        nda: Annotated[bool, typer.Option("--nda", help="Mark as sensitive: never exported.")] = False,
+    ) -> None:
+        """Register a folder to scan."""
+        session: Session = ctx.obj
+        try:
+            config = session.config()
+            if not path.is_dir():
+                typer.secho(f"not a folder: {path}", err=True)
+                raise typer.Exit(code=1)
+            root = RootConfig(name=name, path=path.resolve(), exclude=list(exclude or []), nda=nda)
+            config.roots = [r for r in config.roots if r.name != name] + [root]
+            config.save()
+            typer.echo(f"root '{name}' -> {root.path}")
+        finally:
+            session.close()
+
+    @roots_app.command("list")
+    def root_list(ctx: typer.Context, json_output: JsonFlag = False) -> None:
+        """Show registered folders."""
+        session: Session = ctx.obj
+        try:
+            config: LibraryConfig = session.config()
+            roots = [root.to_dict() for root in config.roots]
+            if json_output:
+                _emit(roots, True)
+                return
+            if not roots:
+                typer.echo("no roots. add one with: dkb root add NAME PATH")
+            for root in roots:
+                marks = []
+                if root["nda"]:
+                    marks.append("nda")
+                if root["exclude"]:
+                    marks.append(f"exclude {len(root['exclude'])} pattern(s)")
+                typer.echo(f"{root['name']:24s} {root['path']}{'  [' + ', '.join(marks) + ']' if marks else ''}")
+        finally:
+            session.close()
+
+    @roots_app.command("remove")
+    def root_remove(
+        ctx: typer.Context,
+        name: Annotated[str, typer.Argument(help="Root name.")],
+    ) -> None:
+        """Forget a folder and delete everything indexed from it."""
+        session: Session = ctx.obj
+        try:
+            config = session.config()
+            if config.root(name) is None:
+                typer.secho(f"unknown root: {name}", err=True)
+                raise typer.Exit(code=1)
+            removed = session.store().delete_root(name)
+            session.close()
+            config.roots = [r for r in config.roots if r.name != name]
+            config.save()
+            typer.echo(f"removed root '{name}' and {_n(removed)} file records")
+        finally:
+            session.close()
+
+    @app.command()
+    def scan(
+        ctx: typer.Context,
+        root: Annotated[str | None, typer.Argument(help="Root name; default: every root.")] = None,
+        dry_run: Annotated[bool, typer.Option("--dry-run", help="Report what would change.")] = False,
+        limit: Annotated[int | None, typer.Option("--limit", help="Stop after N processed files.")] = None,
+        force: Annotated[bool, typer.Option("--force", help="Re-extract even unchanged files.")] = False,
+        no_guard: Annotated[
+            bool,
+            typer.Option("--no-guard", help="Do not make this process unable to write into the roots."),
+        ] = False,
+        embed_missing: Annotated[
+            bool,
+            typer.Option("--embed", help="After scanning, compute vectors for any newly added text assets."),
+        ] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Scan roots and update the library. Interrupting and re-running is safe.
+
+        While a root is being scanned this process cannot create, change, rename or
+        delete anything inside it, not even by accident through a connector.
+        """
+        session: Session = ctx.obj
+        try:
+            config = session.config()
+            registry = default_registry(config.connectors_disabled)
+            if root is not None and config.root(root) is None:
+                typer.secho(f"unknown root: {root}", err=True)
+                raise typer.Exit(code=1)
+            targets = [config.root(root)] if root else config.roots
+            store = session.store()
+            ingestor = Ingestor(store, registry, config.home, config.ingest, guard=not no_guard)
+            reports = []
+            for target in targets:
+                report = ingestor.scan(target, dry_run=dry_run, limit=limit, force=force)
+                reports.append(report.to_dict())
+                if not json_output:
+                    typer.echo(_format_scan(report.to_dict()), err=True)
+            if embed_missing and not dry_run:
+                from ..vectors import embed as embed_assets
+                from ..vectors import encoder_cached
+
+                spec = config.models.vector_encoder or "hashing"
+                encoder = encoder_cached(spec)
+                roots_filter = [root] if root is not None else None
+                made = embed_assets(store, encoder, EMBED_KINDS, roots=roots_filter)
+                store.commit()
+                if not json_output:
+                    typer.echo(f"embedded {made} asset(s) with {encoder.name}", err=True)
+            if json_output:
+                _emit(reports if root is None else reports[0], True)
+        finally:
+            session.close()
+
+    @app.command()
+    def watch(
+        ctx: typer.Context,
+        root: Annotated[str | None, typer.Option("--root", help="Watch one root by name; omit for all.")] = None,
+        interval: Annotated[float, typer.Option("--interval", help="Polling interval in seconds.")] = 5.0,
+        embed: Annotated[bool, typer.Option("--embed", help="Incrementally embed changed assets too.")] = False,
+        once: Annotated[bool, typer.Option("--once", help="Run one cycle and exit (good as a post-run hook).")] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Watch roots for changes and ingest incrementally (read-only on roots)."""
+        from ..watch import watch_roots
+
+        session: Session = ctx.obj
+        try:
+            history = watch_roots(
+                session.config(),
+                session.store(),
+                root_name=root,
+                interval_s=interval,
+                embed_new=embed,
+                max_cycles=1 if once else None,
+                on_cycle=(
+                    None
+                    if json_output
+                    else lambda s: typer.echo(
+                        f"cycle {s['cycle']}: scanned {len(s['scanned'])} root(s), embedded {s['embedded']}"
+                    )
+                ),
+            )
+            if json_output:
+                _emit(history, True)
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+
+    @app.command()
+    def read(
+        ctx: typer.Context,
+        root: Annotated[str, typer.Argument(help="Registered root name.")],
+        rel_path: Annotated[str, typer.Argument(help="Path relative to the root folder.")],
+        force: Annotated[bool, typer.Option("--force", help="Re-extract even if unchanged.")] = False,
+        allow_aedt: Annotated[
+            bool,
+            typer.Option("--allow-aedt", help="Allow on-demand PyAEDT L2 read (requires [ingest].ansys_read = true)."),
+        ] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Read and ingest a single file on demand without walking its root."""
+        from ..service import read_single_file
+
+        session: Session = ctx.obj
+        try:
+            result = read_single_file(
+                session.store(),
+                session.config(),
+                root,
+                rel_path,
+                force=force,
+                allow_aedt=allow_aedt,
+            )
+        except (ValueError, FileNotFoundError, PermissionError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(result, True)
+            return
+        assets = result.get("assets") or []
+        suffix = " [cached]" if result.get("cached") else ""
+        typer.echo(
+            f"{result['root']}:{result['rel_path']} -> {result['status']} (L{result['level']}), "
+            f"{len(assets)} asset(s){suffix}"
+        )
+        for asset in assets:
+            typer.echo(f"  [{asset['kind']}] {asset['title']}")
+
+    @app.command("rebuild-facets")
+    def rebuild_facets(ctx: typer.Context, json_output: JsonFlag = False) -> None:
+        """Rebuild the design_facets lookup table from assets."""
+        session: Session = ctx.obj
+        try:
+            store = session.store()
+            written = store.rebuild_design_facets()
+            store.commit()
+        finally:
+            session.close()
+        if json_output:
+            _emit({"facets_written": written}, True)
+            return
+        typer.echo(f"rebuilt {_n(written)} design facet(s)")
+
+    @app.command("rebuild-waveforms")
+    def rebuild_waveforms(
+        ctx: typer.Context,
+        limit: Annotated[int | None, typer.Option("--limit", help="Maximum s_param assets to scan.")] = None,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Rebuild S-parameter waveform signatures for mask and curve search."""
+        from ..waveforms import rebuild_waveform_signatures
+
+        session: Session = ctx.obj
+        try:
+            report = rebuild_waveform_signatures(session.store(), limit=limit)
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"scanned {_n(report['scanned'])}  indexed {_n(report['indexed'])}  "
+            f"skipped {_n(report['skipped'])}  failed {_n(report['failed'])}"
+        )

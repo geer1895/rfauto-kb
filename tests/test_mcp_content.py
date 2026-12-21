@@ -19,8 +19,12 @@ TOOLS = {
     "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_find_design", "dkb_context",
     "dkb_graph", "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
     "dkb_pareto_front", "dkb_transfer_prior", "dkb_record_note",
+    "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
 }
-SCHEMAD_TOOLS = {"dkb_search", "dkb_get", "dkb_context", "dkb_prior_pack"}
+SCHEMAD_TOOLS = {
+    "dkb_search", "dkb_get", "dkb_context", "dkb_prior_pack",
+    "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
+}
 
 
 def _asset_id(store: Store, locator: str) -> str:
@@ -209,10 +213,13 @@ async def test_tool_meta_covers_exactly_the_tools_of_the_server(library: Path) -
     scan = listed["dkb_scan"]
     assert scan.annotations.read_only_hint is False and scan.annotations.destructive_hint is False
     assert scan.annotations.idempotent_hint is True  # safe to repeat; writes only into the library
+    read_file = listed["dkb_read_file"]
+    assert read_file.annotations.read_only_hint is False and read_file.annotations.destructive_hint is False
+    assert read_file.annotations.idempotent_hint is True  # safe to repeat on demand
     note = listed["dkb_record_note"]
     assert note.annotations.read_only_hint is False and note.annotations.destructive_hint is False
     assert note.annotations.idempotent_hint is False  # recorded twice is two notes
-    for name in TOOLS - {"dkb_scan", "dkb_record_note"}:
+    for name in TOOLS - {"dkb_scan", "dkb_record_note", "dkb_read_file"}:
         assert listed[name].annotations.read_only_hint is True, name
         assert listed[name].annotations.destructive_hint is False, name
     for name in SCHEMAD_TOOLS:
@@ -222,6 +229,9 @@ async def test_tool_meta_covers_exactly_the_tools_of_the_server(library: Path) -
     for name in TOOLS - SCHEMAD_TOOLS:
         # The SDK derives a bare object schema from the dict return type; ours is the strict one.
         assert "required" not in (listed[name].output_schema or {}), name
+
+    compact = build_server(library, profile="compact")
+    assert len(apply_tool_meta(compact)) == 7
 
 
 async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_one(
@@ -238,6 +248,11 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
         "dkb_get": {"asset_id": run_asset},
         "dkb_context": {"query": "wilkinson @2.4GHz HFSS", "budget_chars": 2000},
         "dkb_prior_pack": {"template_family": "wilkinson_power_divider"},
+        "dkb_read_file": {"root": "unknown_root", "rel_path": "a.md"},
+        "dkb_case": {"template": "wilkinson_power_divider"},
+        "dkb_accelerate": {"template": "wilkinson_power_divider"},
+        "dkb_nearest_eval": {"template": "wilkinson_power_divider", "params": {"arm_len_mm": 21.0}},
+        "dkb_wave_search": {"f_min_ghz": 2.0, "f_max_ghz": 3.0},
     }
     assert set(arguments) == SCHEMAD_TOOLS
 
@@ -257,8 +272,10 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
             del broken["asset_id"]
         elif name == "dkb_context":
             del broken["facets"]
-        else:
+        elif name == "dkb_prior_pack":
             del broken["points"]
+        else:
+            del broken["ok"]
         problems = validate_result(name, broken)
         assert problems, name
 
@@ -267,6 +284,38 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
             failed = await server.call_tool(name, {"where": ["nonsense"]})
             assert "cannot parse" in failed.structured_content["error"]
             assert validate_result(name, failed.structured_content) == []
+    seeded_store.close()
+
+
+async def test_register_acquires_lock_for_resources_and_prompt(library, seeded_store) -> None:
+    from design_kb.mcp_content import register
+    from design_kb.mcp_server import _load_mcp
+
+    class SpyLock:
+        def __init__(self) -> None:
+            self.enters = 0
+            self.exits = 0
+
+        def __enter__(self):
+            self.enters += 1
+            return self
+
+        def __exit__(self, *_args):
+            self.exits += 1
+
+    spy = SpyLock()
+    server = _load_mcp()(name="lock-test", version="0")
+    register(server, seeded_store, lock=spy)
+
+    run_asset = seeded_store.conn.execute(
+        "SELECT asset_id FROM assets WHERE kind = 'design_run' LIMIT 1"
+    ).fetchone()[0]
+    await server.read_resource(f"dkb://asset/{run_asset}")
+    await server.read_resource("dkb://template/wilkinson_power_divider/summary")
+    await server.read_resource("dkb://prior/wilkinson_power_divider")
+    await server.read_resource("dkb://rules/resonance")
+    await server.get_prompt("rf-design-kickoff", {"template": "wilkinson_power_divider"})
+    assert spy.enters == 5 and spy.exits == 5
     seeded_store.close()
 
 

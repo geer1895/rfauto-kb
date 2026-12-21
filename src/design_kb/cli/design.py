@@ -1,0 +1,539 @@
+"""Design priors, comparison, diagnostics, citation verification, and acceleration CLI commands."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+
+from .common import (
+    JsonFlag,
+    Session,
+    _configured_encoder,
+    _configured_reranker,
+    _emit,
+    _read_json_file,
+)
+
+
+def _objectives(items: list[str]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for item in items:
+        name, sep, direction = item.rpartition(":")
+        if not sep:
+            name, direction = item, "min"
+        direction = direction.strip().lower() or "min"
+        if not name.strip() or direction not in ("min", "max"):
+            raise typer.BadParameter(
+                'an objective is written "<metric>:min" or "<metric>:max"',
+                param_hint="--objective",
+            )
+        out.append({"metric": name.strip(), "direction": direction})
+    if len(out) < 2:
+        raise typer.BadParameter("a trade-off needs at least two objectives", param_hint="--objective")
+    return out
+
+
+def _parse_params(items: list[str]) -> dict[str, float]:
+    params: dict[str, float] = {}
+    for item in items:
+        key, sep, raw_val = item.partition("=")
+        name = key.strip()
+        if not sep or not name or not raw_val.strip():
+            raise ValueError(f'parameter must be formatted as PARAM=VAL, got {item!r}')
+        try:
+            params[name] = float(raw_val.strip())
+        except ValueError as exc:
+            raise ValueError(f"parameter {name!r} must be numeric, got {raw_val!r}") from exc
+    return params
+
+
+def register(app: typer.Typer) -> None:
+    """Attach design analysis, prior, diagnostic, and acceleration commands."""
+
+    @app.command()
+    def prior(
+        ctx: typer.Context,
+        template_family: Annotated[str, typer.Argument(help="Model name runs record, e.g. wilkinson_power_divider.")],
+        band: Annotated[
+            tuple[float, float] | None,
+            typer.Option("--band", help="Target band in GHz, e.g. --band 2.3 2.5."),
+        ] = None,
+        f0: Annotated[float | None, typer.Option("--f0", help="Centre frequency in GHz.")] = None,
+        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name as recorded.")] = None,
+        top: Annotated[int, typer.Option("--top", help="Points to return.")] = 5,
+        fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | fake | mixed | unknown")] = None,
+        allow_fake: Annotated[
+            bool, typer.Option("--allow-fake", help="Include stand-in channel points (smoke tests only).")
+        ] = False,
+        json_output: Annotated[bool, typer.Option("--json", help="Print the pack as JSON.")] = True,
+    ) -> None:
+        """Historical design points of one template family, ranked, with provenance.
+
+        Values are copied from the records; nothing is rescaled. Points from the
+        stand-in channel are left out unless --allow-fake is given.
+        """
+        from ..service import prior_pack
+
+        session: Session = ctx.obj
+        try:
+            pack = prior_pack(
+                session.store(),
+                template_family,
+                band_ghz=list(band) if band else None,
+                f0_ghz=f0,
+                substrate=substrate,
+                top_k=top,
+                fidelity=fidelity,
+                allow_fake=allow_fake,
+            )
+        finally:
+            session.close()
+        _emit(pack, json_output)
+
+    @app.command("prior-spec")
+    def prior_spec(
+        ctx: typer.Context,
+        template_family: Annotated[str, typer.Argument(help="Template family, e.g. branchline_coupler.")],
+        f0: Annotated[float | None, typer.Option("--f0", help="Target centre frequency in GHz.")] = None,
+        band: Annotated[tuple[float, float] | None, typer.Option("--band", help="LOW HIGH band in GHz.")] = None,
+        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name as recorded.")] = None,
+        target_bound: Annotated[
+            list[str] | None,
+            typer.Option("--target-bound", help="Recipe bound PARAM=LOW:HIGH for vintage drift check. Repeatable."),
+        ] = None,
+        method: Annotated[str, typer.Option("--method", help="Bounds derivation: iqr or minmax.")] = "iqr",
+        seeds: Annotated[int, typer.Option("--seeds", help="Diverse warm-start seeds to select.")] = 3,
+        include_outcomes: Annotated[
+            bool, typer.Option("--include-outcomes/--no-outcomes", help="Include single-run design_run outcomes.")
+        ] = True,
+        fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | fake | mixed | unknown")] = None,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: Annotated[bool, typer.Option("--json", help="Print the prior spec as JSON.")] = True,
+    ) -> None:
+        """Export PiBO/Optuna prior search space, drift guard, and diverse warm-start seeds."""
+        from ..prior_export import parse_bound_flag
+        from ..service import export_prior_spec
+
+        session: Session = ctx.obj
+        try:
+            parsed_targets = dict(parse_bound_flag(item) for item in (target_bound or []))
+            spec = export_prior_spec(
+                session.store(),
+                template_family,
+                target_bounds=parsed_targets or None,
+                band_ghz=list(band) if band else None,
+                f0_ghz=f0,
+                substrate=substrate,
+                fidelity=fidelity,
+                allow_fake=allow_fake,
+                include_outcomes=include_outcomes,
+                method=method,
+                n_diverse_seeds=seeds,
+            )
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        _emit(spec, json_output)
+
+    @app.command()
+    def compare(
+        ctx: typer.Context,
+        asset_ids: Annotated[list[str], typer.Argument(help="Two to ten asset_id values to compare.")],
+        json_output: Annotated[bool, typer.Option("--json", help="Print the comparison as JSON.")] = True,
+    ) -> None:
+        """Compare parameters, recorded metrics, and empirical trends across recorded assets."""
+        from ..service import compare_design_assets
+
+        session: Session = ctx.obj
+        try:
+            rep = compare_design_assets(session.store(), asset_ids)
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        _emit(rep, json_output)
+
+    @app.command("find-design")
+    def find_design(
+        ctx: typer.Context,
+        f0: Annotated[float | None, typer.Option("--f0", help="Target centre frequency in GHz.")] = None,
+        band: Annotated[tuple[float, float] | None, typer.Option("--band", help="LOW HIGH band in GHz.")] = None,
+        s11_max: Annotated[float | None, typer.Option("--s11-max", help="Require S11 <= this dB (e.g. -15).")] = None,
+        s21_min: Annotated[float | None, typer.Option("--s21-min", help="Require S21 >= this dB (e.g. -4).")] = None,
+        ports: Annotated[int | None, typer.Option("--ports", help="Required number of ports.")] = None,
+        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name substring.")] = None,
+        template: Annotated[str | None, typer.Option("--template", help="Template family.")] = None,
+        fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | fake | mixed | unknown")] = None,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        limit: Annotated[int, typer.Option("--limit", help="Maximum matches to return.")] = 20,
+        json_output: Annotated[bool, typer.Option("--json", help="Print results as JSON.")] = True,
+    ) -> None:
+        """Find historical designs, trials, and S-parameter records matching target RF specs."""
+        from ..service import find_designs_by_spec
+
+        session: Session = ctx.obj
+        try:
+            rep = find_designs_by_spec(
+                session.store(),
+                f0_ghz=f0,
+                band_ghz=list(band) if band else None,
+                s11_max_db=s11_max,
+                s21_min_db=s21_min,
+                n_ports=ports,
+                substrate=substrate,
+                template_family=template,
+                fidelity=fidelity,
+                allow_fake=allow_fake,
+                limit=limit,
+            )
+        finally:
+            session.close()
+        _emit(rep, json_output)
+
+    @app.command()
+    def diagnose(
+        ctx: typer.Context,
+        query: Annotated[str, typer.Argument(help="Design question or symptom, e.g. '2.4GHz 功分器 S11 谐振偏高'.")] = "",
+        template: Annotated[str | None, typer.Option("--template", help="Template family, e.g. wilkinson_power_divider.")] = None,
+        symptom: Annotated[str, typer.Option("--symptom", help="Observed issue or symptom text.")] = "",
+        f0: Annotated[float | None, typer.Option("--f0", help="Target centre frequency in GHz.")] = None,
+        band: Annotated[tuple[float, float] | None, typer.Option("--band", help="LOW HIGH band in GHz.")] = None,
+        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
+        top: Annotated[int, typer.Option("--top", help="Historical design points to include.")] = 5,
+        fidelity: Annotated[str | None, typer.Option("--fidelity", help="hfss | openems | fake | mixed | unknown")] = None,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        verify_flag: Annotated[bool, typer.Option("--verify", help="Verify generated citations and exit 1 if any fail.")] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Combine troubleshooting rules, sensitivity rankings, and IQR prior bounds with provenance."""
+        from ..service import diagnose_design_issue, verify_answer_citations
+        from ..synonyms import load_library_synonyms
+
+        session: Session = ctx.obj
+        try:
+            cfg = session.config()
+            extra_syn = load_library_synonyms(cfg) if cfg.search.query_expansion else ()
+            store = session.store()
+            rep = diagnose_design_issue(
+                store,
+                query=query,
+                template_family=template,
+                symptom=symptom,
+                f0_ghz=f0,
+                band_ghz=list(band) if band else None,
+                substrate=substrate,
+                top_k=top,
+                fidelity=fidelity,
+                allow_fake=allow_fake,
+                encoder=_configured_encoder(cfg),
+                reranker=_configured_reranker(cfg),
+                expand=cfg.search.query_expansion,
+                extra_synonyms=extra_syn,
+            )
+            if verify_flag:
+                rep["verification"] = verify_answer_citations(store, rep["citations"])
+        finally:
+            session.close()
+        if json_output:
+            _emit(rep, True)
+        else:
+            facets = rep["facets"]
+            typer.echo(
+                f"template: {facets['template_family'] or '-'}  f0: {facets['f0_ghz'] or '-'} GHz  "
+                f"symptom: {facets['symptom'] or '-'}"
+            )
+            if rep["rules"]:
+                typer.echo("\nRules:")
+                for r in rep["rules"]:
+                    typer.echo(f"  - [{r['id']}] {r['description']} -> {r.get('formula') or ''}")
+            if rep["sensitivities"]:
+                typer.echo("\nSensitivity:")
+                for s in rep["sensitivities"]:
+                    top_r = ", ".join(f"{x['param']}={x['score']}" for x in (s.get("ranking") or [])[:5])
+                    typer.echo(f"  - {s['template']}: {top_r}")
+            if rep["recommended_bounds"]:
+                typer.echo(f"\nRecommended bounds ({rep['bounds_meta'].get('method')}):")
+                for k, span in rep["recommended_bounds"].items():
+                    typer.echo(f"  - {k}: [{span['low']}, {span['high']}]")
+            if rep["notes"]:
+                typer.echo("\nNotes: " + "; ".join(rep["notes"]))
+            if verify_flag:
+                ver = rep["verification"]
+                typer.echo(f"\nCitations verified: {ver['verified']}/{ver['total']} (failed {ver['failed']})")
+        if verify_flag and rep["verification"]["failed"] > 0:
+            raise typer.Exit(code=1)
+
+    @app.command()
+    def verify(
+        ctx: typer.Context,
+        file: Annotated[Path, typer.Option("--file", help="JSON file holding a list of citation objects.")],
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Verify answer citations (asset_id, verbatim quote, optional expected_path) against the library."""
+        from ..service import verify_answer_citations
+
+        session: Session = ctx.obj
+        try:
+            try:
+                raw = _read_json_file(file)
+            except (OSError, ValueError) as exc:
+                typer.secho(f"cannot read citation list {file}: {exc}", err=True)
+                raise typer.Exit(code=2) from exc
+            if not isinstance(raw, list):
+                typer.secho("citation file must contain a JSON list of objects", err=True)
+                raise typer.Exit(code=2)
+            report = verify_answer_citations(session.store(), raw)
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+        else:
+            for item in report["items"]:
+                tag = "OK  " if item["ok"] else "FAIL"
+                where_ = f" ({item['matched_in']})" if item["matched_in"] else f" — {item['reason']}"
+                typer.echo(f"{item['index']:3d}. [{tag}] {item['asset_id']}{where_}")
+            typer.echo(f"\nverified {report['verified']} of {report['total']} (failed {report['failed']})")
+        if report["failed"] > 0:
+            raise typer.Exit(code=1)
+
+    @app.command()
+    def pareto(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        objective: Annotated[
+            list[str] | None,
+            typer.Option(
+                "--objective",
+                "-o",
+                help='A recorded metric and which way is better: "s11_db_max_in_band:min". At least two.',
+            ),
+        ] = None,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        limit: Annotated[int | None, typer.Option("--limit", help="At most this many points.")] = None,
+        json_output: Annotated[bool, typer.Option("--json", help="Print the whole analysis as JSON.")] = False,
+    ) -> None:
+        """The Pareto front of a template family's recorded points over several metrics.
+
+        Derived from what the runs recorded: every point keeps its asset id, and
+        nothing is rescaled. The front is the set of points no other recorded
+        point beats on one metric without being worse on another.
+        """
+        from ..pareto import compute_pareto_front
+
+        session: Session = ctx.obj
+        objectives = _objectives(objective or [])
+        try:
+            found = compute_pareto_front(session.store(), template, objectives, real_only=not allow_fake, limit=limit)
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(found, True)
+            return
+        wanted = " / ".join(f"{item['metric']} {item['direction']}" for item in objectives)
+        typer.echo(
+            f"{template}: {found['n_points']:,} point(s), {found['n_excluded']:,} left out for a missing metric; "
+            f"Pareto front {len(found['front'])} of them  ({wanted})"
+        )
+        for point in found["front"]:
+            values = "  ".join(f"{name}={value:g}" for name, value in point["objective_values"].items())
+            typer.echo(
+                f"  cost {point.get('cost')}  {point.get('fidelity_tier') or point.get('channel') or ''}  "
+                f"{json.dumps(point.get('params'), ensure_ascii=False)}  {values}  id={point['asset_id']}"
+            )
+        for note in found["notes"]:
+            typer.echo(f"  note: {note}")
+        typer.echo("derived from the records; not a design verdict")
+
+    @app.command("transfer-prior")
+    def transfer_prior(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family of the target.")],
+        band: Annotated[
+            tuple[float, float] | None, typer.Option("--band", help="Target band in GHz, e.g. --band 5.7 5.9.")
+        ] = None,
+        substrate: Annotated[
+            str | None, typer.Option("--substrate", help='Substrate as recorded, or "er=3.66,h=0.508".')
+        ] = None,
+        trials: Annotated[
+            str | None,
+            typer.Option(
+                "--trials",
+                help="JSON file of the target's own trials [{params, metrics}]: adds the ranking-consistency weights.",
+            ),
+        ] = None,
+        top_k: Annotated[int, typer.Option("--top", help="How many source tasks.")] = 5,
+        json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = True,
+    ) -> None:
+        """For a target with no exact match in the library: the nearest recorded tasks and a first-order scaling.
+
+        The scaling moves the recorded lengths with the guided wavelength
+        (1 / (f sqrt(er))). It is a derived starting range, labelled as one on
+        every number, and has to be checked with a solver.
+        """
+        from ..transfer import compute_rgpe_weights, match_source_tasks, suggest_scaled_bounds
+
+        session: Session = ctx.obj
+        wanted: Any = substrate
+        if substrate and "=" in substrate:
+            wanted = {}
+            for pair in substrate.split(","):
+                key, sep, value = pair.partition("=")
+                if not sep or key.strip() not in ("er", "h", "h_mm"):
+                    raise typer.BadParameter(
+                        'write the substrate as a name or "er=3.66,h=0.508"',
+                        param_hint="--substrate",
+                    )
+                wanted["h_mm" if key.strip() in ("h", "h_mm") else "er"] = float(value)
+        try:
+            store = session.store()
+            cfg = session.config()
+            sources = match_source_tasks(
+                store,
+                template=template,
+                band_ghz=list(band) if band else None,
+                substrate=wanted,
+                top_k=top_k,
+                substrates=cfg.substrates,
+            )
+            scaled = suggest_scaled_bounds(
+                store,
+                template,
+                target_band_ghz=list(band) if band else None,
+                target_substrate=wanted,
+                substrates=cfg.substrates,
+            )
+        except (ValueError, RuntimeError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        result: dict[str, Any] = {
+            "template": template,
+            "band_ghz": list(band) if band else None,
+            "sources": sources,
+            "scaled_bounds": scaled,
+        }
+        if trials:
+            try:
+                own = _read_json_file(Path(trials))
+            except (OSError, ValueError) as exc:
+                typer.secho(f"cannot read the trials: {exc}", err=True)
+                raise typer.Exit(code=2) from exc
+            result["weights"] = compute_rgpe_weights(own, sources)
+        if not json_output:
+            for source in sources:
+                typer.echo(
+                    f"  source {source['run_id']}  {source['template_family']}  band {source.get('band_ghz')}  "
+                    f"distances {json.dumps(source['distances'])}"
+                )
+            for name, entry in scaled.get("scaled_params", {}).items():
+                if entry.get("scaled"):
+                    typer.echo(
+                        f"  {name}: {entry['suggested_range']['low']} to {entry['suggested_range']['high']} mm "
+                        f"(x{entry['scale_factor']['median']}, from {entry['n_sources']} point(s))"
+                    )
+                else:
+                    typer.echo(f"  {name}: not scaled ({entry.get('reason')})")
+            for warning in scaled.get("warnings", []):
+                typer.echo(f"  {warning}")
+            typer.echo("derived by first-order wavelength scaling: a starting range, to be checked with a solver")
+            return
+        _emit(result, True)
+
+    @app.command()
+    def case(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        band: Annotated[str | None, typer.Option("--band", help="Band string LO-HI in GHz, e.g. 2.3-2.5.")] = None,
+        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
+        real_only: Annotated[bool, typer.Option("--real-only", help="Only real EM solver records.")] = False,
+        max_chars: Annotated[int, typer.Option("--max-chars", help="Character budget for the card.")] = 12000,
+        json_output: Annotated[bool, typer.Option("--json", help="Print the Worked-Case Card as JSON.")] = True,
+    ) -> None:
+        """Build a token-budgeted, cited Worked-Case Card for a template family."""
+        from ..service import worked_case
+
+        session: Session = ctx.obj
+        try:
+            card = worked_case(
+                session.store(),
+                template,
+                band=band,
+                substrate=substrate,
+                real_solver_only=real_only,
+                max_chars=max_chars,
+            )
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        _emit(card, json_output)
+
+    @app.command()
+    def accelerate(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        band: Annotated[str | None, typer.Option("--band", help="Band string LO-HI in GHz, e.g. 2.3-2.5.")] = None,
+        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
+        real_only: Annotated[bool, typer.Option("--real-only", help="Only real EM solver records.")] = False,
+        json_output: Annotated[bool, typer.Option("--json", help="Print the plan as JSON.")] = True,
+    ) -> None:
+        """Build an empirical optimization acceleration plan for a template family."""
+        from ..service import acceleration_plan
+
+        session: Session = ctx.obj
+        try:
+            plan = acceleration_plan(
+                session.store(),
+                template,
+                band=band,
+                substrate=substrate,
+                real_solver_only=real_only,
+            )
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        _emit(plan, json_output)
+
+    @app.command("nearest-eval")
+    def nearest_eval(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        param: Annotated[list[str], typer.Argument(help="Parameter values as PARAM=VAL.")],
+        band: Annotated[str | None, typer.Option("--band", help="Band string LO-HI in GHz, e.g. 2.3-2.5.")] = None,
+        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
+        k: Annotated[int, typer.Option("-k", "--k", help="Number of nearest evaluations to return.")] = 5,
+        json_output: Annotated[bool, typer.Option("--json", help="Print results as JSON.")] = True,
+    ) -> None:
+        """Normalized Euclidean k-NN lookup over historical evaluations."""
+        from ..service import nearest_eval as run_nearest_eval
+
+        session: Session = ctx.obj
+        try:
+            params = _parse_params(param)
+            result = run_nearest_eval(
+                session.store(),
+                template,
+                params,
+                band=band,
+                substrate=substrate,
+                k=k,
+            )
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        _emit(result, json_output)

@@ -1,0 +1,97 @@
+"""Shared CLI session state, option annotations, and formatting helpers."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+
+from ..config import LibraryConfig
+from ..logging import setup_logging
+from ..store import Store
+from ..vectors import DEFAULT_EMBED_KINDS
+
+EMBED_KINDS = list(DEFAULT_EMBED_KINDS)
+
+JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
+
+
+@dataclass
+class Session:
+    home: Path | None
+    quiet: bool
+    verbose: bool
+    _config: LibraryConfig | None = None
+    _store: Store | None = None
+
+    def config(self) -> LibraryConfig:
+        if self._config is None:
+            self._config = LibraryConfig.load(self.home)
+            setup_logging(self._config.home, "DEBUG" if self.verbose else "INFO", quiet=self.quiet)
+        return self._config
+
+    def store(self) -> Store:
+        if self._store is None:
+            config = self.config()
+            config.home.mkdir(parents=True, exist_ok=True)
+            self._store = Store.open(config.home / "dkb.sqlite3")
+        return self._store
+
+    def close(self) -> None:
+        if self._store is not None:
+            try:
+                self._store.close()
+            finally:
+                self._store = None
+
+    def __enter__(self) -> Session:
+        return self
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
+        self.close()
+
+
+def _emit(data: Any, as_json: bool) -> None:
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2, default=str))
+    else:
+        typer.echo(data)
+
+
+def _print(data: Any) -> None:
+    typer.echo(json.dumps(data, ensure_ascii=False, indent=2, default=str))
+
+
+def _n(value: int) -> str:
+    return f"{value:,}"
+
+
+def _indent(value: Any, limit: int | None = None) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+    if limit and len(text) > limit:
+        text = text[:limit] + f"\n… ({len(text) - limit} more characters)"
+    return "\n".join("    " + line for line in text.splitlines())
+
+
+def _configured_encoder(config: LibraryConfig, override: str | None = None) -> Any:
+    spec = override if override is not None else config.models.vector_encoder
+    if not spec:
+        return None
+    from ..vectors import encoder_cached
+
+    return encoder_cached(spec)
+
+
+def _configured_reranker(config: LibraryConfig, *, enabled: bool = True) -> Any:
+    if not enabled or not config.models.reranker:
+        return None
+    from ..vectors import reranker_cached
+
+    return reranker_cached(config.models.reranker)
+
+
+def _read_json_file(path: Path) -> Any:
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))

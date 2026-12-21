@@ -21,6 +21,11 @@ TOOLS = {
     "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_find_design", "dkb_context", "dkb_graph",
     "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations", "dkb_pareto_front",
     "dkb_transfer_prior", "dkb_record_note",
+    "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
+}
+COMPACT_TOOLS = {
+    "dkb_search", "dkb_get", "dkb_case", "dkb_accelerate",
+    "dkb_wave_search", "dkb_read_file", "dkb_verify_citations",
 }
 
 
@@ -300,10 +305,83 @@ def test_client_registration_snippet() -> None:
     assert stdio == {"mcpServers": {"design-kb": {
         "command": "dkb", "args": ["mcp", "--home", str(Path("/somewhere/lib"))],
     }}}
+    compact = client_config(Path("/somewhere/lib"), profile="compact")
+    assert compact == {"mcpServers": {"design-kb": {
+        "command": "dkb", "args": ["mcp", "--home", str(Path("/somewhere/lib")), "--profile", "compact"],
+    }}}
     assert client_config(transport="http", port=9000)["mcpServers"]["design-kb"] == {
         "url": "http://127.0.0.1:9000/mcp",
     }
     assert INSTRUCTIONS.startswith("design-kb is a local knowledge base")
+    assert ".aedt" in INSTRUCTIONS
+    assert "dkb_case" in INSTRUCTIONS and "dkb_accelerate" in INSTRUCTIONS and "dkb_wave_search" in INSTRUCTIONS
+    assert "tool_timeout_sec" in INSTRUCTIONS
+
+
+async def test_compact_profile_exposes_seven_core_tools_and_new_features(library: Path, data: Path) -> None:
+    server = build_server(library, profile="compact")
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == COMPACT_TOOLS and len(tools) == 7
+
+    with pytest.raises(ValueError, match="unsupported MCP profile"):
+        build_server(library, profile="unknown")
+
+    found = await call(server, "dkb_search", {"query": "wilkinson", "kinds": ["design_run"], "limit": 5})
+    assert found["total"] == 2
+    assert isinstance(found["resource_links"], list) and 1 <= len(found["resource_links"]) <= 5
+    assert found["resource_links"][0]["type"] == "resource_link"
+
+    asset_id = found["hits"][0]["asset_id"]
+    page1 = await call(server, "dkb_get", {"asset_id": asset_id, "max_chars": 10, "offset": 0})
+    assert page1["text_offset"] == 0 and len(page1["text"]) <= 10
+    assert page1["text_total_chars"] >= len(page1["text"])
+    if page1["text_total_chars"] > 10:
+        assert page1["text_truncated"] is True and page1["text_next_offset"] == 10
+        page2 = await call(server, "dkb_get", {"asset_id": asset_id, "max_chars": 10, "offset": 10})
+        assert page2["text_offset"] == 10
+
+    case = await call(server, "dkb_case", {"template": "wilkinson_power_divider"})
+    assert case["ok"] is True and case["schema"] == "dkb.worked_case.v1"
+
+    accel = await call(server, "dkb_accelerate", {"template": "wilkinson_power_divider"})
+    assert accel["ok"] is True and accel["schema"] == "dkb.acceleration_plan.v1"
+
+    wf = await call(server, "dkb_wave_search", {"f_min_ghz": 2.0, "f_max_ghz": 3.0})
+    assert wf["ok"] is True and wf["mode"] == "mask" and isinstance(wf["hits"], list)
+    wf_bad = await call(server, "dkb_wave_search", {})
+    assert wf_bad["ok"] is False and "error" in wf_bad and wf_bad["hits"] == []
+
+    # Single-file read: success and policy/path error contract
+    note_file = data / "extra_note.md"
+    note_file.write_text("# Extra\n\nOn-demand note for MCP test.\n", encoding="utf-8")
+    read_ok = await call(server, "dkb_read_file", {"root": "lake", "rel_path": "extra_note.md"})
+    assert read_ok["ok"] is True and read_ok["status"] == "ok"
+    read_err = await call(server, "dkb_read_file", {"root": "nope", "rel_path": "a.md"})
+    assert read_err["ok"] is False and "error" in read_err
+
+
+async def test_full_profile_nearest_eval_and_pareto_default_limit(library: Path, monkeypatch) -> None:
+    server = build_server(library, profile="full")
+    nn = await call(server, "dkb_nearest_eval", {"template": "wilkinson_power_divider", "params": {"arm_len_mm": 21.0}})
+    assert nn["ok"] is True and nn["schema"] == "dkb.nearest_eval.v1"
+    nn_bad = await call(server, "dkb_nearest_eval", {"template": "", "params": {"arm_len_mm": 21.0}})
+    assert nn_bad["ok"] is False and "error" in nn_bad
+
+    captured: dict[str, object] = {}
+    import design_kb.pareto as pareto_mod
+
+    orig = pareto_mod.compute_pareto_front
+
+    def spy(*args, **kwargs):
+        captured["limit"] = kwargs.get("limit")
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(pareto_mod, "compute_pareto_front", spy)
+    await call(server, "dkb_pareto_front", {
+        "template_family": "wilkinson_power_divider",
+        "objectives": [{"metric": "cost", "direction": "min"}, {"metric": "arm_len_mm", "direction": "min"}],
+    })
+    assert captured["limit"] == 50
 
 
 async def test_a_real_client_can_talk_to_the_server_over_stdio(library: Path) -> None:

@@ -17,8 +17,10 @@ for the tools an agent calls most, so the client can validate
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
 from typing import Any
 
 from .store import Store
@@ -36,12 +38,14 @@ _WRITE = {"read_only_hint": False, "destructive_hint": False, "idempotent_hint":
 # model, and a model renders an absent optional key as null.
 _STR = {"type": "string"}
 _INT = {"type": "integer"}
+_BOOL = {"type": "boolean"}
 _OBJ = {"type": "object", "additionalProperties": True}
 _ARR = {"type": "array"}
 _ARR_STR = {"type": "array", "items": {"type": "string"}}
 _ARR_OBJ = {"type": "array", "items": {"type": "object", "additionalProperties": True}}
 _STR_NULL = {"type": ["string", "null"]}
 _INT_NULL = {"type": ["integer", "null"]}
+_BOOL_NULL = {"type": ["boolean", "null"]}
 _OBJ_NULL = {"type": ["object", "null"], "additionalProperties": True}
 _ARR_NULL = {"type": ["array", "null"]}
 _EVIDENCE = {"anyOf": [_OBJ, _ARR_OBJ, {"type": "null"}]}
@@ -53,6 +57,7 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "hits": (_ARR_OBJ, list, True),
         "offset": (_INT_NULL, int, False),
         "where": (_ARR_NULL, list, False),
+        "resource_links": (_ARR_NULL, list, False),
         "error": (_STR_NULL, str, False),
     },
     "dkb_get": {
@@ -60,6 +65,10 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "kind": (_STR_NULL, str, False),
         "title": (_STR_NULL, str, False),
         "text": (_STR_NULL, str, False),
+        "text_total_chars": (_INT_NULL, int, False),
+        "text_offset": (_INT_NULL, int, False),
+        "text_truncated": (_BOOL_NULL, bool, False),
+        "text_next_offset": (_INT_NULL, int, False),
         "locator": (_STR_NULL, str, False),
         "level": (_INT_NULL, int, False),
         "method": (_STR_NULL, str, False),
@@ -94,6 +103,72 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "excluded": (_OBJ, dict, True),
         "notes": (_ARR_STR, list, True),
     },
+    "dkb_read_file": {
+        "ok": (_BOOL, bool, True),
+        "root": (_STR_NULL, str, False),
+        "rel_path": (_STR_NULL, str, False),
+        "status": (_STR_NULL, str, False),
+        "level": (_INT_NULL, int, False),
+        "cached": (_BOOL_NULL, bool, False),
+        "assets": (_ARR_NULL, list, False),
+        "report": (_OBJ_NULL, dict, False),
+        "aedt_mode": (_STR_NULL, str, False),
+        "l2_allowed": (_BOOL_NULL, bool, False),
+        "l2_hint": (_STR_NULL, str, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_case": {
+        "ok": (_BOOL, bool, True),
+        "schema": (_STR_NULL, str, False),
+        "spec": (_OBJ_NULL, dict, False),
+        "best_examples": (_ARR_NULL, list, False),
+        "anti_patterns": (_ARR_NULL, list, False),
+        "rules": (_ARR_NULL, list, False),
+        "sensitivities": (_ARR_NULL, list, False),
+        "tuning_trajectories": (_ARR_NULL, list, False),
+        "citations": (_ARR_NULL, list, False),
+        "notes": (_ARR_NULL, list, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_accelerate": {
+        "ok": (_BOOL, bool, True),
+        "schema": (_STR_NULL, str, False),
+        "template": (_STR_NULL, str, False),
+        "n_total_facets": (_INT_NULL, int, False),
+        "n_good_facets": (_INT_NULL, int, False),
+        "n_bad_facets": (_INT_NULL, int, False),
+        "parameter_ranges": (_OBJ_NULL, dict, False),
+        "basins": (_ARR_NULL, list, False),
+        "dimension_hints": (_ARR_NULL, list, False),
+        "caution_zones": (_ARR_NULL, list, False),
+        "multifidelity_map": (_OBJ_NULL, dict, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_nearest_eval": {
+        "ok": (_BOOL, bool, True),
+        "schema": (_STR_NULL, str, False),
+        "template": (_STR_NULL, str, False),
+        "query": (_OBJ_NULL, dict, False),
+        "shared_dims": (_ARR_NULL, list, False),
+        "n_candidates": (_INT_NULL, int, False),
+        "neighbors": (_ARR_NULL, list, False),
+        "estimate": (_OBJ_NULL, dict, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_wave_search": {
+        "ok": (_BOOL, bool, True),
+        "mode": (_STR_NULL, str, False),
+        "kind": (_STR_NULL, str, False),
+        "total": (_INT, int, True),
+        "hits": (_ARR_OBJ, list, True),
+        "error": (_STR_NULL, str, False),
+    },
 }
 
 _OUTPUT_MODELS: dict[str, Any] = {}
@@ -113,8 +188,8 @@ def output_schema_for(tool_name: str) -> dict[str, Any] | None:
     }
 
 
-_WRITERS = ("dkb_scan", "dkb_record_note")
-# A scan repeated changes nothing; a note recorded twice is two notes.
+_WRITERS = ("dkb_scan", "dkb_record_note", "dkb_read_file")
+# A scan or single-file read repeated changes nothing; a note recorded twice is two notes.
 TOOL_META: dict[str, dict[str, Any]] = {
     name: {
         "annotations": _WRITE if name in _WRITERS else _READ,
@@ -125,6 +200,7 @@ TOOL_META: dict[str, dict[str, Any]] = {
         "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_find_design",
         "dkb_context", "dkb_graph", "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
         "dkb_pareto_front", "dkb_transfer_prior", "dkb_record_note",
+        "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
     )
 }
 TOOL_META["dkb_record_note"]["annotations"] = {**_WRITE, "idempotent_hint": False}
@@ -137,13 +213,21 @@ def _output_model(tool_name: str) -> Any:
     shape = _OUTPUT_SHAPES.get(tool_name)
     if shape is None:
         return None
-    from pydantic import ConfigDict, create_model
+    from pydantic import BaseModel, ConfigDict, Field, create_model
 
     fields: dict[str, Any] = {}
     for key, (_fragment, annotation, required) in shape.items():
         pytype = annotation | None if annotation is not None else Any
-        fields[key] = (pytype, ...) if required else (pytype, None)
-    model = create_model(f"{tool_name}_output", __config__=ConfigDict(extra="allow"), **fields)
+        default = ... if required else None
+        if hasattr(BaseModel, key):
+            fields[f"{key}_field"] = (pytype, Field(default=default, alias=key))
+        else:
+            fields[key] = (pytype, default)
+    model = create_model(
+        f"{tool_name}_output",
+        __config__=ConfigDict(extra="allow", populate_by_name=True),
+        **fields,
+    )
     _OUTPUT_MODELS[tool_name] = model
     return model
 
@@ -399,8 +483,9 @@ def rules_resource(store: Store, topic: str) -> str:
     return "\n".join(lines)
 
 
-def register(server: Any, store: Store) -> None:
+def register(server: Any, store: Store, lock: threading.RLock | None = None) -> None:
     """Register the read-only resources and the workflow prompts on an ``MCPServer``."""
+    guard = lock if lock is not None else contextlib.nullcontext()
 
     @server.resource(
         "dkb://asset/{asset_id}",
@@ -409,7 +494,8 @@ def register(server: Any, store: Store) -> None:
         mime_type="application/json",
     )
     def dkb_asset(asset_id: str) -> str:
-        return asset_resource(store, asset_id)
+        with guard:
+            return asset_resource(store, asset_id)
 
     @server.resource(
         "dkb://template/{name}/summary",
@@ -422,7 +508,8 @@ def register(server: Any, store: Store) -> None:
         mime_type="text/markdown",
     )
     def dkb_template_summary(name: str) -> str:
-        return template_summary(store, name)
+        with guard:
+            return template_summary(store, name)
 
     @server.resource(
         "dkb://prior/{template}",
@@ -431,7 +518,8 @@ def register(server: Any, store: Store) -> None:
         mime_type="application/json",
     )
     def dkb_prior(template: str) -> str:
-        return prior_resource(store, template)
+        with guard:
+            return prior_resource(store, template)
 
     @server.resource(
         "dkb://rules/{topic}",
@@ -440,7 +528,8 @@ def register(server: Any, store: Store) -> None:
         mime_type="text/markdown",
     )
     def dkb_rules(topic: str) -> str:
-        return rules_resource(store, topic)
+        with guard:
+            return rules_resource(store, topic)
 
     @server.prompt(
         name="rf-design-kickoff",
@@ -457,7 +546,8 @@ def register(server: Any, store: Store) -> None:
             scope += f" in the band {band}"
         if substrate:
             scope += f" on substrate {substrate}"
-        runs = _count_runs(store, template)
+        with guard:
+            runs = _count_runs(store, template)
         known = f"The library records {runs} run(s) for this family." if runs else (
             "No run of this family is recorded yet: say so plainly and work from the closest family."
         )
