@@ -1023,6 +1023,27 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
     }
 
 
+def _index_features_best_effort(store: Store, asset_id: str, path: str | Path) -> None:
+    """Extract and upsert physics-aware waveform features without aborting signature indexing."""
+    try:
+        from .waveform_features import (
+            extract_waveform_features,
+            load_multiport_curves,
+            upsert_waveform_features,
+        )
+
+        mp = load_multiport_curves(path)
+        feats = extract_waveform_features(
+            mp["freqs_hz"],
+            mp["s_params_complex"],
+            s_params_db=mp.get("s_params_db"),
+            n_ports=mp["n_ports"],
+        )
+        upsert_waveform_features(store, asset_id, feats)
+    except Exception:
+        return
+
+
 def index_waveform_from_touchstone(
     store: Store,
     asset_id: str,
@@ -1051,6 +1072,7 @@ def index_waveform_from_touchstone(
     if sig is None:
         return False
     store_signature(store, asset_id, sig, kind=kind)
+    _index_features_best_effort(store, asset_id, path)
     return True
 
 
@@ -1079,6 +1101,7 @@ def index_waveform_from_csv(
     if sig is None:
         return False
     store_signature(store, asset_id, sig, kind=kind)
+    _index_features_best_effort(store, asset_id, path)
     return True
 
 

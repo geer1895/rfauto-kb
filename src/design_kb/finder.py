@@ -358,15 +358,147 @@ def _curve_error_metrics(
     return rmse, mae
 
 
+_SYMPTOM_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "resonant_freq_shifted_up": ("resonant", "resonance", "freq", "shift", "high", "谐振", "频率", "偏高", "偏移"),
+    "resonant_freq_shifted_down": ("resonant", "resonance", "freq", "shift", "low", "谐振", "频率", "偏低", "偏移"),
+    "return_loss_degraded": ("return loss", "s11", "match", "mismatch", "reflection", "回波", "匹配", "失配"),
+    "insertion_loss_degraded": ("insertion loss", "s21", "loss", "attenuation", "插损", "损耗", "衰减"),
+    "imped_discontinuity_shifted": ("impedance", "discontinuity", "tdr", "via", "launch", "transition", "阻抗", "不连续", "反射"),
+    "amplitude_imbalance_increased": ("amplitude imbalance", "amp imbalance", "imbalance", "power split", "幅度不平衡", "不平衡"),
+    "phase_imbalance_increased": ("phase imbalance", "phase diff", "phase", "相位不平衡", "相位"),
+    "group_delay_ripple_increased": ("group delay", "dispersion", "ripple", "群时延", "色散"),
+}
+
+
+def _compute_feature_delta(
+    fa: dict[str, Any] | None,
+    fb: dict[str, Any] | None,
+) -> dict[str, Any]:
+    def _diff(key: str) -> float | None:
+        if not fa or not fb:
+            return None
+        va, vb = fa.get(key), fb.get(key)
+        if _is_num(va) and _is_num(vb):
+            return round(float(vb) - float(va), 6)
+        return None
+
+    delta_f_res = _diff("f_res_ghz")
+    delta_s11_min = _diff("s11_min_db")
+    delta_s21_med = _diff("s21_median_db")
+    delta_amp_imb = _diff("amp_imbalance_db")
+    delta_ph_imb = _diff("phase_imbalance_deg")
+    delta_gd_rip = _diff("gd_ripple_ns")
+
+    tdr_peak_shift_ps: float | None = None
+    peaks_a = (fa or {}).get("tdr_peaks") or []
+    peaks_b = (fb or {}).get("tdr_peaks") or []
+    if peaks_a and peaks_b:
+        da = peaks_a[0].get("delay_ps")
+        db = peaks_b[0].get("delay_ps")
+        if _is_num(da) and _is_num(db):
+            tdr_peak_shift_ps = round(float(db) - float(da), 3)
+
+    symptoms: list[str] = []
+    if delta_f_res is not None:
+        ref_f = abs(float((fa or {}).get("f_res_ghz") or 0.0))
+        rel_shift = abs(delta_f_res) / ref_f if ref_f > 0.0 else 0.0
+        if abs(delta_f_res) >= 0.01 or rel_shift >= 0.005:
+            symptoms.append(
+                "resonant_freq_shifted_up" if delta_f_res > 0.0 else "resonant_freq_shifted_down"
+            )
+    if delta_s11_min is not None and delta_s11_min >= 2.0:
+        symptoms.append("return_loss_degraded")
+    if delta_s21_med is not None and delta_s21_med <= -1.0:
+        symptoms.append("insertion_loss_degraded")
+    if tdr_peak_shift_ps is not None and abs(tdr_peak_shift_ps) >= 10.0:
+        symptoms.append("imped_discontinuity_shifted")
+    if delta_amp_imb is not None and delta_amp_imb >= 0.5:
+        symptoms.append("amplitude_imbalance_increased")
+    if delta_ph_imb is not None and delta_ph_imb >= 5.0:
+        symptoms.append("phase_imbalance_increased")
+    if delta_gd_rip is not None and delta_gd_rip >= 0.1:
+        symptoms.append("group_delay_ripple_increased")
+
+    return {
+        "convention": "b_minus_a",
+        "delta_f_res_ghz": delta_f_res,
+        "delta_s11_min_db": round(delta_s11_min, 4) if delta_s11_min is not None else None,
+        "delta_s21_median_db": round(delta_s21_med, 4) if delta_s21_med is not None else None,
+        "tdr_peak_shift_ps": tdr_peak_shift_ps,
+        "symptoms": symptoms,
+    }
+
+
+def _match_rules_for_symptoms(
+    store: Store,
+    symptoms: list[str],
+    *,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    if not symptoms:
+        return []
+    rows = store.conn.execute(
+        "SELECT asset_id, title, locator, text FROM assets WHERE kind = 'rule'"
+    ).fetchall()
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    for row in rows:
+        haystack = f"{row['title'] or ''} {row['text'] or ''}".lower()
+        matched_symptoms: list[str] = []
+        hit_count = 0
+        for sym in symptoms:
+            kws = _SYMPTOM_KEYWORDS.get(sym, ())
+            kw_hits = sum(1 for kw in kws if kw in haystack)
+            if kw_hits > 0:
+                matched_symptoms.append(sym)
+                hit_count += kw_hits
+        if hit_count > 0:
+            scored.append(
+                (
+                    -hit_count,
+                    str(row["asset_id"]),
+                    {
+                        "asset_id": str(row["asset_id"]),
+                        "title": str(row["title"] or ""),
+                        "locator": str(row["locator"] or ""),
+                        "matched_symptoms": matched_symptoms,
+                        "score": hit_count,
+                    },
+                )
+            )
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored[: max(limit, 1)]]
+
+
+def _extract_curve_features_safe(
+    path: Path,
+    target_band_ghz: list[float] | None,
+) -> dict[str, Any] | None:
+    try:
+        from .waveform_features import extract_waveform_features, load_multiport_curves
+
+        mp = load_multiport_curves(path)
+        return extract_waveform_features(
+            mp["freqs_hz"],
+            mp["s_params_complex"],
+            s_params_db=mp.get("s_params_db"),
+            n_ports=mp["n_ports"],
+            target_band_ghz=target_band_ghz,
+        )
+    except (ValueError, OSError):
+        return None
+
+
 def compare_s_param_curves(
     path_a: Path,
     path_b: Path,
     *,
     band_ghz: list[float] | None = None,
+    store: Store | None = None,
 ) -> dict[str, Any]:
     """Compare two Touchstone (.sNp) or S-parameter CSV curves on their overlapping frequency grid (pure Python)."""
-    fa, s11_a, s21_a = _sort_curve(*_load_curve(Path(path_a)))
-    fb, s11_b, s21_b = _sort_curve(*_load_curve(Path(path_b)))
+    pa, pb = Path(path_a), Path(path_b)
+    fa, s11_a, s21_a = _sort_curve(*_load_curve(pa))
+    fb, s11_b, s21_b = _sort_curve(*_load_curve(pb))
 
     lo = max(fa[0], fb[0])
     hi = min(fa[-1], fb[-1])
@@ -391,8 +523,13 @@ def compare_s_param_curves(
     rmse, mae = _curve_error_metrics(ia_f, ib_f)
     corr = _pearson(ia_f, ib_f)
 
+    features_a = _extract_curve_features_safe(pa, band_ghz)
+    features_b = _extract_curve_features_safe(pb, band_ghz)
+    delta = _compute_feature_delta(features_a, features_b)
+
     out: dict[str, Any] = {
         "derived": True,
+        "not_a_solver_result": True,
         "derived_method": "interpolated_s_param_curve_comparison",
         "overlap_band_ghz": [round(lo, 6), round(hi, 6)],
         "grid_points": n_grid,
@@ -401,6 +538,9 @@ def compare_s_param_curves(
         "s11_db_corr": round(corr, 4) if corr is not None else None,
         "s11_min_a_db": round(min(ia_f), 4),
         "s11_min_b_db": round(min(ib_f), 4),
+        "features_a": features_a,
+        "features_b": features_b,
+        "delta": delta,
     }
     if s21_a is not None and s21_b is not None:
         i21_a = _linear_resample(fa, s21_a, grid)
@@ -408,4 +548,6 @@ def compare_s_param_curves(
         rmse21, mae21 = _curve_error_metrics(i21_a, i21_b)
         out["s21_db_rmse"] = round(rmse21, 4)
         out["s21_db_mae"] = round(mae21, 4)
+    if store is not None:
+        out["suggested_rules"] = _match_rules_for_symptoms(store, delta["symptoms"])
     return out

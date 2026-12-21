@@ -508,4 +508,15 @@ def test_wave8b_unwrap_complex_dedup_no_extrap_coverage_and_run_bundle(tmp_path:
     assert stats["scanned"] == 2
     assert stats["indexed"] == 1
     assert stats["skipped"] == 1
+
+    # Verify waveform_features was populated best-effort via Touchstone, CSV, and rebuild paths.
+    from design_kb.waveform_features import get_waveform_features
+
+    feat_csv = get_waveform_features(store, "csv-arr")
+    assert feat_csv is not None
+    assert feat_csv["derived"] is True
+    assert feat_csv["not_a_solver_result"] is True
+    assert feat_csv["f_res_ghz"] == pytest.approx(3.0, abs=1e-5)
+    feat_cnt = store.conn.execute("SELECT COUNT(*) FROM waveform_features").fetchone()[0]
+    assert feat_cnt >= 3
     store.close()
