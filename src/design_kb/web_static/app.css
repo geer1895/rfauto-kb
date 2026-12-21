@@ -1545,6 +1545,10 @@ select option {
   margin: 8px 0 10px;
 }
 
+.hygiene-strip .kpi-label {
+  text-transform: none;
+}
+
 .rob-head,
 .hygiene-head {
   display: flex;
