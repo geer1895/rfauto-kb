@@ -50,7 +50,7 @@
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # 核心：目录、FTS5、结构化分面、先验、波形指纹
-pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 23 工具模式）
+pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 31 工具模式）
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与本地 OCR
 pip install -e ".[all]"                # 全部宽松许可证可选依赖（不含 AEDT 许可）
 ```
@@ -70,6 +70,14 @@ dkb --home dkb-demo-library serve --port 8780
 ```
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
+
+## 0.4.0 主要更新
+
+- **Schema v10 与大规模高速引擎**：新增 `hyperedges` 超边表与 `dimensionless_json` 分面列；`int8-mmap` 与 SQLite `binary-int8` 向量索引后端；常驻 `dkb daemon` 避免冷启动；多进程并行扫描入库与 Turbo FTS5 索引加速。
+- **40 个零许可内置连接器**：新增纯标准库 **`AntennaPatternConnector`**（`.ffd`、`.ffe`、`.msi`、`.pln`、`.pat` 远场方向图，提取峰值增益、HPBW-E/H、F/B、SLL、XPD 及 E/H 切面），并覆盖 IBIS、仪表迹线、IPC-2581 与 CST 静态元数据解析。
+- **无量纲跨频段不变量（`dkb dimensionless` / `dkb_dimensionless_search`）**：基于一阶 `L/lambda_g` 与 `W/h` 跨频段/基板投影初始尺寸区间，附显式求解器复核告警与 `asset_id` 出处（`derived=True`、`not_a_solver_result=True`）。
+- **多保真系统偏差（`dkb fidelity-bias`）与 RF 超图反事实分析（`dkb hypergraph`）**：统计 `openems` / `hfss` / `ads` / `cst` / `meas` 中位偏移、置信度等级与预补偿提示；支持按基板/频段/求解器队列对比指标增量、失败簇变化与新增触发规则。
+- **`.dkbpack` 便携包、MCP 31 工具完整面与 Loop Bench v5.0 驾驶舱（`dkb serve`）**：支持 NDA 强过滤离线分享包、31 工具 `full` MCP 模式（`compact` 保持 7 工具）、交互式 SVG **远场极坐标方向图**、跨频段与超图分析面板及实时 `/api/perf-stats` 遥测条。
 
 ## 0.3.0 主要更新
 

@@ -43,7 +43,10 @@ INSTRUCTIONS_FULL = (
     "50 points by default), dkb_transfer_prior scales across bands/substrates, dkb_jacobian computes "
     "within-run empirical sensitivities, dkb_waveform_features reads derived RF waveform features, "
     "dkb_consolidate_summary aggregates facets, notes and receipts, dkb_compare_curves compares two "
-    "S-parameter curves inside registered roots, and dkb_record_note "
+    "S-parameter curves inside registered roots, dkb_dimensionless_analogs projects first-order "
+    "guided-wavelength starting ranges across bands/substrates, dkb_fidelity_bias profiles "
+    "cross-fidelity systematic bias shifts, dkb_hypergraph_impact compares counterfactual cohort "
+    "hyperedges, dkb_antenna_patterns inspects indexed radiation patterns, and dkb_record_note "
     "proposes an evidence-checked note for human review. Use dkb_verify_citations to check verbatim "
     "quotes and parameter provenance before citing them. Clients invoking on-demand reads or large "
     "queries should set tool_timeout_sec >= 300. Every result names the file it came from; quote "
@@ -126,15 +129,19 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
     from .search import SearchQuery
     from .service import (
         acceleration_plan,
+        antenna_patterns,
         compare_curves,
         compare_design_assets,
         consolidate_library,
         consolidate_template,
         diagnose_design_issue,
+        dimensionless_analogs,
         empirical_jacobian,
         export_prior_spec,
+        fidelity_bias_profile,
         find_designs_by_spec,
         group_stats,
+        hypergraph_impact,
         library_coverage,
         nearest_eval,
         prior_pack,
@@ -1115,6 +1122,113 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                 except (ValueError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc)}
 
+        @server.tool()
+        def dkb_dimensionless_analogs(
+            target_f0_ghz: float,
+            target_er: float,
+            template: str | None = None,
+            target_h_mm: float | None = None,
+            top_k: int = 10,
+            allow_fake: bool = False,
+        ) -> dict[str, Any]:
+            """Find prior RF designs and project first-order dimensionless starting ranges.
+
+            Projects length/lambda_g and width/h ratios to ``target_f0_ghz``,
+            ``target_er``, and optional ``target_h_mm``. Every projection is
+            flagged ``derived=True``, ``not_a_solver_result=True``, and
+            ``solver_check_required=True``.
+            """
+            with lock:
+                try:
+                    res = dimensionless_analogs(
+                        store,
+                        template=template,
+                        target_f0_ghz=target_f0_ghz,
+                        target_er=target_er,
+                        target_h_mm=target_h_mm,
+                        top_k=top_k,
+                        allow_fake=allow_fake,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_fidelity_bias(
+            template: str,
+            allow_fake: bool = False,
+            include_unverified: bool = False,
+            max_points: int = 5000,
+        ) -> dict[str, Any]:
+            """Profile cross-fidelity systematic bias shifts across solver/measurement tiers.
+
+            Summarizes recorded distributions per tier and derives median shifts
+            plus pre-compensation hints with traceable ``asset_id`` citations.
+            """
+            with lock:
+                try:
+                    res = fidelity_bias_profile(
+                        store,
+                        template,
+                        allow_fake=allow_fake,
+                        include_unverified=include_unverified,
+                        max_points=max_points,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "template": template}
+
+        @server.tool()
+        def dkb_hypergraph_impact(
+            template: str,
+            from_substrate: str | None = None,
+            to_substrate: str | None = None,
+            from_band: str | None = None,
+            to_band: str | None = None,
+            from_solver: str | None = None,
+            to_solver: str | None = None,
+            allow_fake: bool = False,
+        ) -> dict[str, Any]:
+            """Compare counterfactual RF hypergraph cohorts across substrate, band, or solver.
+
+            Aggregates stored ``hyperedges`` rows without running any EM solver;
+            reports metric deltas, failure-cluster shifts, rules, and notes.
+            """
+            with lock:
+                try:
+                    res = hypergraph_impact(
+                        store,
+                        template,
+                        from_substrate=from_substrate,
+                        to_substrate=to_substrate,
+                        from_band=from_band,
+                        to_band=to_band,
+                        from_solver=from_solver,
+                        to_solver=to_solver,
+                        allow_fake=allow_fake,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "template": template}
+
+        @server.tool()
+        def dkb_antenna_patterns(
+            asset_id: str | None = None,
+            limit: int = 50,
+        ) -> dict[str, Any]:
+            """List indexed ``antenna_pattern`` summaries or fetch one pattern with full cuts.
+
+            When ``asset_id`` is omitted, returns concise summaries (peak gain,
+            HPBW, F/B, SLL, XPD, frequency). When ``asset_id`` is given, returns
+            the full ``fields`` including ``e_plane_cut`` and ``h_plane_cut``.
+            """
+            with lock:
+                try:
+                    res = antenna_patterns(store, asset_id=asset_id, limit=limit)
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "asset_id": asset_id}
+
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
     register(server, store, lock=lock, profile=profile)
     apply_tool_meta(server)  # before the first tools/list: the SDK caches what a tool publishes
@@ -1156,7 +1270,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1", help="http only. Loopback by default.")
     parser.add_argument("--port", type=int, default=8765, help="http only.")
     parser.add_argument("--profile", choices=("compact", "full"), default="full",
-                        help="Tool profile: compact (7 core tools) or full (all 27 tools).")
+                        help="Tool profile: compact (7 core tools) or full (all 31 tools).")
     parser.add_argument("--print-config", action="store_true",
                         help="Print a client registration snippet and exit.")
     args = parser.parse_args(argv)

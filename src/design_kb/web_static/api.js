@@ -50,6 +50,14 @@ export const api = {
   },
   graph: (assetId, hops = 2, limit = 80) =>
     requestJson('/api/graph/' + encodeURIComponent(assetId) + '?' + new URLSearchParams({ hops: String(hops), limit: String(limit) }).toString()),
+  dimensionless: (params) => requestJson('/api/dimensionless?' + new URLSearchParams(params).toString()),
+  fidelityBias: (params) => requestJson('/api/fidelity-bias?' + new URLSearchParams(params).toString()),
+  hypergraphImpact: (params) => requestJson('/api/hypergraph/impact?' + new URLSearchParams(params).toString()),
+  antennaPatterns: (assetId) => {
+    const qs = assetId ? '?' + new URLSearchParams({ asset_id: assetId }).toString() : '';
+    return requestJson('/api/antenna-patterns' + qs);
+  },
+  perfStats: () => requestJson('/api/perf-stats'),
   verify: (citations) =>
     requestJson('/api/verify', {
       method: 'POST',

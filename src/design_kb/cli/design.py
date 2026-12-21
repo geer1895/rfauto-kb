@@ -683,3 +683,179 @@ def register(app: typer.Typer) -> None:
         rules = report.get("suggested_rules") or []
         if rules:
             typer.echo(f"suggested rules: {len(rules)}")
+
+    @app.command()
+    def dimensionless(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        f0: Annotated[float, typer.Option("--f0", help="Target centre frequency in GHz.")],
+        er: Annotated[float, typer.Option("--er", help="Target substrate relative permittivity.")],
+        h_mm: Annotated[float | None, typer.Option("--h-mm", help="Target substrate thickness in mm.")] = None,
+        top_k: Annotated[int, typer.Option("--top-k", help="Maximum analogs to return.")] = 10,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print results as JSON.")] = True,
+    ) -> None:
+        """Project first-order guided-wavelength dimensionless ratios to a target spec."""
+        from ..service import dimensionless_analogs
+
+        session: Session = ctx.obj
+        try:
+            report = dimensionless_analogs(
+                session.store(),
+                template=template,
+                target_f0_ghz=f0,
+                target_er=er,
+                target_h_mm=h_mm,
+                top_k=top_k,
+                allow_fake=allow_fake,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"{template}: {report.get('returned_count', 0)}/{report.get('candidate_count', 0)} analog(s)  "
+            f"target lambda_g={report['query']['target_lambda_g_mm']} mm"
+        )
+        for pk, span in sorted((report.get("projected_starting_ranges") or {}).items()):
+            typer.echo(
+                f"  {pk}: {span['min_mm']} .. {span['median_mm']} .. {span['max_mm']} mm "
+                f"({span['basis']}, n={span['count']})"
+            )
+        typer.echo(report.get("warning") or "derived first-order estimate; verify in an EM solver")
+
+    @app.command("fidelity-bias")
+    def fidelity_bias(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print profile as JSON.")] = True,
+    ) -> None:
+        """Profile cross-fidelity systematic bias shifts from recorded design facets."""
+        from ..service import fidelity_bias_profile
+
+        session: Session = ctx.obj
+        try:
+            report = fidelity_bias_profile(session.store(), template, allow_fake=allow_fake)
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"{template}: {report.get('facets_considered', 0)} facet(s), "
+            f"{len(report.get('tier_summaries') or {})} tier(s), "
+            f"{len(report.get('pairs') or [])} pair(s)"
+        )
+        for pair in report.get("pairs") or []:
+            typer.echo(f"  {pair['from_tier']} -> {pair['to_tier']} (n={pair['n_from']}/{pair['n_to']}, {pair['confidence']})")
+            for metric, shift in (pair.get("metric_shifts") or {}).items():
+                typer.echo(f"    {metric}: {shift['from_median']} -> {shift['to_median']} (delta={shift['shift']:+g})")
+
+    hypergraph_app = typer.Typer(
+        no_args_is_help=True,
+        help="RF co-occurrence hypergraph and counterfactual impact analysis.",
+    )
+
+    @hypergraph_app.command("impact")
+    def hypergraph_impact_cmd(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        from_substrate: Annotated[str | None, typer.Option("--from-substrate", help="Baseline substrate.")] = None,
+        to_substrate: Annotated[str | None, typer.Option("--to-substrate", help="Target substrate.")] = None,
+        from_band: Annotated[str | None, typer.Option("--from-band", help="Baseline band bucket.")] = None,
+        to_band: Annotated[str | None, typer.Option("--to-band", help="Target band bucket.")] = None,
+        from_solver: Annotated[str | None, typer.Option("--from-solver", help="Baseline solver name.")] = None,
+        to_solver: Annotated[str | None, typer.Option("--to-solver", help="Target solver name.")] = None,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print impact report as JSON.")] = True,
+    ) -> None:
+        """Compare counterfactual hyperedge cohorts across substrate, band, or solver."""
+        from ..service import hypergraph_impact
+
+        session: Session = ctx.obj
+        try:
+            report = hypergraph_impact(
+                session.store(),
+                template,
+                from_substrate=from_substrate,
+                to_substrate=to_substrate,
+                from_band=from_band,
+                to_band=to_band,
+                from_solver=from_solver,
+                to_solver=to_solver,
+                allow_fake=allow_fake,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"{template}: cohort_a={report['cohort_a']['count']} point(s), "
+            f"cohort_b={report['cohort_b']['count']} point(s)"
+        )
+        for metric, delta in (report.get("metric_deltas") or {}).items():
+            typer.echo(f"  {metric}: {delta['from']} -> {delta['to']} (delta={delta['delta']:+g})")
+        if report.get("newly_triggered_rules"):
+            typer.echo("  newly triggered rules: " + ", ".join(report["newly_triggered_rules"]))
+        if report.get("resolved_rules"):
+            typer.echo("  resolved rules: " + ", ".join(report["resolved_rules"]))
+
+    app.add_typer(hypergraph_app, name="hypergraph")
+
+    @app.command()
+    def antenna(
+        ctx: typer.Context,
+        asset_id: Annotated[str | None, typer.Argument(help="Optional antenna_pattern asset_id.")] = None,
+        limit: Annotated[int, typer.Option("--limit", help="Maximum patterns to list.")] = 50,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print pattern data as JSON.")] = True,
+    ) -> None:
+        """List indexed antenna radiation patterns or show one pattern in full."""
+        from ..service import antenna_patterns
+
+        session: Session = ctx.obj
+        try:
+            report = antenna_patterns(session.store(), asset_id=asset_id, limit=limit)
+        finally:
+            session.close()
+        if asset_id and not report.get("found"):
+            if json_output:
+                _emit(report, True)
+            else:
+                typer.secho(report.get("error") or f"no antenna_pattern asset: {asset_id}", err=True)
+            raise typer.Exit(code=1)
+        if json_output:
+            _emit(report, True)
+            return
+        if asset_id:
+            fields = report.get("fields") or {}
+            typer.echo(f"[antenna_pattern] {report.get('title')}  id={report.get('asset_id')}")
+            for key in (
+                "format",
+                "frequency_hz",
+                "peak_gain_dbi",
+                "hpbw_e_deg",
+                "hpbw_h_deg",
+                "front_to_back_db",
+                "sll_db",
+                "xpd_db",
+            ):
+                if key in fields:
+                    typer.echo(f"  {key}: {fields[key]}")
+            return
+        typer.echo(f"{report.get('total', 0)} antenna_pattern asset(s); showing {len(report.get('patterns') or [])}")
+        for item in report.get("patterns") or []:
+            gain = item.get("peak_gain_dbi")
+            gain_str = f"  gain={gain} dBi" if gain is not None else ""
+            typer.echo(f"  {item['asset_id']}  {item['title']}{gain_str}")

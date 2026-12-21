@@ -15,6 +15,38 @@ DEMO_NOTE = "synthetic read-only demo fallback active because library contains 0
 
 _DEMO_CURVE_ID = "demo-curve-wpd-24"
 _DEMO_CURVE_ID_B = "demo-curve-wpd-24-meas"
+_DEMO_ANTENNA_ID = "demo-ant-patch-24"
+
+
+def _synth_antenna_cut(hpbw_deg: float, peak_dbi: float, ftb_db: float, sll_db: float) -> list[list[float]]:
+    """Generate a synthetic polar radiation cut over [-180..180] deg (5 deg step)."""
+    half_bw = max(5.0, hpbw_deg / 2.0)
+    # Gaussian main-lobe coefficient so gain drops exactly 3 dB at +/- half_bw
+    k = 3.0 / (half_bw * half_bw)
+    floor_gain = peak_dbi - ftb_db
+    sll_peak = peak_dbi + sll_db  # sll_db is negative (e.g. -14.2)
+    cut: list[list[float]] = []
+    for ang in range(-180, 181, 5):
+        a = abs(float(ang))
+        if a <= 90.0:
+            main = peak_dbi - k * (a * a)
+            gain = max(floor_gain - 4.0, main)
+            # Subtle realistic sidelobe bump around +/- 110 deg? Keep front lobe smooth
+        else:
+            # Transition smoothly from back floor with a gentle sidelobe around 115 deg
+            bump = (sll_peak - floor_gain) * math.exp(-(((a - 115.0) / 18.0) ** 2))
+            back = floor_gain + max(0.0, bump)
+            # Blend from 90 deg edge
+            t_edge = min(1.0, (a - 90.0) / 20.0)
+            edge_val = max(floor_gain - 4.0, peak_dbi - k * 8100.0)
+            gain = (1.0 - t_edge) * edge_val + t_edge * back
+        gain = max(peak_dbi - 35.0, min(peak_dbi, gain))
+        cut.append([float(ang), round(gain, 3)])
+    return cut
+
+
+_DEMO_E_CUT = _synth_antenna_cut(72.0, 6.8, 18.5, -14.2)
+_DEMO_H_CUT = _synth_antenna_cut(84.0, 6.8, 18.5, -14.2)
 
 _DEMO_ASSETS: list[dict[str, Any]] = [
     {
@@ -257,6 +289,37 @@ _DEMO_ASSETS: list[dict[str, Any]] = [
             "n_points": 73,
             "band_ghz": [2.3, 2.5],
             "template_family": DEMO_TEMPLATE,
+            "demo_fallback": True,
+        },
+    },
+    {
+        "asset_id": _DEMO_ANTENNA_ID,
+        "kind": "antenna_pattern",
+        "title": "patch_24ghz_demo.ffd",
+        "level": 1,
+        "method": "demo_fallback",
+        "locator": "root",
+        "text": "Synthetic 2.4 GHz microstrip patch antenna far-field pattern (peak gain 6.8 dBi, HPBW-E 72 deg, HPBW-H 84 deg, F/B 18.5 dB, SLL -14.2 dB, XPD 22.0 dB).",
+        "files": [{"root": "demo", "rel_path": "antenna/patch_24ghz_demo.ffd", "path": "antenna/patch_24ghz_demo.ffd"}],
+        "fields": {
+            "format": "HFSS far-field (.ffd) (demo)",
+            "frequency_hz": 2.4e9,
+            "n_points": len(_DEMO_E_CUT) + len(_DEMO_H_CUT),
+            "gain_unit": "dBi",
+            "is_absolute_gain": True,
+            "peak_gain_dbi": 6.8,
+            "main_lobe_theta_deg": 0.0,
+            "main_lobe_phi_deg": 0.0,
+            "hpbw_e_deg": 72.0,
+            "hpbw_h_deg": 84.0,
+            "front_to_back_db": 18.5,
+            "sll_db": -14.2,
+            "xpd_db": 22.0,
+            "e_plane_cut": _DEMO_E_CUT,
+            "h_plane_cut": _DEMO_H_CUT,
+            "derived": True,
+            "not_a_solver_result": True,
+            "derived_method": "demo_synthetic_patch_pattern",
             "demo_fallback": True,
         },
     },
@@ -1311,3 +1374,392 @@ def demo_verify(citations: list[Any]) -> dict[str, Any]:
         "demo_fallback": True,
         "not_a_solver_result": True,
     }
+
+
+def demo_antenna_patterns(asset_id: str | None = None) -> tuple[int, dict[str, Any]]:
+    asset = _DEMO_ASSET_MAP[_DEMO_ANTENNA_ID]
+    f = asset["fields"]
+    detail = {
+        "asset_id": asset["asset_id"],
+        "title": asset["title"],
+        "format": f["format"],
+        "frequency_hz": f["frequency_hz"],
+        "n_points": f["n_points"],
+        "gain_unit": f["gain_unit"],
+        "is_absolute_gain": f["is_absolute_gain"],
+        "peak_gain_dbi": f["peak_gain_dbi"],
+        "main_lobe_theta_deg": f["main_lobe_theta_deg"],
+        "main_lobe_phi_deg": f["main_lobe_phi_deg"],
+        "hpbw_e_deg": f["hpbw_e_deg"],
+        "hpbw_h_deg": f["hpbw_h_deg"],
+        "front_to_back_db": f["front_to_back_db"],
+        "sll_db": f["sll_db"],
+        "xpd_db": f["xpd_db"],
+        "e_plane_cut": f["e_plane_cut"],
+        "h_plane_cut": f["h_plane_cut"],
+        "files": [{"root": x["root"], "path": x["rel_path"]} for x in asset["files"]],
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+        "derived_method": f["derived_method"],
+    }
+    if asset_id:
+        if asset_id != _DEMO_ANTENNA_ID:
+            return 404, {"error": f"no such demo antenna pattern: {asset_id}"}
+        return 200, detail
+    summary = {k: v for k, v in detail.items() if k not in ("e_plane_cut", "h_plane_cut")}
+    return 200, {
+        "patterns": [summary],
+        "count": 1,
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_dimensionless(
+    *,
+    template: str | None = None,
+    f0_ghz: float = 5.8,
+    er: float = 3.55,
+    h_mm: float | None = 0.508,
+) -> dict[str, Any]:
+    c_mm_ghz = 299.792458
+    src_f0 = 2.4
+    src_er = 3.66
+    src_h = 0.508
+    src_lg = c_mm_ghz / (src_f0 * math.sqrt(src_er))
+    tgt_lg = c_mm_ghz / (f0_ghz * math.sqrt(er))
+    scale = tgt_lg / src_lg
+    h_scale = (h_mm / src_h) if h_mm else None
+
+    src_arm = 19.8
+    src_w = 1.18
+    src_gap = 0.42
+    arm_ratio = src_arm / src_lg
+    w_ratio = src_w / src_h
+    gap_ratio = src_gap / src_h
+
+    projected: dict[str, dict[str, Any]] = {
+        "arm_len_mm": {
+            "value_mm": round(arm_ratio * tgt_lg, 4),
+            "ratio": round(arm_ratio, 6),
+            "basis": "length_over_lambda_g",
+            "scale_factor": round(scale, 6),
+            "source_value": src_arm,
+            "derived": True,
+            "not_a_solver_result": True,
+        },
+    }
+    starting: dict[str, dict[str, Any]] = {
+        "arm_len_mm": {
+            "min_mm": round(arm_ratio * tgt_lg * 0.94, 4),
+            "median_mm": round(arm_ratio * tgt_lg, 4),
+            "max_mm": round(arm_ratio * tgt_lg * 1.06, 4),
+            "count": 2,
+            "basis": "length_over_lambda_g",
+            "asset_ids": ["demo-run-wpd-01", "demo-pt-wpd-03"],
+            "derived": True,
+            "not_a_solver_result": True,
+            "solver_check_required": True,
+        },
+    }
+    if h_mm is not None and h_scale is not None:
+        for name, val, ratio in (("w_arm_mm", src_w, w_ratio), ("gap_mm", src_gap, gap_ratio)):
+            proj_v = ratio * h_mm
+            projected[name] = {
+                "value_mm": round(proj_v, 4),
+                "ratio": round(ratio, 6),
+                "basis": "width_over_h",
+                "scale_factor": round(h_scale, 6),
+                "source_value": val,
+                "derived": True,
+                "not_a_solver_result": True,
+            }
+            starting[name] = {
+                "min_mm": round(proj_v * 0.92, 4),
+                "median_mm": round(proj_v, 4),
+                "max_mm": round(proj_v * 1.08, 4),
+                "count": 2,
+                "basis": "width_over_h",
+                "asset_ids": ["demo-run-wpd-01", "demo-pt-wpd-03"],
+                "derived": True,
+                "not_a_solver_result": True,
+                "solver_check_required": True,
+            }
+
+    return {
+        "schema": "dkb.dimensionless.v1",
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+        "derived_method": "demo_first_order_guided_wavelength_invariant_v1",
+        "solver_check_required": True,
+        "warning": (
+            "Synthetic demo dimensionless estimate using er as a proxy for eps_eff; "
+            "every projected starting dimension must be verified in an EM solver."
+        ),
+        "query": {
+            "template": template or DEMO_TEMPLATE,
+            "target_f0_ghz": f0_ghz,
+            "target_er": er,
+            "target_h_mm": h_mm,
+            "target_lambda_g_mm": round(tgt_lg, 4),
+        },
+        "analogs": [
+            {
+                "asset_id": "demo-run-wpd-01",
+                "kind": "design_run",
+                "template": template or DEMO_TEMPLATE,
+                "run_id": "demo_wpd_01",
+                "substrate": "ro4350b",
+                "solver": "openems",
+                "fidelity_tier": "openems",
+                "src_f0_ghz": src_f0,
+                "src_er": src_er,
+                "src_h_mm": src_h,
+                "src_lambda_g_mm": round(src_lg, 4),
+                "scale_factor": round(scale, 6),
+                "h_scale": round(h_scale, 6) if h_scale is not None else None,
+                "compatibility_score": 0.91,
+                "projected_params": projected,
+                "derived": True,
+                "not_a_solver_result": True,
+                "solver_check_required": True,
+            },
+            {
+                "asset_id": "demo-pt-wpd-03",
+                "kind": "eval_point",
+                "template": template or DEMO_TEMPLATE,
+                "run_id": "demo_wpd_02",
+                "substrate": "ro4350b",
+                "solver": "hfss",
+                "fidelity_tier": "hfss",
+                "src_f0_ghz": src_f0,
+                "src_er": src_er,
+                "src_h_mm": src_h,
+                "src_lambda_g_mm": round(src_lg, 4),
+                "scale_factor": round(scale, 6),
+                "h_scale": round(h_scale, 6) if h_scale is not None else None,
+                "compatibility_score": 0.87,
+                "projected_params": projected,
+                "derived": True,
+                "not_a_solver_result": True,
+                "solver_check_required": True,
+            },
+        ],
+        "projected_starting_ranges": starting,
+        "citations": ["demo-run-wpd-01", "demo-pt-wpd-03"],
+        "candidate_count": 2,
+        "returned_count": 2,
+    }
+
+
+def demo_fidelity_bias(template: str | None = None) -> dict[str, Any]:
+    tpl = template or DEMO_TEMPLATE
+    return {
+        "schema": "dkb.fidelity_bias.v1",
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+        "derived_method": "demo_cross_fidelity_median_shift_v1",
+        "template": tpl,
+        "allow_fake": False,
+        "include_unverified": False,
+        "facets_considered": 24,
+        "excluded_fake": 0,
+        "tier_summaries": {
+            "openems": {
+                "tier": "openems",
+                "count": 14,
+                "asset_ids": ["demo-run-wpd-01", "demo-pt-wpd-02", "demo-pt-wpd-05"],
+                "bands": ["2.3-2.5 GHz"],
+                "metrics": {
+                    "cost": {"count": 14, "median": 0.21, "mean": 0.24, "iqr": 0.08, "min": 0.14, "max": 0.39},
+                    "s11_max_db": {"count": 14, "median": -22.4, "mean": -21.9, "iqr": 3.4, "min": -24.6, "max": -19.8},
+                    "s21_min_db": {"count": 14, "median": -3.19, "mean": -3.21, "iqr": 0.19, "min": -3.44, "max": -3.05},
+                    "f_res_ghz": {"count": 14, "median": 2.40, "mean": 2.405, "iqr": 0.03, "min": 2.38, "max": 2.43},
+                },
+            },
+            "hfss": {
+                "tier": "hfss",
+                "count": 6,
+                "asset_ids": ["demo-pt-wpd-03"],
+                "bands": ["2.3-2.5 GHz"],
+                "metrics": {
+                    "cost": {"count": 6, "median": 0.29, "mean": 0.31, "iqr": 0.06, "min": 0.24, "max": 0.37},
+                    "s11_max_db": {"count": 6, "median": -26.8, "mean": -26.1, "iqr": 2.2, "min": -28.1, "max": -24.2},
+                    "s21_min_db": {"count": 6, "median": -3.31, "mean": -3.34, "iqr": 0.14, "min": -3.38, "max": -3.20},
+                    "f_res_ghz": {"count": 6, "median": 2.43, "mean": 2.432, "iqr": 0.02, "min": 2.41, "max": 2.45},
+                },
+            },
+            "meas": {
+                "tier": "meas",
+                "count": 4,
+                "asset_ids": [_DEMO_CURVE_ID_B],
+                "bands": ["2.3-2.5 GHz"],
+                "metrics": {
+                    "s11_max_db": {"count": 4, "median": -22.5, "mean": -22.1, "iqr": 2.8, "min": -24.0, "max": -20.2},
+                    "s21_min_db": {"count": 4, "median": -3.48, "mean": -3.50, "iqr": 0.16, "min": -3.60, "max": -3.38},
+                    "f_res_ghz": {"count": 4, "median": 2.46, "mean": 2.458, "iqr": 0.025, "min": 2.44, "max": 2.48},
+                },
+            },
+        },
+        "pairs": [
+            {
+                "from_tier": "openems",
+                "to_tier": "hfss",
+                "n_from": 14,
+                "n_to": 6,
+                "confidence": "medium",
+                "band_bucket": "2.3-2.5 GHz",
+                "metric_shifts": {
+                    "s11_max_db": {"from_median": -22.4, "to_median": -26.8, "shift": -4.4, "n_from": 14, "n_to": 6, "confidence": "medium", "from_asset_ids": ["demo-run-wpd-01"], "to_asset_ids": ["demo-pt-wpd-03"]},
+                    "s21_min_db": {"from_median": -3.19, "to_median": -3.31, "shift": -0.12, "n_from": 14, "n_to": 6, "confidence": "medium", "from_asset_ids": ["demo-run-wpd-01"], "to_asset_ids": ["demo-pt-wpd-03"]},
+                    "f_res_ghz": {"from_median": 2.40, "to_median": 2.43, "shift": 0.03, "n_from": 14, "n_to": 6, "confidence": "medium", "from_asset_ids": ["demo-run-wpd-01"], "to_asset_ids": ["demo-pt-wpd-03"]},
+                    "cost": {"from_median": 0.21, "to_median": 0.29, "shift": 0.08, "n_from": 14, "n_to": 6, "confidence": "medium", "from_asset_ids": ["demo-run-wpd-01"], "to_asset_ids": ["demo-pt-wpd-03"]},
+                },
+                "param_shifts": {},
+                "pre_compensation_hints": [
+                    {"metric": "f_res_ghz", "direction": "up", "suggested_pre_offset": -0.03, "confidence": "medium", "rationale": "HFSS shifted +0.03 GHz above openEMS (demo)."},
+                ],
+                "derived": True,
+                "not_a_solver_result": True,
+            },
+            {
+                "from_tier": "hfss",
+                "to_tier": "meas",
+                "n_from": 6,
+                "n_to": 4,
+                "confidence": "medium",
+                "band_bucket": "2.3-2.5 GHz",
+                "metric_shifts": {
+                    "s11_max_db": {"from_median": -26.8, "to_median": -22.5, "shift": 4.3, "n_from": 6, "n_to": 4, "confidence": "medium", "from_asset_ids": ["demo-pt-wpd-03"], "to_asset_ids": [_DEMO_CURVE_ID_B]},
+                    "s21_min_db": {"from_median": -3.31, "to_median": -3.48, "shift": -0.17, "n_from": 6, "n_to": 4, "confidence": "medium", "from_asset_ids": ["demo-pt-wpd-03"], "to_asset_ids": [_DEMO_CURVE_ID_B]},
+                    "f_res_ghz": {"from_median": 2.43, "to_median": 2.46, "shift": 0.03, "n_from": 6, "n_to": 4, "confidence": "medium", "from_asset_ids": ["demo-pt-wpd-03"], "to_asset_ids": [_DEMO_CURVE_ID_B]},
+                },
+                "param_shifts": {},
+                "pre_compensation_hints": [
+                    {"metric": "s21_min_db", "direction": "down", "suggested_pre_offset": 0.17, "confidence": "medium", "rationale": "Measured loss is 0.17 dB higher than HFSS (demo)."},
+                ],
+                "derived": True,
+                "not_a_solver_result": True,
+            },
+            {
+                "from_tier": "openems",
+                "to_tier": "meas",
+                "n_from": 14,
+                "n_to": 4,
+                "confidence": "medium",
+                "band_bucket": "2.3-2.5 GHz",
+                "metric_shifts": {
+                    "s11_max_db": {"from_median": -22.4, "to_median": -22.5, "shift": -0.1, "n_from": 14, "n_to": 4, "confidence": "medium", "from_asset_ids": ["demo-run-wpd-01"], "to_asset_ids": [_DEMO_CURVE_ID_B]},
+                    "s21_min_db": {"from_median": -3.19, "to_median": -3.48, "shift": -0.29, "n_from": 14, "n_to": 4, "confidence": "medium", "from_asset_ids": ["demo-run-wpd-01"], "to_asset_ids": [_DEMO_CURVE_ID_B]},
+                    "f_res_ghz": {"from_median": 2.40, "to_median": 2.46, "shift": 0.06, "n_from": 14, "n_to": 4, "confidence": "medium", "from_asset_ids": ["demo-run-wpd-01"], "to_asset_ids": [_DEMO_CURVE_ID_B]},
+                },
+                "param_shifts": {},
+                "pre_compensation_hints": [],
+                "derived": True,
+                "not_a_solver_result": True,
+            },
+        ],
+    }
+
+
+def demo_hypergraph_impact(
+    template: str | None = None,
+    *,
+    from_substrate: str | None = None,
+    to_substrate: str | None = None,
+    from_band: str | None = None,
+    to_band: str | None = None,
+    from_solver: str | None = None,
+    to_solver: str | None = None,
+) -> dict[str, Any]:
+    tpl = template or DEMO_TEMPLATE
+    f_sub = from_substrate or "ro4350b"
+    t_sub = to_substrate or "fr4"
+    return {
+        "schema": "dkb.hypergraph.v1",
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+        "derived_method": "demo_deterministic_rf_hypergraph_v1",
+        "solver_check_required": True,
+        "template": tpl,
+        "allow_fake": False,
+        "filters": {
+            "from": {"substrate": f_sub, "band": from_band, "solver": from_solver},
+            "to": {"substrate": t_sub, "band": to_band, "solver": to_solver},
+        },
+        "cohort_a": {
+            "hyperedges": 3,
+            "count": 14,
+            "metrics": {"cost": 0.18, "s11_max_db": -24.6, "s21_min_db": -3.12, "f_res_ghz": 2.40},
+            "failure_clusters": {"resonance_shift": 1},
+            "rules": ["demo-rule-r001"],
+            "asset_ids": ["demo-run-wpd-01", "demo-pt-wpd-02", "demo-pt-wpd-05"],
+        },
+        "cohort_b": {
+            "hyperedges": 2,
+            "count": 6,
+            "metrics": {"cost": 0.42, "s11_max_db": -17.8, "s21_min_db": -3.74, "f_res_ghz": 2.26},
+            "failure_clusters": {"resonance_shift": 2, "insertion_loss_excess": 2},
+            "rules": ["demo-rule-r001", "demo-rule-r002"],
+            "asset_ids": ["demo-pt-wpd-04", "demo-pt-wpd-06"],
+        },
+        "metric_deltas": {
+            "cost": {"from": 0.18, "to": 0.42, "delta": 0.24, "derived": True, "not_a_solver_result": True},
+            "s11_max_db": {"from": -24.6, "to": -17.8, "delta": 6.8, "derived": True, "not_a_solver_result": True},
+            "s21_min_db": {"from": -3.12, "to": -3.74, "delta": -0.62, "derived": True, "not_a_solver_result": True},
+            "f_res_ghz": {"from": 2.40, "to": 2.26, "delta": -0.14, "derived": True, "not_a_solver_result": True},
+        },
+        "failure_cluster_deltas": [
+            {"cluster": "insertion_loss_excess", "count_a": 0, "count_b": 2, "delta": 2, "direction": "increasing", "derived": True, "not_a_solver_result": True},
+            {"cluster": "resonance_shift", "count_a": 1, "count_b": 2, "delta": 1, "direction": "increasing", "derived": True, "not_a_solver_result": True},
+        ],
+        "newly_triggered_rules": ["demo-rule-r002"],
+        "resolved_rules": [],
+        "contested_notes": [],
+        "validated_notes": [
+            {
+                "note_id": "demo-note-1",
+                "claim": "Keep arm_len_mm close to 19.8 mm before sweeping resistor parasitics.",
+                "confidence_state": "validated",
+                "scope_template": tpl,
+                "scope_band": "2.3-2.5",
+                "cohorts": ["cohort_a", "cohort_b"],
+            }
+        ],
+        "citations": {
+            "cohort_a": ["demo-run-wpd-01", "demo-pt-wpd-02", "demo-pt-wpd-05"],
+            "cohort_b": ["demo-pt-wpd-04", "demo-pt-wpd-06"],
+            "all": ["demo-pt-wpd-02", "demo-pt-wpd-04", "demo-pt-wpd-05", "demo-pt-wpd-06", "demo-run-wpd-01"],
+        },
+    }
+
+
+def demo_perf_stats(base: dict[str, Any] | None = None) -> dict[str, Any]:
+    out = dict(base or {})
+    out.update({
+        "db_bytes": int(out.get("db_bytes") or 0),
+        "counts": {
+            "files": 8,
+            "assets": len(_DEMO_ASSETS),
+            "asset_vectors": len(_DEMO_ASSETS),
+            "design_facets": 6,
+            "waveform_signatures": 2,
+            "waveform_features": 2,
+            "hyperedges": 5,
+            "inference_cache": 4,
+            "asset_edges": 10,
+            "asset_duplicates": 0,
+            "antenna_patterns": 1,
+        },
+        "vector_index": str(out.get("vector_index") or "auto"),
+        "schema_version": int(out.get("schema_version") or 10),
+        "ui_version": "5.0",
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    })
+    return out

@@ -23,6 +23,7 @@ TOOLS = {
     "dkb_transfer_prior", "dkb_record_note",
     "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
     "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
+    "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_hypergraph_impact", "dkb_antenna_patterns",
 }
 COMPACT_TOOLS = {
     "dkb_search", "dkb_get", "dkb_case", "dkb_accelerate",

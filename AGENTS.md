@@ -32,12 +32,15 @@ dkb --home /path/to/lib wave-search --f-min 2.3 --f-max 2.5 --s11-max=-15 --json
 dkb --home /path/to/lib wave-features ASSET_ID --json
 dkb --home /path/to/lib compare-curves A.s2p B.s2p --suggest-rules --json
 dkb --home /path/to/lib graph explain SRC_ID DST_ID --json
+dkb --home /path/to/lib dimensionless --f0 5.8 --er 3.55 --template wilkinson_power_divider --json
+dkb --home /path/to/lib fidelity-bias wilkinson_power_divider --json
+dkb --home /path/to/lib hypergraph impact wilkinson_power_divider --from-substrate ro4350b --to-substrate fr4 --json
 dkb --home /path/to/lib eval FILE --json   # exits 1 if thresholds fail
 
 # Interfaces
 dkb --home /path/to/lib mcp --profile compact   # 7-tool compact surface for local models
-dkb --home /path/to/lib mcp --profile full      # full 27-tool surface
-dkb --home /path/to/lib serve --port 8766       # Loop Bench v4.0 local web UI
+dkb --home /path/to/lib mcp --profile full      # full 31-tool surface
+dkb --home /path/to/lib serve --port 8766       # Loop Bench v5.0 local web UI
 ```
 
 Note: always pass `--home` **before** the subcommand.

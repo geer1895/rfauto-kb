@@ -4,6 +4,20 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.4.0 - 2026-12-21
+
+Scale & speed architecture, 40 zero-license built-in connectors, dimensionless cross-band scaling, multi-fidelity bias profiling, deterministic RF hypergraph counterfactuals, portable `.dkbpack` knowledge packs, MCP 31-tool full profile, and Loop Bench v5.0 polar & cross-band cockpit.
+
+### Added
+
+- **Schema v10 & High-Scale Vector/Ingest Engine**: additive `hyperedges` table and `dimensionless_json` facet projection; memory-mapped `int8-mmap` and SQLite `binary-int8` vector index backends; warm-process `dkb daemon` (loopback RPC avoiding cold restarts); parallel multi-worker ingest; and Turbo FTS5 indexing upgrades.
+- **40 Zero-License Built-In Connectors**: added pure-stdlib far-field **`AntennaPatternConnector`** (`.ffd`, `.ffe`, `.msi`, `.pln`, `.pat` extracting peak gain, HPBW-E/H, F/B, SLL, XPD, and E/H cuts), plus `IbisConnector`, `InstrumentTraceConnector`, `Ipc2581Connector`, and `CstConnector` static metadata parsing.
+- **Dimensionless Cross-Band Invariants (`dimensionless.py`, `dkb dimensionless`, `dkb_dimensionless_search`)**: first-order `L/lambda_g` and `W/h` projections across frequencies and laminates with explicit solver-check warnings and `asset_id` citations (`derived=True`, `not_a_solver_result=True`).
+- **Multi-Fidelity Bias Profiling (`fidelity_bias.py`, `dkb fidelity-bias`, `dkb_fidelity_bias`)**: cross-tier median shifts (`openems` / `hfss` / `ads` / `cst` / `meas`), confidence grading, and pre-compensation hints.
+- **Deterministic RF Hypergraph & Counterfactual Impact (`hypergraph.py`, `dkb hypergraph`, `dkb_hypergraph_impact`)**: co-occurrence hyperedges over `(template, substrate, band_bucket, solver, fidelity_tier, verdict, failure_cluster)` enabling cohort delta comparisons, newly triggered rules, and failure-cluster tracking.
+- **Portable `.dkbpack` Knowledge Packs**: signed/checked portable export & import workflow for sharing curated RF libraries offline with strict NDA filtering.
+- **MCP 31-Tool Full Profile & Loop Bench v5.0 Cockpit (`web/` + `web_static/view_antenna.js`)**: expanded MCP `full` profile to 31 tools (keeping 7-tool `compact` profile intact); added interactive SVG **Polar Radiation Pattern** chart (E/H planes, `-3 dB` HPBW markers, peak dot, KPI strip), Cross-Band & Hypergraph Cockpit, live `/api/perf-stats` telemetry strip, 5 new `/api/*` endpoints (`/api/dimensionless`, `/api/fidelity-bias`, `/api/hypergraph/impact`, `/api/antenna-patterns`, `/api/perf-stats`), and full `demo_fallback` coverage.
+
 ## 0.3.0 - 2026-12-21
 
 Major reliability hardening, physics-aware RF waveform intelligence, geometry/gradient acceleration, retrieval & inference caching, temporal cognitive memory, zero-license static EDA, and Loop Bench v4.0 cockpit release.

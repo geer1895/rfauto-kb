@@ -1029,3 +1029,161 @@ def supersede_note(store: Store, old_note_id: str, new_note_id: str, **kwargs: A
     from .memory import supersede_note as _supersede_note
 
     return _supersede_note(store, old_note_id, new_note_id, **kwargs)
+
+
+def dimensionless_analogs(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Find prior RF designs and project first-order dimensionless starting ranges."""
+    from .dimensionless import search_dimensionless_analogs
+
+    return search_dimensionless_analogs(store, **kwargs)
+
+
+def rebuild_dimensionless(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Compute and persist ``design_facets.dimensionless_json`` invariants."""
+    from .dimensionless import rebuild_dimensionless_invariants
+
+    return rebuild_dimensionless_invariants(store, **kwargs)
+
+
+def fidelity_bias_profile(store: Store, template: str, **kwargs: Any) -> dict[str, Any]:
+    """Build a cross-fidelity systematic bias profile for ``template``."""
+    from .fidelity_bias import build_fidelity_bias_profile
+
+    return build_fidelity_bias_profile(store, template, **kwargs)
+
+
+def rebuild_hypergraph(store: Store) -> dict[str, Any]:
+    """Clear and deterministically rebuild ``hyperedges`` from stored facets and edges."""
+    from .hypergraph import rebuild_hypergraph as _rebuild_hypergraph
+
+    return _rebuild_hypergraph(store)
+
+
+def hypergraph_impact(store: Store, template: str, **kwargs: Any) -> dict[str, Any]:
+    """Compare counterfactual cohort hyperedges for ``template``."""
+    from .hypergraph import counterfactual_impact
+
+    return counterfactual_impact(store, template, **kwargs)
+
+
+def export_knowledge_pack(store: Store, out_path: str | Path, **kwargs: Any) -> dict[str, Any]:
+    """Export an anonymized, leak-checked ``.dkbpack`` archive."""
+    from .pack import export_pack
+
+    return export_pack(store, out_path, **kwargs)
+
+
+def inspect_knowledge_pack(pack_path: str | Path) -> dict[str, Any]:
+    """Validate structure, schema, safety, and checksums of a ``.dkbpack`` archive."""
+    from .pack import inspect_pack
+
+    return inspect_pack(pack_path)
+
+
+def import_knowledge_pack(store: Store, pack_path: str | Path, **kwargs: Any) -> dict[str, Any]:
+    """Idempotently import redacted rules and design notes from a ``.dkbpack`` archive."""
+    from .pack import import_pack
+
+    return import_pack(store, pack_path, **kwargs)
+
+
+def backfill_context(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Backfill same-file overview context preambles for short section/table assets."""
+    from .context_backfill import backfill_short_asset_context
+
+    return backfill_short_asset_context(store, **kwargs)
+
+
+_ANTENNA_SUMMARY_KEYS = (
+    "format",
+    "frequency_hz",
+    "n_points",
+    "peak_gain_dbi",
+    "peak_relative_db",
+    "hpbw_e_deg",
+    "hpbw_h_deg",
+    "front_to_back_db",
+    "sll_db",
+    "xpd_db",
+    "derived",
+    "not_a_solver_result",
+)
+
+
+def antenna_patterns(
+    store: Store,
+    asset_id: str | None = None,
+    *,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """List indexed ``antenna_pattern`` summaries or fetch one pattern with full fields."""
+    if asset_id:
+        asset = store.get_asset(asset_id)
+        if asset is None or asset.get("kind") != "antenna_pattern":
+            return {
+                "found": False,
+                "total": 0,
+                "asset_id": asset_id,
+                "error": f"no antenna_pattern asset: {asset_id}",
+                "patterns": [],
+            }
+        fields = asset.get("fields") if isinstance(asset.get("fields"), dict) else {}
+        files = asset.get("files") or []
+        entry: dict[str, Any] = {
+            "asset_id": str(asset["asset_id"]),
+            "title": str(asset.get("title") or ""),
+            "locator": str(asset.get("locator") or ""),
+            "level": asset.get("level"),
+            "method": asset.get("method"),
+            "tags": list(asset.get("tags") or []),
+            "files": files,
+            "fields": fields,
+        }
+        return {
+            "found": True,
+            "total": 1,
+            "asset_id": entry["asset_id"],
+            "title": entry["title"],
+            "locator": entry["locator"],
+            "files": files,
+            "fields": fields,
+            "patterns": [entry],
+        }
+
+    capped = max(1, int(limit))
+    total_row = store.conn.execute(
+        "SELECT COUNT(*) FROM assets WHERE kind = 'antenna_pattern'"
+    ).fetchone()
+    total = int(total_row[0]) if total_row else 0
+    rows = store.conn.execute(
+        "SELECT asset_id, title, locator, fields_json "
+        "FROM assets WHERE kind = 'antenna_pattern' "
+        "ORDER BY created_at DESC, asset_id LIMIT ?",
+        (capped,),
+    ).fetchall()
+    ids = [str(row["asset_id"]) for row in rows]
+    files_map = store.asset_files(ids) if ids else {}
+    patterns: list[dict[str, Any]] = []
+    for row in rows:
+        aid = str(row["asset_id"])
+        try:
+            fields = json.loads(row["fields_json"] or "{}")
+        except (TypeError, ValueError):
+            fields = {}
+        if not isinstance(fields, dict):
+            fields = {}
+        summary: dict[str, Any] = {
+            "asset_id": aid,
+            "title": str(row["title"] or ""),
+            "locator": str(row["locator"] or ""),
+            "files": files_map.get(aid, []),
+        }
+        for key in _ANTENNA_SUMMARY_KEYS:
+            if key in fields:
+                summary[key] = fields[key]
+        patterns.append(summary)
+    return {
+        "total": total,
+        "limit": capped,
+        "patterns": patterns,
+    }

@@ -169,6 +169,10 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
             bool,
             typer.Option("--embed", help="After scanning, compute vectors for any newly added text assets."),
         ] = False,
+        workers: Annotated[
+            int,
+            typer.Option("--workers", help="Parallel file extraction threads (1-8; SQLite writes stay on main thread)."),
+        ] = 1,
         json_output: JsonFlag = False,
     ) -> None:
         """Scan roots and update the library. Interrupting and re-running is safe.
@@ -188,7 +192,7 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
             ingestor = Ingestor(store, registry, config.home, config.ingest, guard=not no_guard)
             reports = []
             for target in targets:
-                report = ingestor.scan(target, dry_run=dry_run, limit=limit, force=force)
+                report = ingestor.scan(target, dry_run=dry_run, limit=limit, force=force, workers=workers)
                 reports.append(report.to_dict())
                 if not json_output:
                     typer.echo(_format_scan(report.to_dict()), err=True)
@@ -306,6 +310,10 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
     def rebuild_waveforms(
         ctx: typer.Context,
         limit: Annotated[int | None, typer.Option("--limit", help="Maximum s_param assets to scan.")] = None,
+        workers: Annotated[
+            int,
+            typer.Option("--workers", help="Parallel curve/feature extraction threads (1-8)."),
+        ] = 1,
         json_output: JsonFlag = False,
     ) -> None:
         """Rebuild S-parameter waveform signatures for mask and curve search."""
@@ -313,7 +321,7 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
 
         session: Session = ctx.obj
         try:
-            report = rebuild_waveform_signatures(session.store(), limit=limit)
+            report = rebuild_waveform_signatures(session.store(), limit=limit, workers=workers)
         finally:
             session.close()
         if json_output:

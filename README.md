@@ -50,7 +50,7 @@ Think of **`rfauto-kb`** as **a private, offline library of your past RF designs
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # core: catalog, FTS5, structured facets, priors, waveforms
-pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 23-tool profiles)
+pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 31-tool profiles)
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and local OCR
 pip install -e ".[all]"                # all permissively licensed optional extras (no AEDT license required)
 ```
@@ -71,7 +71,15 @@ dkb --home dkb-demo-library serve --port 8780
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
-## What's New in 0.3.0
+## What's New in 0.4.0
+
+- **Schema v10 & Scale/Speed Engine**: additive `hyperedges` table and `dimensionless_json` facet projection; memory-mapped `int8-mmap` and SQLite `binary-int8` vector index backends; warm-process `dkb daemon`; parallel multi-worker ingest; and Turbo FTS5 indexing.
+- **40 Zero-License Built-In Connectors**: added pure-stdlib **`AntennaPatternConnector`** (`.ffd`, `.ffe`, `.msi`, `.pln`, `.pat` polar cuts, peak gain, HPBW-E/H, F/B, SLL, XPD) alongside `IbisConnector`, `InstrumentTraceConnector`, `Ipc2581Connector`, and static `CstConnector` metadata parsing.
+- **Dimensionless Cross-Band Invariants (`dkb dimensionless` / `dkb_dimensionless_search`)**: first-order `L/lambda_g` and `W/h` starting-range scaling across frequencies and substrates with explicit solver-check warnings and `asset_id` citations (`derived=True`, `not_a_solver_result=True`).
+- **Multi-Fidelity Bias Profiling (`dkb fidelity-bias`) & RF Hypergraph Counterfactuals (`dkb hypergraph`)**: cross-tier median shifts (`openems` / `hfss` / `ads` / `cst` / `meas`) with confidence grades and pre-compensation hints; deterministic co-occurrence hyperedges for cohort delta, failure-cluster, and rule-shift analysis.
+- **Portable `.dkbpack` Packs, MCP 31-Tool Full Profile & Loop Bench v5.0 Cockpit (`dkb serve`)**: offline shareable packs with strict NDA filtering, expanded 31-tool MCP `full` profile (`compact` remains 7 tools), interactive SVG **Polar Radiation Pattern** chart, Cross-Band & Hypergraph Cockpit, and live `/api/perf-stats` telemetry.
+
+## Highlights from 0.3.0
 
 - **Schema v9 Additive Foundation**: durable `outcome_receipts` surviving full `graph.build()`, `waveform_features`, persistent content-addressed SQLite `inference_cache`, and temporal lifecycle columns on `design_notes` (`confidence_state`: `active` / `validated` / `contested` / `superseded`).
 - **Physics-Aware RF Waveform Feature Engine 2.0 (`dkb wave-features` / `dkb compare-curves`)**: resonance dips, `-10 dB` bandwidth & `FBW%`, loaded `Q_L`, unwrapped-phase group delay, 3/4-port amplitude/phase balance & isolation, Hann-windowed IFFT TDR top-3 peaks (pure-Python Cooley-Tukey fallback), feature-based `dkb wave-search`, and Sim-vs-Meas differential diagnosis with rule citations (`derived=True`, `not_a_solver_result=True`).

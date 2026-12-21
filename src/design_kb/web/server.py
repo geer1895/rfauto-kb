@@ -1,4 +1,4 @@
-"""Read-only local loopback HTTP server for the Loop Bench v4.0 web workbench."""
+"""Read-only local loopback HTTP server for the Loop Bench v5.0 web workbench."""
 
 from __future__ import annotations
 
@@ -12,8 +12,11 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .. import consolidate as consolidate_mod
+from .. import dimensionless as dimensionless_mod
+from .. import fidelity_bias as fidelity_bias_mod
 from .. import finder as finder_mod
 from .. import graph as graph_mod
+from .. import hypergraph as hypergraph_mod
 from .. import jacobian as jacobian_mod
 from .. import waveform_features as wf_mod
 from ..acceleration import build_acceleration_plan, nearest_eval_lookup
@@ -68,6 +71,7 @@ _STATIC_ALLOWLIST: frozenset[str] = frozenset({
     "view_design.js",
     "view_charts.js",
     "view_graph.js",
+    "view_antenna.js",
     "view_verify.js",
     "app.js",
 })
@@ -620,6 +624,122 @@ def _parse_nearest_params(qs: dict[str, list[str]]) -> dict[str, float]:
     return params
 
 
+def _table_count(store: Store, table: str) -> int:
+    exists = store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table,),
+    ).fetchone()
+    if exists is None:
+        return 0
+    row = store.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+    return int(row[0]) if row else 0
+
+
+def _antenna_detail(asset: dict[str, Any]) -> dict[str, Any]:
+    fields = asset.get("fields") or {}
+    metrics = fields.get("metrics") if isinstance(fields.get("metrics"), dict) else {}
+
+    def _pick(key: str) -> Any:
+        val = fields.get(key)
+        return val if val is not None else metrics.get(key)
+
+    return {
+        "asset_id": asset.get("asset_id"),
+        "title": asset.get("title"),
+        "format": fields.get("format"),
+        "frequency_hz": fields.get("frequency_hz"),
+        "n_points": fields.get("n_points"),
+        "gain_unit": _pick("gain_unit"),
+        "is_absolute_gain": _pick("is_absolute_gain"),
+        "peak_gain_dbi": _pick("peak_gain_dbi"),
+        "peak_relative_db": _pick("peak_relative_db"),
+        "main_lobe_theta_deg": _pick("main_lobe_theta_deg"),
+        "main_lobe_phi_deg": _pick("main_lobe_phi_deg"),
+        "hpbw_e_deg": _pick("hpbw_e_deg"),
+        "hpbw_h_deg": _pick("hpbw_h_deg"),
+        "front_to_back_db": _pick("front_to_back_db"),
+        "sll_db": _pick("sll_db"),
+        "xpd_db": _pick("xpd_db"),
+        "e_plane_cut": _pick("e_plane_cut") or [],
+        "h_plane_cut": _pick("h_plane_cut") or [],
+        "files": [
+            {"root": f.get("root"), "path": f.get("rel_path") or f.get("path")}
+            for f in (asset.get("files") or [])
+        ],
+        "derived": True,
+        "not_a_solver_result": True,
+        "derived_method": fields.get("derived_method") or metrics.get("derived_method"),
+    }
+
+
+def _antenna_patterns_payload(
+    store: Store,
+    lock: threading.RLock,
+    asset_id: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    with lock:
+        if asset_id:
+            asset = store.get_asset(asset_id)
+            if asset is None or asset.get("kind") != "antenna_pattern":
+                return HTTPStatus.NOT_FOUND, {"error": f"no such antenna pattern asset: {asset_id}"}
+            return HTTPStatus.OK, _antenna_detail(asset)
+        rows = store.conn.execute(
+            "SELECT asset_id FROM assets WHERE kind = 'antenna_pattern' ORDER BY created_at DESC, asset_id"
+        ).fetchall()
+        patterns: list[dict[str, Any]] = []
+        for row in rows:
+            asset = store.get_asset(str(row[0]))
+            if asset is None:
+                continue
+            detail = _antenna_detail(asset)
+            patterns.append({k: v for k, v in detail.items() if k not in ("e_plane_cut", "h_plane_cut")})
+    return HTTPStatus.OK, {
+        "patterns": patterns,
+        "count": len(patterns),
+        "derived": True,
+        "not_a_solver_result": True,
+    }
+
+
+def _perf_stats_payload(store: Store, lock: threading.RLock, config: LibraryConfig) -> dict[str, Any]:
+    db_path = config.home / "dkb.sqlite3"
+    db_bytes = 0
+    for candidate in (db_path, Path(f"{db_path}-wal")):
+        try:
+            if candidate.is_file():
+                db_bytes += candidate.stat().st_size
+        except OSError:
+            continue
+    tables = (
+        "files",
+        "assets",
+        "asset_vectors",
+        "design_facets",
+        "waveform_signatures",
+        "waveform_features",
+        "hyperedges",
+        "inference_cache",
+        "asset_edges",
+        "asset_duplicates",
+    )
+    with lock:
+        counts = {tbl: _table_count(store, tbl) for tbl in tables}
+        ant_row = store.conn.execute(
+            "SELECT COUNT(*) FROM assets WHERE kind = 'antenna_pattern'"
+        ).fetchone()
+        counts["antenna_patterns"] = int(ant_row[0]) if ant_row else 0
+        meta_row = store.conn.execute("PRAGMA user_version").fetchone()
+        schema_version = int(meta_row[0]) if meta_row and meta_row[0] is not None else 0
+    return {
+        "db_bytes": db_bytes,
+        "counts": counts,
+        "vector_index": config.models.vector_index or "auto",
+        "schema_version": schema_version,
+        "ui_version": "5.0",
+        "demo_fallback": False,
+    }
+
+
 def build_app(
     home: str | Path | None = None,
     *,
@@ -720,8 +840,8 @@ def build_app(
                     data["templates"] = _known_templates(store)
                 is_demo = int(data.get("assets") or 0) == 0
                 data["demo_fallback"] = is_demo
-                data["ui_version"] = "4.0"
-                data["workbench"] = "Loop Bench v4.0"
+                data["ui_version"] = "5.0"
+                data["workbench"] = "Loop Bench v5.0"
                 data["models"] = {
                     "vector_encoder": config.models.vector_encoder,
                     "reranker": config.models.reranker,
@@ -1301,6 +1421,138 @@ def build_app(
                     "derived": True,
                 })
                 self._send_json(HTTPStatus.OK, sub)
+                return
+
+            if path == "/api/dimensionless":
+                template = (qs.get("template") or [""])[0].strip() or None
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                try:
+                    f0_ghz = _parse_float((qs.get("f0_ghz") or [""])[0])
+                    er = _parse_float((qs.get("er") or [""])[0])
+                    h_mm = _parse_float((qs.get("h_mm") or [""])[0])
+                    k = max(1, min(int((qs.get("k") or ["8"])[0]), 50))
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if f0_ghz is None or f0_ghz <= 0:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "f0_ghz must be a positive finite number"})
+                    return
+                if er is None or er <= 0:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "er must be a positive finite number"})
+                    return
+                if h_mm is not None and h_mm <= 0:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "h_mm must be a positive finite number"})
+                    return
+                if _is_empty():
+                    self._send_json(
+                        HTTPStatus.OK,
+                        demo_fallback.demo_dimensionless(
+                            template=template,
+                            f0_ghz=f0_ghz,
+                            er=er,
+                            h_mm=h_mm,
+                        ),
+                    )
+                    return
+                try:
+                    with lock:
+                        res = dimensionless_mod.search_dimensionless_analogs(
+                            store,
+                            template=template,
+                            target_f0_ghz=f0_ghz,
+                            target_er=er,
+                            target_h_mm=h_mm,
+                            top_k=k,
+                            allow_fake=allow_fake,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/fidelity-bias":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_fidelity_bias(template))
+                    return
+                try:
+                    with lock:
+                        res = fidelity_bias_mod.build_fidelity_bias_profile(
+                            store,
+                            template,
+                            allow_fake=allow_fake,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/hypergraph/impact":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                from_sub = (qs.get("from_substrate") or [""])[0].strip() or None
+                to_sub = (qs.get("to_substrate") or [""])[0].strip() or None
+                from_band = (qs.get("from_band") or [""])[0].strip() or None
+                to_band = (qs.get("to_band") or [""])[0].strip() or None
+                from_solver = (qs.get("from_solver") or [""])[0].strip() or None
+                to_solver = (qs.get("to_solver") or [""])[0].strip() or None
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                if _is_empty():
+                    self._send_json(
+                        HTTPStatus.OK,
+                        demo_fallback.demo_hypergraph_impact(
+                            template,
+                            from_substrate=from_sub,
+                            to_substrate=to_sub,
+                            from_band=from_band,
+                            to_band=to_band,
+                            from_solver=from_solver,
+                            to_solver=to_solver,
+                        ),
+                    )
+                    return
+                try:
+                    with lock:
+                        res = hypergraph_mod.counterfactual_impact(
+                            store,
+                            template,
+                            from_substrate=from_sub,
+                            to_substrate=to_sub,
+                            from_band=from_band,
+                            to_band=to_band,
+                            from_solver=from_solver,
+                            to_solver=to_solver,
+                            allow_fake=allow_fake,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/antenna-patterns":
+                asset_id = (qs.get("asset_id") or [""])[0].strip() or None
+                if _is_empty():
+                    status, payload = demo_fallback.demo_antenna_patterns(asset_id)
+                    self._send_json(status, payload)
+                    return
+                status, payload = _antenna_patterns_payload(store, lock, asset_id)
+                self._send_json(status, payload)
+                return
+
+            if path == "/api/perf-stats":
+                stats = _perf_stats_payload(store, lock, config)
+                if _is_empty():
+                    stats = demo_fallback.demo_perf_stats(stats)
+                self._send_json(HTTPStatus.OK, stats)
                 return
 
             if path == "/api/wave-search":

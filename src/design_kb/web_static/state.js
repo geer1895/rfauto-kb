@@ -21,6 +21,12 @@ export const state = {
   lastWfFeatures: null,
   lastWfAssetId: null,
   lastGraphData: null,
+  lastAntennaList: null,
+  lastAntennaDetail: null,
+  lastDimensionless: null,
+  lastFidelityBias: null,
+  lastHypergraphImpact: null,
+  lastPerfStats: null,
   activeAssetId: null,
   smithOptions: { showQ: false, showAdmittance: false },
 };

@@ -964,3 +964,245 @@ def register(
         finally:
             session.close()
         typer.echo(f"note {note_id} is superseded by {result['new']['note_id']}")
+
+    # ------------------------------------------------------- local hot-memory daemon
+    daemon_app = typer.Typer(
+        no_args_is_help=True,
+        help="Opt-in local hot-memory query daemon (loopback only).",
+    )
+
+    @daemon_app.command("start")
+    def daemon_start(
+        ctx: typer.Context,
+        port: Annotated[int, typer.Option("--port", help="TCP port on 127.0.0.1 (0 for ephemeral).")] = 0,
+        no_preload: Annotated[bool, typer.Option("--no-preload", help="Skip preloading encoder/reranker models.")] = False,
+    ) -> None:
+        """Run the local hot-memory daemon in the foreground until interrupted."""
+        from ..daemon import serve_daemon
+
+        session: Session = ctx.obj
+        target_home = session.home or session.config().home
+        session.close()
+        typer.echo(f"starting design-kb daemon for {target_home} on 127.0.0.1:{port}", err=True)
+        serve_daemon(target_home, port=port, preload_models=not no_preload)
+
+    @daemon_app.command("status")
+    def daemon_status_cmd(ctx: typer.Context, json_output: JsonFlag = False) -> None:
+        """Show whether a local daemon is running for this library."""
+        from ..daemon import daemon_status
+
+        session: Session = ctx.obj
+        target_home = session.home or session.config().home
+        session.close()
+        report = daemon_status(target_home)
+        if json_output:
+            _emit(report, True)
+            return
+        if report.get("running"):
+            typer.echo(
+                f"running pid={report.get('pid')} http://{report.get('host')}:{report.get('port')} "
+                f"queries={report.get('queries_served', 0)}"
+            )
+        else:
+            extra = " (stale metadata)" if report.get("stale") else ""
+            typer.echo(f"not running{extra}")
+
+    @daemon_app.command("stop")
+    def daemon_stop_cmd(ctx: typer.Context, json_output: JsonFlag = False) -> None:
+        """Stop the local daemon for this library if running."""
+        from ..daemon import stop_daemon
+
+        session: Session = ctx.obj
+        target_home = session.home or session.config().home
+        session.close()
+        report = stop_daemon(target_home)
+        if json_output:
+            _emit(report, True)
+            return
+        if report.get("stopped"):
+            typer.echo(f"stopped daemon (pid={report.get('pid')})")
+        elif report.get("cleaned_stale"):
+            typer.echo("cleaned stale daemon metadata")
+        else:
+            typer.echo("daemon was not running")
+
+    app.add_typer(daemon_app, name="daemon")
+
+    # ------------------------------------------------------- redacted knowledge packs
+    pack_app = typer.Typer(
+        no_args_is_help=True,
+        help="Export, inspect, and import redacted .dkbpack knowledge packs.",
+    )
+
+    @pack_app.command("export")
+    def pack_export_cmd(
+        ctx: typer.Context,
+        out_path: Annotated[Path, typer.Argument(help="Output .dkbpack file path.")],
+        template: Annotated[
+            list[str] | None,
+            typer.Option("--template", help="Restrict export to template family. Repeatable."),
+        ] = None,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print export manifest as JSON.")] = True,
+    ) -> None:
+        """Export an anonymized, leak-checked .dkbpack knowledge pack."""
+        from ..service import export_knowledge_pack
+
+        session: Session = ctx.obj
+        try:
+            report = export_knowledge_pack(
+                session.store(),
+                out_path,
+                templates=template or None,
+                allow_fake=allow_fake,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        counts = report.get("counts") or {}
+        typer.echo(
+            f"wrote {report['path']} ({report['bytes']} bytes)  "
+            + ", ".join(f"{k}={v}" for k, v in counts.items())
+        )
+
+    @pack_app.command("inspect")
+    def pack_inspect_cmd(
+        ctx: typer.Context,
+        pack_path: Annotated[Path, typer.Argument(help="Path to a .dkbpack file.")],
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print inspection report as JSON.")] = True,
+    ) -> None:
+        """Validate structure, schema, safety, and SHA-256 checksums of a .dkbpack."""
+        from ..service import inspect_knowledge_pack
+
+        session: Session = ctx.obj
+        session.close()
+        report = inspect_knowledge_pack(pack_path)
+        if json_output:
+            _emit(report, True)
+        else:
+            status = "valid" if report.get("valid") else "invalid"
+            typer.echo(f"{pack_path}: {status} (schema={report.get('schema')})")
+            for err in report.get("errors") or []:
+                typer.echo(f"  error: {err}", err=True)
+        if not report.get("valid"):
+            raise typer.Exit(code=1)
+
+    @pack_app.command("import")
+    def pack_import_cmd(
+        ctx: typer.Context,
+        pack_path: Annotated[Path, typer.Argument(help="Path to a .dkbpack file.")],
+        dry_run: Annotated[bool, typer.Option("--dry-run", help="Validate and count without writing.")] = False,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print import report as JSON.")] = True,
+    ) -> None:
+        """Idempotently import redacted rules and design notes from a .dkbpack."""
+        from ..service import import_knowledge_pack
+
+        session: Session = ctx.obj
+        try:
+            report = import_knowledge_pack(session.store(), pack_path, dry_run=dry_run)
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        prefix = "[dry-run] " if report.get("dry_run") else ""
+        typer.echo(
+            f"{prefix}rules imported={report['rules_imported']} skipped={report['rules_skipped']}  "
+            f"notes imported={report['notes_imported']} skipped={report['notes_skipped']}"
+        )
+
+    app.add_typer(pack_app, name="pack")
+
+    # ------------------------------------------------------- derived index rebuilds
+    @app.command("rebuild-context")
+    def rebuild_context_cmd(
+        ctx: typer.Context,
+        max_chars: Annotated[int, typer.Option("--max-chars", help="Maximum asset text length to backfill.")] = 450,
+        limit: Annotated[int | None, typer.Option("--limit", help="Maximum assets to scan.")] = None,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print summary as JSON.")] = True,
+    ) -> None:
+        """Backfill same-file context preambles and refresh FTS for short sections/tables."""
+        from ..service import backfill_context
+
+        session: Session = ctx.obj
+        try:
+            report = backfill_context(session.store(), max_text_chars=max_chars, limit=limit)
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"scanned {_n(report['scanned'])}  updated {_n(report['updated'])}  skipped {_n(report['skipped'])}"
+        )
+
+    @app.command("rebuild-index")
+    def rebuild_index_cmd(
+        ctx: typer.Context,
+        backend: Annotated[
+            str,
+            typer.Option("--backend", help="flat | int8-mmap | binary-int8 | usearch | sqlite-vec (empty for auto)."),
+        ] = "",
+        encoder: Annotated[
+            str | None,
+            typer.Option("--encoder", help="Stored encoder name (defaults to configured encoder or first stored)."),
+        ] = None,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print index health report as JSON.")] = True,
+    ) -> None:
+        """Force-rebuild the derived vector index file for an encoder."""
+        from ..vector_index import build_vector_index
+
+        session: Session = ctx.obj
+        try:
+            store = session.store()
+            enc_name = (encoder or "").strip()
+            if not enc_name:
+                spec = (session.config().models.vector_encoder or "").strip()
+                if spec:
+                    from ..vectors import encoder_cached
+
+                    enc_name = encoder_cached(spec).name
+                else:
+                    row = store.conn.execute("SELECT encoder FROM asset_vectors LIMIT 1").fetchone()
+                    enc_name = str(row[0]) if row else "hashing"
+            report = build_vector_index(store, enc_name, backend_spec=backend)
+        except (ImportError, ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"backend={report.get('backend')}  encoder={report.get('encoder')}  "
+            f"count={_n(report.get('count', 0))}  dim={report.get('dim', 0)}"
+        )
+
+    @app.command("rebuild-hypergraph")
+    def rebuild_hypergraph_cmd(
+        ctx: typer.Context,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print rebuild summary as JSON.")] = True,
+    ) -> None:
+        """Clear and deterministically rebuild hyperedges from stored facets and edges."""
+        from ..service import rebuild_hypergraph
+
+        session: Session = ctx.obj
+        try:
+            report = rebuild_hypergraph(session.store())
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"scanned {_n(report['facets_scanned'])} facet(s)  wrote {_n(report['hyperedges'])} hyperedge(s)"
+        )

@@ -434,6 +434,10 @@ def register(app: typer.Typer) -> None:
             bool,
             typer.Option("--graph", help="Also list what the relations lead to from the best hits (after them)."),
         ] = False,
+        use_daemon: Annotated[
+            bool,
+            typer.Option("--daemon", help="Route query through the local hot-memory daemon if running."),
+        ] = False,
         json_output: JsonFlag = False,
     ) -> None:
         """Search the library. Uses hybrid word + vector ranking when vectors are available."""
@@ -444,34 +448,66 @@ def register(app: typer.Typer) -> None:
         try:
             conditions = [parse_where(item) for item in (where or [])]
             cfg = session.config()
-            encoder = _configured_encoder(cfg) if mode != "word" else None
-            reranker = _configured_reranker(cfg) if mode != "word" else None
             use_expand = cfg.search.query_expansion if expand is None else expand
-            extra_synonyms = load_library_synonyms(cfg) if use_expand else ()
-            store = session.store()
-            hits, total = hybrid_search(
-                store,
-                SearchQuery(
-                    text=query,
-                    kinds=list(kind or []),
-                    roots=list(root or []),
-                    exts=list(ext or []),
-                    where=conditions,
-                    limit=limit,
-                    offset=offset,
-                    min_coverage=min_coverage,
-                ),
-                encoder=encoder,
-                reranker=reranker,
-                mode=mode,
-                expand=use_expand,
-                extra_synonyms=extra_synonyms,
-            )
-            linked = []
-            if graph and hits:
-                from ..search import related_hits
+            served_by_daemon = False
+            hits: list[dict[str, Any]] = []
+            total = 0
+            linked: list[dict[str, Any]] = []
+            if use_daemon:
+                from ..daemon import rpc_call
 
-                linked = related_hits(store, hits, query, kinds=list(kind or []), roots=list(root or []))
+                params: dict[str, Any] = {
+                    "query": query,
+                    "kinds": list(kind or []),
+                    "roots": list(root or []),
+                    "exts": list(ext or []),
+                    "where": [list(cond) for cond in conditions],
+                    "limit": limit,
+                    "offset": offset,
+                    "min_coverage": min_coverage,
+                    "mode": mode,
+                    "expand": use_expand,
+                    "graph_expand": graph,
+                    "full": True,
+                }
+                try:
+                    resp = rpc_call(cfg.home, "search", params, timeout=15.0)
+                except Exception:
+                    resp = None
+                if isinstance(resp, dict) and resp.get("ok") and isinstance(resp.get("result"), dict):
+                    res = resp["result"]
+                    hits = list(res.get("hits") or [])
+                    total = int(res.get("total") or 0)
+                    linked = list(res.get("linked") or [])
+                    served_by_daemon = True
+            if not served_by_daemon:
+                encoder = _configured_encoder(cfg) if mode != "word" else None
+                reranker = _configured_reranker(cfg) if mode != "word" else None
+                extra_synonyms = load_library_synonyms(cfg) if use_expand else ()
+                store = session.store()
+                hits, total = hybrid_search(
+                    store,
+                    SearchQuery(
+                        text=query,
+                        kinds=list(kind or []),
+                        roots=list(root or []),
+                        exts=list(ext or []),
+                        where=conditions,
+                        limit=limit,
+                        offset=offset,
+                        min_coverage=min_coverage,
+                    ),
+                    encoder=encoder,
+                    reranker=reranker,
+                    mode=mode,
+                    expand=use_expand,
+                    extra_synonyms=extra_synonyms,
+                )
+                linked = []
+                if graph and hits:
+                    from ..search import related_hits
+
+                    linked = related_hits(store, hits, query, kinds=list(kind or []), roots=list(root or []))
         except (ValueError, RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=2) from exc

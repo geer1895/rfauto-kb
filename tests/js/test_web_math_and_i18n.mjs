@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { DICT, setLang, t } from '../../src/design_kb/web_static/i18n.js';
+import { polarToXY } from '../../src/design_kb/web_static/view_antenna.js';
 import {
   buildPairedTrace,
   clampGamma,
@@ -168,5 +169,64 @@ test('i18n includes Loop Bench v4.0 keys in both zh and en', () => {
   for (const required of ['tab.graph', 'curves.toggleQ', 'curves.toggleY', 'curves.btnCompare', 'case.secJacobian', 'case.secSliders', 'modal.exploreGraph']) {
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, required), true, `missing zh.${required}`);
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, required), true, `missing en.${required}`);
+  }
+});
+
+test('polarToXY maps boresight, cardinals, clamping, and non-finite inputs', () => {
+  // Boresight 0 deg at max gain -> straight up (200, 50)
+  const top = polarToXY(0, 6.8, -23.2, 6.8, 200, 200, 150);
+  assert.ok(Math.abs(top.x - 200) < 1e-9);
+  assert.ok(Math.abs(top.y - 50) < 1e-9);
+  assert.equal(top.clamped, false);
+
+  // +90 deg at max gain -> right (350, 200)
+  const right = polarToXY(90, 6.8, -23.2, 6.8, 200, 200, 150);
+  assert.ok(Math.abs(right.x - 350) < 1e-9);
+  assert.ok(Math.abs(right.y - 200) < 1e-9);
+
+  // 180 deg at max gain -> bottom (200, 350)
+  const bottom = polarToXY(180, 6.8, -23.2, 6.8, 200, 200, 150);
+  assert.ok(Math.abs(bottom.x - 200) < 1e-9);
+  assert.ok(Math.abs(bottom.y - 350) < 1e-9);
+
+  // -90 deg at half range -> left (125, 200)
+  const left = polarToXY(-90, -15, -30, 0, 200, 200, 150);
+  assert.ok(Math.abs(left.x - 125) < 1e-9);
+  assert.ok(Math.abs(left.y - 200) < 1e-9);
+  assert.equal(left.norm, 0.5);
+
+  // Below minDb clamps to center
+  const low = polarToXY(45, -99, -30, 0, 200, 200, 150);
+  assert.equal(low.clamped, true);
+  assert.equal(low.r, 0);
+  assert.equal(low.x, 200);
+  assert.equal(low.y, 200);
+
+  // Non-finite input safely returns center clamped
+  const bad = polarToXY(NaN, 0, -30, 0, 200, 200, 150);
+  assert.equal(bad.clamped, true);
+  assert.equal(bad.r, 0);
+});
+
+test('i18n includes Loop Bench v5.0 keys in both zh and en', () => {
+  const required = [
+    'tab.antenna',
+    'antenna.secPolar',
+    'antenna.kpiPeak',
+    'antenna.kpiHpbw',
+    'antenna.kpiFtb',
+    'antenna.kpiSll',
+    'antenna.kpiXpd',
+    'dim.title',
+    'dim.solverCheckBadge',
+    'bias.title',
+    'hg.title',
+    'perf.dbSize',
+    'perf.hyperedges',
+    'perf.backend',
+  ];
+  for (const key of required) {
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
   }
 });

@@ -1,9 +1,10 @@
-// Loop Bench v4.0 Workbench Bootstrap: theme, i18n, shortcuts, Ctrl+K palette, views.
+// Loop Bench v5.0 Workbench Bootstrap: theme, i18n, shortcuts, Ctrl+K palette, views.
 
 import { api } from './api.js';
 import { initGuide, renderGlossary, renderGuide } from './guide.js';
 import { applyDomTranslations, getLang, setLang, t } from './i18n.js';
 import { clearEl, loadPref, makeEl, savePref, state } from './state.js';
+import { initAntennaView } from './view_antenna.js';
 import { initCaseView } from './view_case.js';
 import { initChartsView } from './view_charts.js';
 import { initDesignView } from './view_design.js';
@@ -11,12 +12,13 @@ import { initGraphView } from './view_graph.js';
 import { initSearchView } from './view_search.js';
 import { initVerifyView } from './view_verify.js';
 
-const TAB_ORDER = ['search', 'case', 'design', 'charts', 'verify', 'graph'];
+const TAB_ORDER = ['search', 'case', 'design', 'charts', 'verify', 'graph', 'antenna'];
 
 let chartsCtrl = null;
 let caseCtrl = null;
 let verifyCtrl = null;
 let graphCtrl = null;
+let antennaCtrl = null;
 
 function switchTab(name) {
   state.activeTab = name;
@@ -37,6 +39,7 @@ function applyTheme(theme) {
     btn.classList.toggle('active', btn.getAttribute('data-set-theme') === next);
   });
   if (chartsCtrl) chartsCtrl.redrawChartsForTheme();
+  if (antennaCtrl) antennaCtrl.rerender();
 }
 
 function updateStatusText() {
@@ -70,6 +73,7 @@ function applyLanguage(lang) {
   if (caseCtrl) caseCtrl.rerender();
   if (chartsCtrl) chartsCtrl.redrawChartsForTheme();
   if (graphCtrl) graphCtrl.rerender();
+  if (antennaCtrl) antennaCtrl.rerender();
 }
 
 async function openAsset(id) {
@@ -195,7 +199,7 @@ function initCommandPalette() {
 }
 
 function populateTemplateSelects(templates) {
-  for (const id of ['caseTpl', 'pTpl', 'paTpl']) {
+  for (const id of ['caseTpl', 'pTpl', 'paTpl', 'antDimTpl', 'antBiasTpl', 'antHgTpl']) {
     const sel = document.getElementById(id);
     if (!sel) continue;
     while (sel.options.length > 1) sel.remove(1);
@@ -221,11 +225,13 @@ async function loadInitialStatus() {
   updateStatusText();
 
   if (state.templates.length) {
-    document.getElementById('caseTpl').value = state.templates[0];
-    document.getElementById('pTpl').value = state.templates[0];
-    document.getElementById('paTpl').value = state.templates[0];
+    for (const id of ['caseTpl', 'pTpl', 'paTpl', 'antDimTpl', 'antBiasTpl', 'antHgTpl']) {
+      const el = document.getElementById(id);
+      if (el) el.value = state.templates[0];
+    }
     if (chartsCtrl) chartsCtrl.loadPaMetrics();
   }
+  if (antennaCtrl) antennaCtrl.loadInitial();
 }
 
 function bootstrap() {
@@ -238,6 +244,7 @@ function bootstrap() {
   chartsCtrl = initChartsView({ openAsset });
   verifyCtrl = initVerifyView({ openAsset });
   graphCtrl = initGraphView({ openAsset });
+  antennaCtrl = initAntennaView({ openAsset });
   initGuide();
   const palette = initCommandPalette();
 
@@ -269,7 +276,7 @@ function bootstrap() {
   });
   document.getElementById('glossClose').addEventListener('click', () => document.getElementById('gloss').close());
 
-  // Global keyboard shortcuts: 0-5 switch views, t toggles theme, Ctrl+K opens palette
+  // Global keyboard shortcuts: 0-6 switch views, t toggles theme, Ctrl+K opens palette
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
@@ -279,7 +286,7 @@ function bootstrap() {
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key >= '0' && e.key <= '5') {
+    if (e.key >= '0' && e.key <= '6') {
       const idx = Number(e.key);
       if (TAB_ORDER[idx]) switchTab(TAB_ORDER[idx]);
     } else if (e.key.toLowerCase() === 't') {

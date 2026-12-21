@@ -1243,3 +1243,71 @@ select option {
     overflow-x: auto;
   }
 }
+
+/* ---- Loop Bench v5.0 Polar Pattern & Cross-Band Cockpit ---- */
+
+.perf-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.perf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--bezel);
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 11.5px;
+}
+
+.perf-lbl {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.perf-val {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.polar-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.polar-svg {
+  width: 100%;
+  max-width: 420px;
+  height: auto;
+  display: block;
+}
+
+.polar-readout {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.polar-dot-e { background: var(--accent); }
+.polar-dot-h { background: var(--copper); }
+.polar-dot-3db { background: var(--partial); }
+
+.cockpit-grid {
+  margin-top: 12px;
+}
+
+.compact-bar {
+  margin-bottom: 10px;
+}
+
+.compact-list {
+  margin: 4px 0 0 18px;
+  padding: 0;
+}

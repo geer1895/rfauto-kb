@@ -21,11 +21,13 @@ TOOLS = {
     "dkb_pareto_front", "dkb_transfer_prior", "dkb_record_note",
     "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
     "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
+    "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_hypergraph_impact", "dkb_antenna_patterns",
 }
 SCHEMAD_TOOLS = {
     "dkb_search", "dkb_get", "dkb_context", "dkb_prior_pack",
     "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
     "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
+    "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_hypergraph_impact", "dkb_antenna_patterns",
 }
 
 
@@ -259,6 +261,15 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
         "dkb_waveform_features": {"asset_id": run_asset},
         "dkb_consolidate_summary": {"template": "wilkinson_power_divider"},
         "dkb_compare_curves": {"path_a": "missing_a.s2p", "path_b": "missing_b.s2p"},
+        "dkb_dimensionless_analogs": {
+            "template": "wilkinson_power_divider",
+            "target_f0_ghz": 5.8,
+            "target_er": 3.55,
+            "target_h_mm": 0.508,
+        },
+        "dkb_fidelity_bias": {"template": "wilkinson_power_divider"},
+        "dkb_hypergraph_impact": {"template": "wilkinson_power_divider"},
+        "dkb_antenna_patterns": {"limit": 10},
     }
     assert set(arguments) == SCHEMAD_TOOLS
 

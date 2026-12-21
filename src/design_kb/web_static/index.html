@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>design-kb · Loop Bench v4.0</title>
+  <title>design-kb · Loop Bench v5.0</title>
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -17,7 +17,7 @@
         </svg>
       </div>
       <div class="brand-text">
-        <h1 class="brand-title">design-kb <span class="brand-ver">v4.0</span></h1>
+        <h1 class="brand-title">design-kb <span class="brand-ver">v5.0</span></h1>
         <span class="pill status-pill" id="stats" data-i18n="status.loading">加载中...</span>
       </div>
       <span class="pill demo-badge hidden" id="demoBadge" data-i18n="demo.badge">示例演示模式</span>
@@ -71,6 +71,10 @@
     <button type="button" class="nav-tab" data-tab="graph">
       <span class="tab-key">5</span>
       <span data-i18n="tab.graph">血缘图谱 (Graph)</span>
+    </button>
+    <button type="button" class="nav-tab" data-tab="antenna">
+      <span class="tab-key">6</span>
+      <span data-i18n="tab.antenna">天线与跨频段 (Antenna)</span>
     </button>
   </nav>
 
@@ -346,6 +350,86 @@
       <div class="meta" id="graphMeta" data-i18n="graph.metaIdle">输入 asset_id 或在任意资产详情弹窗点击「查看血缘图谱」。</div>
       <div id="graphBody"></div>
     </section>
+
+    <!-- 6: Antenna Polar Pattern & Cross-Band / Hypergraph Cockpit (v5.0) -->
+    <section class="pane" id="pane-antenna">
+      <div class="concept-bar">
+        <span class="c-badge accent">A</span>
+        <div class="c-text">
+          <strong data-i18n="antenna.conceptTitle">天线方向图与跨频段驾驶舱 (Loop Bench v5.0)：</strong>
+          <span data-i18n="antenna.conceptBody">展示远场极坐标方向图（E/H 面与 -3 dB 波束宽度）、无量纲跨频段缩放建议、多保真偏差分布与超图反事实影响分析。所有派生结果均标注出处，不代表求解器仿真结论。</span>
+        </div>
+      </div>
+
+      <div class="perf-strip" id="perfStrip" aria-label="Library Telemetry"></div>
+
+      <div class="rf-card">
+        <div class="bar wf-head">
+          <h4 class="grow" data-i18n="antenna.secPolar">远场极坐标方向图 (Polar Pattern)</h4>
+          <select id="antSelect" class="w-lg" aria-label="Antenna pattern asset"></select>
+          <button type="button" class="btn-sec" id="btnAntRefresh" data-i18n="antenna.btnRefresh">刷新方向图</button>
+        </div>
+        <div class="meta" id="antMeta" data-i18n="common.loading">加载中...</div>
+        <div class="kpi-strip wf-kpi-strip" id="antKpis"></div>
+        <div id="antChart"></div>
+      </div>
+
+      <div class="grid-2 cockpit-grid">
+        <div class="rf-card">
+          <h4 data-i18n="dim.title">无量纲跨频段相似缩放 (Dimensionless Analogs)</h4>
+          <div class="bar compact-bar">
+            <select id="antDimTpl" class="w-md" aria-label="Dimensionless template">
+              <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
+            </select>
+            <input id="antDimF0" class="w-sm" type="text" value="5.8" data-i18n-placeholder="dim.f0Placeholder" placeholder="目标 f0 GHz">
+            <input id="antDimEr" class="w-sm" type="text" value="3.55" data-i18n-placeholder="dim.erPlaceholder" placeholder="目标 εr">
+            <input id="antDimH" class="w-sm" type="text" value="0.508" data-i18n-placeholder="dim.hPlaceholder" placeholder="目标 h mm (可选)">
+            <label class="chk-pill">
+              <input type="checkbox" id="antDimFake">
+              <span>allow_fake</span>
+            </label>
+            <button type="button" class="btn-primary" id="btnAntDim" data-i18n="dim.btnRun">查询缩放建议</button>
+          </div>
+          <div id="antDimBody"></div>
+        </div>
+
+        <div class="rf-card">
+          <h4 data-i18n="bias.title">多保真系统偏差分布 (Multi-Fidelity Bias)</h4>
+          <div class="bar compact-bar">
+            <select id="antBiasTpl" class="w-lg" aria-label="Fidelity bias template">
+              <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
+            </select>
+            <label class="chk-pill">
+              <input type="checkbox" id="antBiasFake">
+              <span>allow_fake</span>
+            </label>
+            <button type="button" class="btn-primary" id="btnAntBias" data-i18n="bias.btnRun">生成偏差表</button>
+          </div>
+          <div id="antBiasBody"></div>
+        </div>
+      </div>
+
+      <div class="rf-card">
+        <h4 data-i18n="hg.title">超图反事实影响分析 (Hypergraph Impact)</h4>
+        <div class="bar compact-bar">
+          <select id="antHgTpl" class="w-md" aria-label="Hypergraph template">
+            <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
+          </select>
+          <input id="antHgFromSub" class="w-sm" type="text" value="ro4350b" data-i18n-placeholder="hg.fromSubPlaceholder" placeholder="源基板 (如 ro4350b)">
+          <input id="antHgToSub" class="w-sm" type="text" value="fr4" data-i18n-placeholder="hg.toSubPlaceholder" placeholder="目标基板 (如 fr4)">
+          <input id="antHgFromBand" class="w-sm" type="text" data-i18n-placeholder="hg.fromBandPlaceholder" placeholder="源频段 (可选)">
+          <input id="antHgToBand" class="w-sm" type="text" data-i18n-placeholder="hg.toBandPlaceholder" placeholder="目标频段 (可选)">
+          <input id="antHgFromSolver" class="w-sm" type="text" data-i18n-placeholder="hg.fromSolverPlaceholder" placeholder="源求解器 (可选)">
+          <input id="antHgToSolver" class="w-sm" type="text" data-i18n-placeholder="hg.toSolverPlaceholder" placeholder="目标求解器 (可选)">
+          <label class="chk-pill">
+            <input type="checkbox" id="antHgFake">
+            <span>allow_fake</span>
+          </label>
+          <button type="button" class="btn-primary" id="btnAntHg" data-i18n="hg.btnRun">评估影响</button>
+        </div>
+        <div id="antHgBody"></div>
+      </div>
+    </section>
   </main>
 
   <!-- Asset Inspector Dialog -->
@@ -376,7 +460,7 @@
   <!-- Interactive 3-Step Guide Dialog -->
   <dialog id="guideDlg" class="modal guide-modal">
     <div class="modal-head">
-      <strong data-i18n="guide.title">Loop Bench v4.0 快速导览</strong>
+      <strong data-i18n="guide.title">Loop Bench v5.0 快速导览</strong>
       <button type="button" class="btn-sec" id="guideClose" data-i18n="common.close">关闭</button>
     </div>
     <div class="guide-steps" id="guideSteps"></div>

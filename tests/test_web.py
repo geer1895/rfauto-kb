@@ -120,7 +120,7 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         code, _, raw = _get(f"{base}/api/status")
         st = json.loads(raw)
         assert code == 200 and st["demo_fallback"] is True and "wilkinson_power_divider" in st["templates"]
-        assert st.get("ui_version") == "4.0"
+        assert st.get("ui_version") == "5.0"
 
         code, _, raw = _get(f"{base}/api/case?template=wilkinson_power_divider")
         card = json.loads(raw)
@@ -199,6 +199,60 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         node_ids = {n["id"] for n in gr["nodes"]}
         for edge in gr["edges"]:
             assert edge["src"] in node_ids and edge["dst"] in node_ids
+
+        # Wave 18B v5.0 endpoints in demo fallback mode
+        code, hdrs, raw = _get(f"{base}/api/dimensionless?template=wilkinson_power_divider&f0_ghz=5.8&er=3.55&h_mm=0.508")
+        _assert_security_headers(hdrs)
+        dim = json.loads(raw)
+        assert code == 200 and dim["demo_fallback"] is True and dim["derived"] is True
+        assert dim["not_a_solver_result"] is True and dim["projected_starting_ranges"]
+        for aid in dim["citations"]:
+            assert _get(f"{base}/api/asset/{aid}")[0] == 200
+
+        code, _, _ = _get(f"{base}/api/dimensionless?f0_ghz=0&er=3.55")
+        assert code == 400
+
+        code, hdrs, raw = _get(f"{base}/api/fidelity-bias?template=wilkinson_power_divider")
+        _assert_security_headers(hdrs)
+        fb = json.loads(raw)
+        assert code == 200 and fb["demo_fallback"] is True and fb["pairs"]
+
+        code, _, _ = _get(f"{base}/api/fidelity-bias")
+        assert code == 400
+
+        code, hdrs, raw = _get(
+            f"{base}/api/hypergraph/impact?template=wilkinson_power_divider&from_substrate=ro4350b&to_substrate=fr4"
+        )
+        _assert_security_headers(hdrs)
+        hg = json.loads(raw)
+        assert code == 200 and hg["demo_fallback"] is True and hg["metric_deltas"]
+        assert hg["failure_cluster_deltas"] and hg["newly_triggered_rules"]
+
+        code, _, _ = _get(f"{base}/api/hypergraph/impact")
+        assert code == 400
+
+        code, hdrs, raw = _get(f"{base}/api/antenna-patterns")
+        _assert_security_headers(hdrs)
+        ap_list = json.loads(raw)
+        assert code == 200 and ap_list["demo_fallback"] is True and ap_list["count"] == 1
+        assert ap_list["patterns"][0]["asset_id"] == "demo-ant-patch-24"
+
+        code, hdrs, raw = _get(f"{base}/api/antenna-patterns?asset_id=demo-ant-patch-24")
+        _assert_security_headers(hdrs)
+        ap = json.loads(raw)
+        assert code == 200 and ap["peak_gain_dbi"] == 6.8 and ap["hpbw_e_deg"] == 72.0
+        assert ap["hpbw_h_deg"] == 84.0 and ap["front_to_back_db"] == 18.5
+        assert ap["sll_db"] == -14.2 and ap["xpd_db"] == 22.0
+        assert len(ap["e_plane_cut"]) == 73 and len(ap["h_plane_cut"]) == 73
+
+        code, _, _ = _get(f"{base}/api/antenna-patterns?asset_id=missing-ant")
+        assert code == 404
+
+        code, hdrs, raw = _get(f"{base}/api/perf-stats")
+        _assert_security_headers(hdrs)
+        ps = json.loads(raw)
+        assert code == 200 and ps["demo_fallback"] is True and ps["ui_version"] == "5.0"
+        assert ps["counts"]["antenna_patterns"] == 1 and "hyperedges" in ps["counts"]
 
         code, _, _ = _get(f"{base}/api/graph/does-not-exist")
         assert code == 404
@@ -932,6 +986,146 @@ def test_v4_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
 
         code, _, _ = _get(f"{base}/api/graph/missing-node-id")
         assert code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_store.close()
+
+
+def test_v5_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Path) -> None:
+    from design_kb import graph as graph_mod
+    from design_kb import hypergraph as hypergraph_mod
+
+    data.mkdir()
+    store, _ingestor = make_ingestor(home)
+    _seed(
+        store,
+        data,
+        "runs/v5/meta.json",
+        [
+            AssetDraft(
+                kind="design_run",
+                title="wpd ro4350b openems",
+                locator="r1",
+                text="wpd ro4350b openems",
+                fields={
+                    "run_id": "v5_r1",
+                    "template_family": "wilkinson_power_divider",
+                    "fidelity_tier": "openems",
+                    "solver": "openems",
+                    "substrate": "ro4350b",
+                    "er": 3.66,
+                    "h_mm": 0.508,
+                    "band_ghz": [2.2, 2.6],
+                    "verdict": "PASS",
+                    "feasible": True,
+                    "cost": 0.15,
+                    "params": {"arm_len_mm": 19.8, "w_arm_mm": 1.18},
+                    "outcome": {"s11_max_db": -24.0, "s21_min_db": -3.1, "f_res_ghz": 2.4},
+                },
+            ),
+            AssetDraft(
+                kind="design_run",
+                title="wpd fr4 hfss",
+                locator="r2",
+                text="wpd fr4 hfss",
+                fields={
+                    "run_id": "v5_r2",
+                    "template_family": "wilkinson_power_divider",
+                    "fidelity_tier": "hfss",
+                    "solver": "hfss",
+                    "substrate": "fr4",
+                    "er": 4.4,
+                    "h_mm": 1.6,
+                    "band_ghz": [2.2, 2.6],
+                    "verdict": "FAIL",
+                    "feasible": False,
+                    "cost": 0.45,
+                    "params": {"arm_len_mm": 17.5, "w_arm_mm": 3.0},
+                    "outcome": {"s11_max_db": -11.0, "s21_min_db": -3.8, "f_res_ghz": 2.25},
+                },
+            ),
+        ],
+    )
+    _seed(
+        store,
+        data,
+        "ant/patch.pat",
+        [
+            AssetDraft(
+                kind="antenna_pattern",
+                title="patch_real.pat",
+                locator="root",
+                text="patch antenna 2.4 GHz peak gain 7.1 dBi",
+                fields={
+                    "format": "ASCII far-field (.pat)",
+                    "frequency_hz": 2.4e9,
+                    "n_points": 6,
+                    "gain_unit": "dBi",
+                    "is_absolute_gain": True,
+                    "peak_gain_dbi": 7.1,
+                    "hpbw_e_deg": 68.0,
+                    "hpbw_h_deg": 80.0,
+                    "front_to_back_db": 19.2,
+                    "sll_db": -15.0,
+                    "xpd_db": 24.0,
+                    "e_plane_cut": [[-90.0, -5.0], [0.0, 7.1], [90.0, -5.0]],
+                    "h_plane_cut": [[-90.0, -3.5], [0.0, 7.1], [90.0, -3.5]],
+                    "derived": True,
+                    "not_a_solver_result": True,
+                },
+            )
+        ],
+    )
+    store.rebuild_design_facets()
+    graph_mod.build(store)
+    hypergraph_mod.rebuild_hypergraph(store)
+    ant_id = store.conn.execute("SELECT asset_id FROM assets WHERE kind = 'antenna_pattern'").fetchone()[0]
+    store.commit()
+    store.close()
+    LibraryConfig(home=home, roots=[RootConfig(name="docs", path=data)]).save()
+
+    server, srv_store = build_app(home, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+
+        code, hdrs, raw = _get(f"{base}/api/dimensionless?template=wilkinson_power_divider&f0_ghz=5.8&er=3.55&h_mm=0.508")
+        _assert_security_headers(hdrs)
+        dim = json.loads(raw)
+        assert code == 200 and dim["derived"] is True and dim["returned_count"] >= 1
+        assert dim["projected_starting_ranges"] and dim["citations"]
+
+        code, hdrs, raw = _get(f"{base}/api/fidelity-bias?template=wilkinson_power_divider")
+        _assert_security_headers(hdrs)
+        fb = json.loads(raw)
+        assert code == 200 and fb["derived"] is True and fb["pairs"]
+
+        code, hdrs, raw = _get(
+            f"{base}/api/hypergraph/impact?template=wilkinson_power_divider&from_substrate=ro4350b&to_substrate=fr4"
+        )
+        _assert_security_headers(hdrs)
+        hg = json.loads(raw)
+        assert code == 200 and hg["derived"] is True and hg["cohort_a"]["count"] == 1 and hg["cohort_b"]["count"] == 1
+
+        code, hdrs, raw = _get(f"{base}/api/antenna-patterns")
+        _assert_security_headers(hdrs)
+        alist = json.loads(raw)
+        assert code == 200 and alist["count"] == 1 and alist["patterns"][0]["asset_id"] == ant_id
+
+        code, hdrs, raw = _get(f"{base}/api/antenna-patterns?asset_id={ant_id}")
+        _assert_security_headers(hdrs)
+        adet = json.loads(raw)
+        assert code == 200 and adet["peak_gain_dbi"] == 7.1 and len(adet["e_plane_cut"]) == 3
+
+        code, hdrs, raw = _get(f"{base}/api/perf-stats")
+        _assert_security_headers(hdrs)
+        ps = json.loads(raw)
+        assert code == 200 and ps["demo_fallback"] is False and ps["db_bytes"] > 0
+        assert ps["counts"]["antenna_patterns"] == 1 and ps["counts"]["hyperedges"] >= 2
+        assert ps["ui_version"] == "5.0" and ps["schema_version"] == 10
     finally:
         server.shutdown()
         server.server_close()
