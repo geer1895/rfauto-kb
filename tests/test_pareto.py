@@ -363,3 +363,43 @@ def test_whole_runs_supply_the_metrics_that_trials_never_recorded(tmp_path: Path
     assert [point["params"]["w_mm"] for point in with_fake["front"]] == [99.0]
     assert any("fake" in note.lower() for note in with_fake["notes"])
     store.close()
+
+
+def test_pareto_works_without_numpy_and_matches_nd_ranks(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    import numpy as np
+
+    from design_kb.pareto import _ranks_nd, _ranks_nd_py
+
+    mat = [
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.2, 0.2, 0.2],
+        [0.2, 0.2, 0.2],  # duplicate
+        [0.5, 0.5, 0.5],
+        [1.0, 1.0, 1.0],
+    ]
+    assert _ranks_nd_py(mat) == [int(x) for x in _ranks_nd(np.array(mat, dtype=float), np)]
+
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    points_2d = [
+        {"asset_id": "a", "metrics": {"m1": 1.0, "m2": 5.0}},
+        {"asset_id": "b", "metrics": {"m1": 2.0, "m2": 3.4}},
+        {"asset_id": "c", "metrics": {"m1": 5.0, "m2": 1.0}},
+        {"asset_id": "d", "metrics": {"m1": 4.0, "m2": 4.0}},
+    ]
+    obj_2d = [{"metric": "m1", "direction": "min"}, {"metric": "m2", "direction": "min"}]
+    out_2d = pareto_front(points_2d, obj_2d)
+    front_2d = [pt for pt in out_2d if pt["on_front"]]
+    assert {pt["asset_id"] for pt in front_2d} == {"a", "b", "c"}
+    summary = pareto_front_summary(front_2d, obj_2d)
+    assert summary["tradeoffs"][0]["bend"] == "bowed_toward_ideal"
+
+    points_3d = [{"asset_id": str(i), "metrics": {"m1": r[0], "m2": r[1], "m3": r[2]}} for i, r in enumerate(mat)]
+    obj_3d = [{"metric": f"m{k}", "direction": "min"} for k in (1, 2, 3)]
+    out_3d = pareto_front(points_3d, obj_3d)
+    by_id = {pt["asset_id"]: pt for pt in out_3d}
+    assert [by_id[str(i)]["rank"] for i in range(5)] == [0, 0, 0, 0, 0]
+    assert by_id["5"]["rank"] == 1 and by_id["6"]["rank"] == 2

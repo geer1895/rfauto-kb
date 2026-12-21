@@ -90,21 +90,21 @@ def _point_label(point: dict[str, Any], index: int) -> str:
     return str(point.get("asset_id") or point.get("run_id") or f"point#{index}")
 
 
-def _ranks_2d(f_mat: Any) -> list[int]:
+def _ranks_2d(rows: list[list[float]]) -> list[int]:
     """Exact O(N log N) non-dominated sorting for two objectives (both minimized).
 
     Groups identical (x, y) vectors so duplicates always share the same rank.
     """
-    n = f_mat.shape[0]
-    order = sorted(range(n), key=lambda i: (float(f_mat[i, 0]), float(f_mat[i, 1])))
+    n = len(rows)
+    order = sorted(range(n), key=lambda i: (float(rows[i][0]), float(rows[i][1])))
     ranks = [0] * n
     front_min_y: list[float] = []
     pos = 0
     while pos < n:
-        x = float(f_mat[order[pos], 0])
-        y = float(f_mat[order[pos], 1])
+        x = float(rows[order[pos]][0])
+        y = float(rows[order[pos]][1])
         end = pos + 1
-        while end < n and float(f_mat[order[end], 0]) == x and float(f_mat[order[end], 1]) == y:
+        while end < n and float(rows[order[end]][0]) == x and float(rows[order[end]][1]) == y:
             end += 1
         # front_min_y is non-decreasing; first rank whose best y is strictly > y cannot dominate (x, y).
         r = bisect.bisect_right(front_min_y, y)
@@ -115,6 +115,38 @@ def _ranks_2d(f_mat: Any) -> list[int]:
         for k in range(pos, end):
             ranks[order[k]] = r
         pos = end
+    return ranks
+
+
+def _ranks_nd_py(rows: list[list[float]]) -> list[int]:
+    """Pure-Python non-dominated peeling for >=3 objectives when numpy is absent."""
+    n = len(rows)
+    ranks = [-1] * n
+    active = list(range(n))
+    rank_no = 0
+    while active:
+        next_active: list[int] = []
+        front_idx: list[int] = []
+        for i in active:
+            ri = rows[i]
+            dominated = False
+            for j in active:
+                if i == j:
+                    continue
+                rj = rows[j]
+                if all(a <= b for a, b in zip(rj, ri, strict=True)) and any(
+                    a < b for a, b in zip(rj, ri, strict=True)
+                ):
+                    dominated = True
+                    break
+            if dominated:
+                next_active.append(i)
+            else:
+                front_idx.append(i)
+        for i in front_idx:
+            ranks[i] = rank_no
+        active = next_active
+        rank_no += 1
     return ranks
 
 
@@ -177,7 +209,6 @@ def pareto_front(points: list[dict[str, Any]], objectives: list[dict[str, Any]])
     inputs = list(points)
     if not inputs:
         return []
-    import numpy as np
 
     values: dict[int, list[float]] = {}
     raws: dict[int, dict[str, float]] = {}
@@ -193,37 +224,45 @@ def pareto_front(points: list[dict[str, Any]], objectives: list[dict[str, Any]])
 
     idxs = sorted(values)
     n = len(idxs)
-    ranks = np.full(n, -1, dtype=int)
-    crowd = np.zeros(n)
+    ranks: list[int] = [-1] * n
+    crowd: list[float] = [0.0] * n
     extreme_of: dict[int, list[str]] = {}
     if n:
-        f_mat = np.array([values[i] for i in idxs], dtype=float)
-        if f_mat.shape[1] == 2:
-            ranks = np.asarray(_ranks_2d(f_mat), dtype=int)
+        mat = [values[i] for i in idxs]
+        m = len(parsed)
+        if m == 2:
+            ranks = _ranks_2d(mat)
         else:
-            ranks = _ranks_nd(f_mat, np)
-        for r in range(int(ranks.max()) + 1):
-            members = np.flatnonzero(ranks == r)
-            if members.size <= 2:
-                crowd[members] = math.inf  # every member is a boundary point
+            try:
+                import numpy as np
+            except ImportError:
+                ranks = _ranks_nd_py(mat)
+            else:
+                ranks = [int(x) for x in _ranks_nd(np.array(mat, dtype=float), np)]
+        max_rank = max(ranks)
+        for r in range(max_rank + 1):
+            members = [row for row, rk in enumerate(ranks) if rk == r]
+            if len(members) <= 2:
+                for row in members:
+                    crowd[row] = math.inf  # every member is a boundary point
                 continue
-            for j in range(f_mat.shape[1]):
-                order = members[np.argsort(f_mat[members, j], kind="stable")]
+            for j in range(m):
+                order = sorted(members, key=lambda row: mat[row][j])
                 crowd[order[0]] = math.inf  # boundary of this rank on this objective
                 crowd[order[-1]] = math.inf
-                span = float(f_mat[order[-1], j] - f_mat[order[0], j])
+                span = float(mat[order[-1]][j] - mat[order[0]][j])
                 if span <= 0.0:
                     continue  # the whole rank shares one value here: no distance to add
-                for k in range(1, order.size - 1):
-                    crowd[order[k]] += float(f_mat[order[k + 1], j] - f_mat[order[k - 1], j]) / span
-        front_rows = np.flatnonzero(ranks == 0)
-        if front_rows.size:
+                for k in range(1, len(order) - 1):
+                    crowd[order[k]] += float(mat[order[k + 1]][j] - mat[order[k - 1]][j]) / span
+        front_rows = [row for row, rk in enumerate(ranks) if rk == 0]
+        if front_rows:
             for j, (name, _d) in enumerate(parsed):
-                col = f_mat[front_rows, j]
-                best = float(col.min())
+                best = min(float(mat[row][j]) for row in front_rows)
                 tol = 1e-12 * max(1.0, abs(best))
-                for row in front_rows[col <= best + tol]:
-                    extreme_of.setdefault(int(row), []).append(name)
+                for row in front_rows:
+                    if float(mat[row][j]) <= best + tol:
+                        extreme_of.setdefault(row, []).append(name)
 
     def sort_key(row: int) -> tuple[int, int, float]:
         finite = math.isfinite(crowd[row])
@@ -265,34 +304,30 @@ def pareto_front_summary(front: list[dict[str, Any]], objectives: list[dict[str,
     values.
     """
     parsed = _parse_objectives(objectives)
-    import numpy as np
 
-    rows: list[tuple[str, list[float]]] = []
+    rows: list[tuple[str, list[float], list[float]]] = []
     for i, pt in enumerate(front):
         vals = _point_values(pt, parsed)
         if vals is not None:
-            rows.append((_point_label(pt, i), vals))
+            raw_vals = [float(_metric_of(pt, name)) for name, _d in parsed]
+            rows.append((_point_label(pt, i), vals, raw_vals))
     per_objective: dict[str, dict[str, Any]] = {}
     if rows:
-        # Recorded values for the ranges; the min/max direction flip below is only used
+        # Recorded values for the ranges; the min/max direction flip in ``vals`` is only used
         # to normalise the trade-off projections to smaller-is-better.
-        f_rec = np.array([
-            [float(_metric_of(pt, name)) for name, _d in parsed]
-            for pt in front
-            if _point_values(pt, parsed) is not None
-        ], dtype=float)
         for j, (name, direction) in enumerate(parsed):
-            col = f_rec[:, j]
-            best = float(col.min() if direction == "min" else col.max())
+            col = [raw_vals[j] for _label, _vals, raw_vals in rows]
+            cmin, cmax = min(col), max(col)
+            best = cmin if direction == "min" else cmax
             tol = 1e-12 * max(1.0, abs(best))
             per_objective[name] = {
                 "direction": direction,
-                "min": round(float(col.min()), 6),
-                "max": round(float(col.max()), 6),
-                "range": round(float(col.max() - col.min()), 6),
-                "extreme_points": [rows[int(r)][0] for r in np.flatnonzero(
-                    np.abs(col - best) <= tol
-                )],
+                "min": round(cmin, 6),
+                "max": round(cmax, 6),
+                "range": round(cmax - cmin, 6),
+                "extreme_points": [
+                    rows[idx][0] for idx, val in enumerate(col) if abs(val - best) <= tol
+                ],
             }
 
     tradeoffs: list[dict[str, Any]] = []
@@ -305,33 +340,39 @@ def pareto_front_summary(front: list[dict[str, Any]], objectives: list[dict[str,
                 tradeoffs.append(entry)
                 continue
             # vals from _point_values() are already normalized to smaller-is-better.
-            u = np.array([vals[a] for _label, vals in rows], dtype=float)
-            w = np.array([vals[b] for _label, vals in rows], dtype=float)
-            uspan, wspan = float(u.max() - u.min()), float(w.max() - w.min())
-            extremes = {
-                name_a: rows[int(np.argmin(u))][0],
-                name_b: rows[int(np.argmin(w))][0],
+            u = [vals[a] for _label, vals, _raw in rows]
+            w = [vals[b] for _label, vals, _raw in rows]
+            umin, umax = min(u), max(u)
+            wmin, wmax = min(w), max(w)
+            uspan, wspan = umax - umin, wmax - wmin
+            u_best_idx = min(range(len(u)), key=lambda idx: u[idx])
+            w_best_idx = min(range(len(w)), key=lambda idx: w[idx])
+            entry["extreme_points"] = {
+                name_a: rows[u_best_idx][0],
+                name_b: rows[w_best_idx][0],
             }
-            entry["extreme_points"] = extremes
             if uspan <= 0.0 or wspan <= 0.0:
                 entry["bend"] = "degenerate_constant_objective"
                 entry["end_to_end_slope"] = None
                 tradeoffs.append(entry)
                 continue
-            un = (u - u.min()) / uspan
-            wn = (w - w.min()) / wspan
-            order = np.argsort(un, kind="stable")
-            entry["end_to_end_slope"] = round(float((wn[order[-1]] - wn[order[0]]) / (un[order[-1]] - un[order[0]])), 6)
-            if order.size < 3:
+            un = [(val - umin) / uspan for val in u]
+            wn = [(val - wmin) / wspan for val in w]
+            order = sorted(range(len(un)), key=lambda idx: un[idx])
+            first, last = order[0], order[-1]
+            entry["end_to_end_slope"] = round(float((wn[last] - wn[first]) / (un[last] - un[first])), 6)
+            if len(order) < 3:
                 entry["bend"] = "two_point_extremes"
                 tradeoffs.append(entry)
                 continue
-            chord = wn[order[0]] + (wn[order[-1]] - wn[order[0]]) * (un[order[1:-1]] - un[order[0]])
-            dev = wn[order[1:-1]] - chord
+            devs = [
+                wn[idx] - (wn[first] + (wn[last] - wn[first]) * (un[idx] - un[first]))
+                for idx in order[1:-1]
+            ]
             tol = 1e-9
-            if (dev < -tol).all():
+            if all(d < -tol for d in devs):
                 entry["bend"] = "bowed_toward_ideal"
-            elif (dev > tol).all():
+            elif all(d > tol for d in devs):
                 entry["bend"] = "bowed_away_from_ideal"
             else:
                 entry["bend"] = "mixed"
