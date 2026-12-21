@@ -1,0 +1,211 @@
+"""Zero-coupling RFAuto family SPI plugin adapters (pure duck typing, zero rfauto imports).
+
+Entry points exported via ``pyproject.toml``:
+- ``rfauto.hooks``           -> ``rfauto_kb_hook`` (pre-instantiated stateless singleton)
+- ``rfauto.candidate_gates`` -> ``rfauto_kb_gate`` (pre-instantiated stateless singleton)
+
+Never silently creates ``~/.design-kb``; operates only when an existing library is
+explicitly configured via ``payload["dkb_home"]`` or the ``DKB_HOME`` environment variable.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from ..config import HOME_ENV, LibraryConfig
+from ..store import Store
+
+_RECEIPT_REL_VALID = "validated_by"
+_RECEIPT_REL_REFUTED = "refuted_by"
+
+
+def _resolve_library_home(payload: Mapping[str, Any] | None = None) -> Path | None:
+    raw = None
+    if payload is not None:
+        raw = payload.get("dkb_home") or payload.get("library_home")
+    if not raw:
+        raw = os.environ.get(HOME_ENV)
+    if not raw:
+        return None
+    home = Path(str(raw)).expanduser()
+    if not (home / "dkb.sqlite3").is_file():
+        return None
+    return home
+
+
+def _record_outcome_receipt(store: Store, receipt: Mapping[str, Any]) -> dict[str, Any]:
+    """Attach a prior validation/refutation receipt edge to ``asset_edges``."""
+    prior_id = str(receipt.get("prior_asset_id") or receipt.get("source_asset_id") or "").strip()
+    outcome_id = str(receipt.get("outcome_asset_id") or receipt.get("run_id") or "").strip()
+    if not prior_id or not outcome_id:
+        return {"recorded": False, "reason": "missing_ids"}
+    raw_verdict = receipt.get("validated")
+    if isinstance(raw_verdict, bool):
+        rel = _RECEIPT_REL_VALID if raw_verdict else _RECEIPT_REL_REFUTED
+    else:
+        status = str(receipt.get("verdict") or receipt.get("status") or "").strip().lower()
+        if status in ("pass", "validated", "confirmed", "ok"):
+            rel = _RECEIPT_REL_VALID
+        elif status in ("fail", "refuted", "rejected"):
+            rel = _RECEIPT_REL_REFUTED
+        else:
+            return {"recorded": False, "reason": "ambiguous_verdict"}
+    method = str(receipt.get("method") or "rfauto_outcome_receipt")
+    weight = float(receipt.get("weight", 1.0))
+    store.set_edges([(prior_id, outcome_id, rel, weight, method)])
+    store.commit()
+    return {"recorded": True, "src_id": prior_id, "dst_id": outcome_id, "rel": rel}
+
+
+class RfAutoKbHook:
+    """Stateless ``rfauto.hooks`` plugin implementing ``on_event(event, payload)``."""
+
+    name: str = "kb"
+
+    def on_event(self, event: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        ev = str(event or "")
+        data: Mapping[str, Any] = payload if isinstance(payload, Mapping) else {}
+        home = _resolve_library_home(data)
+        if home is None:
+            return {"event": ev, "ok": True, "skipped": True, "reason": "no_library_configured"}
+
+        if ev in ("pre_solve", "spec_preflight"):
+            return self._handle_pre_solve(home, ev, data)
+        if ev in ("post_solve", "run_completed", "touchstone_exported"):
+            return self._handle_post_solve(home, ev, data)
+        return {"event": ev, "ok": True, "skipped": True, "reason": "unhandled_event"}
+
+    def _handle_pre_solve(
+        self, home: Path, event: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        template = str(payload.get("template") or payload.get("template_family") or "").strip()
+        band = str(payload.get("band") or "").strip()
+        substrate = str(payload.get("substrate") or "").strip()
+        limit = int(payload.get("limit") or 10)
+        store = Store.open(home / "dkb.sqlite3")
+        try:
+            facets = store.query_facets(
+                template=template or None,
+                band=band or None,
+                substrate=substrate or None,
+                feasible=True,
+                exclude_unverified=True,
+                limit=max(1, min(limit, 50)),
+            )
+            notes = store.list_notes(
+                status="approved",
+                scope_template=template or None,
+                limit=min(limit, 20),
+            )
+            return {
+                "event": event,
+                "ok": True,
+                "skipped": False,
+                "template": template,
+                "band": band,
+                "substrate": substrate,
+                "n_feasible_facets": len(facets),
+                "feasible_samples": [
+                    {
+                        "asset_id": f["asset_id"],
+                        "kind": f["kind"],
+                        "cost": f["cost"],
+                        "s11_max_db": f["s11_max_db"],
+                        "s21_min_db": f["s21_min_db"],
+                        "fidelity_tier": f["fidelity_tier"],
+                    }
+                    for f in facets
+                ],
+                "approved_notes": [
+                    {"note_id": n["note_id"], "claim": n["claim"], "scope_band": n["scope_band"]}
+                    for n in notes
+                ],
+            }
+        finally:
+            store.close()
+
+    def _handle_post_solve(
+        self, home: Path, event: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {"event": event, "ok": True, "skipped": False}
+        store = Store.open(home / "dkb.sqlite3")
+        try:
+            receipt = payload.get("outcome_receipt") or payload.get("prior_outcome")
+            if isinstance(receipt, Mapping):
+                result["outcome_receipt"] = _record_outcome_receipt(store, receipt)
+
+            if payload.get("ingest") is True:
+                root_name = str(payload.get("root") or "").strip()
+                rel_path = str(payload.get("rel_path") or "").strip()
+                if root_name and rel_path:
+                    from ..on_demand import read_file
+
+                    config = LibraryConfig.load(home)
+                    result["ingested"] = read_file(
+                        store,
+                        config,
+                        root_name,
+                        rel_path,
+                        force=bool(payload.get("force", False)),
+                        allow_aedt=False,
+                    )
+                else:
+                    result["ingested"] = {"skipped": True, "reason": "missing_root_or_rel_path"}
+            elif "outcome_receipt" not in result:
+                result["skipped"] = True
+                result["reason"] = "no_action_requested"
+            return result
+        finally:
+            store.close()
+
+
+class RfAutoKbGate:
+    """Stateless ``rfauto.candidate_gates`` plugin returning strictly ``bool`` values."""
+
+    name: str = "rfauto_kb"
+
+    def check(self, candidate: Mapping[str, Any] | None = None) -> dict[str, bool]:
+        data: Mapping[str, Any] = candidate if isinstance(candidate, Mapping) else {}
+        home = _resolve_library_home(data)
+        if home is None:
+            return {"rfauto_kb_applicable": True}
+
+        contract_flag = data.get("physics_verified")
+        if contract_flag is None:
+            audit = data.get("contract_audit")
+            if isinstance(audit, Mapping):
+                contract_flag = audit.get("physics_verified")
+        if isinstance(contract_flag, bool) and contract_flag is False:
+            return {
+                "rfauto_kb_applicable": True,
+                "rfauto_kb_physics_verified": False,
+            }
+
+        template = str(data.get("template") or data.get("template_family") or "").strip()
+        if not template:
+            return {"rfauto_kb_applicable": True}
+
+        store = Store.open(home / "dkb.sqlite3")
+        try:
+            known_good = store.query_facets(
+                template=template,
+                feasible=True,
+                exclude_unverified=True,
+                limit=1,
+            )
+            return {
+                "rfauto_kb_applicable": True,
+                "rfauto_kb_has_prior": bool(known_good),
+            }
+        finally:
+            store.close()
+
+    __call__ = check
+
+
+# Pre-instantiated stateless singletons exported via entry points.
+rfauto_kb_hook = RfAutoKbHook()
+rfauto_kb_gate = RfAutoKbGate()
