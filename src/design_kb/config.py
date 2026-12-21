@@ -50,6 +50,47 @@ class RootConfig:
 
 
 @dataclass
+class AttachedLibraryConfig:
+    """Another local design-kb library mounted read-only for federated queries."""
+
+    name: str
+    path: Path
+    allow_nda: bool = False
+    enabled: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "path": str(self.path),
+            "allow_nda": self.allow_nda,
+            "enabled": self.enabled,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> AttachedLibraryConfig:
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"attached_libraries entry must be a table, got {type(data).__name__}"
+            )
+        name = str(data.get("name") or "").strip()
+        if not name:
+            raise ValueError("attached_libraries entry requires a non-empty 'name'")
+        raw_path = str(data.get("path") or "").strip()
+        if not raw_path:
+            raise ValueError(f"attached_libraries.{name} requires a non-empty 'path'")
+        return cls(
+            name=name,
+            path=Path(raw_path),
+            allow_nda=_coerce_bool(
+                f"attached_libraries.{name}.allow_nda", data.get("allow_nda", False)
+            ),
+            enabled=_coerce_bool(
+                f"attached_libraries.{name}.enabled", data.get("enabled", True)
+            ),
+        )
+
+
+@dataclass
 class IngestSettings:
     batch_size: int = 50
     max_file_mb: int = 512
@@ -176,6 +217,8 @@ class LibraryConfig:
     substrates: dict[str, dict[str, float]] = field(default_factory=dict)
     # Optional feature flag overrides: feature_id -> bool.
     features: dict[str, bool] = field(default_factory=dict)
+    # Optional read-only peer libraries for multi-library federation.
+    attached_libraries: list[AttachedLibraryConfig] = field(default_factory=list)
 
     @property
     def path(self) -> Path:
@@ -230,6 +273,16 @@ class LibraryConfig:
                     )
                 for key, value in features_raw.items():
                     config.features[str(key)] = _coerce_bool(f"features.{key}", value)
+            attached_raw = raw.get("attached_libraries", [])
+            if attached_raw is not None:
+                if not isinstance(attached_raw, list):
+                    raise ValueError(
+                        "config section 'attached_libraries' must be a list of tables, "
+                        f"got {type(attached_raw).__name__}"
+                    )
+                config.attached_libraries = [
+                    AttachedLibraryConfig.from_dict(entry) for entry in attached_raw
+                ]
         return config
 
     def save(self) -> None:
@@ -276,6 +329,15 @@ class LibraryConfig:
             lines += ["", "[[roots]]", f"name = {quote(root.name)}",
                       f"path = {quote(root.path)}", f"nda = {'true' if root.nda else 'false'}",
                       f"exclude = [{', '.join(quote(p) for p in root.exclude)}]"]
+        for attached in self.attached_libraries:
+            lines += [
+                "",
+                "[[attached_libraries]]",
+                f"name = {quote(attached.name)}",
+                f"path = {quote(attached.path)}",
+                f"allow_nda = {'true' if attached.allow_nda else 'false'}",
+                f"enabled = {'true' if attached.enabled else 'false'}",
+            ]
         payload = "\n".join(lines) + "\n"
         tmp = self.home / f".{CONFIG_NAME}.{os.getpid()}.tmp"
         with tmp.open("w", encoding="utf-8", newline="\n") as handle:

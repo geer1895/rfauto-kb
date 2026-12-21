@@ -273,6 +273,21 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "patterns": (_ARR_NULL, list, False),
         "error": (_STR_NULL, str, False),
     },
+    "dkb_robustness": {
+        "ok": (_BOOL, bool, True),
+        "template": (_STR_NULL, str, False),
+        "metric": (_STR_NULL, str, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_sparam_hygiene": {
+        "ok": (_BOOL, bool, True),
+        "asset_id": (_STR_NULL, str, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
 }
 
 _OUTPUT_MODELS: dict[str, Any] = {}
@@ -310,6 +325,7 @@ TOOL_META: dict[str, dict[str, Any]] = {
         "dkb_features", "dkb_search_explain", "dkb_browse_tree", "dkb_note_conflicts",
         "dkb_failure_radar", "dkb_em_manifold", "dkb_knowledge_gap", "dkb_design_lineage",
         "dkb_auto_dossier", "dkb_bench_diagnose",
+        "dkb_robustness", "dkb_sparam_hygiene",
     )
 }
 TOOL_META["dkb_record_note"]["annotations"] = {**_WRITE, "idempotent_hint": False}

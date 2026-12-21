@@ -53,8 +53,11 @@ INSTRUCTIONS_FULL = (
     "failure patterns, dkb_em_manifold finds cross-topology analogs in the 9-D EM manifold, "
     "dkb_knowledge_gap highlights sparse coverage areas, dkb_design_lineage traces design "
     "evolution and empirical what-if deltas, dkb_auto_dossier exports reproducible design dossiers, "
-    "dkb_bench_diagnose performs multimodal bench co-diagnosis, and dkb_record_note "
-    "proposes an evidence-checked note for human review. Use dkb_verify_citations to check verbatim "
+    "dkb_bench_diagnose performs multimodal bench co-diagnosis, dkb_robustness computes "
+    "empirical neighborhood robustness atlases, dkb_sparam_hygiene audits S-parameter passivity, "
+    "reciprocity and sweep hygiene, and dkb_record_note "
+    "proposes an evidence-checked note for human review. Heavy read tools accept optional "
+    "max_tokens to compact oversized responses within a caller budget. Use dkb_verify_citations to check verbatim "
     "quotes and parameter provenance before citing them. Clients invoking on-demand reads or large "
     "queries should set tool_timeout_sec >= 300. Every result names the file it came from; quote "
     "that path when you cite it. The library reports what files record and never computes physics."
@@ -204,6 +207,13 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
 
         return [parse_where(item) for item in (conditions or [])]
 
+    def _apply_budget(result: dict[str, Any], max_tokens: int | None) -> dict[str, Any]:
+        if max_tokens is None or not config.feature_enabled("mcp_token_budget"):
+            return result
+        from .mcp_budget import apply_token_budget
+
+        return apply_token_budget(result, max_tokens=max_tokens)
+
     @server.tool()
     def dkb_search(
         query: str = "",
@@ -216,6 +226,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         mode: str = "auto",
         expand: bool | None = None,
         graph_expand: bool = False,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         """Search the library and get ranked results with their sources.
 
@@ -280,7 +291,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         expand=use_expand, extra_synonyms=extra, graph_expand=graph_expand,
                     )
                     result["resource_links"] = resource_links(store, result.get("hits", []), limit=5)
-            return result
+            return _apply_budget(result, max_tokens)
         except (ValueError, RuntimeError, OSError) as exc:
             return {"error": str(exc), "total": 0, "hits": [], "where": where, "resource_links": []}
 
@@ -529,6 +540,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             top_k: int = 5,
             fidelity: str | None = None,
             allow_fake: bool = False,
+            max_tokens: int | None = None,
         ) -> dict[str, Any]:
             """Historical design points for one template family, ranked, with provenance.
 
@@ -550,14 +562,15 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             Each cost is comparable only within one objective; read "notes" and
             each point's "objectives" before using any of them."""
             with lock:
-                return prior_pack(
+                result = prior_pack(
                     store, template_family, band_ghz=band_ghz, f0_ghz=f0_ghz, substrate=substrate,
                     top_k=top_k, fidelity=fidelity, allow_fake=allow_fake,
                 )
+            return _apply_budget(result, max_tokens)
 
         @server.tool()
         def dkb_context(query: str, budget_chars: int = 6000, max_items: int = 14,
-                        allow_fake: bool = False) -> dict[str, Any]:
+                        allow_fake: bool = False, max_tokens: int | None = None) -> dict[str, Any]:
             """Gather the material for one question, within a budget, each item with its origin.
 
             The question is read for a template family ("wilkinson", "功分器"), a
@@ -580,13 +593,15 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             if encoder is not None or reranker is not None:
                 local_store = Store.open(db_path, threaded=False)
                 try:
-                    return context_pack(local_store, query, budget_chars=budget_chars, max_items=max_items,
-                                        allow_fake=allow_fake, encoder=encoder, reranker=reranker)
+                    result = context_pack(local_store, query, budget_chars=budget_chars, max_items=max_items,
+                                          allow_fake=allow_fake, encoder=encoder, reranker=reranker)
                 finally:
                     local_store.close()
+                return _apply_budget(result, max_tokens)
             with lock:
-                return context_pack(store, query, budget_chars=budget_chars, max_items=max_items,
-                                    allow_fake=allow_fake, encoder=None, reranker=None)
+                result = context_pack(store, query, budget_chars=budget_chars, max_items=max_items,
+                                      allow_fake=allow_fake, encoder=None, reranker=None)
+            return _apply_budget(result, max_tokens)
 
         @server.tool()
         def dkb_graph(asset_id: str, hops: int = 1) -> dict[str, Any]:
@@ -1268,6 +1283,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             expand: bool | None = None,
             use_sparse: bool = False,
             use_colbert: bool = False,
+            max_tokens: int | None = None,
         ) -> dict[str, Any]:
             """Run search with Retrieval X-Ray stage timings and per-hit score breakdown."""
             try:
@@ -1314,7 +1330,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                             use_sparse=use_sparse,
                             use_colbert=use_colbert,
                         )
-                return {"ok": True, **res}
+                return _apply_budget({"ok": True, **res}, max_tokens)
             except (ValueError, RuntimeError, OSError) as exc:
                 return {"ok": False, "error": str(exc), "hits": [], "total": 0, "xray": {}}
 
@@ -1384,6 +1400,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             template: str | None = None,
             max_clusters: int = 10,
             allow_fake: bool = False,
+            max_tokens: int | None = None,
         ) -> dict[str, Any]:
             """Cluster recurring historical failure patterns and parameter caution zones."""
             with lock:
@@ -1394,7 +1411,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         max_clusters=max_clusters,
                         allow_fake=allow_fake,
                     )
-                    return {"ok": True, **res}
+                    return _apply_budget({"ok": True, **res}, max_tokens)
                 except (ValueError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc)}
 
@@ -1405,6 +1422,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             top_k: int = 10,
             min_shared_dims: int = 2,
             allow_fake: bool = False,
+            max_tokens: int | None = None,
         ) -> dict[str, Any]:
             """Search cross-topology analogs in the dimensionless 9-D EM manifold."""
             with lock:
@@ -1417,7 +1435,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         min_shared_dims=min_shared_dims,
                         allow_fake=allow_fake,
                     )
-                    return {"ok": True, **res}
+                    return _apply_budget({"ok": True, **res}, max_tokens)
                 except (ValueError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc)}
 
@@ -1480,6 +1498,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             include_latex: bool = True,
             include_svg: bool = True,
             allow_fake: bool = False,
+            max_tokens: int | None = None,
         ) -> dict[str, Any]:
             """Generate an in-memory design dossier with markdown, LaTeX tables, SVG, and citations."""
             with lock:
@@ -1493,7 +1512,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         include_svg=include_svg,
                         allow_fake=allow_fake,
                     )
-                    return {"ok": True, **res}
+                    return _apply_budget({"ok": True, **res}, max_tokens)
                 except (ValueError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc), "template": template}
 
@@ -1533,6 +1552,44 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                     return {"ok": True, **res}
                 except (ValueError, FileNotFoundError, RuntimeError, OSError, ImportError) as exc:
                     return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_robustness(
+            template: str,
+            metric: str = "s11_max_db",
+            radius_pct: float = 0.08,
+            top_k: int = 10,
+            allow_fake: bool = False,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Compute empirical neighborhood robustness atlas for ``template``."""
+            with lock:
+                try:
+                    from .robustness import compute_robustness_atlas
+
+                    res = compute_robustness_atlas(
+                        store,
+                        template,
+                        metric=metric,
+                        radius_pct=radius_pct,
+                        top_k=top_k,
+                        allow_fake=allow_fake,
+                    )
+                    return _apply_budget({"ok": True, **res}, max_tokens)
+                except (ValueError, RuntimeError, OSError, ImportError) as exc:
+                    return {"ok": False, "error": str(exc), "template": template}
+
+        @server.tool()
+        def dkb_sparam_hygiene(asset_id: str) -> dict[str, Any]:
+            """Audit an S-parameter asset for passivity, reciprocity, and sweep hygiene."""
+            with lock:
+                try:
+                    from .sparam_hygiene import inspect_sparam_asset
+
+                    res = inspect_sparam_asset(store, asset_id)
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError, ImportError) as exc:
+                    return {"ok": False, "error": str(exc), "asset_id": asset_id}
 
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
     register(server, store, lock=lock, profile=profile)
@@ -1575,7 +1632,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1", help="http only. Loopback by default.")
     parser.add_argument("--port", type=int, default=8765, help="http only.")
     parser.add_argument("--profile", choices=("compact", "full"), default="full",
-                        help="Tool profile: compact (7 core tools) or full (all 41 tools).")
+                        help="Tool profile: compact (7 core tools) or full (all 43 tools).")
     parser.add_argument("--print-config", action="store_true",
                         help="Print a client registration snippet and exit.")
     args = parser.parse_args(argv)

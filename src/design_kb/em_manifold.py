@@ -1,8 +1,9 @@
 """Dimensionless 9-D electromagnetic manifold projection and analogy search.
 
 Maps RF design facets and waveform features into a dimensionless feature space
-for cross-topology nearest-neighbor lookup. Pure stdlib; never fabricates
-solver metrics or physical verdicts.
+for cross-topology nearest-neighbor lookup, with template backfill via run_id,
+shared file_id, and asset fields_json, plus optional shape invariants. Pure
+stdlib; never fabricates solver metrics or physical verdicts.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
@@ -105,6 +107,12 @@ def _table_exists(store: Store, name: str) -> bool:
     return row is not None
 
 
+def _table_columns(store: Store, name: str) -> set[str]:
+    if not _table_exists(store, name):
+        return set()
+    return {str(row[1]) for row in store.conn.execute(f"PRAGMA table_info({name})")}
+
+
 def _unit_to_ghz(value: float, unit: str | None) -> float:
     if not unit:
         return value
@@ -114,6 +122,20 @@ def _unit_to_ghz(value: float, unit: str | None) -> float:
     if u == "hz":
         return value / 1e9
     return value
+
+
+def _extract_template_from_fields(fields: Mapping[str, Any]) -> str:
+    """Extract template name from fields_json using deterministic priority order."""
+    vr = fields.get("verdict_record")
+    if isinstance(vr, Mapping):
+        val = str(vr.get("template") or "").strip()
+        if val:
+            return val
+    for key in ("template", "template_family", "campaign"):
+        val = str(fields.get(key) or "").strip()
+        if val:
+            return val
+    return ""
 
 
 def _extract_f_center_ghz(
@@ -185,6 +207,72 @@ def _pick_length_mm(params_map: Mapping[str, Any], facet_row: Mapping[str, Any])
             if val is not None:
                 return val
     return None
+
+
+def _compute_shape_invariants(
+    facet_row: Mapping[str, Any],
+    wf_row: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Compute optional shape invariants strictly from recorded values."""
+    dim_map = _safe_json_dict(facet_row.get("dimensionless_json"))
+    wf_extra = _safe_json_dict(wf_row.get("features_json"))
+    inv: dict[str, Any] = {}
+
+    q_loaded = _pos_float(wf_row.get("q_loaded"))
+    if q_loaded is None:
+        q_loaded = _pos_float(facet_row.get("q_loaded"))
+    fbw = _pos_float(wf_row.get("fbw_10db_pct"))
+    if fbw is None:
+        fbw = _pos_float(facet_row.get("fbw_10db_pct"))
+    if q_loaded is not None and fbw is not None:
+        inv["q_bw_product"] = round(q_loaded * (fbw / 100.0), 6)
+
+    flatness = _finite_float(wf_row.get("s21_ripple_db"))
+    if flatness is None:
+        flatness = _finite_float(facet_row.get("s21_ripple_db"))
+    if flatness is None:
+        flatness = _finite_float(wf_extra.get("passband_flatness_db"))
+    if flatness is None:
+        flatness = _finite_float(wf_extra.get("s21_ripple_db"))
+    if flatness is None:
+        flatness = _finite_float(dim_map.get("passband_flatness_db"))
+    if flatness is not None and flatness >= 0.0:
+        inv["passband_flatness_db"] = round(flatness, 6)
+
+    tz_count: int | None = None
+    for src in (wf_extra, dim_map):
+        raw_cnt = src.get("tz_count")
+        if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool) and raw_cnt >= 0:
+            tz_count = raw_cnt
+            break
+        raw_f = _finite_float(raw_cnt)
+        if raw_f is not None and raw_f >= 0.0 and raw_f.is_integer():
+            tz_count = int(raw_f)
+            break
+        for list_key in ("transmission_zeros_ghz", "tz_freqs_ghz", "notch_freqs_ghz"):
+            raw_list = src.get(list_key)
+            if isinstance(raw_list, list):
+                tz_count = len(raw_list)
+                break
+        if tz_count is not None:
+            break
+    if tz_count is not None:
+        inv["tz_count"] = tz_count
+
+    slope = None
+    for key in ("passband_slope_db_per_ghz", "s21_slope_db_per_ghz"):
+        slope = _finite_float(wf_extra.get(key))
+        if slope is None:
+            slope = _finite_float(dim_map.get(key))
+        if slope is not None:
+            break
+    if slope is not None:
+        inv["passband_slope_db_per_ghz"] = round(slope, 6)
+
+    if not inv:
+        return None
+    inv["derived"] = True
+    return inv
 
 
 def project_em_point(
@@ -309,6 +397,81 @@ def _tokenize(text: str) -> set[str]:
         if "_" in tok:
             tokens.update(part for part in tok.split("_") if len(part) >= 2)
     return tokens
+
+
+def _load_sibling_templates_by_run(store: Store, run_ids: list[str]) -> dict[str, str]:
+    if not run_ids:
+        return {}
+    df_cols = _table_columns(store, "design_facets")
+    if "run_id" not in df_cols:
+        return {}
+    counts: dict[str, Counter[str]] = {}
+    chunk_size = 400
+    for i in range(0, len(run_ids), chunk_size):
+        chunk = run_ids[i : i + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        sql = (
+            "SELECT run_id, trim(coalesce(template, '')) AS tpl "
+            "FROM design_facets "
+            f"WHERE run_id IN ({placeholders}) AND trim(coalesce(template, '')) != ''"
+        )
+        for row in store.conn.execute(sql, chunk):
+            rid = str(row[0] or "").strip()
+            tpl = str(row[1] or "").strip()
+            if rid and tpl:
+                counts.setdefault(rid, Counter())[tpl] += 1
+    return {
+        rid: sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+        for rid, counter in counts.items()
+    }
+
+
+def _load_sibling_templates_by_file(store: Store, asset_ids: list[str]) -> dict[str, str]:
+    if not asset_ids or not _table_exists(store, "file_assets"):
+        return {}
+    counts: dict[str, Counter[str]] = {}
+    chunk_size = 400
+    for i in range(0, len(asset_ids), chunk_size):
+        chunk = asset_ids[i : i + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        sql = (
+            "SELECT fa1.asset_id, trim(coalesce(df2.template, '')) AS tpl "
+            "FROM file_assets fa1 "
+            "JOIN file_assets fa2 ON fa2.file_id = fa1.file_id AND fa2.asset_id != fa1.asset_id "
+            "JOIN design_facets df2 ON df2.asset_id = fa2.asset_id "
+            f"WHERE fa1.asset_id IN ({placeholders}) AND trim(coalesce(df2.template, '')) != ''"
+        )
+        for row in store.conn.execute(sql, chunk):
+            aid = str(row[0])
+            tpl = str(row[1] or "").strip()
+            if tpl:
+                counts.setdefault(aid, Counter())[tpl] += 1
+    out = {
+        aid: sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+        for aid, counter in counts.items()
+    }
+
+    missing = [aid for aid in asset_ids if aid not in out]
+    if missing and _table_exists(store, "assets") and "fields_json" in _table_columns(store, "assets"):
+        for i in range(0, len(missing), chunk_size):
+            chunk = missing[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            sql = (
+                "SELECT fa1.asset_id, a.fields_json "
+                "FROM file_assets fa1 "
+                "JOIN file_assets fa2 ON fa2.file_id = fa1.file_id AND fa2.asset_id != fa1.asset_id "
+                "JOIN assets a ON a.asset_id = fa2.asset_id "
+                f"WHERE fa1.asset_id IN ({placeholders}) "
+                "ORDER BY fa1.asset_id, a.asset_id"
+            )
+            for row in store.conn.execute(sql, chunk):
+                aid = str(row[0])
+                if aid in out:
+                    continue
+                tpl = _extract_template_from_fields(_safe_json_dict(row[1]))
+                if tpl:
+                    out[aid] = tpl
+    return out
 
 
 def _load_asset_meta(store: Store, asset_ids: list[str]) -> dict[str, dict[str, str]]:
@@ -436,9 +599,11 @@ def search_em_manifold(
     top_k: int = 10,
     min_shared_dims: int = 2,
     allow_fake: bool = False,
+    require_template: bool = False,
 ) -> dict[str, Any]:
     """Find cross-topology analogs nearest to ``target_features`` in the 9-D EM manifold."""
     exclude_clean = (exclude_template or "").strip()
+    exclude_norm = exclude_clean.lower()
     min_dims = max(1, int(min_shared_dims))
     limit = max(1, int(top_k))
 
@@ -452,68 +617,135 @@ def search_em_manifold(
         return {
             "analogs": [],
             "n_candidates_scanned": 0,
+            "n_template_backfilled": 0,
             "target_vector": target_vector,
             "exclude_template": exclude_clean,
             "min_shared_dims": min_dims,
             "allow_fake": bool(allow_fake),
+            "require_template": bool(require_template),
             "derived": True,
             "not_a_solver_result": True,
         }
 
+    df_cols = _table_columns(store, "design_facets")
     has_wf = _table_exists(store, "waveform_features")
+    wf_cols = _table_columns(store, "waveform_features") if has_wf else set()
+    has_assets = _table_exists(store, "assets")
+    asset_cols = _table_columns(store, "assets") if has_assets else set()
+    has_run_id = "run_id" in df_cols
+
     where_clauses: list[str] = []
-    params: list[Any] = []
     if not allow_fake:
         where_clauses.append("lower(coalesce(df.fidelity_tier, '')) != 'fake'")
-    if exclude_clean:
-        where_clauses.append("lower(trim(coalesce(df.template, ''))) != lower(trim(?))")
-        params.append(exclude_clean)
-
     where_sql = f"WHERE {' AND '.join(where_clauses)} " if where_clauses else ""
+
+    select_parts = [
+        "df.asset_id",
+        "df.template",
+        "df.run_id" if has_run_id else "'' AS run_id",
+        "df.band",
+        "df.substrate",
+        "df.er",
+        "df.h_mm",
+        "df.f_min_ghz",
+        "df.f_max_ghz",
+        "df.s11_min_db",
+        "df.s21_min_db",
+        "df.s21_max_db",
+        "df.s21_ripple_db" if "s21_ripple_db" in df_cols else "NULL AS s21_ripple_db",
+        "df.solver",
+        "df.fidelity_tier",
+        "df.n_ports",
+        "df.params_json",
+        "df.dimensionless_json",
+    ]
+    join_parts: list[str] = []
+
     if has_wf:
-        sql = (
-            "SELECT df.asset_id, df.template, df.band, df.substrate, df.er, df.h_mm, "
-            "       df.f_min_ghz, df.f_max_ghz, df.s11_min_db, df.s21_min_db, df.s21_max_db, "
-            "       df.solver, df.fidelity_tier, df.n_ports, df.params_json, df.dimensionless_json, "
-            "       wf.f_res_ghz AS wf_f_res_ghz, wf.s11_min_db AS wf_s11_min_db, "
-            "       wf.fbw_10db_pct AS wf_fbw_10db_pct, wf.q_loaded AS wf_q_loaded, "
-            "       wf.s21_min_db AS wf_s21_min_db, wf.gd_ripple_ns AS wf_gd_ripple_ns, "
-            "       wf.n_ports AS wf_n_ports "
-            "FROM design_facets df "
-            "LEFT JOIN waveform_features wf ON wf.asset_id = df.asset_id "
-            f"{where_sql}"
-            "ORDER BY df.asset_id"
-        )
-    else:
-        sql = (
-            "SELECT df.asset_id, df.template, df.band, df.substrate, df.er, df.h_mm, "
-            "       df.f_min_ghz, df.f_max_ghz, df.s11_min_db, df.s21_min_db, df.s21_max_db, "
-            "       df.solver, df.fidelity_tier, df.n_ports, df.params_json, df.dimensionless_json "
-            "FROM design_facets df "
-            f"{where_sql}"
-            "ORDER BY df.asset_id"
-        )
+        select_parts.extend([
+            "wf.f_res_ghz AS wf_f_res_ghz",
+            "wf.s11_min_db AS wf_s11_min_db",
+            "wf.fbw_10db_pct AS wf_fbw_10db_pct",
+            "wf.q_loaded AS wf_q_loaded",
+            "wf.s21_min_db AS wf_s21_min_db",
+            "wf.s21_ripple_db AS wf_s21_ripple_db" if "s21_ripple_db" in wf_cols else "NULL AS wf_s21_ripple_db",
+            "wf.gd_ripple_ns AS wf_gd_ripple_ns",
+            "wf.n_ports AS wf_n_ports",
+            "wf.features_json AS wf_features_json" if "features_json" in wf_cols else "'{}' AS wf_features_json",
+        ])
+        join_parts.append("LEFT JOIN waveform_features wf ON wf.asset_id = df.asset_id")
+
+    if has_assets and "fields_json" in asset_cols:
+        select_parts.append("a.fields_json AS asset_fields_json")
+        join_parts.append("LEFT JOIN assets a ON a.asset_id = df.asset_id")
+
+    sql = (
+        f"SELECT {', '.join(select_parts)} "
+        "FROM design_facets df "
+        f"{' '.join(join_parts)} "
+        f"{where_sql}"
+        "ORDER BY df.asset_id"
+    )
+
+    raw_rows = [dict(raw_row) for raw_row in store.conn.execute(sql)]
+
+    need_tpl_ids: list[str] = []
+    need_tpl_runs: list[str] = []
+    for row in raw_rows:
+        if str(row.get("template") or "").strip():
+            continue
+        aid = str(row.get("asset_id") or "")
+        rid = str(row.get("run_id") or "").strip()
+        if aid:
+            need_tpl_ids.append(aid)
+        if rid:
+            need_tpl_runs.append(rid)
+
+    tpl_by_run = _load_sibling_templates_by_run(store, sorted(set(need_tpl_runs)))
+    tpl_by_file = _load_sibling_templates_by_file(store, sorted(set(need_tpl_ids)))
 
     candidates: list[dict[str, Any]] = []
-    for raw_row in store.conn.execute(sql, params):
-        row = dict(raw_row)
+    n_tpl_backfilled = 0
+    for row in raw_rows:
+        aid = str(row.get("asset_id") or "")
+        rid = str(row.get("run_id") or "").strip()
+        resolved_tpl = str(row.get("template") or "").strip()
+        if not resolved_tpl:
+            fields = _safe_json_dict(row.get("asset_fields_json"))
+            resolved_tpl = (
+                (tpl_by_run.get(rid, "") if rid else "")
+                or tpl_by_file.get(aid, "")
+                or _extract_template_from_fields(fields)
+            )
+            if resolved_tpl:
+                n_tpl_backfilled += 1
+
+        if exclude_norm and resolved_tpl.strip().lower() == exclude_norm:
+            continue
+        if require_template and not resolved_tpl.strip():
+            continue
+
         wf_map = {
             "f_res_ghz": row.get("wf_f_res_ghz"),
             "s11_min_db": row.get("wf_s11_min_db"),
             "fbw_10db_pct": row.get("wf_fbw_10db_pct"),
             "q_loaded": row.get("wf_q_loaded"),
             "s21_min_db": row.get("wf_s21_min_db"),
+            "s21_ripple_db": row.get("wf_s21_ripple_db"),
             "gd_ripple_ns": row.get("wf_gd_ripple_ns"),
             "n_ports": row.get("wf_n_ports"),
+            "features_json": row.get("wf_features_json"),
         }
         cand_vec = project_em_point(row, wf_map)
+        shape_inv = _compute_shape_invariants(row, wf_map)
         candidates.append({
-            "asset_id": str(row.get("asset_id") or ""),
-            "template": str(row.get("template") or ""),
+            "asset_id": aid,
+            "template": resolved_tpl,
             "band": str(row.get("band") or ""),
             "substrate": str(row.get("substrate") or ""),
             "solver": str(row.get("solver") or ""),
             "vector": cand_vec,
+            "shape_invariants": shape_inv,
         })
 
     scales = _compute_scales(target_vector, candidates)
@@ -532,22 +764,20 @@ def search_em_manifold(
         coverage = len(shared) / len(MANIFOLD_DIMS)
         effective_dist = raw_dist / (0.5 + 0.5 * coverage)
         similarity = 1.0 / (1.0 + effective_dist)
-        scored.append((
-            effective_dist,
-            -len(shared),
-            cand["asset_id"],
-            {
-                "asset_id": cand["asset_id"],
-                "template": cand["template"],
-                "band": cand["band"],
-                "substrate": cand["substrate"],
-                "solver": cand["solver"],
-                "distance": round(effective_dist, 6),
-                "similarity": round(similarity, 6),
-                "shared_dims": shared,
-                "vector": cand["vector"],
-            },
-        ))
+        entry: dict[str, Any] = {
+            "asset_id": cand["asset_id"],
+            "template": cand["template"],
+            "band": cand["band"],
+            "substrate": cand["substrate"],
+            "solver": cand["solver"],
+            "distance": round(effective_dist, 6),
+            "similarity": round(similarity, 6),
+            "shared_dims": shared,
+            "vector": cand["vector"],
+        }
+        if cand["shape_invariants"] is not None:
+            entry["shape_invariants"] = cand["shape_invariants"]
+        scored.append((effective_dist, -len(shared), cand["asset_id"], entry))
 
     scored.sort(key=lambda item: (item[0], item[1], item[2]))
     top_items = [item[3] for item in scored[:limit]]
@@ -563,10 +793,12 @@ def search_em_manifold(
     return {
         "analogs": top_items,
         "n_candidates_scanned": len(candidates),
+        "n_template_backfilled": n_tpl_backfilled,
         "target_vector": target_vector,
         "exclude_template": exclude_clean,
         "min_shared_dims": min_dims,
         "allow_fake": bool(allow_fake),
+        "require_template": bool(require_template),
         "derived": True,
         "not_a_solver_result": True,
     }

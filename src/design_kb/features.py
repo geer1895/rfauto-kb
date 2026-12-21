@@ -34,7 +34,7 @@ class FeatureSpec:
 
 
 BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
-    # ---- Default ON (10) ----
+    # ---- Default ON (14) ----
     FeatureSpec(
         feature_id="retrieval_xray",
         category="retrieval",
@@ -125,7 +125,43 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         description_en="Search S-parameter curves using user-sketched target masks.",
         description_zh="支持基于目标掩膜草图检索相似的 S 参数曲线。",
     ),
-    # ---- Default OFF (8) ----
+    FeatureSpec(
+        feature_id="formula_normalizer",
+        category="retrieval",
+        default_enabled=True,
+        requires_extras=(),
+        module_path="design_kb.formula_normalizer",
+        description_en="Normalize RF formulas, units, and symbolic terms before lexical indexing.",
+        description_zh="在词法索引前归一化射频公式、单位与符号表达。",
+    ),
+    FeatureSpec(
+        feature_id="robustness_atlas",
+        category="rf_brain",
+        default_enabled=True,
+        requires_extras=(),
+        module_path="design_kb.robustness",
+        description_en="Estimate empirical neighborhood robustness of recorded RF design points.",
+        description_zh="评估已记录射频设计点在参数邻域内的经验鲁棒性。",
+    ),
+    FeatureSpec(
+        feature_id="sparam_hygiene",
+        category="rf_brain",
+        default_enabled=True,
+        requires_extras=(),
+        module_path="design_kb.sparam_hygiene",
+        description_en="Audit S-parameter assets for passivity, reciprocity, and sweep hygiene.",
+        description_zh="检查 S 参数资产的无源性、互易性与扫频数据卫生。",
+    ),
+    FeatureSpec(
+        feature_id="mcp_token_budget",
+        category="automation",
+        default_enabled=True,
+        requires_extras=(),
+        module_path="design_kb.mcp_budget",
+        description_en="Compact oversized MCP tool payloads to stay within caller token budgets.",
+        description_zh="按调用方令牌预算自动压缩过大的 MCP 工具响应。",
+    ),
+    # ---- Default OFF (10) ----
     FeatureSpec(
         feature_id="late_chunking",
         category="retrieval",
@@ -198,6 +234,24 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         description_en="Enable optional LLM-synthesized abstractive RAPTOR tree summaries.",
         description_zh="启用可选的大模型抽象式 RAPTOR 层级摘要生成。",
     ),
+    FeatureSpec(
+        feature_id="multi_lib_federation",
+        category="federation",
+        default_enabled=False,
+        requires_extras=(),
+        module_path="design_kb.federation",
+        description_en="Federate read-only queries across attached local design-kb libraries.",
+        description_zh="跨多个已挂载的本地 design-kb 库执行只读联邦查询。",
+    ),
+    FeatureSpec(
+        feature_id="duckdb_analytics",
+        category="performance",
+        default_enabled=False,
+        requires_extras=("duckdb",),
+        module_path="design_kb.duckdb_bridge",
+        description_en="Accelerate large analytical aggregations over library tables with DuckDB.",
+        description_zh="使用 DuckDB 加速库内大规模分析聚合查询。",
+    ),
 )
 
 FEATURE_BY_ID: dict[str, FeatureSpec] = {spec.feature_id: spec for spec in BUILTIN_FEATURES}
@@ -213,6 +267,7 @@ _EXTRA_MODULES: dict[str, tuple[str, ...]] = {
     "pillow": ("PIL",),
     "pil": ("PIL",),
     "watchdog": ("watchdog",),
+    "duckdb": ("duckdb",),
 }
 
 _EXTRA_ANY_MODULES: dict[str, tuple[str, ...]] = {

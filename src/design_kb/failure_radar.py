@@ -1,8 +1,10 @@
 """Failure archetype radar and pre-simulation candidate risk checks.
 
 Groups recorded failing design facets into deterministic symptom clusters
-with parameter ranges, representative citations, and loosely linked rule
-assets. Pure stdlib; never fabricates solver metrics or physical verdicts.
+with parameter ranges, representative citations, sibling waveform lookup,
+template/frequency backfill, structured failure-reason parsing, and loosely
+linked rule assets. Pure stdlib; never fabricates solver metrics or
+physical verdicts.
 """
 
 from __future__ import annotations
@@ -12,12 +14,12 @@ import json
 import math
 import re
 import statistics
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
 from .store import Store
 
-_FAILED_STATUSES = frozenset({"failed", "fail", "error", "diverged", "crash", "timeout"})
 _SOLVER_ERROR_STATUSES = frozenset({"error", "diverged", "crash", "timeout"})
 
 _SYMPTOM_LABELS: dict[str, str] = {
@@ -29,6 +31,11 @@ _SYMPTOM_LABELS: dict[str, str] = {
     "narrow_bandwidth": "Narrow Bandwidth",
     "high_gd_ripple": "High Group Delay Ripple",
     "solver_error": "Solver Error",
+    "poor_isolation": "Poor Isolation",
+    "impedance_mismatch": "Impedance Mismatch",
+    "geometry_or_mesh_fail": "Geometry / Mesh Fail",
+    "convergence_or_timeout": "Convergence / Timeout",
+    "spec_margin_fail": "Spec Margin Fail",
     "unspecified_failure": "Unspecified Failure",
 }
 
@@ -41,12 +48,116 @@ _SYMPTOM_RULE_TERMS: dict[str, tuple[str, ...]] = {
     "narrow_bandwidth": ("bandwidth", "bw", "fbw", "narrow", "coupling"),
     "high_gd_ripple": ("group", "delay", "ripple", "gd", "phase", "dispersion"),
     "solver_error": ("solver", "error", "converge", "convergence", "diverge", "mesh", "failed"),
+    "poor_isolation": ("isolation", "crosstalk", "s32", "s23", "leakage"),
+    "impedance_mismatch": ("impedance", "mismatch", "vswr", "matching", "z0"),
+    "geometry_or_mesh_fail": ("geometry", "mesh", "meshing", "overlap", "intersect", "port"),
+    "convergence_or_timeout": ("converge", "convergence", "diverge", "timeout", "adaptive", "pass"),
+    "spec_margin_fail": ("margin", "spec", "violation", "tolerance", "threshold"),
     "unspecified_failure": ("fail", "failure", "infeasible"),
 }
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]{2,}")
 _BAND_RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[-–~to]+\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|hz)?", re.I)
 _BAND_SINGLE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|hz)?\s*$", re.I)
+
+_REASON_PASSIVITY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"无源性"),
+    re.compile(r"passiv(?:ity|e\s+(?:fail|violat))", re.I),
+    re.compile(r"non[\s_-]?passive", re.I),
+    re.compile(r"\|\s*s\s*\|\s*>\s*1", re.I),
+    re.compile(r"因果性"),
+    re.compile(r"causality\s+(?:fail|violat)", re.I),
+    re.compile(r"reciprocity\s+(?:fail|violat)", re.I),
+    re.compile(r"contract\s+(?:fail|violat)", re.I),
+    re.compile(r"g3_passive", re.I),
+    re.compile(r"g3_finite", re.I),
+    re.compile(r"non[\s_-]?finite", re.I),
+)
+
+_REASON_ISOLATION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"隔离度|隔离不足|串扰"),
+    re.compile(r"isolation", re.I),
+    re.compile(r"crosstalk", re.I),
+    re.compile(r"\bs(?:23|32|41|14)\b", re.I),
+)
+
+_REASON_IMPEDANCE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"阻抗失配|失配"),
+    re.compile(r"impedance\s+mismatch", re.I),
+    re.compile(r"\bmismatch\b", re.I),
+    re.compile(r"\bvswr\b", re.I),
+)
+
+_REASON_GEOM_MESH_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"网格失败|网格错误|网格剖分失败|建模失败|几何错误|几何干涉|模型重叠"),
+    re.compile(r"mesh(?:ing)?\s*(?:fail|error|generat)", re.I),
+    re.compile(r"geometry\s*(?:fail|error|invalid)", re.I),
+    re.compile(r"invalid\s+geometry", re.I),
+    re.compile(r"self[\s_-]?intersect", re.I),
+    re.compile(r"\bacis\b", re.I),
+    re.compile(r"\boverlap(?:ping)?\b", re.I),
+)
+
+_REASON_CONVERGE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"超时|不收敛|未收敛|收敛失败|发散"),
+    re.compile(r"time\s*out|timed\s+out", re.I),
+    re.compile(r"non[\s_-]?converg", re.I),
+    re.compile(r"(?:did\s+not|failed\s+to|not)\s+converg", re.I),
+    re.compile(r"convergence\s*(?:fail|error)", re.I),
+    re.compile(r"\bdiverg(?:e|ed|ence|ing)\b", re.I),
+    re.compile(r"adaptive\s+pass(?:es)?\s+(?:fail|exceed|exhaust)", re.I),
+)
+
+_REASON_SPEC_MARGIN_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"余量|未达标|指标未满足|超标"),
+    re.compile(r"\bmargin\b", re.I),
+    re.compile(r"spec[\s_-]*violat", re.I),
+    re.compile(r"(?:below|above|out\s+of|failed)\s+spec", re.I),
+)
+
+# High-precision patterns only for unstructured asset text (avoids benign false positives).
+_TEXT_PASSIVITY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"无源性"),
+    re.compile(r"\|\s*s\s*\|\s*>\s*1", re.I),
+    re.compile(r"passivity\s+(?:fail|error|violation)", re.I),
+    re.compile(r"non[\s_-]?passive", re.I),
+    re.compile(r"g3_passive_le_1p05\s*[:=]\s*false", re.I),
+    re.compile(r"g3_finite\s*[:=]\s*false", re.I),
+)
+
+_TEXT_ISOLATION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"隔离度不足|隔离不足"),
+    re.compile(r"(?:poor|low|failed)\s+isolation", re.I),
+    re.compile(r"isolation\s+(?:fail|violation|below)", re.I),
+)
+
+_TEXT_IMPEDANCE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"阻抗失配"),
+    re.compile(r"impedance\s+mismatch", re.I),
+    re.compile(r"vswr\s+(?:fail|violation|>)", re.I),
+)
+
+_TEXT_GEOM_MESH_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"网格剖分失败|网格失败|网格错误|建模失败|几何错误"),
+    re.compile(r"mesh(?:ing)?\s+(?:generation\s+)?(?:fail|error)", re.I),
+    re.compile(r"geometry\s+(?:fail|error)", re.I),
+    re.compile(r"self[\s_-]?intersect", re.I),
+    re.compile(r"acis\s+error", re.I),
+)
+
+_TEXT_CONVERGE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"求解超时|未收敛|不收敛|收敛失败|计算发散"),
+    re.compile(r"(?:failed\s+to|did\s+not)\s+converg", re.I),
+    re.compile(r"convergence\s+(?:fail|error)", re.I),
+    re.compile(r"solver\s+timeout|timed\s+out", re.I),
+)
+
+_TEXT_SPEC_MARGIN_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"余量不足|指标未达标"),
+    re.compile(r"spec[\s_-]*violation", re.I),
+    re.compile(r"(?:out\s+of|below)\s+spec", re.I),
+    re.compile(r"margin\s+(?:fail|violation)", re.I),
+)
 
 _FREQ_SHIFT_REL_THRESH = 0.03
 _RETURN_LOSS_THRESH_DB = -10.0
@@ -65,6 +176,11 @@ def _finite_float(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return num if math.isfinite(num) else None
+
+
+def _pos_float(value: Any) -> float | None:
+    num = _finite_float(value)
+    return num if (num is not None and num > 0.0) else None
 
 
 def _safe_json_dict(raw: Any) -> dict[str, Any]:
@@ -87,6 +203,12 @@ def _table_exists(store: Store, name: str) -> bool:
     return row is not None
 
 
+def _table_columns(store: Store, name: str) -> set[str]:
+    if not _table_exists(store, name):
+        return set()
+    return {str(row[1]) for row in store.conn.execute(f"PRAGMA table_info({name})")}
+
+
 def _unit_to_ghz(value: float, unit: str | None) -> float:
     if not unit:
         return value
@@ -98,7 +220,30 @@ def _unit_to_ghz(value: float, unit: str | None) -> float:
     return value
 
 
-def _band_center_ghz(row: Mapping[str, Any]) -> float | None:
+def _extract_template_from_fields(fields: Mapping[str, Any]) -> str:
+    """Backfill template from structured fields in deterministic priority order."""
+    vr = fields.get("verdict_record")
+    if isinstance(vr, Mapping):
+        val = str(vr.get("template") or "").strip()
+        if val:
+            return val
+    for key in ("template_family", "template", "campaign"):
+        val = str(fields.get(key) or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def _extract_f0_from_fields(fields: Mapping[str, Any]) -> float | None:
+    recorded = fields.get("recorded")
+    if isinstance(recorded, Mapping):
+        val = _pos_float(recorded.get("f0_ghz"))
+        if val is not None:
+            return val
+    return None
+
+
+def _band_center_ghz(row: Mapping[str, Any], fields: Mapping[str, Any] | None = None) -> float | None:
     f_min = _finite_float(row.get("f_min_ghz"))
     f_max = _finite_float(row.get("f_max_ghz"))
     if f_min is not None and f_max is not None and f_min > 0 and f_max >= f_min:
@@ -121,6 +266,8 @@ def _band_center_ghz(row: Mapping[str, Any]) -> float | None:
             val = _finite_float(m_single.group(1))
             if val is not None and val > 0:
                 return _unit_to_ghz(val, m_single.group(2))
+    if isinstance(fields, Mapping):
+        return _extract_f0_from_fields(fields)
     return None
 
 
@@ -133,14 +280,116 @@ def _tokenize(text: str) -> set[str]:
     return tokens
 
 
+def _matches_any(patterns: tuple[re.Pattern[str], ...], text: str) -> bool:
+    return any(pat.search(text) for pat in patterns)
+
+
+def _collect_reason_strings(fields: Mapping[str, Any]) -> tuple[list[str], bool]:
+    """Collect explicit failure-reason strings and whether non-empty spec violations exist."""
+    reasons: list[str] = []
+    has_spec_entries = False
+
+    vr = fields.get("verdict_record")
+    if isinstance(vr, Mapping):
+        vr_reason = vr.get("reason")
+        if isinstance(vr_reason, str) and vr_reason.strip():
+            reasons.append(vr_reason.strip())
+
+    for key in ("error", "verdict_reason", "failure_reason", "reason", "status_reason"):
+        val = fields.get(key)
+        if isinstance(val, str) and val.strip():
+            reasons.append(val.strip())
+        elif isinstance(val, Mapping):
+            reasons.append(json.dumps(val, ensure_ascii=False))
+
+    for key in ("spec_violations", "failed_specs"):
+        val = fields.get(key)
+        if isinstance(val, list) and val:
+            has_spec_entries = True
+            for item in val:
+                if isinstance(item, str) and item.strip():
+                    reasons.append(item.strip())
+                elif isinstance(item, Mapping):
+                    reasons.append(json.dumps(item, ensure_ascii=False))
+        elif isinstance(val, Mapping) and val:
+            has_spec_entries = True
+            reasons.append(json.dumps(val, ensure_ascii=False))
+        elif isinstance(val, str) and val.strip():
+            has_spec_entries = True
+            reasons.append(val.strip())
+
+    return reasons, has_spec_entries
+
+
+def _derive_structured_symptoms(
+    fields: Mapping[str, Any],
+    asset_text: str,
+) -> set[str]:
+    """Detect structured failure symptoms from fields_json and high-precision text cues."""
+    symptoms: set[str] = set()
+    vr = fields.get("verdict_record") if isinstance(fields.get("verdict_record"), Mapping) else {}
+
+    if vr.get("g3_passive_le_1p05") is False or vr.get("g3_finite") is False:
+        symptoms.add("passivity_or_contract_fail")
+    if vr.get("solve_success") is False:
+        symptoms.add("solver_error")
+
+    reasons, has_spec_entries = _collect_reason_strings(fields)
+    if reasons:
+        joined = "\n".join(reasons)
+        matched_specific = False
+        if _matches_any(_REASON_PASSIVITY_PATTERNS, joined):
+            symptoms.add("passivity_or_contract_fail")
+            matched_specific = True
+        if _matches_any(_REASON_ISOLATION_PATTERNS, joined):
+            symptoms.add("poor_isolation")
+            matched_specific = True
+        if _matches_any(_REASON_IMPEDANCE_PATTERNS, joined):
+            symptoms.add("impedance_mismatch")
+            matched_specific = True
+        if _matches_any(_REASON_GEOM_MESH_PATTERNS, joined):
+            symptoms.add("geometry_or_mesh_fail")
+            matched_specific = True
+        if _matches_any(_REASON_CONVERGE_PATTERNS, joined):
+            symptoms.add("convergence_or_timeout")
+            matched_specific = True
+        if _matches_any(_REASON_SPEC_MARGIN_PATTERNS, joined):
+            symptoms.add("spec_margin_fail")
+            matched_specific = True
+        if has_spec_entries and not matched_specific:
+            symptoms.add("spec_margin_fail")
+    elif has_spec_entries:
+        symptoms.add("spec_margin_fail")
+
+    snippet = (asset_text or "")[:2000]
+    if snippet:
+        if _matches_any(_TEXT_PASSIVITY_PATTERNS, snippet):
+            symptoms.add("passivity_or_contract_fail")
+        if _matches_any(_TEXT_ISOLATION_PATTERNS, snippet):
+            symptoms.add("poor_isolation")
+        if _matches_any(_TEXT_IMPEDANCE_PATTERNS, snippet):
+            symptoms.add("impedance_mismatch")
+        if _matches_any(_TEXT_GEOM_MESH_PATTERNS, snippet):
+            symptoms.add("geometry_or_mesh_fail")
+        if _matches_any(_TEXT_CONVERGE_PATTERNS, snippet):
+            symptoms.add("convergence_or_timeout")
+        if _matches_any(_TEXT_SPEC_MARGIN_PATTERNS, snippet):
+            symptoms.add("spec_margin_fail")
+
+    return symptoms
+
+
 def _derive_symptoms(
     facet: Mapping[str, Any],
     wf: Mapping[str, Any] | None = None,
     *,
+    fields: Mapping[str, Any] | None = None,
+    asset_text: str = "",
     include_fallback: bool = True,
 ) -> tuple[str, ...]:
     """Deterministically tag failure symptoms strictly from recorded metrics and flags."""
     wf_map = wf or {}
+    fields_map = fields if isinstance(fields, Mapping) else {}
     symptoms: set[str] = set()
 
     status = str(facet.get("status") or wf_map.get("status") or "").strip().lower()
@@ -187,9 +436,9 @@ def _derive_symptoms(
     f_res = _finite_float(wf_map.get("f_res_ghz"))
     if f_res is None:
         f_res = _finite_float(facet.get("f_res_ghz"))
-    f_center = _band_center_ghz(facet)
+    f_center = _band_center_ghz(facet, fields_map)
     if f_center is None:
-        f_center = _band_center_ghz(wf_map)
+        f_center = _band_center_ghz(wf_map, fields_map)
     if f_res is not None and f_center is not None and f_center > 0:
         rel_shift = (f_res - f_center) / f_center
         if rel_shift > _FREQ_SHIFT_REL_THRESH:
@@ -208,6 +457,9 @@ def _derive_symptoms(
         gd_ripple = _finite_float(facet.get("gd_ripple_ns"))
     if gd_ripple is not None and gd_ripple > _HIGH_GD_RIPPLE_NS:
         symptoms.add("high_gd_ripple")
+
+    if fields_map or asset_text:
+        symptoms.update(_derive_structured_symptoms(fields_map, asset_text))
 
     if not symptoms and include_fallback:
         symptoms.add("unspecified_failure")
@@ -255,6 +507,142 @@ def _compute_param_ranges(rows: list[dict[str, Any]]) -> dict[str, dict[str, flo
             "n": len(vals),
         }
     return ranges
+
+
+def _wf_has_signal(wf_map: Mapping[str, Any]) -> bool:
+    return any(
+        _finite_float(wf_map.get(k)) is not None
+        for k in ("s11_min_db", "f_res_ghz", "s21_min_db", "gd_ripple_ns")
+    )
+
+
+def _load_sibling_wf_by_file(
+    store: Store,
+    asset_ids: list[str],
+) -> dict[str, dict[str, Any]]:
+    """Map asset_id -> sibling waveform_features row sharing the same file_assets.file_id."""
+    if not asset_ids or not _table_exists(store, "file_assets") or not _table_exists(store, "waveform_features"):
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    chunk_size = 400
+    for i in range(0, len(asset_ids), chunk_size):
+        chunk = asset_ids[i : i + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        sql = (
+            "SELECT fa1.asset_id, wf.f_res_ghz, wf.s11_min_db, wf.fbw_10db_pct, "
+            "       wf.s21_min_db, wf.gd_ripple_ns, wf.n_ports, wf.asset_id AS wf_asset_id "
+            "FROM file_assets fa1 "
+            "JOIN file_assets fa2 ON fa2.file_id = fa1.file_id AND fa2.asset_id != fa1.asset_id "
+            "JOIN waveform_features wf ON wf.asset_id = fa2.asset_id "
+            f"WHERE fa1.asset_id IN ({placeholders}) "
+            "  AND (wf.f_res_ghz IS NOT NULL OR wf.s11_min_db IS NOT NULL "
+            "       OR wf.s21_min_db IS NOT NULL OR wf.gd_ripple_ns IS NOT NULL "
+            "       OR wf.fbw_10db_pct IS NOT NULL) "
+            "ORDER BY fa1.asset_id, wf.asset_id"
+        )
+        for row in store.conn.execute(sql, chunk):
+            aid = str(row[0])
+            if aid in result:
+                continue
+            result[aid] = {
+                "f_res_ghz": row[1],
+                "s11_min_db": row[2],
+                "fbw_10db_pct": row[3],
+                "s21_min_db": row[4],
+                "gd_ripple_ns": row[5],
+                "n_ports": row[6],
+                "_source_asset_id": str(row[7] or ""),
+            }
+    return result
+
+
+def _load_sibling_wf_by_run(
+    store: Store,
+    run_ids: list[str],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Map (run_id, template_norm) -> unique/s_param sibling waveform_features row.
+
+    To avoid cross-contaminating unrelated design points inside a multi-point
+    run, only returns a sibling when it matches template and is either an
+    ``s_param`` row or the sole waveform row in that (run_id, template) bucket.
+    """
+    if not run_ids or not _table_exists(store, "waveform_features"):
+        return {}
+    df_cols = _table_columns(store, "design_facets")
+    if "run_id" not in df_cols:
+        return {}
+    buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    chunk_size = 400
+    for i in range(0, len(run_ids), chunk_size):
+        chunk = run_ids[i : i + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        sql = (
+            "SELECT df.run_id, lower(trim(coalesce(df.template, ''))), lower(coalesce(df.kind, '')), "
+            "       wf.f_res_ghz, wf.s11_min_db, wf.fbw_10db_pct, "
+            "       wf.s21_min_db, wf.gd_ripple_ns, wf.n_ports, wf.asset_id AS wf_asset_id "
+            "FROM design_facets df "
+            "JOIN waveform_features wf ON wf.asset_id = df.asset_id "
+            f"WHERE df.run_id IN ({placeholders}) "
+            "  AND (wf.f_res_ghz IS NOT NULL OR wf.s11_min_db IS NOT NULL "
+            "       OR wf.s21_min_db IS NOT NULL OR wf.gd_ripple_ns IS NOT NULL "
+            "       OR wf.fbw_10db_pct IS NOT NULL) "
+            "ORDER BY df.run_id, wf.asset_id"
+        )
+        for row in store.conn.execute(sql, chunk):
+            rid = str(row[0] or "").strip()
+            if not rid:
+                continue
+            tpl_norm = str(row[1] or "").strip()
+            kind_norm = str(row[2] or "").strip()
+            buckets.setdefault((rid, tpl_norm), []).append({
+                "kind": kind_norm,
+                "f_res_ghz": row[3],
+                "s11_min_db": row[4],
+                "fbw_10db_pct": row[5],
+                "s21_min_db": row[6],
+                "gd_ripple_ns": row[7],
+                "n_ports": row[8],
+                "_source_asset_id": str(row[9] or ""),
+            })
+    result: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, candidates in buckets.items():
+        s_params = [c for c in candidates if c["kind"] == "s_param"]
+        if len(s_params) == 1:
+            result[key] = s_params[0]
+        elif len(candidates) == 1:
+            result[key] = candidates[0]
+    return result
+
+
+def _load_sibling_templates_by_file(
+    store: Store,
+    asset_ids: list[str],
+) -> dict[str, str]:
+    """Backfill template from sibling design_facets sharing the same file_id."""
+    if not asset_ids or not _table_exists(store, "file_assets"):
+        return {}
+    counts: dict[str, Counter[str]] = {}
+    chunk_size = 400
+    for i in range(0, len(asset_ids), chunk_size):
+        chunk = asset_ids[i : i + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        sql = (
+            "SELECT fa1.asset_id, trim(coalesce(df2.template, '')) AS tpl "
+            "FROM file_assets fa1 "
+            "JOIN file_assets fa2 ON fa2.file_id = fa1.file_id AND fa2.asset_id != fa1.asset_id "
+            "JOIN design_facets df2 ON df2.asset_id = fa2.asset_id "
+            f"WHERE fa1.asset_id IN ({placeholders}) AND trim(coalesce(df2.template, '')) != ''"
+        )
+        for row in store.conn.execute(sql, chunk):
+            aid = str(row[0])
+            tpl = str(row[1] or "").strip()
+            if tpl:
+                counts.setdefault(aid, Counter())[tpl] += 1
+    out: dict[str, str] = {}
+    for aid, counter in counts.items():
+        best = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+        out[aid] = best
+    return out
 
 
 def _load_asset_meta(store: Store, asset_ids: list[str]) -> dict[str, dict[str, str]]:
@@ -368,6 +756,7 @@ def build_failure_radar(
 ) -> dict[str, Any]:
     """Cluster recorded failing designs into deterministic symptom archetypes."""
     template_clean = (template or "").strip()
+    template_norm = template_clean.lower()
     max_k = max(1, int(max_clusters))
 
     if not _table_exists(store, "design_facets"):
@@ -375,52 +764,87 @@ def build_failure_radar(
             "archetypes": [],
             "n_failures_scanned": 0,
             "n_archetypes": 0,
+            "n_wf_resolved_via_sibling": 0,
+            "n_template_backfilled": 0,
             "allow_fake": bool(allow_fake),
             "template": template_clean,
             "derived": True,
             "not_a_solver_result": True,
         }
 
+    df_cols = _table_columns(store, "design_facets")
     has_wf = _table_exists(store, "waveform_features")
+    has_assets = _table_exists(store, "assets")
+    asset_cols = _table_columns(store, "assets") if has_assets else set()
+    has_run_id = "run_id" in df_cols
+
     where_clauses = [
-        "(df.feasible = 0 OR lower(coalesce(df.status, '')) IN ('failed', 'fail', 'error', 'diverged') OR df.contract_verified = 0)"
+        "(df.feasible = 0 OR lower(coalesce(df.status, '')) IN ('failed', 'fail', 'error', 'diverged', 'crash', 'timeout') OR df.contract_verified = 0)"
     ]
-    params: list[Any] = []
     if not allow_fake:
         where_clauses.append("lower(coalesce(df.fidelity_tier, '')) != 'fake'")
-    if template_clean:
-        where_clauses.append("lower(trim(coalesce(df.template, ''))) = lower(trim(?))")
-        params.append(template_clean)
+
+    select_parts = [
+        "df.asset_id",
+        "df.kind",
+        "df.template",
+        "df.run_id" if has_run_id else "'' AS run_id",
+        "df.band",
+        "df.substrate",
+        "df.f_min_ghz",
+        "df.f_max_ghz",
+        "df.s11_max_db",
+        "df.s11_min_db",
+        "df.s21_min_db",
+        "df.feasible",
+        "df.solver",
+        "df.fidelity_tier",
+        "df.status",
+        "df.contract_verified",
+        "df.n_ports",
+        "df.params_json",
+    ]
+    join_parts: list[str] = []
 
     if has_wf:
-        sql = (
-            "SELECT df.asset_id, df.kind, df.template, df.band, df.substrate, "
-            "       df.f_min_ghz, df.f_max_ghz, df.s11_max_db, df.s11_min_db, "
-            "       df.s21_min_db, df.feasible, df.solver, df.fidelity_tier, "
-            "       df.status, df.contract_verified, df.n_ports, df.params_json, "
-            "       wf.f_res_ghz AS wf_f_res_ghz, wf.s11_min_db AS wf_s11_min_db, "
-            "       wf.fbw_10db_pct AS wf_fbw_10db_pct, wf.s21_min_db AS wf_s21_min_db, "
-            "       wf.gd_ripple_ns AS wf_gd_ripple_ns, wf.n_ports AS wf_n_ports "
-            "FROM design_facets df "
-            "LEFT JOIN waveform_features wf ON wf.asset_id = df.asset_id "
-            f"WHERE {' AND '.join(where_clauses)} "
-            "ORDER BY df.asset_id"
-        )
-    else:
-        sql = (
-            "SELECT df.asset_id, df.kind, df.template, df.band, df.substrate, "
-            "       df.f_min_ghz, df.f_max_ghz, df.s11_max_db, df.s11_min_db, "
-            "       df.s21_min_db, df.feasible, df.solver, df.fidelity_tier, "
-            "       df.status, df.contract_verified, df.n_ports, df.params_json "
-            "FROM design_facets df "
-            f"WHERE {' AND '.join(where_clauses)} "
-            "ORDER BY df.asset_id"
-        )
+        select_parts.extend([
+            "wf.f_res_ghz AS wf_f_res_ghz",
+            "wf.s11_min_db AS wf_s11_min_db",
+            "wf.fbw_10db_pct AS wf_fbw_10db_pct",
+            "wf.s21_min_db AS wf_s21_min_db",
+            "wf.gd_ripple_ns AS wf_gd_ripple_ns",
+            "wf.n_ports AS wf_n_ports",
+        ])
+        join_parts.append("LEFT JOIN waveform_features wf ON wf.asset_id = df.asset_id")
 
-    grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
-    n_scanned = 0
-    for raw_row in store.conn.execute(sql, params):
-        row = dict(raw_row)
+    if has_assets:
+        select_parts.append(
+            "a.fields_json AS asset_fields_json" if "fields_json" in asset_cols else "'{}' AS asset_fields_json"
+        )
+        select_parts.append(
+            "a.text AS asset_text" if "text" in asset_cols else "'' AS asset_text"
+        )
+        join_parts.append("LEFT JOIN assets a ON a.asset_id = df.asset_id")
+
+    sql = (
+        f"SELECT {', '.join(select_parts)} "
+        "FROM design_facets df "
+        f"{' '.join(join_parts)} "
+        f"WHERE {' AND '.join(where_clauses)} "
+        "ORDER BY df.asset_id"
+    )
+
+    raw_rows = [dict(raw_row) for raw_row in store.conn.execute(sql)]
+
+    # Identify rows needing sibling waveform lookup or sibling template backfill.
+    need_wf_ids: list[str] = []
+    need_wf_runs: list[str] = []
+    need_tpl_ids: list[str] = []
+    parsed_fields_list: list[dict[str, Any]] = []
+
+    for row in raw_rows:
+        fields = _safe_json_dict(row.get("asset_fields_json"))
+        parsed_fields_list.append(fields)
         wf_map = {
             "f_res_ghz": row.get("wf_f_res_ghz"),
             "s11_min_db": row.get("wf_s11_min_db"),
@@ -429,7 +853,76 @@ def build_failure_radar(
             "gd_ripple_ns": row.get("wf_gd_ripple_ns"),
             "n_ports": row.get("wf_n_ports"),
         }
-        sig = _derive_symptoms(row, wf_map, include_fallback=True)
+        aid = str(row.get("asset_id") or "")
+        rid = str(row.get("run_id") or "").strip()
+        if not _wf_has_signal(wf_map):
+            if aid:
+                need_wf_ids.append(aid)
+            if rid:
+                need_wf_runs.append(rid)
+        if not str(row.get("template") or "").strip() and not _extract_template_from_fields(fields):
+            if aid:
+                need_tpl_ids.append(aid)
+
+    sibling_wf_by_file = _load_sibling_wf_by_file(store, sorted(set(need_wf_ids)))
+    sibling_wf_by_run = _load_sibling_wf_by_run(store, sorted(set(need_wf_runs)))
+    sibling_tpl_by_file = _load_sibling_templates_by_file(store, sorted(set(need_tpl_ids)))
+
+    grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    n_scanned = 0
+    n_wf_sibling = 0
+    n_tpl_backfilled = 0
+
+    for row, fields in zip(raw_rows, parsed_fields_list, strict=True):
+        aid = str(row.get("asset_id") or "")
+        rid = str(row.get("run_id") or "").strip()
+
+        orig_tpl = str(row.get("template") or "").strip()
+        resolved_tpl = orig_tpl
+        if not resolved_tpl:
+            resolved_tpl = _extract_template_from_fields(fields) or sibling_tpl_by_file.get(aid, "")
+            if resolved_tpl:
+                n_tpl_backfilled += 1
+        row["template"] = resolved_tpl
+
+        # Filter by template after backfill so rows with empty df.template are matched.
+        if template_norm and resolved_tpl.strip().lower() != template_norm:
+            continue
+
+        wf_map = {
+            "f_res_ghz": row.get("wf_f_res_ghz"),
+            "s11_min_db": row.get("wf_s11_min_db"),
+            "fbw_10db_pct": row.get("wf_fbw_10db_pct"),
+            "s21_min_db": row.get("wf_s21_min_db"),
+            "gd_ripple_ns": row.get("wf_gd_ripple_ns"),
+            "n_ports": row.get("wf_n_ports"),
+        }
+        if not _wf_has_signal(wf_map):
+            sib = sibling_wf_by_file.get(aid)
+            if sib is None and rid:
+                tpl_key = resolved_tpl.strip().lower()
+                sib = sibling_wf_by_run.get((rid, tpl_key))
+                if sib is None and not tpl_key:
+                    sib = sibling_wf_by_run.get((rid, ""))
+            if sib is not None:
+                wf_map = {
+                    "f_res_ghz": sib.get("f_res_ghz"),
+                    "s11_min_db": sib.get("s11_min_db"),
+                    "fbw_10db_pct": sib.get("fbw_10db_pct"),
+                    "s21_min_db": sib.get("s21_min_db"),
+                    "gd_ripple_ns": sib.get("gd_ripple_ns"),
+                    "n_ports": sib.get("n_ports"),
+                }
+                n_wf_sibling += 1
+
+        asset_text = str(row.get("asset_text") or "")
+        sig = _derive_symptoms(
+            row,
+            wf_map,
+            fields=fields,
+            asset_text=asset_text,
+            include_fallback=True,
+        )
         grouped.setdefault(sig, []).append(row)
         n_scanned += 1
 
@@ -514,6 +1007,8 @@ def build_failure_radar(
         "archetypes": archetypes,
         "n_failures_scanned": n_scanned,
         "n_archetypes": len(archetypes),
+        "n_wf_resolved_via_sibling": n_wf_sibling,
+        "n_template_backfilled": n_tpl_backfilled,
         "allow_fake": bool(allow_fake),
         "template": template_clean,
         "derived": True,
