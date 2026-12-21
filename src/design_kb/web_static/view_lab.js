@@ -141,16 +141,22 @@ function renderXrayResult(container, data, openAsset) {
   container.appendChild(legend);
 
   const list = makeEl('div', 'lab-xray-list');
+  const stageBreakdown = (c) => {
+    const wb = Math.max(0, Number(c.word_bonus || 0));
+    const v = Math.max(0, Number(c.vec_sim || 0) * 0.35);
+    const a = Math.max(0, Number(c.alias_bonus || 0));
+    const r = Math.max(0, Number(c.rerank_raw || 0) * 0.25);
+    const s = Math.max(0, Number(c.sib_bonus || 0));
+    const p = Math.abs(Math.min(0, Number(c.weak_penalty || 0)));
+    const hasHybrid = (wb + v + a + r + s + p) > 0;
+    const w = hasHybrid ? wb : Math.max(0, Number(c.final_score || 0));
+    return { w, v, a, r, s, p, hasHybrid };
+  };
   const maxTotal = Math.max(
     0.05,
     ...cands.map((c) => {
-      const w = Math.max(0, Number(c.word_bonus || 0));
-      const v = Math.max(0, Number(c.vec_sim || 0) * 0.35);
-      const a = Math.max(0, Number(c.alias_bonus || 0));
-      const r = Math.max(0, Number(c.rerank_raw || 0) * 0.25);
-      const s = Math.max(0, Number(c.sib_bonus || 0));
-      const p = Math.abs(Math.min(0, Number(c.weak_penalty || 0)));
-      return w + v + a + r + s + p;
+      const b = stageBreakdown(c);
+      return b.w + b.v + b.a + b.r + b.s + b.p;
     }),
   );
 
@@ -163,20 +169,18 @@ function renderXrayResult(container, data, openAsset) {
     head.appendChild(makeEl('span', 'lab-score mono', `score=${fmtNum(c.final_score, 4)}`));
     row.appendChild(head);
 
-    const w = Math.max(0, Number(c.word_bonus || 0));
-    const v = Math.max(0, Number(c.vec_sim || 0) * 0.35);
-    const a = Math.max(0, Number(c.alias_bonus || 0));
-    const r = Math.max(0, Number(c.rerank_raw || 0) * 0.25);
-    const s = Math.max(0, Number(c.sib_bonus || 0));
-    const p = Math.abs(Math.min(0, Number(c.weak_penalty || 0)));
+    const { w, v, a, r, s, p, hasHybrid } = stageBreakdown(c);
 
     const svgW = 520;
     const svgH = 18;
     const svg = svgEl('svg', { viewBox: `0 0 ${svgW} ${svgH}`, class: 'lab-xray-svg', role: 'img' });
     svg.appendChild(svgEl('rect', { x: 0, y: 2, width: svgW, height: 14, rx: 4, class: 'lab-bar-bg' }));
     let x = 0;
+    const wordTip = hasHybrid
+      ? `word=${fmtNum(c.word_bonus, 3)}`
+      : `bm25_word=${fmtNum(c.final_score, 3)} cov=${fmtNum(c.word_cov, 2)}`;
     const parts = [
-      ['lab-seg-word', w, `word=${fmtNum(c.word_bonus, 3)}`],
+      ['lab-seg-word', w, wordTip],
       ['lab-seg-vec', v, `vec_sim=${fmtNum(c.vec_sim, 3)}`],
       ['lab-seg-alias', a, `alias=${fmtNum(c.alias_bonus, 3)}`],
       ['lab-seg-rerank', r, `rerank=${fmtNum(c.rerank_raw, 3)}`],
@@ -599,6 +603,8 @@ export function initLabView({ openAsset }) {
   let dossierData = null;
   let dossierMode = 'md';
   let lastXray = null;
+  let lastSketch = null;
+  let lastSketchMask = null;
   let lastRadar = null;
   let lastGap = null;
   let lastConflicts = null;
@@ -721,6 +727,8 @@ export function initLabView({ openAsset }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+    lastSketch = data;
+    lastSketchMask = mask;
     if (sketchBody) renderSketchResults(sketchBody, data, mask, openAsset);
   }
 
@@ -800,6 +808,8 @@ export function initLabView({ openAsset }) {
   document.getElementById('btnLabSketchSearch')?.addEventListener('click', runSketchSearch);
   document.getElementById('btnLabSketchClear')?.addEventListener('click', () => {
     sketchPoints = [];
+    lastSketch = null;
+    lastSketchMask = null;
     drawSketchCanvas();
     if (sketchBody) clearEl(sketchBody);
   });
@@ -813,6 +823,7 @@ export function initLabView({ openAsset }) {
     rerender() {
       drawSketchCanvas();
       if (lastXray && xrayBody) renderXrayResult(xrayBody, lastXray, openAsset);
+      if (lastSketch && sketchBody) renderSketchResults(sketchBody, lastSketch, lastSketchMask, openAsset);
       if (lastRadar && radarBody) renderFailureRadar(radarBody, lastRadar, openAsset);
       if (lastGap && gapBody) renderKnowledgeGap(gapBody, lastGap, openAsset);
       if (lineageData) rerenderLineage();

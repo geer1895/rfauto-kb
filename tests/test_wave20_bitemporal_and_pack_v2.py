@@ -363,6 +363,7 @@ def test_detect_note_conflicts_all_rules_and_non_destructive(tmp_path: Path) -> 
             "馈电网络需要额外过孔",
             [{"asset_id": ev["plain"], "quote": "需要额外过孔"}],
             scope_template="feed",
+            event_time="2025-03-01T00:00:00+00:00",
             fidelity_tier="hfss",
         )
         n_nec_zh_2 = add_note(
@@ -370,6 +371,7 @@ def test_detect_note_conflicts_all_rules_and_non_destructive(tmp_path: Path) -> 
             "馈电网络不需要额外过孔",
             [{"asset_id": ev["measured"], "quote": "不需要额外过孔"}],
             scope_template="feed",
+            event_time="2025-04-01T00:00:00+00:00",
             fidelity_tier="hfss",
         )
 

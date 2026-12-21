@@ -1394,6 +1394,8 @@ select option {
   height: auto;
   margin: 8px 0;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
   cursor: crosshair;
   border: 1px solid var(--bezel);
   border-radius: 8px;
