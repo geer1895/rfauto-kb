@@ -60,6 +60,8 @@ docling = ["docling>=2.14"]
 # Reading IC and package layout (GDSII, OASIS) in full: cell hierarchy and exact polygon areas.
 # Without it the GDSII hierarchy is read by the built-in reader and OASIS is registered only.
 gds = ["gdstk>=0.9"]
+# Optional analytical SQL engine for large facet aggregations (falls back to SQLite).
+analytics = ["duckdb>=1.0"]
 dev = [
   "pytest>=8",
   "pytest-cov>=5",

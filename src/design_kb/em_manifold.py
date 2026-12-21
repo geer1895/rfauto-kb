@@ -3,7 +3,8 @@
 Maps RF design facets and waveform features into a dimensionless feature space
 for cross-topology nearest-neighbor lookup, with template backfill via run_id,
 shared file_id, and asset fields_json, plus optional shape invariants. Pure
-stdlib; never fabricates solver metrics or physical verdicts.
+stdlib core with optional lazy NumPy vectorization; never fabricates solver
+metrics or physical verdicts.
 """
 
 from __future__ import annotations
@@ -11,8 +12,10 @@ from __future__ import annotations
 import json
 import math
 import re
+import sqlite3
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from importlib import import_module
 from typing import Any
 
 from .store import Store
@@ -70,16 +73,108 @@ _LENGTH_PARAM_PRIORITY: tuple[str, ...] = (
 _TOKEN_RE = re.compile(r"[a-z0-9_]{2,}")
 _BAND_RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[-–~to]+\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|hz)?", re.I)
 _BAND_SINGLE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|hz)?\s*$", re.I)
+_DIM_WEIGHTS_TUPLE: tuple[float, ...] = tuple(_DIM_WEIGHTS[d] for d in MANIFOLD_DIMS)
+_FALLBACK_SCALES_TUPLE: tuple[float, ...] = tuple(_FALLBACK_SCALES[d] for d in MANIFOLD_DIMS)
+_N_DIMS = len(MANIFOLD_DIMS)
+_SQRT = math.sqrt
+_TWO_PI = 2.0 * math.pi
+_ISFINITE = math.isfinite
+_NAN = float("nan")
+
+
+def _try_numpy() -> Any | None:
+    """Lazily import NumPy without adding a hard dependency or static import."""
+    try:
+        return import_module("numpy")
+    except Exception:
+        return None
+
+
+def _fetch_all_tuples(
+    conn: Any,
+    sql: str,
+    params: Sequence[Any] = (),
+) -> list[tuple[Any, ...]]:
+    """Execute SQL and fetch raw tuples, bypassing sqlite3.Row allocation overhead."""
+    prev = getattr(conn, "row_factory", None)
+    if prev is None:
+        return conn.execute(sql, params).fetchall()
+    conn.row_factory = None
+    try:
+        return conn.execute(sql, params).fetchall()
+    finally:
+        conn.row_factory = prev
+
+
+def _schema_snapshot(store: Store) -> tuple[set[str], dict[str, set[str]]]:
+    """Read table existence and column sets once per search call."""
+    conn = store.conn
+    rows = _fetch_all_tuples(
+        conn,
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        "AND name IN ('design_facets', 'waveform_features', 'assets', 'file_assets', 'files')",
+    )
+    tables = {str(r[0]) for r in rows}
+    cols: dict[str, set[str]] = {}
+    for name in ("design_facets", "waveform_features", "assets"):
+        if name in tables:
+            cols[name] = {str(r[1]) for r in _fetch_all_tuples(conn, f"PRAGMA table_info({name})")}
+        else:
+            cols[name] = set()
+    return tables, cols
+
+
+def _has_json1(conn: Any) -> bool:
+    try:
+        row = conn.execute("SELECT json_valid('{}')").fetchone()
+        return bool(row and row[0] == 1)
+    except sqlite3.Error:
+        return False
+
+
+def _sql_json_template_slot(col: str, path: str) -> str:
+    return (
+        f"CASE WHEN json_type({col}, '{path}') = 'text' "
+        f"THEN NULLIF(trim(json_extract({col}, '{path}')), '') "
+        f"WHEN json_type({col}, '{path}') IN ('integer', 'real') "
+        f"AND json_extract({col}, '{path}') != 0 "
+        f"THEN trim(CAST(json_extract({col}, '{path}') AS TEXT)) "
+        "ELSE NULL END"
+    )
+
+
+def _sql_template_expr(alias: str, *, guard_empty_col: str | None = None) -> str:
+    """Build a SQLite JSON1 expression matching _extract_template_from_fields."""
+    col = f"{alias}.fields_json"
+    slots = ", ".join(
+        _sql_json_template_slot(col, path)
+        for path in ("$.verdict_record.template", "$.template", "$.template_family", "$.campaign")
+    )
+    guard = f"WHEN trim(coalesce({guard_empty_col}, '')) != '' THEN '' " if guard_empty_col else ""
+    return (
+        "CASE "
+        f"{guard}"
+        f"WHEN {col} IS NULL OR {col} = '' OR {col} = '{{}}' THEN '' "
+        f"WHEN json_valid({col}) THEN coalesce({slots}, '') "
+        "ELSE '' END"
+    )
 
 
 def _finite_float(value: Any) -> float | None:
-    if isinstance(value, bool) or value is None:
+    if value is None:
+        return None
+    t = type(value)
+    if t is float:
+        return value if _ISFINITE(value) else None
+    if t is int:
+        return float(value)
+    if t is bool:
         return None
     try:
         num = float(value)
     except (TypeError, ValueError):
         return None
-    return num if math.isfinite(num) else None
+    return num if _ISFINITE(num) else None
 
 
 def _pos_float(value: Any) -> float | None:
@@ -88,15 +183,17 @@ def _pos_float(value: Any) -> float | None:
 
 
 def _safe_json_dict(raw: Any) -> dict[str, Any]:
+    if type(raw) is str:
+        if not raw or raw == "{}" or not raw.strip():
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
     if isinstance(raw, dict):
         return raw
-    if not isinstance(raw, str) or not raw.strip():
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except (ValueError, TypeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+    return {}
 
 
 def _table_exists(store: Store, name: str) -> bool:
@@ -399,11 +496,150 @@ def _tokenize(text: str) -> set[str]:
     return tokens
 
 
-def _load_sibling_templates_by_run(store: Store, run_ids: list[str]) -> dict[str, str]:
+def _extract_f_center_fast(
+    f_min_raw: Any,
+    f_max_raw: Any,
+    band: Any,
+    wf_f_res_raw: Any,
+    dim_map: Mapping[str, Any],
+) -> float | None:
+    val = _pos_float(wf_f_res_raw)
+    if val is not None:
+        return val
+    f_min = _pos_float(f_min_raw)
+    f_max = _pos_float(f_max_raw)
+    if f_min is not None and f_max is not None and f_max >= f_min:
+        return 0.5 * (f_min + f_max)
+    if f_min is not None:
+        return f_min
+    if f_max is not None:
+        return f_max
+    if type(band) is str and band.strip():
+        m_range = _BAND_RANGE_RE.search(band)
+        if m_range:
+            lo = _pos_float(m_range.group(1))
+            hi = _pos_float(m_range.group(2))
+            unit = m_range.group(3)
+            if lo is not None and hi is not None and hi >= lo:
+                return _unit_to_ghz(0.5 * (lo + hi), unit)
+        m_single = _BAND_SINGLE_RE.match(band)
+        if m_single:
+            val = _pos_float(m_single.group(1))
+            if val is not None:
+                return _unit_to_ghz(val, m_single.group(2))
+    return _pos_float(dim_map.get("f0_ghz")) if dim_map else None
+
+
+def _project_candidate_tuple(
+    er_raw: Any,
+    h_mm_raw: Any,
+    f_min_raw: Any,
+    f_max_raw: Any,
+    band: Any,
+    df_s11_min: Any,
+    df_s21_min: Any,
+    df_s21_max: Any,
+    df_n_ports: Any,
+    params_json: Any,
+    dim_json: Any,
+    wf_f_res: Any,
+    wf_s11_min: Any,
+    wf_fbw: Any,
+    wf_q_loaded: Any,
+    wf_s21_min: Any,
+    wf_gd_ns: Any,
+    wf_n_ports: Any,
+) -> tuple[float, ...]:
+    """Project a DB row tuple directly to a 9-D float tuple (NaN for missing dims)."""
+    dim_map = _safe_json_dict(dim_json) if (dim_json and dim_json != "{}") else {}
+
+    f_center = _extract_f_center_fast(f_min_raw, f_max_raw, band, wf_f_res, dim_map)
+    er = _pos_float(er_raw)
+    if er is None and dim_map:
+        er = _pos_float(dim_map.get("er"))
+    h_mm = _pos_float(h_mm_raw)
+    if h_mm is None and dim_map:
+        h_mm = _pos_float(dim_map.get("h_mm"))
+
+    lambda_g_mm: float | None = None
+    if f_center is not None and er is not None:
+        lambda_g_mm = _C_MM_GHZ / (f_center * _SQRT(er))
+
+    # 1. theta_elec_rad (lazy-parse params_json only when needed)
+    theta: float | None = None
+    if dim_map:
+        theta = _finite_float(dim_map.get("theta_elec_rad"))
+        if theta is None:
+            ratio = _pick_length_ratio(dim_map)
+            if ratio is not None:
+                theta = _TWO_PI * ratio
+    if theta is None and lambda_g_mm is not None and lambda_g_mm > 0.0 and params_json and params_json != "{}":
+        params_map = _safe_json_dict(params_json)
+        if params_map:
+            len_mm = _pick_length_mm(params_map, {})
+            if len_mm is not None:
+                theta = _TWO_PI * (len_mm / lambda_g_mm)
+    v_theta = round(theta, 6) if (theta is not None and _ISFINITE(theta) and theta >= 0.0) else _NAN
+
+    # 2. fbw_10db_pct
+    fbw = _finite_float(wf_fbw)
+    v_fbw = round(fbw, 6) if (fbw is not None and fbw >= 0.0) else _NAN
+
+    # 3. q_loaded
+    q_loaded = _pos_float(wf_q_loaded)
+    v_q = round(q_loaded, 6) if q_loaded is not None else _NAN
+
+    # 4. h_over_lambda_g
+    h_over_lg = _pos_float(dim_map.get("h_over_lambda_g")) if dim_map else None
+    if h_over_lg is None and h_mm is not None and lambda_g_mm is not None and lambda_g_mm > 0.0:
+        h_over_lg = h_mm / lambda_g_mm
+    v_h_lg = round(h_over_lg, 6) if (h_over_lg is not None and _ISFINITE(h_over_lg)) else _NAN
+
+    # 5. er
+    v_er = round(er, 6) if er is not None else _NAN
+
+    # 6. gd_ripple_norm = gd_ripple_ns * f_center_ghz
+    gd_ns = _finite_float(wf_gd_ns)
+    if gd_ns is not None and gd_ns >= 0.0 and f_center is not None:
+        gd_norm = gd_ns * f_center
+        v_gd = round(gd_norm, 6) if (gd_norm >= 0.0 and _ISFINITE(gd_norm)) else _NAN
+    else:
+        v_gd = _NAN
+
+    # 7. s11_min_db
+    s11_min = _finite_float(wf_s11_min)
+    if s11_min is None:
+        s11_min = _finite_float(df_s11_min)
+    v_s11 = round(s11_min, 6) if s11_min is not None else _NAN
+
+    # 8. s21_pass_db
+    s21_pass = _finite_float(wf_s21_min)
+    if s21_pass is None:
+        s21_pass = _finite_float(df_s21_min)
+    if s21_pass is None:
+        s21_pass = _finite_float(df_s21_max)
+    v_s21 = round(s21_pass, 6) if s21_pass is not None else _NAN
+
+    # 9. n_ports
+    n_ports = _pos_float(df_n_ports)
+    if n_ports is None:
+        n_ports = _pos_float(wf_n_ports)
+    v_n_ports = round(n_ports, 6) if n_ports is not None else _NAN
+
+    return (v_theta, v_fbw, v_q, v_h_lg, v_er, v_gd, v_s11, v_s21, v_n_ports)
+
+
+def _load_sibling_templates_by_run(
+    store: Store,
+    run_ids: list[str],
+    *,
+    has_run_id: bool | None = None,
+) -> dict[str, str]:
     if not run_ids:
         return {}
-    df_cols = _table_columns(store, "design_facets")
-    if "run_id" not in df_cols:
+    if has_run_id is None:
+        has_run_id = "run_id" in _table_columns(store, "design_facets")
+    if not has_run_id:
         return {}
     counts: dict[str, Counter[str]] = {}
     chunk_size = 400
@@ -411,13 +647,13 @@ def _load_sibling_templates_by_run(store: Store, run_ids: list[str]) -> dict[str
         chunk = run_ids[i : i + chunk_size]
         placeholders = ",".join("?" for _ in chunk)
         sql = (
-            "SELECT run_id, trim(coalesce(template, '')) AS tpl "
+            "SELECT run_id, trim(coalesce(template, '')) "
             "FROM design_facets "
             f"WHERE run_id IN ({placeholders}) AND trim(coalesce(template, '')) != ''"
         )
-        for row in store.conn.execute(sql, chunk):
-            rid = str(row[0] or "").strip()
-            tpl = str(row[1] or "").strip()
+        for rid_raw, tpl_raw in _fetch_all_tuples(store.conn, sql, chunk):
+            rid = str(rid_raw or "").strip()
+            tpl = str(tpl_raw or "").strip()
             if rid and tpl:
                 counts.setdefault(rid, Counter())[tpl] += 1
     return {
@@ -426,58 +662,182 @@ def _load_sibling_templates_by_run(store: Store, run_ids: list[str]) -> dict[str
     }
 
 
-def _load_sibling_templates_by_file(store: Store, asset_ids: list[str]) -> dict[str, str]:
-    if not asset_ids or not _table_exists(store, "file_assets"):
+def _record_first_two(
+    bucket: dict[str, list[tuple[str, str]]],
+    fid: str,
+    aid: str,
+    tpl: str,
+) -> None:
+    """Keep the two lexicographically smallest distinct (asset_id, tpl) pairs per file_id."""
+    items = bucket.get(fid)
+    if items is None:
+        bucket[fid] = [(aid, tpl)]
+        return
+    if len(items) == 1:
+        first_aid = items[0][0]
+        if aid == first_aid:
+            return
+        if aid < first_aid:
+            items.insert(0, (aid, tpl))
+        else:
+            items.append((aid, tpl))
+        return
+    first_aid, second_aid = items[0][0], items[1][0]
+    if aid == first_aid or aid == second_aid:
+        return
+    if aid < first_aid:
+        items[1] = items[0]
+        items[0] = (aid, tpl)
+    elif aid < second_aid:
+        items[1] = (aid, tpl)
+
+
+def _load_sibling_templates_by_file(
+    store: Store,
+    asset_ids: list[str],
+    *,
+    has_file_assets: bool | None = None,
+    has_asset_fields: bool | None = None,
+    has_json1: bool | None = None,
+) -> dict[str, str]:
+    if not asset_ids:
         return {}
-    counts: dict[str, Counter[str]] = {}
+    if has_file_assets is None:
+        has_file_assets = _table_exists(store, "file_assets")
+    if not has_file_assets:
+        return {}
+
+    conn = store.conn
     chunk_size = 400
+
+    # Step 1: map target asset_ids -> file_ids (avoids O(k^2) self-join on file_assets).
+    aid_to_fids: dict[str, list[str]] = {}
+    all_fids: set[str] = set()
     for i in range(0, len(asset_ids), chunk_size):
         chunk = asset_ids[i : i + chunk_size]
         placeholders = ",".join("?" for _ in chunk)
-        sql = (
-            "SELECT fa1.asset_id, trim(coalesce(df2.template, '')) AS tpl "
-            "FROM file_assets fa1 "
-            "JOIN file_assets fa2 ON fa2.file_id = fa1.file_id AND fa2.asset_id != fa1.asset_id "
-            "JOIN design_facets df2 ON df2.asset_id = fa2.asset_id "
-            f"WHERE fa1.asset_id IN ({placeholders}) AND trim(coalesce(df2.template, '')) != ''"
-        )
-        for row in store.conn.execute(sql, chunk):
-            aid = str(row[0])
-            tpl = str(row[1] or "").strip()
-            if tpl:
-                counts.setdefault(aid, Counter())[tpl] += 1
-    out = {
-        aid: sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
-        for aid, counter in counts.items()
-    }
+        sql = f"SELECT asset_id, file_id FROM file_assets WHERE asset_id IN ({placeholders})"
+        for aid_raw, fid_raw in _fetch_all_tuples(conn, sql, chunk):
+            aid = str(aid_raw)
+            fid = str(fid_raw)
+            fids = aid_to_fids.get(aid)
+            if fids is None:
+                aid_to_fids[aid] = [fid]
+            elif fid not in fids:
+                fids.append(fid)
+            all_fids.add(fid)
 
-    missing = [aid for aid in asset_ids if aid not in out]
-    if missing and _table_exists(store, "assets") and "fields_json" in _table_columns(store, "assets"):
-        for i in range(0, len(missing), chunk_size):
-            chunk = missing[i : i + chunk_size]
+    if not all_fids:
+        return {}
+
+    # Step 2: count sibling design_facets templates per file_id in a single pass.
+    fid_list = sorted(all_fids)
+    fid_counts: dict[str, Counter[str]] = {}
+    for i in range(0, len(fid_list), chunk_size):
+        chunk = fid_list[i : i + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        sql = (
+            "SELECT fa.file_id, trim(coalesce(df.template, '')) "
+            "FROM file_assets fa "
+            "JOIN design_facets df ON df.asset_id = fa.asset_id "
+            f"WHERE fa.file_id IN ({placeholders}) AND trim(coalesce(df.template, '')) != ''"
+        )
+        for fid_raw, tpl_raw in _fetch_all_tuples(conn, sql, chunk):
+            tpl = str(tpl_raw or "").strip()
+            if tpl:
+                fid_counts.setdefault(str(fid_raw), Counter())[tpl] += 1
+
+    out: dict[str, str] = {}
+    for aid, fids in aid_to_fids.items():
+        if len(fids) == 1:
+            counter = fid_counts.get(fids[0])
+            if counter:
+                out[aid] = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+        else:
+            merged: Counter[str] = Counter()
+            for fid in fids:
+                counter = fid_counts.get(fid)
+                if counter:
+                    merged.update(counter)
+            if merged:
+                out[aid] = sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+
+    # Step 3: for assets still missing a template, extract sibling templates from assets.fields_json.
+    missing = [aid for aid in asset_ids if aid not in out and aid in aid_to_fids]
+    if not missing:
+        return out
+    if has_asset_fields is None:
+        has_asset_fields = _table_exists(store, "assets") and "fields_json" in _table_columns(store, "assets")
+    if not has_asset_fields:
+        return out
+
+    if has_json1 is None:
+        has_json1 = _has_json1(conn)
+
+    missing_fids = sorted({fid for aid in missing for fid in aid_to_fids[aid]})
+    fid_top2: dict[str, list[tuple[str, str]]] = {}
+    if has_json1:
+        tpl_expr = _sql_template_expr("a")
+        for i in range(0, len(missing_fids), chunk_size):
+            chunk = missing_fids[i : i + chunk_size]
             placeholders = ",".join("?" for _ in chunk)
             sql = (
-                "SELECT fa1.asset_id, a.fields_json "
-                "FROM file_assets fa1 "
-                "JOIN file_assets fa2 ON fa2.file_id = fa1.file_id AND fa2.asset_id != fa1.asset_id "
-                "JOIN assets a ON a.asset_id = fa2.asset_id "
-                f"WHERE fa1.asset_id IN ({placeholders}) "
-                "ORDER BY fa1.asset_id, a.asset_id"
+                f"SELECT fa.file_id, a.asset_id, {tpl_expr} "
+                "FROM file_assets fa "
+                "JOIN assets a ON a.asset_id = fa.asset_id "
+                f"WHERE fa.file_id IN ({placeholders}) "
+                "AND a.fields_json IS NOT NULL AND a.fields_json != '' AND a.fields_json != '{}'"
             )
-            for row in store.conn.execute(sql, chunk):
-                aid = str(row[0])
-                if aid in out:
-                    continue
-                tpl = _extract_template_from_fields(_safe_json_dict(row[1]))
+            for fid_raw, aid_raw, tpl_raw in _fetch_all_tuples(conn, sql, chunk):
+                tpl = str(tpl_raw or "").strip()
                 if tpl:
-                    out[aid] = tpl
+                    _record_first_two(fid_top2, str(fid_raw), str(aid_raw), tpl)
+    else:
+        for i in range(0, len(missing_fids), chunk_size):
+            chunk = missing_fids[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            sql = (
+                "SELECT fa.file_id, a.asset_id, a.fields_json "
+                "FROM file_assets fa "
+                "JOIN assets a ON a.asset_id = fa.asset_id "
+                f"WHERE fa.file_id IN ({placeholders}) "
+                "AND a.fields_json IS NOT NULL AND a.fields_json != '' AND a.fields_json != '{}'"
+            )
+            for fid_raw, aid_raw, fj_raw in _fetch_all_tuples(conn, sql, chunk):
+                tpl = _extract_template_from_fields(_safe_json_dict(fj_raw))
+                if tpl:
+                    _record_first_two(fid_top2, str(fid_raw), str(aid_raw), tpl)
+
+    for aid in missing:
+        best_aid: str | None = None
+        best_tpl = ""
+        for fid in aid_to_fids[aid]:
+            for cand_aid, cand_tpl in fid_top2.get(fid, ()):
+                if cand_aid == aid:
+                    continue
+                if best_aid is None or cand_aid < best_aid:
+                    best_aid = cand_aid
+                    best_tpl = cand_tpl
+        if best_tpl:
+            out[aid] = best_tpl
     return out
 
 
-def _load_asset_meta(store: Store, asset_ids: list[str]) -> dict[str, dict[str, str]]:
-    if not asset_ids or not _table_exists(store, "assets"):
+def _load_asset_meta(
+    store: Store,
+    asset_ids: list[str],
+    *,
+    has_assets: bool | None = None,
+    has_files: bool | None = None,
+) -> dict[str, dict[str, str]]:
+    if not asset_ids:
         return {}
-    has_files = _table_exists(store, "file_assets") and _table_exists(store, "files")
+    if has_assets is None:
+        has_assets = _table_exists(store, "assets")
+    if not has_assets:
+        return {}
+    if has_files is None:
+        has_files = _table_exists(store, "file_assets") and _table_exists(store, "files")
     meta: dict[str, dict[str, str]] = {}
     chunk_size = 400
     for i in range(0, len(asset_ids), chunk_size):
@@ -489,53 +849,61 @@ def _load_asset_meta(store: Store, asset_ids: list[str]) -> dict[str, dict[str, 
                 "  (SELECT f.rel_path FROM file_assets fa "
                 "   JOIN files f ON f.file_id = fa.file_id "
                 "   WHERE fa.asset_id = a.asset_id "
-                "   ORDER BY f.rel_path LIMIT 1) AS rel_path "
+                "   ORDER BY f.rel_path LIMIT 1) "
                 f"FROM assets a WHERE a.asset_id IN ({placeholders})"
             )
         else:
             sql = (
-                "SELECT a.asset_id, a.title, '' AS rel_path "
+                "SELECT a.asset_id, a.title, '' "
                 f"FROM assets a WHERE a.asset_id IN ({placeholders})"
             )
-        for row in store.conn.execute(sql, chunk):
-            meta[str(row[0])] = {
-                "title": str(row[1] or ""),
-                "rel_path": str(row[2] or ""),
+        for aid_raw, title_raw, rel_raw in _fetch_all_tuples(store.conn, sql, chunk):
+            meta[str(aid_raw)] = {
+                "title": str(title_raw or ""),
+                "rel_path": str(rel_raw or ""),
             }
     return meta
 
 
-def _load_rules(store: Store) -> list[dict[str, Any]]:
-    if not _table_exists(store, "assets"):
+def _load_rules(
+    store: Store,
+    *,
+    has_assets: bool | None = None,
+    has_files: bool | None = None,
+) -> list[dict[str, Any]]:
+    if has_assets is None:
+        has_assets = _table_exists(store, "assets")
+    if not has_assets:
         return []
-    has_files = _table_exists(store, "file_assets") and _table_exists(store, "files")
+    if has_files is None:
+        has_files = _table_exists(store, "file_assets") and _table_exists(store, "files")
     if has_files:
         sql = (
             "SELECT a.asset_id, a.title, a.text, a.tags_json, "
             "  (SELECT f.rel_path FROM file_assets fa "
             "   JOIN files f ON f.file_id = fa.file_id "
             "   WHERE fa.asset_id = a.asset_id "
-            "   ORDER BY f.rel_path LIMIT 1) AS rel_path "
+            "   ORDER BY f.rel_path LIMIT 1) "
             "FROM assets a WHERE a.kind = 'rule' ORDER BY a.asset_id"
         )
     else:
         sql = (
-            "SELECT a.asset_id, a.title, a.text, a.tags_json, '' AS rel_path "
+            "SELECT a.asset_id, a.title, a.text, a.tags_json, '' "
             "FROM assets a WHERE a.kind = 'rule' ORDER BY a.asset_id"
         )
     rules: list[dict[str, Any]] = []
-    for row in store.conn.execute(sql):
-        title = str(row[1] or "")
-        text = str(row[2] or "")
+    for aid_raw, title_raw, text_raw, tags_raw, rel_raw in _fetch_all_tuples(store.conn, sql):
+        title = str(title_raw or "")
+        text = str(text_raw or "")
         try:
-            tags = json.loads(row[3] or "[]") if isinstance(row[3], str) else []
+            tags = json.loads(tags_raw or "[]") if isinstance(tags_raw, str) else []
         except (ValueError, TypeError):
             tags = []
         tags_str = " ".join(str(t) for t in tags if isinstance(t, str))
         rules.append({
-            "asset_id": str(row[0]),
+            "asset_id": str(aid_raw),
             "title": title,
-            "rel_path": str(row[4] or ""),
+            "rel_path": str(rel_raw or ""),
             "tokens": _tokenize(f"{title} {text} {tags_str}"),
         })
     return rules
@@ -591,6 +959,153 @@ def _compute_scales(
     return scales
 
 
+def _score_candidates_python(
+    target_vector: Mapping[str, float],
+    vectors: list[tuple[float, ...]],
+    cand_ids: list[str],
+    min_dims: int,
+    limit: int,
+) -> list[tuple[int, float, float]]:
+    """Pure-Python scoring returning (cand_idx, effective_dist, similarity) for top-K."""
+    n = len(vectors)
+    if n == 0:
+        return []
+    t_vals = [target_vector.get(dim) for dim in MANIFOLD_DIMS]
+    t_present = [j for j, v in enumerate(t_vals) if v is not None]
+    if len(t_present) < min_dims:
+        return []
+
+    scales: list[float] = []
+    for j in range(_N_DIMS):
+        vals: list[float] = []
+        tv = t_vals[j]
+        if tv is not None:
+            vals.append(tv)
+        for vec in vectors:
+            v = vec[j]
+            if _ISFINITE(v):
+                vals.append(v)
+        count = len(vals)
+        if count >= 2:
+            mean = sum(vals) / count
+            var = sum((v - mean) ** 2 for v in vals) / count
+            std = _SQRT(var)
+            scales.append(std if std > 1e-6 else _FALLBACK_SCALES_TUPLE[j])
+        else:
+            scales.append(_FALLBACK_SCALES_TUPLE[j])
+
+    inv_n_dims = 1.0 / float(_N_DIMS)
+    scored: list[tuple[float, int, str, int, float]] = []
+    for idx, vec in enumerate(vectors):
+        n_shared = 0
+        w_sum = 0.0
+        sq_sum = 0.0
+        for j in t_present:
+            cv = vec[j]
+            if _ISFINITE(cv):
+                n_shared += 1
+                w = _DIM_WEIGHTS_TUPLE[j]
+                w_sum += w
+                diff = (t_vals[j] - cv) / scales[j]  # type: ignore[operator]
+                sq_sum += w * (diff * diff)
+        if n_shared < min_dims:
+            continue
+        raw_dist = _SQRT(sq_sum / w_sum)
+        coverage = n_shared * inv_n_dims
+        effective_dist = raw_dist / (0.5 + 0.5 * coverage)
+        similarity = 1.0 / (1.0 + effective_dist)
+        scored.append((effective_dist, -n_shared, cand_ids[idx], idx, similarity))
+
+    scored.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [(item[3], item[0], item[4]) for item in scored[:limit]]
+
+
+def _score_candidates_numpy(
+    np: Any,
+    target_vector: Mapping[str, float],
+    vectors: list[tuple[float, ...]],
+    cand_ids: list[str],
+    min_dims: int,
+    limit: int,
+    *,
+    ids_sorted: bool = False,
+) -> list[tuple[int, float, float]]:
+    """Vectorized NumPy (N, 9) masked scoring returning top-K (cand_idx, dist, sim)."""
+    n = len(vectors)
+    if n == 0:
+        return []
+    t_vec = np.array([target_vector.get(dim, _NAN) for dim in MANIFOLD_DIMS], dtype=np.float64)
+    t_mask = np.isfinite(t_vec)
+    if int(t_mask.sum()) < min_dims:
+        return []
+
+    mat = np.asarray(vectors, dtype=np.float64)
+    mask = np.isfinite(mat)
+    weights = np.asarray(_DIM_WEIGHTS_TUPLE, dtype=np.float64)
+    fallbacks = np.asarray(_FALLBACK_SCALES_TUPLE, dtype=np.float64)
+
+    counts = mask.sum(axis=0, dtype=np.int64) + t_mask.astype(np.int64)
+    safe_vals = np.where(mask, mat, 0.0)
+    t_safe = np.where(t_mask, t_vec, 0.0)
+    sums = safe_vals.sum(axis=0) + t_safe
+    means = np.divide(sums, counts, out=np.zeros(_N_DIMS, dtype=np.float64), where=counts > 0)
+    diffs_m = np.where(mask, mat - means, 0.0)
+    diffs_t = np.where(t_mask, t_vec - means, 0.0)
+    var_sums = (diffs_m * diffs_m).sum(axis=0) + diffs_t * diffs_t
+    vars_ = np.divide(var_sums, counts, out=np.zeros(_N_DIMS, dtype=np.float64), where=counts >= 2)
+    stds = np.sqrt(vars_)
+    scales = np.where((counts >= 2) & (stds > 1e-6), stds, fallbacks)
+
+    shared_mask = mask & t_mask[None, :]
+    n_shared = shared_mask.sum(axis=1)
+    eligible_idx = np.flatnonzero(n_shared >= min_dims)
+    if eligible_idx.size == 0:
+        return []
+
+    el_shared = shared_mask[eligible_idx]
+    el_n_shared = n_shared[eligible_idx]
+    el_mat = np.where(el_shared, mat[eligible_idx], 0.0)
+    el_t = np.where(el_shared, t_vec[None, :], 0.0)
+    norm_diff = (el_mat - el_t) / scales[None, :]
+    w_mat = np.where(el_shared, weights[None, :], 0.0)
+    w_sum = w_mat.sum(axis=1)
+    sq_sum = (w_mat * norm_diff * norm_diff).sum(axis=1)
+    raw_dist = np.sqrt(sq_sum / w_sum)
+    coverage = el_n_shared / float(_N_DIMS)
+    effective_dist = raw_dist / (0.5 + 0.5 * coverage)
+    similarity = 1.0 / (1.0 + effective_dist)
+
+    order = np.lexsort((eligible_idx, -el_n_shared, effective_dist))
+    if not ids_sorted and order.size > 0:
+        top_k_end = min(limit, int(order.size))
+        cut_pos = int(order[top_k_end - 1])
+        cut_d = effective_dist[cut_pos]
+        cut_n = el_n_shared[cut_pos]
+        end = top_k_end
+        while end < int(order.size):
+            p = int(order[end])
+            if effective_dist[p] == cut_d and el_n_shared[p] == cut_n:
+                end += 1
+            else:
+                break
+        chosen = [int(p) for p in order[:end]]
+        chosen.sort(
+            key=lambda p: (
+                float(effective_dist[p]),
+                -int(el_n_shared[p]),
+                cand_ids[int(eligible_idx[p])],
+            )
+        )
+        top_positions = chosen[:limit]
+    else:
+        top_positions = [int(p) for p in order[:limit]]
+
+    return [
+        (int(eligible_idx[p]), float(effective_dist[p]), float(similarity[p]))
+        for p in top_positions
+    ]
+
+
 def search_em_manifold(
     store: Store,
     *,
@@ -613,7 +1128,8 @@ def search_em_manifold(
         if raw_val is not None:
             target_vector[dim] = round(raw_val, 6)
 
-    if not target_vector or not _table_exists(store, "design_facets"):
+    tables, cols = _schema_snapshot(store)
+    if not target_vector or "design_facets" not in tables:
         return {
             "analogs": [],
             "n_candidates_scanned": 0,
@@ -627,22 +1143,27 @@ def search_em_manifold(
             "not_a_solver_result": True,
         }
 
-    df_cols = _table_columns(store, "design_facets")
-    has_wf = _table_exists(store, "waveform_features")
-    wf_cols = _table_columns(store, "waveform_features") if has_wf else set()
-    has_assets = _table_exists(store, "assets")
-    asset_cols = _table_columns(store, "assets") if has_assets else set()
+    df_cols = cols["design_facets"]
+    has_wf = "waveform_features" in tables
+    wf_cols = cols["waveform_features"]
+    has_assets = "assets" in tables
+    asset_cols = cols["assets"]
+    has_file_assets = "file_assets" in tables
+    has_files = has_file_assets and "files" in tables
     has_run_id = "run_id" in df_cols
+    has_df_ripple = "s21_ripple_db" in df_cols
+    has_wf_ripple = has_wf and "s21_ripple_db" in wf_cols
+    has_wf_features = has_wf and "features_json" in wf_cols
+    has_asset_fields = has_assets and "fields_json" in asset_cols
+    has_json1 = _has_json1(store.conn) if has_asset_fields else False
 
-    where_clauses: list[str] = []
-    if not allow_fake:
-        where_clauses.append("lower(coalesce(df.fidelity_tier, '')) != 'fake'")
-    where_sql = f"WHERE {' AND '.join(where_clauses)} " if where_clauses else ""
+    where_sql = "" if allow_fake else "WHERE lower(coalesce(df.fidelity_tier, '')) != 'fake' "
 
+    # Fixed leading column order (indices 0..17) for fast tuple unpacking.
     select_parts = [
         "df.asset_id",
         "df.template",
-        "df.run_id" if has_run_id else "'' AS run_id",
+        "df.run_id" if has_run_id else "''",
         "df.band",
         "df.substrate",
         "df.er",
@@ -652,7 +1173,7 @@ def search_em_manifold(
         "df.s11_min_db",
         "df.s21_min_db",
         "df.s21_max_db",
-        "df.s21_ripple_db" if "s21_ripple_db" in df_cols else "NULL AS s21_ripple_db",
+        "df.s21_ripple_db" if has_df_ripple else "NULL",
         "df.solver",
         "df.fidelity_tier",
         "df.n_ports",
@@ -661,22 +1182,29 @@ def search_em_manifold(
     ]
     join_parts: list[str] = []
 
+    # Waveform columns at indices 18..26 (when has_wf is True).
     if has_wf:
         select_parts.extend([
-            "wf.f_res_ghz AS wf_f_res_ghz",
-            "wf.s11_min_db AS wf_s11_min_db",
-            "wf.fbw_10db_pct AS wf_fbw_10db_pct",
-            "wf.q_loaded AS wf_q_loaded",
-            "wf.s21_min_db AS wf_s21_min_db",
-            "wf.s21_ripple_db AS wf_s21_ripple_db" if "s21_ripple_db" in wf_cols else "NULL AS wf_s21_ripple_db",
-            "wf.gd_ripple_ns AS wf_gd_ripple_ns",
-            "wf.n_ports AS wf_n_ports",
-            "wf.features_json AS wf_features_json" if "features_json" in wf_cols else "'{}' AS wf_features_json",
+            "wf.f_res_ghz",
+            "wf.s11_min_db",
+            "wf.fbw_10db_pct",
+            "wf.q_loaded",
+            "wf.s21_min_db",
+            "wf.s21_ripple_db" if has_wf_ripple else "NULL",
+            "wf.gd_ripple_ns",
+            "wf.n_ports",
+            "wf.features_json" if has_wf_features else "'{}'",
         ])
         join_parts.append("LEFT JOIN waveform_features wf ON wf.asset_id = df.asset_id")
 
-    if has_assets and "fields_json" in asset_cols:
-        select_parts.append("a.fields_json AS asset_fields_json")
+    # Asset template / fields_json at last column when has_asset_fields is True.
+    asset_tpl_idx = -1
+    if has_asset_fields:
+        asset_tpl_idx = len(select_parts)
+        if has_json1:
+            select_parts.append(_sql_template_expr("a", guard_empty_col="df.template"))
+        else:
+            select_parts.append("a.fields_json")
         join_parts.append("LEFT JOIN assets a ON a.asset_id = df.asset_id")
 
     sql = (
@@ -687,103 +1215,141 @@ def search_em_manifold(
         "ORDER BY df.asset_id"
     )
 
-    raw_rows = [dict(raw_row) for raw_row in store.conn.execute(sql)]
+    raw_rows = _fetch_all_tuples(store.conn, sql)
 
-    need_tpl_ids: list[str] = []
-    need_tpl_runs: list[str] = []
+    need_tpl_runs: set[str] = set()
+    empty_tpl_rows: list[tuple[str, str]] = []
     for row in raw_rows:
-        if str(row.get("template") or "").strip():
+        tpl_raw = row[1]
+        if tpl_raw and str(tpl_raw).strip():
             continue
-        aid = str(row.get("asset_id") or "")
-        rid = str(row.get("run_id") or "").strip()
-        if aid:
-            need_tpl_ids.append(aid)
+        aid = str(row[0] or "")
+        rid = str(row[2] or "").strip() if has_run_id else ""
         if rid:
-            need_tpl_runs.append(rid)
+            need_tpl_runs.add(rid)
+        if aid:
+            empty_tpl_rows.append((aid, rid))
 
-    tpl_by_run = _load_sibling_templates_by_run(store, sorted(set(need_tpl_runs)))
-    tpl_by_file = _load_sibling_templates_by_file(store, sorted(set(need_tpl_ids)))
+    tpl_by_run = (
+        _load_sibling_templates_by_run(store, sorted(need_tpl_runs), has_run_id=has_run_id)
+        if need_tpl_runs
+        else {}
+    )
+    need_tpl_ids = sorted({aid for aid, rid in empty_tpl_rows if not (rid and tpl_by_run.get(rid))})
+    tpl_by_file = (
+        _load_sibling_templates_by_file(
+            store,
+            need_tpl_ids,
+            has_file_assets=has_file_assets,
+            has_asset_fields=has_asset_fields,
+            has_json1=has_json1,
+        )
+        if need_tpl_ids
+        else {}
+    )
 
-    candidates: list[dict[str, Any]] = []
+    cand_ids: list[str] = []
+    cand_tpls: list[str] = []
+    cand_vectors: list[tuple[float, ...]] = []
+    cand_raw_rows: list[tuple[Any, ...]] = []
     n_tpl_backfilled = 0
+
     for row in raw_rows:
-        aid = str(row.get("asset_id") or "")
-        rid = str(row.get("run_id") or "").strip()
-        resolved_tpl = str(row.get("template") or "").strip()
+        aid = str(row[0] or "")
+        tpl_raw = row[1]
+        resolved_tpl = str(tpl_raw).strip() if tpl_raw else ""
         if not resolved_tpl:
-            fields = _safe_json_dict(row.get("asset_fields_json"))
-            resolved_tpl = (
-                (tpl_by_run.get(rid, "") if rid else "")
-                or tpl_by_file.get(aid, "")
-                or _extract_template_from_fields(fields)
-            )
+            rid = str(row[2] or "").strip() if has_run_id else ""
+            resolved_tpl = tpl_by_run.get(rid, "") if rid else ""
+            if not resolved_tpl:
+                resolved_tpl = tpl_by_file.get(aid, "")
+            if not resolved_tpl and asset_tpl_idx >= 0:
+                raw_at = row[asset_tpl_idx]
+                if raw_at:
+                    if has_json1:
+                        resolved_tpl = str(raw_at).strip()
+                    else:
+                        resolved_tpl = _extract_template_from_fields(_safe_json_dict(raw_at))
             if resolved_tpl:
                 n_tpl_backfilled += 1
 
-        if exclude_norm and resolved_tpl.strip().lower() == exclude_norm:
+        if exclude_norm and resolved_tpl.lower() == exclude_norm:
             continue
-        if require_template and not resolved_tpl.strip():
+        if require_template and not resolved_tpl:
             continue
 
-        wf_map = {
-            "f_res_ghz": row.get("wf_f_res_ghz"),
-            "s11_min_db": row.get("wf_s11_min_db"),
-            "fbw_10db_pct": row.get("wf_fbw_10db_pct"),
-            "q_loaded": row.get("wf_q_loaded"),
-            "s21_min_db": row.get("wf_s21_min_db"),
-            "s21_ripple_db": row.get("wf_s21_ripple_db"),
-            "gd_ripple_ns": row.get("wf_gd_ripple_ns"),
-            "n_ports": row.get("wf_n_ports"),
-            "features_json": row.get("wf_features_json"),
-        }
-        cand_vec = project_em_point(row, wf_map)
-        shape_inv = _compute_shape_invariants(row, wf_map)
-        candidates.append({
-            "asset_id": aid,
-            "template": resolved_tpl,
-            "band": str(row.get("band") or ""),
-            "substrate": str(row.get("substrate") or ""),
-            "solver": str(row.get("solver") or ""),
-            "vector": cand_vec,
-            "shape_invariants": shape_inv,
-        })
+        if has_wf:
+            vec = _project_candidate_tuple(
+                row[5], row[6], row[7], row[8], row[3],
+                row[9], row[10], row[11], row[15], row[16], row[17],
+                row[18], row[19], row[20], row[21], row[22], row[24], row[25],
+            )
+        else:
+            vec = _project_candidate_tuple(
+                row[5], row[6], row[7], row[8], row[3],
+                row[9], row[10], row[11], row[15], row[16], row[17],
+                None, None, None, None, None, None, None,
+            )
 
-    scales = _compute_scales(target_vector, candidates)
+        cand_ids.append(aid)
+        cand_tpls.append(resolved_tpl)
+        cand_vectors.append(vec)
+        cand_raw_rows.append(row)
 
-    scored: list[tuple[float, int, str, dict[str, Any]]] = []
-    for cand in candidates:
-        shared = [d for d in MANIFOLD_DIMS if d in target_vector and d in cand["vector"]]
-        if len(shared) < min_dims:
-            continue
-        w_sum = sum(_DIM_WEIGHTS[d] for d in shared)
-        sq_sum = 0.0
-        for dim in shared:
-            diff = (target_vector[dim] - cand["vector"][dim]) / scales[dim]
-            sq_sum += _DIM_WEIGHTS[dim] * (diff * diff)
-        raw_dist = math.sqrt(sq_sum / w_sum)
-        coverage = len(shared) / len(MANIFOLD_DIMS)
-        effective_dist = raw_dist / (0.5 + 0.5 * coverage)
-        similarity = 1.0 / (1.0 + effective_dist)
+    np_mod = _try_numpy()
+    if np_mod is not None:
+        top_scored = _score_candidates_numpy(
+            np_mod, target_vector, cand_vectors, cand_ids, min_dims, limit, ids_sorted=True
+        )
+    else:
+        top_scored = _score_candidates_python(
+            target_vector, cand_vectors, cand_ids, min_dims, limit
+        )
+
+    t_present = [j for j, dim in enumerate(MANIFOLD_DIMS) if dim in target_vector]
+    top_items: list[dict[str, Any]] = []
+    for cand_idx, effective_dist, similarity in top_scored:
+        row = cand_raw_rows[cand_idx]
+        vec_t = cand_vectors[cand_idx]
+        shared = [MANIFOLD_DIMS[j] for j in t_present if _ISFINITE(vec_t[j])]
+        vec_dict = {MANIFOLD_DIMS[j]: vec_t[j] for j in range(_N_DIMS) if _ISFINITE(vec_t[j])}
         entry: dict[str, Any] = {
-            "asset_id": cand["asset_id"],
-            "template": cand["template"],
-            "band": cand["band"],
-            "substrate": cand["substrate"],
-            "solver": cand["solver"],
+            "asset_id": cand_ids[cand_idx],
+            "template": cand_tpls[cand_idx],
+            "band": str(row[3] or ""),
+            "substrate": str(row[4] or ""),
+            "solver": str(row[13] or ""),
             "distance": round(effective_dist, 6),
             "similarity": round(similarity, 6),
             "shared_dims": shared,
-            "vector": cand["vector"],
+            "vector": vec_dict,
         }
-        if cand["shape_invariants"] is not None:
-            entry["shape_invariants"] = cand["shape_invariants"]
-        scored.append((effective_dist, -len(shared), cand["asset_id"], entry))
+        facet_top = {
+            "dimensionless_json": row[17],
+            "s21_ripple_db": row[12],
+        }
+        wf_top = (
+            {
+                "q_loaded": row[21],
+                "fbw_10db_pct": row[20],
+                "s21_ripple_db": row[23],
+                "features_json": row[26],
+            }
+            if has_wf
+            else {}
+        )
+        shape_inv = _compute_shape_invariants(facet_top, wf_top)
+        if shape_inv is not None:
+            entry["shape_invariants"] = shape_inv
+        top_items.append(entry)
 
-    scored.sort(key=lambda item: (item[0], item[1], item[2]))
-    top_items = [item[3] for item in scored[:limit]]
-
-    meta_map = _load_asset_meta(store, [item["asset_id"] for item in top_items])
-    rules = _load_rules(store)
+    meta_map = _load_asset_meta(
+        store,
+        [item["asset_id"] for item in top_items],
+        has_assets=has_assets,
+        has_files=has_files,
+    )
+    rules = _load_rules(store, has_assets=has_assets, has_files=has_files)
     for item in top_items:
         info = meta_map.get(item["asset_id"], {"title": "", "rel_path": ""})
         item["rel_path"] = info["rel_path"]
@@ -792,7 +1358,7 @@ def search_em_manifold(
 
     return {
         "analogs": top_items,
-        "n_candidates_scanned": len(candidates),
+        "n_candidates_scanned": len(cand_ids),
         "n_template_backfilled": n_tpl_backfilled,
         "target_vector": target_vector,
         "exclude_template": exclude_clean,
