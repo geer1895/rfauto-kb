@@ -45,10 +45,26 @@ TASKS = (
 )
 
 
+def _is_finite_num(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _sanitize_json(value: Any) -> Any:
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json(v) for v in value]
+    return value
+
+
 def _in_box(params: dict[str, Any], bounds: dict[str, dict[str, float]]) -> bool:
     for name, span in bounds.items():
         val = params.get(name)
-        if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(float(val)):
+        if not _is_finite_num(val):
             return False
         if float(val) < float(span["low"]) or float(val) > float(span["high"]):
             return False
@@ -71,25 +87,49 @@ def evaluate_pool(
     budget: int = 15,
     seeds: int = 200,
     base_seed: int = 1000,
+    total_targets: int | None = None,
+    total_points: int | None = None,
 ) -> dict[str, Any]:
-    """Sample ``budget`` unique real evaluations across ``seeds`` random draws inside ``bounds``."""
-    eligible = [
-        pt
-        for pt in points
-        if _in_box(pt.get("params") or {}, bounds)
-        and isinstance((pt.get("metrics") or {}).get(metric_key), (int, float))
+    """Evaluate bounded search box over ``points`` without masking feasible-region loss.
+
+    In addition to randomized hit rate, reports:
+    - ``feasibility_rate``: fraction of in-box points meeting ``target_le``;
+    - ``target_retention_rate``: fraction of all targets (across ``points`` or
+      ``total_targets``) retained inside ``bounds``;
+    - ``is_exhaustive``: True when ``budget >= pool_size`` (sampling degenerates
+      to examining 100% of the eligible pool).
+    """
+    valid_points = [
+        pt for pt in points if _is_finite_num((pt.get("metrics") or {}).get(metric_key))
     ]
+    denom_points = total_points if total_points is not None else len(valid_points)
+    all_targets = (
+        total_targets
+        if total_targets is not None
+        else sum(1 for pt in valid_points if float(pt["metrics"][metric_key]) <= target_le)
+    )
+    eligible = [pt for pt in valid_points if _in_box(pt.get("params") or {}, bounds)]
     if not eligible:
         return {
             "pool_size": 0,
             "target_count_in_pool": 0,
+            "total_targets": all_targets,
+            "box_coverage": 0.0 if denom_points > 0 else None,
+            "feasibility_rate": 0.0,
+            "target_retention_rate": 0.0 if all_targets > 0 else None,
+            "effective_budget": 0,
+            "sampling_fraction": 0.0,
+            "is_exhaustive": False,
             "hit_rate": 0.0,
+            "hits": 0,
+            "seeds": seeds,
             "best_s11_median": None,
             "best_s11_mean": None,
             "trials_to_target_median": None,
         }
 
     k = min(max(budget, 1), len(eligible))
+    is_exhaustive = k >= len(eligible)
     bests: list[float] = []
     hits = 0
     ttt: list[int] = []
@@ -103,10 +143,19 @@ def evaluate_pool(
             hits += 1
             ttt.append(first_hit)
     target_in_pool = sum(1 for pt in eligible if float(pt["metrics"][metric_key]) <= target_le)
+    feasibility_rate = round(target_in_pool / len(eligible), 4)
+    retention_rate = round(target_in_pool / all_targets, 4) if all_targets > 0 else None
+    box_coverage = round(len(eligible) / denom_points, 4) if denom_points > 0 else None
     return {
         "pool_size": len(eligible),
         "target_count_in_pool": target_in_pool,
+        "total_targets": all_targets,
+        "box_coverage": box_coverage,
+        "feasibility_rate": feasibility_rate,
+        "target_retention_rate": retention_rate,
         "effective_budget": k,
+        "sampling_fraction": round(k / len(eligible), 4),
+        "is_exhaustive": is_exhaustive,
         "hit_rate": round(hits / seeds, 4),
         "hits": hits,
         "seeds": seeds,
@@ -116,13 +165,78 @@ def evaluate_pool(
     }
 
 
+def _make_splits(
+    points: list[dict[str, Any]],
+    *,
+    target_le: float,
+    metric_key: str = "s11_db_max_in_band",
+    k_folds: int = 5,
+    split_seed: int = 20261128,
+) -> tuple[str, list[tuple[str, list[dict[str, Any]], list[dict[str, Any]]]]]:
+    """Build out-of-sample ``(split_name, train_points, test_points)`` folds.
+
+    Uses Leave-One-Study/Run-Out (LOSO) whenever points form at least 2 groups
+    sharing a ``study`` or ``run_id`` with multiple points; otherwise falls back
+    to a deterministic stratified ``k_folds`` split so held-out test sets are
+    never empty or single-point degenerate.
+    """
+    if len(points) < 2:
+        return "single_pool", [("all", list(points), list(points))]
+
+    # Prefer grouping by study/campaign, then run_id, when multi-point groups exist.
+    for key in ("study", "campaign", "run_id"):
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for pt in points:
+            gid = str(pt.get(key) or "").strip()
+            if gid:
+                groups.setdefault(gid, []).append(pt)
+        if len(groups) >= 2 and sum(len(g) for g in groups.values()) == len(points):
+            multi_groups = sum(1 for g in groups.values() if len(g) >= 2)
+            if multi_groups >= 2:
+                folds = []
+                for gid in sorted(groups):
+                    test_pts = groups[gid]
+                    train_pts = [pt for other, pts in sorted(groups.items()) if other != gid for pt in pts]
+                    if train_pts and test_pts:
+                        folds.append((f"loso:{key}={gid}", train_pts, test_pts))
+                if len(folds) >= 2:
+                    return f"loso_{key}", folds
+
+    # Deterministic stratified K-fold split (target vs non-target interleaved).
+    n_folds = max(2, min(k_folds, len(points)))
+    rng = random.Random(split_seed)
+    targets = [pt for pt in points if _is_finite_num((pt.get("metrics") or {}).get(metric_key)) and float(pt["metrics"][metric_key]) <= target_le]
+    non_targets = [pt for pt in points if pt not in targets]
+    rng.shuffle(targets)
+    rng.shuffle(non_targets)
+    buckets: list[list[dict[str, Any]]] = [[] for _ in range(n_folds)]
+    for idx, pt in enumerate(targets):
+        buckets[idx % n_folds].append(pt)
+    for idx, pt in enumerate(non_targets):
+        buckets[(idx + len(targets)) % n_folds].append(pt)
+    folds = []
+    for fidx in range(n_folds):
+        test_pts = buckets[fidx]
+        train_pts = [pt for j, bucket in enumerate(buckets) if j != fidx for pt in bucket]
+        if train_pts and test_pts:
+            folds.append((f"fold_{fidx + 1}", train_pts, test_pts))
+    return f"deterministic_{len(folds)}fold", folds
+
+
 def run_offline_replay(
     library: Path,
     *,
     budgets: tuple[int, ...] = (15, 20),
     seeds: int = 200,
+    k_folds: int = 5,
+    split_seed: int = 20261128,
 ) -> dict[str, Any]:
-    """Run offline 3D prior-box comparison against real recorded ``openems`` ground-truth datasets."""
+    """Run out-of-sample (LOSO / deterministic K-fold) 3D prior-box comparison.
+
+    Every fold fits ``derive_prior_bounds`` strictly on ``train_points`` (with
+    ``exclude_target_le`` anti-leakage filtering) and evaluates Target Retention
+    Rate, Feasibility Rate, and hit rate strictly on the held-out ``test_points``.
+    """
     store = Store.open(library / "dkb.sqlite3")
     records: list[dict[str, Any]] = []
     try:
@@ -130,14 +244,20 @@ def run_offline_replay(
             pack = outcome_points_pack(
                 store, tpl, metric_key="s11_db_max_in_band", fidelity="openems", allow_fake=False
             )
+            points = pack["points"]
             cold_dict = {k: {"low": lo, "high": hi} for k, (lo, hi) in cold_tuples.items()}
             cold_vol = _box_volume(cold_dict)
             param_names = list(cold_tuples)
+            split_strategy, folds = _make_splits(
+                points, target_le=target_le, k_folds=k_folds, split_seed=split_seed
+            )
+
+            # Full-dataset box summary (volume ratio & provenance stats only; evaluation is out-of-sample).
             arms: dict[str, dict[str, Any]] = {
                 "cold_wide": {
                     "bounds": cold_dict,
                     "volume_ratio": 1.0,
-                    "stats": {"given": len(pack["points"]), "excluded_leakage": 0, "kept": len(pack["points"])},
+                    "stats": {"given": len(points), "excluded_leakage": 0, "kept": len(points)},
                 }
             }
             for method in ("minmax", "iqr"):
@@ -157,22 +277,111 @@ def run_offline_replay(
                     "stats": derived["stats"],
                 }
 
+            # Out-of-sample per-fold retention / feasibility / hit-rate evaluation.
+            fold_bounds: list[dict[str, dict[str, dict[str, float]]]] = []
+            for _fname, train_pts, _test_pts in folds:
+                train_pack = {
+                    "template_family": tpl,
+                    "recorded_bounds": pack.get("recorded_bounds") or {},
+                    "points": train_pts,
+                }
+                fb: dict[str, dict[str, dict[str, float]]] = {"cold_wide": cold_dict}
+                for method in ("minmax", "iqr"):
+                    fb[f"prior_{method}"] = derive_prior_bounds(
+                        train_pack,
+                        param_names=param_names,
+                        cold_bounds=cold_tuples,
+                        method=method,
+                        margin_ratio=0.15,
+                        top_k=15,
+                        exclude_target_le=target_le,
+                    )["bounds"]
+                fold_bounds.append(fb)
+
             by_budget: dict[str, dict[str, Any]] = {}
             for budget in budgets:
-                by_budget[str(budget)] = {
-                    arm_name: evaluate_pool(
-                        pack["points"],
-                        bounds=arm_info["bounds"],
-                        target_le=target_le,
-                        budget=budget,
-                        seeds=seeds,
-                    )
-                    for arm_name, arm_info in arms.items()
-                }
+                arm_out: dict[str, Any] = {}
+                for arm_name in ("cold_wide", "prior_minmax", "prior_iqr"):
+                    in_box_total = 0
+                    target_in_box_total = 0
+                    test_points_total = 0
+                    test_targets_total = 0
+                    hit_rates: list[float] = []
+                    hits_sum = 0
+                    seeds_sum = 0
+                    exhaustive_folds = 0
+                    best_medians: list[float] = []
+                    best_means: list[float] = []
+                    ttt_vals: list[float] = []
+                    vol_ratios: list[float] = []
+                    for fidx, (_fname, _train_pts, test_pts) in enumerate(folds):
+                        bounds = fold_bounds[fidx][arm_name]
+                        if cold_vol > 0:
+                            vol_ratios.append(_box_volume(bounds) / cold_vol)
+                        valid_test = [
+                            pt for pt in test_pts
+                            if _is_finite_num((pt.get("metrics") or {}).get("s11_db_max_in_band"))
+                        ]
+                        t_targets = sum(
+                            1 for pt in valid_test
+                            if float(pt["metrics"]["s11_db_max_in_band"]) <= target_le
+                        )
+                        st = evaluate_pool(
+                            valid_test,
+                            bounds=bounds,
+                            target_le=target_le,
+                            budget=budget,
+                            seeds=seeds,
+                            base_seed=1000 + fidx * seeds,
+                            total_targets=t_targets,
+                            total_points=len(valid_test),
+                        )
+                        in_box_total += st["pool_size"]
+                        target_in_box_total += st["target_count_in_pool"]
+                        test_points_total += len(valid_test)
+                        test_targets_total += t_targets
+                        hit_rates.append(st["hit_rate"])
+                        hits_sum += st["hits"]
+                        seeds_sum += st["seeds"]
+                        if st["is_exhaustive"]:
+                            exhaustive_folds += 1
+                        if st["best_s11_median"] is not None:
+                            best_medians.append(st["best_s11_median"])
+                        if st["best_s11_mean"] is not None:
+                            best_means.append(st["best_s11_mean"])
+                        if st["trials_to_target_median"] is not None:
+                            ttt_vals.append(st["trials_to_target_median"])
+
+                    feasibility = round(target_in_box_total / in_box_total, 4) if in_box_total > 0 else 0.0
+                    retention = round(target_in_box_total / test_targets_total, 4) if test_targets_total > 0 else None
+                    coverage = round(in_box_total / test_points_total, 4) if test_points_total > 0 else None
+                    arm_out[arm_name] = {
+                        "pool_size": in_box_total,
+                        "target_count_in_pool": target_in_box_total,
+                        "total_targets": test_targets_total,
+                        "total_test_points": test_points_total,
+                        "box_coverage": coverage,
+                        "feasibility_rate": feasibility,
+                        "target_retention_rate": retention,
+                        "mean_volume_ratio": round(statistics.mean(vol_ratios), 4) if vol_ratios else None,
+                        "effective_budget": budget,
+                        "exhaustive_folds": exhaustive_folds,
+                        "total_folds": len(folds),
+                        "is_exhaustive": exhaustive_folds > 0,
+                        "hit_rate": round(statistics.mean(hit_rates), 4) if hit_rates else 0.0,
+                        "hits": hits_sum,
+                        "seeds": seeds_sum,
+                        "best_s11_median": round(statistics.median(best_medians), 4) if best_medians else None,
+                        "best_s11_mean": round(statistics.mean(best_means), 4) if best_means else None,
+                        "trials_to_target_median": round(statistics.median(ttt_vals), 2) if ttt_vals else None,
+                    }
+                by_budget[str(budget)] = arm_out
             records.append({
                 "template_family": tpl,
                 "target_s11_le": target_le,
-                "total_real_openems_points": len(pack["points"]),
+                "total_real_openems_points": len(points),
+                "split_strategy": split_strategy,
+                "n_folds": len(folds),
                 "arms": arms,
                 "by_budget": by_budget,
             })
@@ -185,6 +394,7 @@ def run_offline_replay(
         "design_kb_version": design_kb.__version__,
         "seeds": seeds,
         "budgets": list(budgets),
+        "k_folds": k_folds,
         "templates": records,
     }
 
@@ -193,45 +403,56 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines = [
         "# Offline 3D Full-Wave OpenEMS Replay Benchmark",
         "",
-        f"- Seeds per arm: `{report['seeds']}`, anti-leakage threshold: `s11_db_max_in_band <= -15.0 dB` excluded when fitting prior bounds.",
+        f"- Seeds per fold per arm: `{report['seeds']}`, anti-leakage threshold: `s11_db_max_in_band <= -15.0 dB` excluded when fitting prior bounds.",
+        "- Out-of-sample evaluation: LOSO (when multi-point study/run groups exist) or deterministic stratified K-fold split; reports both **Target Retention Rate** and **Feasibility Rate**.",
         "- Ground-truth source: historical 3D single-run `openems` simulations recorded in the library (`allow_fake=False`).",
         "",
     ]
     for entry in report["templates"]:
-        lines.append(f"## `{entry['template_family']}` ({entry['total_real_openems_points']} real openEMS points)")
+        split_note = f"{entry.get('split_strategy', 'unknown')} ({entry.get('n_folds', '?')} folds)"
+        lines.append(
+            f"## `{entry['template_family']}` ({entry['total_real_openems_points']} real openEMS points, {split_note})"
+        )
         lines.append("")
-        lines.append("| Budget | Arm | Volume ratio | In-box pool (targets) | Hit rate <= -15 dB | Best S11 median (mean) | Median trials-to-target |")
-        lines.append("|---|---|---|---|---|---|---|")
+        lines.append(
+            "| Budget | Arm | Volume ratio | In-box (targets / all targets) | Target Retention | Feasibility Rate | Hit rate <= -15 dB | Best S11 median (mean) | Exhaustive folds |"
+        )
+        lines.append("|---|---|---|---|---|---|---|---|---|")
         for b_str, arm_map in entry["by_budget"].items():
             for arm_name in ("cold_wide", "prior_minmax", "prior_iqr"):
                 st = arm_map[arm_name]
-                vr = entry["arms"][arm_name]["volume_ratio"]
+                vr = st.get("mean_volume_ratio", entry["arms"][arm_name]["volume_ratio"])
+                ret = f"{st['target_retention_rate']:.1%}" if st.get("target_retention_rate") is not None else "n/a"
+                feas = f"{st['feasibility_rate']:.1%}" if st.get("feasibility_rate") is not None else "n/a"
+                exh = f"{st.get('exhaustive_folds', 0)}/{st.get('total_folds', 1)}"
                 lines.append(
-                    f"| {b_str} | {arm_name} | {vr} | {st['pool_size']} ({st['target_count_in_pool']}) | "
+                    f"| {b_str} | {arm_name} | {vr} | {st['pool_size']} ({st['target_count_in_pool']}/{st.get('total_targets', '?')}) | "
+                    f"{ret} | {feas} | "
                     f"{st['hit_rate']:.1%} ({st.get('hits', 0)}/{st.get('seeds', report['seeds'])}) | "
-                    f"{st['best_s11_median']} ({st['best_s11_mean']}) dB | {st['trials_to_target_median']} |"
+                    f"{st['best_s11_median']} ({st['best_s11_mean']}) dB | {exh} |"
                 )
         lines.append("")
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(description="Run 200-seed 3D openEMS offline replay benchmark.")
+    p = argparse.ArgumentParser(description="Run out-of-sample 3D openEMS offline replay benchmark.")
     p.add_argument("--library", required=True)
     p.add_argument("--out", default="benchmarks/results")
     p.add_argument("--seeds", type=int, default=200)
+    p.add_argument("--k-folds", type=int, default=5)
     args = p.parse_args(argv)
 
-    rep = run_offline_replay(Path(args.library), seeds=args.seeds)
-    safe = json.loads(json.dumps(redact(rep), ensure_ascii=False, default=str))
-    txt_json = json.dumps(safe, indent=2, ensure_ascii=False)
+    rep = run_offline_replay(Path(args.library), seeds=args.seeds, k_folds=args.k_folds)
+    safe = _sanitize_json(json.loads(json.dumps(redact(rep), ensure_ascii=False, default=str)))
+    txt_json = json.dumps(safe, indent=2, ensure_ascii=False, allow_nan=False)
     txt_md = render_markdown(safe)
     if _LOCAL_PATH.search(txt_json) or _LOCAL_PATH.search(txt_md):
         raise SystemExit("refused to write report containing a local path")
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "offline_3d_iqr_openems_replay.json").write_text(txt_json, encoding="utf-8")
-    (out_dir / "offline_3d_iqr_openems_replay.md").write_text(txt_md, encoding="utf-8")
+    (out_dir / "offline_3d_iqr_openems_replay.json").write_text(txt_json, encoding="utf-8", newline="\n")
+    (out_dir / "offline_3d_iqr_openems_replay.md").write_text(txt_md, encoding="utf-8", newline="\n")
     print(txt_md)
 
 

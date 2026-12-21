@@ -115,3 +115,47 @@ def test_the_not_file_rule_fails_a_case_the_look_alike_ranks_above(tmp_path: Pat
     assert first["status"] == "passed" and first["rank"]  # without the rule the case is answered
     assert second["status"] == "failed" and not second["rank"]  # the look-alike came first: nothing
     store.close()
+
+
+def test_demo_includes_rf_design_trajectory_rule_sensitivity_and_ri_s2p(
+    demo: tuple[dict[str, Any], Store],
+) -> None:
+    from design_kb.service import acceleration_plan, nearest_eval, waveform_search, worked_case
+
+    _result, store = demo
+    kinds = {
+        row["kind"]: row["c"]
+        for row in store.conn.execute("SELECT kind, COUNT(*) AS c FROM assets GROUP BY kind").fetchall()
+    }
+    assert kinds.get("design_run", 0) >= 1
+    assert kinds.get("eval_point", 0) >= 4
+    assert kinds.get("rule", 0) >= 1
+    assert kinds.get("sensitivity_ranking", 0) >= 1
+
+    card = worked_case(store, "wilkinson_power_divider")
+    assert card["spec"]["template"] == "wilkinson_power_divider"
+    assert card["best_examples"]
+    assert card["rules"]
+    assert card["sensitivities"]
+    assert card["tuning_trajectories"]
+
+    plan = acceleration_plan(store, "wilkinson_power_divider")
+    assert plan["n_good_facets"] >= 1
+    assert "arm_len_mm" in plan["parameter_ranges"]
+    assert plan["dimension_hints"]
+
+    nn = nearest_eval(store, "wilkinson_power_divider", {"arm_len_mm": 18.6, "series_w_mm": 0.37})
+    assert nn["not_a_solver_result"] is True
+    assert nn["neighbors"]
+
+    wave = waveform_search(store, f_min_ghz=2.3, f_max_ghz=2.5, s11_max_db=-15.0)
+    assert wave["total"] >= 1
+    hit_ids = [h["asset_id"] for h in wave["hits"]]
+    files_map = store.asset_files(hit_ids)
+    rel_paths = [item["rel_path"] for items in files_map.values() for item in items]
+    assert any("divider_ri.s2p" in path for path in rel_paths)
+    ri_row = store.conn.execute(
+        "SELECT fields_json FROM assets WHERE kind = 's_param' AND title LIKE '%divider_ri%'"
+    ).fetchone()
+    assert ri_row is not None
+    assert '"RI"' in ri_row["fields_json"]

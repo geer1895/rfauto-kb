@@ -43,42 +43,101 @@ def _percentile(sorted_samples: list[float], fraction: float) -> float:
     return sorted_samples[rank]
 
 
+def _win_process_memory() -> tuple[float | None, float | None]:
+    """Return ``(working_set_mb, peak_working_set_mb)`` on Windows, or ``(None, None)``."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Counters(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        counters = _Counters()
+        counters.cb = ctypes.sizeof(_Counters)
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.GetCurrentProcess()
+        fn = getattr(kernel32, "K32GetProcessMemoryInfo", None)
+        if fn is None:
+            psapi = ctypes.windll.psapi  # type: ignore[attr-defined]
+            fn = psapi.GetProcessMemoryInfo
+        if fn(handle, ctypes.byref(counters), counters.cb):
+            mib = 1024 * 1024
+            return counters.WorkingSetSize / mib, counters.PeakWorkingSetSize / mib
+    except Exception:
+        return None, None
+    return None, None
+
+
 def _rss_mb() -> float | None:
     """Resident set size of this process in MiB, or None when undetectable."""
     try:
         import psutil
 
         return psutil.Process().memory_info().rss / (1024 * 1024)
-    except ImportError:
+    except Exception:
         pass
     if sys.platform == "win32":
-        import ctypes
-        from ctypes import wintypes
-
-        class _Counters(ctypes.Structure):
-            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
-                        ("PeakWorkingSetSize", ctypes.c_size_t),
-                        ("WorkingSetSize", ctypes.c_size_t),
-                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                        ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                        ("PagefileUsage", ctypes.c_size_t),
-                        ("PeakPagefileUsage", ctypes.c_size_t)]
-
-        counters = _Counters()
-        counters.cb = ctypes.sizeof(_Counters)
-        psapi = ctypes.windll.psapi  # type: ignore[attr-defined]
-        handle = ctypes.windll.kernel32.GetCurrentProcess()  # type: ignore[attr-defined]
-        if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-            return counters.WorkingSetSize / (1024 * 1024)
-        return None
+        rss, _peak = _win_process_memory()
+        if rss is not None:
+            return rss
     try:
         import resource
 
-        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    except ImportError:
+        raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # macOS reports bytes; Linux reports KiB.
+        divisor = (1024 * 1024) if sys.platform == "darwin" else 1024
+        return raw / divisor
+    except Exception:
         return None
+
+
+def _peak_rss_mb() -> float | None:
+    """Peak resident set size of this process in MiB, or None when undetectable."""
+    if sys.platform == "win32":
+        _rss, peak = _win_process_memory()
+        if peak is not None:
+            return peak
+    try:
+        import resource
+
+        raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        divisor = (1024 * 1024) if sys.platform == "darwin" else 1024
+        return raw / divisor
+    except Exception:
+        pass
+    return _rss_mb()
+
+
+def _finite_mean(values: list[float]) -> float | None:
+    import math
+
+    finite = [float(v) for v in values if math.isfinite(float(v))]
+    return round(sum(finite) / len(finite), 4) if finite else None
+
+
+def _sanitize_json(value: Any) -> Any:
+    import math
+
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json(v) for v in value]
+    return value
 
 
 def _dir_bytes(folder: Path) -> int:
@@ -100,28 +159,43 @@ def _load_queries(paths: list[Path]) -> list[str]:
     return queries
 
 
-def _tie_aware_recall(scores: Any, got_ids: list[str], index_of: dict[str, int]) -> float:
-    """Recall@K of ``got_ids`` against the exact scores of one probe.
+def _tie_aware_recall(
+    scores: Any,
+    got_ids: list[str],
+    index_of: dict[str, int],
+    *,
+    k: int = K,
+) -> float:
+    """Recall@K of ``got_ids[:k]`` against the exact scores of one probe.
 
     The real library holds duplicate passages, so the exact k-th score is often
     shared by several rows and "the" top-k is not unique. A returned hit counts
     when its exact score is above the k-th best positive score, or ties it while
     the ideal set still has tied slots to fill - so an exact backend always
     scores 1.0, tie order included.
+
+    Inputs are explicitly truncated to ``got_ids[:k]`` and deduplicated in
+    return order so an over-fetched candidate list can never inflate Recall@K.
     """
     import numpy as np
 
-    got_rows = [index_of[asset_id] for asset_id in got_ids if asset_id in index_of]
+    seen: set[str] = set()
+    got_rows: list[int] = []
+    for asset_id in got_ids[:k]:
+        if asset_id in seen or asset_id not in index_of:
+            continue
+        seen.add(asset_id)
+        got_rows.append(index_of[asset_id])
     positive = scores > 0.0
     n_positive = int(positive.sum())
     if n_positive == 0:
         return float("nan")
-    k = min(K, n_positive)
-    s_k = np.sort(scores[positive])[::-1][k - 1]
+    effective_k = min(k, n_positive)
+    s_k = np.sort(scores[positive])[::-1][effective_k - 1]
     above = int((scores > s_k).sum())
     got_above = int((scores[got_rows] > s_k).sum()) if got_rows else 0
     got_tied = int((scores[got_rows] == s_k).sum()) if got_rows else 0
-    return (got_above + min(got_tied, k - above)) / k
+    return (got_above + min(got_tied, effective_k - above)) / effective_k
 
 
 def _open_backend(spec: str, *, dim: int, work: Path) -> Any:
@@ -131,14 +205,25 @@ def _open_backend(spec: str, *, dim: int, work: Path) -> Any:
 
 
 def _bench_backend(spec: str, *, ids: list[str], matrix: Any, queries: list[Any],
-                   probes: list[Any], work: Path, rounds: int) -> dict[str, Any]:
-    """Build one backend, then measure recall, latency, size, and open time."""
+                   probes: list[Any], work: Path, rounds: int,
+                   isolated: bool = False) -> dict[str, Any]:
+    """Build one backend, then measure recall, latency, size, open time, and RSS."""
+    import tracemalloc
+
     import numpy as np
 
     pool = [np.asarray(row, dtype=np.float32) for row in queries] + [
         np.asarray(row, dtype=np.float32) for row in probes
     ]
-    record: dict[str, Any] = {"backend": spec}
+    record: dict[str, Any] = {"backend": spec, "isolated_process": isolated}
+    rss_before = _rss_mb()
+    tracemalloc_started = False
+    if not tracemalloc.is_tracing():
+        try:
+            tracemalloc.start()
+            tracemalloc_started = True
+        except Exception:
+            tracemalloc_started = False
 
     start = time.perf_counter()
     backend = _open_backend(spec, dim=int(matrix.shape[1]), work=work)
@@ -147,19 +232,19 @@ def _bench_backend(spec: str, *, ids: list[str], matrix: Any, queries: list[Any]
 
     record["index_bytes"] = _dir_bytes(work)
 
-    # Recall against the exact result, shaped like production: over-fetch, truncate.
+    # Recall against the exact result, shaped like production: over-fetch, then truncate to K.
     index_of = {asset_id: row for row, asset_id in enumerate(ids)}
     recalls = []
     for vector in pool:
         scores = matrix @ vector
         got = backend.query(vector, max(K * CANDIDATE_OVERFETCH, CANDIDATE_FLOOR))
-        recalls.append(_tie_aware_recall(scores, [asset_id for asset_id, _sim in got], index_of))
+        recalls.append(_tie_aware_recall(scores, [asset_id for asset_id, _sim in got[:K]], index_of, k=K))
     recall_queries = recalls[: len(queries)]
     recall_probes = recalls[len(queries):]
     if recall_queries:
-        record["recall_at10_queries"] = round(sum(recall_queries) / len(recall_queries), 4)
+        record["recall_at10_queries"] = _finite_mean(recall_queries)
     if recall_probes:
-        record["recall_at10_probes"] = round(sum(recall_probes) / len(recall_probes), 4)
+        record["recall_at10_probes"] = _finite_mean(recall_probes)
 
     # Warm single-query latency: one unmeasured pass, then timed rounds.
     for vector in pool:
@@ -171,9 +256,29 @@ def _bench_backend(spec: str, *, ids: list[str], matrix: Any, queries: list[Any]
             backend.query(vector, max(K * CANDIDATE_OVERFETCH, CANDIDATE_FLOOR))
             samples.append((time.perf_counter_ns() - t0) / 1e6)
     samples.sort()
-    record["latency_p50_ms"] = round(_percentile(samples, 0.50), 3)
-    record["latency_p95_ms"] = round(_percentile(samples, 0.95), 3)
+    p50 = _percentile(samples, 0.50)
+    p95 = _percentile(samples, 0.95)
+    record["latency_p50_ms"] = round(p50, 3) if p50 == p50 else None
+    record["latency_p95_ms"] = round(p95, 3) if p95 == p95 else None
     record["latency_samples"] = len(samples)
+
+    rss_after = _rss_mb()
+    rss_peak = _peak_rss_mb()
+    py_peak_mb: float | None = None
+    if tracemalloc_started:
+        try:
+            _cur, peak_bytes = tracemalloc.get_traced_memory()
+            py_peak_mb = round(peak_bytes / (1024 * 1024), 2)
+        finally:
+            tracemalloc.stop()
+
+    record["rss_before_mb"] = round(rss_before, 1) if rss_before is not None else None
+    record["rss_after_mb"] = round(rss_after, 1) if rss_after is not None else None
+    record["rss_delta_mb"] = (
+        round(rss_after - rss_before, 1) if (rss_before is not None and rss_after is not None) else None
+    )
+    record["rss_peak_mb"] = round(rss_peak, 1) if rss_peak is not None else None
+    record["tracemalloc_peak_mb"] = py_peak_mb
 
     backend.close()
 
@@ -187,6 +292,57 @@ def _bench_backend(spec: str, *, ids: list[str], matrix: Any, queries: list[Any]
     return record
 
 
+def _run_backend_isolated(
+    spec: str,
+    *,
+    vectors: Path,
+    encoder: str,
+    query_paths: list[str],
+    probes: int,
+    rounds: int,
+    limit: int | None,
+    work: Path,
+    result_path: Path,
+) -> dict[str, Any]:
+    """Run one backend benchmark in a clean child process for isolated peak RSS."""
+    import subprocess
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "benchmarks.vector_index.bench_ann",
+        "--vectors",
+        str(vectors),
+        "--encoder",
+        encoder,
+        "--probes",
+        str(probes),
+        "--rounds",
+        str(rounds),
+        "--backends",
+        spec,
+        "--work",
+        str(work),
+        "--out",
+        str(result_path),
+        "--_worker",
+    ]
+    for qp in query_paths:
+        cmd.extend(["--queries", qp])
+    if limit is not None:
+        cmd.extend(["--limit", str(limit)])
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONUTF8"] = "1"
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise RuntimeError(f"isolated worker failed for backend {spec!r}: {proc.stderr[-1000:] or proc.stdout[-1000:]}")
+    payload = json.loads(result_path.read_text(encoding="utf-8"))
+    if not payload.get("backends"):
+        raise RuntimeError(f"isolated worker produced no backend record for {spec!r}")
+    return dict(payload["backends"][0])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--vectors", required=True, help="NPZ with ids, vectors (float32 n x dim), dim")
@@ -198,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backends", default="flat,usearch,sqlite-vec", help="comma separated subset")
     parser.add_argument("--work", default=None, help="scratch folder for the index files (default: temp)")
     parser.add_argument("--out", required=True, help="where to write the JSON report")
+    parser.add_argument("--no-isolate", action="store_true", help="run all backends in the current process")
+    parser.add_argument("--_worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     import numpy as np
@@ -260,40 +418,68 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         pass
 
-    baseline_rss = _rss_mb()
-    rss_now = baseline_rss
-    for spec in args.backends.split(","):
-        spec = spec.strip()
-        if not spec:
-            continue
+    specs = [spec.strip() for spec in args.backends.split(",") if spec.strip()]
+    isolate = (not args.no_isolate) and (not args._worker) and len(specs) > 1
+    for spec in specs:
         work = work_root / spec.replace("-", "_")
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True, exist_ok=True)
         print(f"[bench] {spec}: building over {n} x {dim} ...", flush=True)
-        record = _bench_backend(
-            spec, ids=ids, matrix=matrix, queries=encoded, probes=probes,
-            work=work, rounds=args.rounds,
-        )
-        rss_now = _rss_mb() or rss_now
-        record["rss_delta_mb"] = round((rss_now or 0) - (baseline_rss or 0), 1) if baseline_rss else None
+        if isolate:
+            worker_out = work_root / f"_worker_{spec.replace('-', '_')}.json"
+            record = _run_backend_isolated(
+                spec,
+                vectors=npz_path,
+                encoder=args.encoder,
+                query_paths=list(args.queries),
+                probes=args.probes,
+                rounds=args.rounds,
+                limit=args.limit,
+                work=work,
+                result_path=worker_out,
+            )
+        else:
+            record = _bench_backend(
+                spec,
+                ids=ids,
+                matrix=matrix,
+                queries=encoded,
+                probes=probes,
+                work=work,
+                rounds=args.rounds,
+                isolated=bool(args._worker),
+            )
         report["backends"].append(record)
-        print(f"[bench] {spec}: {json.dumps(record)}", flush=True)
+        print(f"[bench] {spec}: {json.dumps(_sanitize_json(record), allow_nan=False)}", flush=True)
 
-    out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    safe_report = _sanitize_json(report)
+    out_path.write_text(json.dumps(safe_report, indent=2, allow_nan=False), encoding="utf-8")
 
     # Console table
     print(f"\nn={n} dim={dim} queries={len(encoded)} probes={len(probes)} k={K}")
-    header = f"{'backend':<12}{'build_s':>9}{'size_mb':>9}{'R@10q':>8}{'R@10p':>8}{'p50_ms':>9}{'p95_ms':>9}{'open_s':>8}{'rss_mb':>8}"
+    header = (
+        f"{'backend':<12}{'build_s':>9}{'size_mb':>9}{'R@10q':>8}{'R@10p':>8}"
+        f"{'p50_ms':>9}{'p95_ms':>9}{'open_s':>8}{'rss_d':>8}{'rss_pk':>8}"
+    )
     print(header)
-    for record in report["backends"]:
+    for record in safe_report["backends"]:
+        rq = record.get("recall_at10_queries")
+        rp = record.get("recall_at10_probes")
+        p50 = record.get("latency_p50_ms")
+        p95 = record.get("latency_p95_ms")
+        op = record.get("open_from_disk_seconds")
+        rd = record.get("rss_delta_mb")
+        rpk = record.get("rss_peak_mb")
         print(
             f"{record['backend']:<12}{record['build_seconds']:>9.3f}"
             f"{record['index_bytes'] / (1024 * 1024):>9.1f}"
-            f"{record.get('recall_at10_queries', float('nan')):>8.4f}"
-            f"{record.get('recall_at10_probes', float('nan')):>8.4f}"
-            f"{record['latency_p50_ms']:>9.3f}{record['latency_p95_ms']:>9.3f}"
-            f"{record.get('open_from_disk_seconds', float('nan')):>8.3f}"
-            f"{record.get('rss_delta_mb') if record.get('rss_delta_mb') is not None else float('nan'):>8.1f}"
+            f"{rq if rq is not None else float('nan'):>8.4f}"
+            f"{rp if rp is not None else float('nan'):>8.4f}"
+            f"{p50 if p50 is not None else float('nan'):>9.3f}"
+            f"{p95 if p95 is not None else float('nan'):>9.3f}"
+            f"{op if op is not None else float('nan'):>8.3f}"
+            f"{rd if rd is not None else float('nan'):>8.1f}"
+            f"{rpk if rpk is not None else float('nan'):>8.1f}"
         )
     print(f"\nreport: {out_path}")
     return 0

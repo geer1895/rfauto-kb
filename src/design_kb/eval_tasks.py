@@ -49,6 +49,7 @@ library.
 
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -60,7 +61,13 @@ from .store import Store
 _TOOLS = (
     "find_designs_by_spec", "diagnose_design_issue",
     "export_prior_spec", "prior_bounds", "compare_design_assets",
+    "worked_case", "acceleration_plan", "nearest_eval", "waveform_search",
 )
+
+# Keys whose values echo caller-supplied request parameters and must never
+# satisfy answer expectations (anti-false-positive guard).
+_ECHO_WRAPPER_KEYS = frozenset({"query", "request", "inputs", "filters", "target_bounds"})
+_SPEC_ECHO_KEYS = frozenset({"template", "band", "substrate", "real_solver_only"})
 
 
 def load_tasks(path: Path) -> list[dict[str, Any]]:
@@ -139,14 +146,41 @@ def run_task(
     verified, total = 0, 0
     checks: list[str] = []
     if isinstance(citations, list) and citations:
-        verdict = service.verify_answer_citations(store, citations)
-        verified, total = verdict["verified"], verdict["total"]
-        if verdict["failed"]:
-            checks.append(f"{verdict['failed']} of {total} citations did not verify")
-    checks.extend(_failed_checks(outcome, task.get("expect") or {}))
+        quote_citations = [c for c in citations if isinstance(c, dict) and "quote" in c]
+        ref_citations = [c for c in citations if isinstance(c, dict) and "quote" not in c]
+        bad_entries = [c for c in citations if not isinstance(c, dict)]
+        echoed_strings = _echoed_strings(inputs)
+        if quote_citations:
+            verdict = service.verify_answer_citations(store, quote_citations)
+            for item in verdict.get("items", ()):
+                total += 1
+                q_norm = " ".join(str(item.get("quote") or "").split()).casefold()
+                if item.get("ok") and q_norm and q_norm in echoed_strings:
+                    checks.append(f"citation quote echoes input parameter {item.get('quote')!r}")
+                elif item.get("ok"):
+                    verified += 1
+            failed_quotes = total - verified
+            if failed_quotes and not any("echoes input" in c for c in checks):
+                checks.append(f"{failed_quotes} of {total} citations did not verify")
+        if ref_citations:
+            missing_refs = 0
+            for entry in ref_citations:
+                total += 1
+                aid = str(entry.get("asset_id") or "").strip()
+                if aid and service.get_asset_or_note(store, aid) is not None:
+                    verified += 1
+                else:
+                    missing_refs += 1
+            if missing_refs:
+                checks.append(f"{missing_refs} of {len(ref_citations)} citation references do not exist")
+        if bad_entries:
+            total += len(bad_entries)
+            checks.append(f"{len(bad_entries)} citation entries are malformed")
+    checks.extend(_failed_checks(outcome, task.get("expect") or {}, inputs=inputs))
+    ms_out = round(elapsed_ms, 2) if math.isfinite(elapsed_ms) else 0.0
     return {"number": task["number"], "id": task["id"], "tool": tool,
             "status": "failed" if checks else "passed", "checks_failed": checks,
-            "citations_verified": verified, "citations_total": total, "ms": round(elapsed_ms, 2)}
+            "citations_verified": verified, "citations_total": total, "ms": ms_out}
 
 
 def _call(store: Store, tool: str, inputs: dict[str, Any], **shared: Any) -> dict[str, Any]:
@@ -174,31 +208,89 @@ def _resolve_ids(store: Store, spec: dict[str, Any]) -> list[str]:
     return [hit["asset_id"] for hit in hits]
 
 
-def _failed_checks(outcome: dict[str, Any], expect: dict[str, Any]) -> list[str]:
+def _echoed_strings(inputs: dict[str, Any]) -> set[str]:
+    """Collect normalized string forms of caller inputs (excluding short generic tokens)."""
+    found: set[str] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, str):
+            norm = " ".join(value.split()).casefold()
+            if len(norm) >= 4:
+                found.add(norm)
+        elif isinstance(value, dict):
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(inputs)
+    return found
+
+
+def _strip_echoed_inputs(outcome: dict[str, Any], inputs: dict[str, Any] | None) -> dict[str, Any]:
+    """Return a shallowly filtered copy of ``outcome`` with echoed input sections removed."""
+    cleaned: dict[str, Any] = {}
+    inp = inputs or {}
+    for key, value in outcome.items():
+        if key in _ECHO_WRAPPER_KEYS:
+            continue
+        if key == "spec" and isinstance(value, dict):
+            cleaned[key] = {
+                sk: sv for sk, sv in value.items() if sk not in _SPEC_ECHO_KEYS
+            }
+            continue
+        if key in ("template", "band", "substrate", "real_solver_only") and key in inp:
+            if value == inp[key] or (inp[key] is None and value == ""):
+                continue
+        cleaned[key] = value
+    return cleaned
+
+
+def _failed_checks(
+    outcome: dict[str, Any],
+    expect: dict[str, Any],
+    *,
+    inputs: dict[str, Any] | None = None,
+) -> list[str]:
     """Every expectation the answer does not meet, each as one readable sentence."""
     failed: list[str] = []
+    answer = _strip_echoed_inputs(outcome, inputs)
     if "min_matches" in expect:
         if _match_count(outcome) < int(expect["min_matches"]):
             failed.append(f"found {_match_count(outcome)} match(es), wanted at least {expect['min_matches']}")
     if "template_family" in expect:
-        named = _families_named(outcome)
+        named = _families_named(answer)
         if str(expect["template_family"]) not in named:
             failed.append(f"no mention of template family {expect['template_family']!r} (named: {sorted(named)})")
     for path in expect.get("fields_present") or []:
-        if not _collect(outcome, _parts(path)):
+        if not _collect(answer, _parts(path)):
             failed.append(f"no field at {path}")
     for path, span in (expect.get("numeric_bounds") or {}).items():
-        values = _numbers(outcome, _parts(path))
-        if not any(float(span[0]) <= value <= float(span[1]) for value in values):
+        if (
+            not isinstance(span, (list, tuple))
+            or len(span) != 2
+            or not (_num(span[0]) and _num(span[1]))
+        ):
+            failed.append(f"invalid numeric_bounds span for {path}: {span!r}")
+            continue
+        lo, hi = float(span[0]), float(span[1])
+        values = _numbers(answer, _parts(path))
+        if not any(lo <= value <= hi for value in values):
             failed.append(f"no value at {path} within [{span[0]}, {span[1]}] (found {values[:5]})")
     for value_path, bounds_path in (expect.get("bounds_contain") or {}).items():
-        span = _collect(outcome, _parts(bounds_path))
+        span = _collect(answer, _parts(bounds_path))
         low = min((float(item["low"]) for item in span if isinstance(item, dict) and _num(item.get("low"))
                    and _num(item.get("high"))), default=None)
         high = max((float(item["high"]) for item in span if isinstance(item, dict) and _num(item.get("low"))
                     and _num(item.get("high"))), default=None)
-        values = _numbers(outcome, _parts(value_path))
-        if low is None or high is None or not any(low <= value <= high for value in values):
+        values = _numbers(answer, _parts(value_path))
+        if (
+            low is None
+            or high is None
+            or not (math.isfinite(low) and math.isfinite(high))
+            or not any(low <= value <= high for value in values)
+        ):
             failed.append(f"no value at {value_path} within the bounds at {bounds_path}")
     if "bounds_method" in expect and _meta(outcome).get("method") != expect["bounds_method"]:
         failed.append(f"bounds method is {_meta(outcome).get('method')!r}, wanted {expect['bounds_method']!r}")
@@ -223,10 +315,11 @@ def _meta(outcome: dict[str, Any]) -> dict[str, Any]:
 
 def _match_count(outcome: dict[str, Any]) -> int:
     """How many answers the tool found, by its own count or by the length of its main list."""
-    count = outcome.get("total_matches")
-    if isinstance(count, int):
-        return count
-    for name in ("hits", "points", "items", "diverse_seeds"):
+    for key in ("total_matches", "total", "n_good_facets"):
+        count = outcome.get(key)
+        if isinstance(count, int) and not isinstance(count, bool):
+            return count
+    for name in ("hits", "points", "items", "diverse_seeds", "best_examples", "neighbors", "basins"):
         found = outcome.get(name)
         if isinstance(found, list):
             return len(found)
@@ -250,7 +343,7 @@ def _numbers(outcome: Any, parts: list[str]) -> list[float]:
 
 
 def _num(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
 
 
 def _collect(value: Any, parts: list[str]) -> list[Any]:

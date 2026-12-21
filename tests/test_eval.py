@@ -224,6 +224,49 @@ def test_load_cases_validates_relevant_entries(tmp_path: Path) -> None:
     path.write_text("- query: q\n  expect: {file: x}\n  relevant: [{expect: {file: y}, grade: 9}]\n", encoding="utf-8")
     with pytest.raises(ValueError, match="grade"):
         load_cases(path)
+    bool_path = tmp_path / "bool_grade.yaml"
+    bool_path.write_text("- query: q\n  expect: {file: x}\n  relevant: [{expect: {file: y}, grade: true}]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="grade"):
+        load_cases(bool_path)
+
+
+def test_diff_reports_aligns_by_id_and_query_across_reorder_and_rejects_bool_nan() -> None:
+    baseline = {
+        "recall_at_k": 0.5,
+        "mrr": True,  # bool must never be accepted as a numeric metric
+        "ndcg_at_k": float("nan"),
+        "results": [
+            {"number": 1, "id": "q-alpha", "query": "alpha question", "status": "passed", "rank": 2},
+            {"number": 2, "query": "beta question", "status": "failed", "rank": None},
+            {"number": 3, "query": "removed question", "status": "passed", "rank": 1},
+        ],
+    }
+    current = {
+        "recall_at_k": 1.0,
+        "mrr": 0.9,
+        "ndcg_at_k": float("inf"),
+        "results": [
+            {"number": 1, "query": "inserted question", "status": "passed", "rank": 1},
+            {"number": 2, "query": "beta question", "status": "passed", "rank": 3},
+            {"number": 3, "id": "q-alpha", "query": "alpha question reworded", "status": "passed", "rank": 1},
+        ],
+    }
+    diff = diff_reports(baseline, current)
+    by_query = {row["query"]: row for row in diff["rows"]}
+    assert by_query["alpha question reworded"]["change"] == "up"
+    assert by_query["alpha question reworded"]["rank_before"] == 2
+    assert by_query["alpha question reworded"]["rank_after"] == 1
+    assert by_query["beta question"]["change"] == "up"
+    assert by_query["inserted question"]["change"] == "new"
+    assert by_query["removed question"]["change"] == "gone"
+    assert diff["moved"] == {"up": 2, "down": 0, "same": 0, "new": 1, "gone": 1}
+
+    metrics = {item["metric"]: item for item in diff["metrics"]}
+    assert metrics["mrr"]["before"] is None and metrics["mrr"]["delta"] is None
+    assert metrics["ndcg_at_k"]["before"] is None and metrics["ndcg_at_k"]["after"] is None
+    assert metrics["ndcg_at_k"]["delta"] is None
+    # Output must serialize strictly with allow_nan=False.
+    json.dumps(diff, allow_nan=False)
 
 
 def test_latency_is_reported_per_case_and_as_percentiles(lib: Store) -> None:

@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import platform
 import random
 import re
@@ -123,6 +124,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--rfauto-python, --rfauto-home, --work, --out and --recipe are required unless --rerender is given")
     if not 1 <= args.k <= 3:
         parser.error("--k must be between 1 and 3: rfauto's warm start takes at most three points")
+    if not args.rerender and not args.pilot and args.pairs < 1:
+        parser.error("--pairs must be at least 1")
+    if args.budget < 1:
+        parser.error("--budget must be at least 1")
     return args
 
 
@@ -216,8 +221,8 @@ def main(argv: list[str] | None = None) -> int:
                         args, cli, pair.history_points, bounds, recipe, recipe_text, pair.history_meta,
                     )
                 print(f"pair {index}/{args.pairs} done", file=sys.stderr, flush=True)
-            report["history_check"] = history_check(pairs, report["channel_movement"])
-            report["status"] = status_of(report["history_check"], report["channel_movement"])
+            report["history_check"] = history_check(pairs, report.get("channel_movement") or {"largest_move": 0.0, "took_every_point": False})
+            report["status"] = status_of(report["history_check"], report.get("channel_movement") or {"largest_move": 0.0, "took_every_point": False})
             code = 0 if report["status"] == "done" else 2
     except RfautoError as exc:
         report["status"] = f"failed: {exc}"
@@ -394,7 +399,7 @@ def points_of(runs: list[dict[str, Any]], study_prefix: str) -> list[Point]:
                 points.append(Point(
                     params=trial["params"], cost=float(trial["cost"]), metrics=trial.get("metrics") or {},
                     run_id=str(run["meta"].get("run_id", f"{study_prefix}_{number}")),
-                    trial_number=int(trial.get("trial_number", 0)),
+                    trial_number=int(trial["trial_number"]) if _is_number(trial.get("trial_number")) else 0,
                     study=run["meta"].get("study_name"),
                 ))
     return points
@@ -406,7 +411,19 @@ def versions_of(a_history_run_meta: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _sanitize_json(value: Any) -> Any:
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json(v) for v in value]
+    return value
 
 
 # --------------------------------------------------------------------- pairs
@@ -563,8 +580,12 @@ def status_of(check: dict[str, Any], spread: dict[str, Any]) -> str:
 
 def with_params(recipe: dict, params: dict[str, float]) -> str:
     copy = json.loads(json.dumps(recipe))
+    target = copy.setdefault("params", {})
     for name, value in params.items():
-        copy["params"][name] = value
+        if isinstance(target.get(name), dict) and "value" in target[name]:
+            target[name]["value"] = value
+        else:
+            target[name] = value
     return yaml.safe_dump(copy, allow_unicode=True, sort_keys=False)
 
 
@@ -633,12 +654,12 @@ def portable(text: str) -> bool:
 
 
 def write(out: Path, tag: str, report: dict[str, Any]) -> None:
-    safe = json.loads(json.dumps(redact(report), ensure_ascii=False, default=str))
-    text = json.dumps(safe, ensure_ascii=False, indent=1)
+    safe = _sanitize_json(json.loads(json.dumps(redact(report), ensure_ascii=False, default=str)))
+    text = json.dumps(safe, ensure_ascii=False, indent=1, allow_nan=False)
     if not portable(text):
         raise SystemExit("the report names a place on this machine; it was not written")
-    (out / f"{tag}.json").write_text(text, encoding="utf-8")
-    (out / f"{tag}.md").write_text(markdown(safe), encoding="utf-8")
+    (out / f"{tag}.json").write_text(text, encoding="utf-8", newline="\n")
+    (out / f"{tag}.md").write_text(markdown(safe), encoding="utf-8", newline="\n")
 
 
 def markdown(report: dict[str, Any]) -> str:

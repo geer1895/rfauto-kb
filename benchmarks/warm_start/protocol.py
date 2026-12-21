@@ -64,16 +64,23 @@ class Point:
         return tuple(round(self.params[name], 12) for name in sorted(self.params))
 
 
+def _finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
 def to_target(costs: list[float], target: float) -> int | None:
     """The 1-based trial at which the cost first reached the target, or None."""
+    if not _finite_number(target):
+        return None
     for index, cost in enumerate(costs):
-        if cost <= target:
+        if _finite_number(cost) and float(cost) <= float(target):
             return index + 1
     return None
 
 
 def best_cost(costs: list[float]) -> float | None:
-    return min(costs) if costs else None
+    finite = [float(c) for c in costs if _finite_number(c)]
+    return min(finite) if finite else None
 
 
 def select_prior(
@@ -97,8 +104,15 @@ def select_prior(
     """
     report = {"given": len(points), "at_or_below_target": 0, "within_margin": 0, "out_of_box": 0,
               "duplicate": 0}
+    invalid_cost = 0
+    valid_points: list[Point] = []
+    for point in points:
+        if not _finite_number(point.cost):
+            invalid_cost += 1
+            continue
+        valid_points.append(point)
     kept: dict[tuple[float, ...], Point] = {}
-    for point in sorted(points, key=lambda item: (item.cost, item.run_id, item.trial_number)):
+    for point in sorted(valid_points, key=lambda item: (float(item.cost), item.run_id, item.trial_number)):
         if point.cost <= target:
             report["at_or_below_target"] += 1
             continue
@@ -114,6 +128,8 @@ def select_prior(
             continue
         kept[vector] = point
     selected = list(kept.values())[: max(k, 0)]
+    if invalid_cost:
+        report["invalid_cost"] = invalid_cost
     report["selected"] = len(selected)
     return selected, report
 
@@ -127,12 +143,12 @@ def region_of(
     sit against an edge of the search box, the box may be cutting them off,
     which is worth knowing before anything is concluded about the search.
     """
-    reached = [point for point in points if point.cost <= target]
+    reached = [point for point in points if _finite_number(point.cost) and float(point.cost) <= target]
     if not reached:
         return None
     region: dict[str, Any] = {"n": len(reached)}
     for name, (low, high) in bounds.items():
-        values = [point.params[name] for point in reached if name in point.params]
+        values = [float(point.params[name]) for point in reached if _finite_number(point.params.get(name))]
         if not values:
             continue
         margin = 0.01 * (high - low)
@@ -147,9 +163,11 @@ def region_of(
 def _in_box(params: dict[str, Any], bounds: dict[str, tuple[float, float]]) -> bool:
     for name, (low, high) in bounds.items():
         value = params.get(name)
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
+        if not _finite_number(value):
             return False
-        if not low <= float(value) <= high:
+        if not (_finite_number(low) and _finite_number(high)):
+            return False
+        if not float(low) <= float(value) <= float(high):
             return False
     return True
 
@@ -292,15 +310,16 @@ def paired_summary(cold: list[ArmRecord], arm: list[ArmRecord], *, target: float
     A run that never gets there counts as one trial past the budget. That
     understates a miss, so the number of misses is reported next to the median.
     """
-    assert len(cold) == len(arm)
+    if len(cold) != len(arm):
+        raise ValueError(f"paired_summary requires equal-length arms, got {len(cold)} and {len(arm)}")
     arm_ttt = [_censored(to_target(record.costs, target), budget) for record in arm]
     cold_ttt = [_censored(to_target(record.costs, target), budget) for record in cold]
     arm_to_cold_best = [
-        _censored(to_target(record.costs, reference), budget)
+        _censored(to_target(record.costs, reference) if reference is not None else None, budget)
         for record, reference in zip(arm, (best_cost(record.costs) for record in cold), strict=True)
     ]
     cold_to_own_best = [
-        record.costs.index(min(record.costs)) + 1 if record.costs else budget + 1
+        record.costs.index(best) + 1 if (best := best_cost(record.costs)) is not None and best in record.costs else budget + 1
         for record in cold
     ]
     return {
@@ -308,7 +327,7 @@ def paired_summary(cold: list[ArmRecord], arm: list[ArmRecord], *, target: float
         "trials_to_target": _versus(cold_ttt, arm_ttt),
         "trials_to_cold_best": _versus(cold_to_own_best, arm_to_cold_best),
         "missed_target": sum(1 for record in arm if to_target(record.costs, target) is None),
-        "best_cost_median": _median([min(record.costs) for record in arm if record.costs]),
+        "best_cost_median": _median([best for record in arm if (best := best_cost(record.costs)) is not None]),
     }
 
 
@@ -342,5 +361,10 @@ def sign_test_p(wins: int, losses: int) -> float | None:
     decided = wins + losses
     if decided == 0:
         return None
-    tail = sum(math.comb(decided, i) for i in range(max(wins, losses), decided + 1)) / 2**decided
-    return min(1.0, 2 * tail)
+    tail_sum = sum(math.comb(decided, i) for i in range(max(wins, losses), decided + 1))
+    try:
+        tail = math.ldexp(tail_sum, -decided)
+    except OverflowError:
+        # Exact log-space fallback for very large decided counts (> 1023).
+        tail = math.exp(math.log(tail_sum) - decided * math.log(2.0))
+    return min(1.0, 2.0 * tail)

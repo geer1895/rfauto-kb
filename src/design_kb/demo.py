@@ -41,7 +41,11 @@ into a library of its own (the folder next to this one, named like it with
 - `datasheets/`: a datasheet as HTML (a table, a figure with a caption) and a
   page of measurement notes.
 - `data/`: a CSV table of limits and a YAML recipe.
-- `rf/`: a two-port Touchstone file, a SPICE netlist and a Verilog module.
+- `rf/`: a two-port Touchstone file (`DB`), a complex `RI` Touchstone file
+  (for Smith chart and waveform search), a SPICE netlist and a Verilog module.
+- `runs/`: a synthetic `wilkinson_power_divider` run folder with an `eval_point`
+  trajectory (for `case`, `accelerate` and `nearest-eval`).
+- `knowledge/`: a synthetic troubleshooting `rule` and `sensitivity_ranking`.
 - `cad/`: the same bracket as STEP, STL and DXF.
 - `board/`: a KiCad board with its Gerber and drill files.
 - `images/`: the same label as SVG and as PNG.
@@ -419,12 +423,141 @@ EVAL = """# Retrieval evaluation set for the demo folder. Run: dkb eval --set ev
   expect: {file: scripts/analyze.py, text: "load_s2p"}
 """
 
+S2P_RI = """!Sample complex RI two-port data written by dkb demo. Not a measurement.
+!Passive reciprocal sweep across 2.0-2.8 GHz for Smith chart and waveform demos
+# GHz S RI R 50
+2.0  -0.220  0.240  -0.420  0.560  -0.420  0.560  -0.180  0.120
+2.2  -0.120  0.140  -0.180  0.680  -0.180  0.680  -0.100  0.090
+2.4   0.080 -0.070   0.240  0.660   0.240  0.660   0.050 -0.040
+2.6   0.140  0.090   0.560  0.410   0.560  0.410   0.100  0.060
+2.8   0.240 -0.150   0.680  0.080   0.680  0.080   0.160 -0.100
+"""
+
+DEMO_RUN_META = """{
+  "run_id": "demo_wilkinson_001",
+  "study_name": "demo_wilkinson",
+  "model": "wilkinson_power_divider",
+  "adapter": "openems",
+  "status": "done",
+  "algorithm": "synthetic_demo_sweep",
+  "seed": 42,
+  "timestamp": "2026-01-01T00:00:00Z"
+}
+"""
+
+DEMO_RUN_RECIPE = """# Synthetic run recipe written by dkb demo.
+model: wilkinson_power_divider
+params:
+  arm_len_mm: {value: 18.4, unit: mm}
+  series_w_mm: {value: 0.36, unit: mm}
+  shunt_w_mm: {value: 1.08, unit: mm}
+  substrate: ro4350b
+objectives:
+  - name: s11_db_max_in_band
+    band: [2.3, 2.5]
+optimization:
+  params:
+    arm_len_mm: {low: 16.5, high: 21.5}
+    series_w_mm: {low: 0.25, high: 0.50}
+    shunt_w_mm: {low: 0.90, high: 1.30}
+setup:
+  solver: openems
+  freq_range_ghz: [2.0, 2.8]
+  points: 5
+"""
+
+DEMO_RUN_METRICS = """{
+  "cost": 0.18,
+  "band_ghz": [2.3, 2.5],
+  "params": {
+    "arm_len_mm": 18.4,
+    "series_w_mm": 0.36,
+    "shunt_w_mm": 1.08
+  },
+  "metrics": {
+    "s11_db_max_in_band": -19.3,
+    "s21_db_mean_in_band": -3.12
+  }
+}
+"""
+
+DEMO_TRIAL_0 = """{
+  "trial_number": 0,
+  "params": {"arm_len_mm": 20.6, "series_w_mm": 0.45, "shunt_w_mm": 1.22},
+  "metrics": {"s11_db_max_in_band": -9.8, "s21_db_mean_in_band": -3.55},
+  "cost": 1.45,
+  "state": "COMPLETE"
+}
+"""
+
+DEMO_TRIAL_1 = """{
+  "trial_number": 1,
+  "params": {"arm_len_mm": 19.5, "series_w_mm": 0.40, "shunt_w_mm": 1.15},
+  "metrics": {"s11_db_max_in_band": -13.1, "s21_db_mean_in_band": -3.31},
+  "cost": 0.82,
+  "state": "COMPLETE"
+}
+"""
+
+DEMO_TRIAL_2 = """{
+  "trial_number": 2,
+  "params": {"arm_len_mm": 18.8, "series_w_mm": 0.38, "shunt_w_mm": 1.10},
+  "metrics": {"s11_db_max_in_band": -16.2, "s21_db_mean_in_band": -3.19},
+  "cost": 0.41,
+  "state": "COMPLETE"
+}
+"""
+
+DEMO_TRIAL_3 = """{
+  "trial_number": 3,
+  "params": {"arm_len_mm": 18.4, "series_w_mm": 0.36, "shunt_w_mm": 1.08},
+  "metrics": {"s11_db_max_in_band": -19.3, "s21_db_mean_in_band": -3.12},
+  "cost": 0.18,
+  "state": "COMPLETE"
+}
+"""
+
+DEMO_RULES = """# Synthetic design rules written by dkb demo.
+rules:
+  - id: DEMO-R001
+    category: tuning
+    applicable_models: [wilkinson_power_divider]
+    description: If the centre frequency sits too high, lengthen arm_len_mm proportionally to f_meas / f_target.
+    formula: "L_new = L_old * (f_meas / f_target)"
+    hint: Adjust arm_len_mm before modifying shunt_w_mm.
+"""
+
+DEMO_SENSITIVITY = """# Synthetic sensitivity ranking written by dkb demo.
+schema: sensitivity.v1
+batch_id: demo_batch_01
+templates:
+  wilkinson_power_divider:
+    method: sobol
+    target_quantity: s11_db_max_in_band
+    n_samples: 32
+    seed: 42
+    source_run: demo_wilkinson_001
+    ranking:
+      - {param: arm_len_mm, elasticity: 0.72, score: 0.72}
+      - {param: series_w_mm, elasticity: 0.24, score: 0.24}
+      - {param: shunt_w_mm, elasticity: 0.05, score: 0.05}
+"""
+
 FILES = {
     "README.md": README, "eval.yaml": EVAL,
     "handbook/dividers.md": DIVIDERS, "handbook/couplers.md": COUPLERS,
     "datasheets/divider_datasheet.html": DATASHEET, "datasheets/review_notes.txt": NOTES,
     "data/limits.csv": LIMITS, "data/recipe.yaml": RECIPE,
-    "rf/divider.s2p": S2P, "rf/lowpass.sp": NETLIST, "rf/counter.v": VERILOG,
+    "rf/divider.s2p": S2P, "rf/divider_ri.s2p": S2P_RI, "rf/lowpass.sp": NETLIST, "rf/counter.v": VERILOG,
+    "runs/wilkinson_demo/meta.json": DEMO_RUN_META,
+    "runs/wilkinson_demo/recipe.snapshot.yaml": DEMO_RUN_RECIPE,
+    "runs/wilkinson_demo/results/metrics.json": DEMO_RUN_METRICS,
+    "runs/wilkinson_demo/trials/trial_0.json": DEMO_TRIAL_0,
+    "runs/wilkinson_demo/trials/trial_1.json": DEMO_TRIAL_1,
+    "runs/wilkinson_demo/trials/trial_2.json": DEMO_TRIAL_2,
+    "runs/wilkinson_demo/trials/trial_3.json": DEMO_TRIAL_3,
+    "knowledge/rules.yaml": DEMO_RULES,
+    "knowledge/sensitivity.yaml": DEMO_SENSITIVITY,
     "cad/bracket.step": STEP, "cad/bracket.stl": STL, "cad/outline.dxf": DXF,
     "board/board.kicad_pcb": KICAD, "board/board.top.gbr": GERBER, "board/board.drl": DRILL,
     "images/label.svg": SVG, "scripts/analyze.py": SCRIPT,

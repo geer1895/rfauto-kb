@@ -82,7 +82,7 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
             if not isinstance(entry, dict) or not isinstance(entry.get("expect"), dict):
                 raise ValueError(f"case {number}: every relevant entry needs an expect block")
             grade = entry.get("grade", 1)
-            if not isinstance(grade, int) or not 1 <= grade <= 3:
+            if isinstance(grade, bool) or not isinstance(grade, int) or not 1 <= grade <= 3:
                 raise ValueError(f"case {number}: a relevant grade is an integer from 1 to 3, not {grade!r}")
         cases.append({**item, "number": number})
     return cases
@@ -149,11 +149,13 @@ def evaluate(
         grades = _graded_page(store, page[:cutoff], entries, texts)
         ndcg, ap = _ndcg_at_k(grades, entries, k), _average_precision(grades, len(entries), k)
         results.append({
-            "number": case["number"], "query": case["query"], "status": "passed" if rank else "failed",
+            "number": case["number"],
+            **({"id": str(case["id"])} if case.get("id") is not None else {}),
+            "query": case["query"], "status": "passed" if rank else "failed",
             "rank": rank, "total_hits": total,
-            "ndcg": round(ndcg, 4) if ndcg is not None else None,
-            "ap": round(ap, 4) if ap is not None else None,
-            "ms": round(elapsed_ms, 2),
+            "ndcg": _clean_round(ndcg, 4),
+            "ap": _clean_round(ap, 4),
+            "ms": _clean_round(elapsed_ms, 2),
             "top": [{"kind": hit["kind"], "title": hit["title"],
                      "file": hit["files"][0]["rel_path"] if hit.get("files") else None,
                      "via": hit.get("retrieval_mode")}
@@ -165,8 +167,8 @@ def evaluate(
         "cases": len(results), "scored": len(scored), "skipped": len(results) - len(scored),
         "k": k, "mode": mode, "encoder": getattr(encoder, "name", None),
         "reranker": getattr(reranker, "name", None),
-        "recall_at_k": round(len(found) / len(scored), 4) if scored else None,
-        "mrr": round(sum(1 / item["rank"] for item in found) / len(scored), 4) if scored else None,
+        "recall_at_k": _clean_round(len(found) / len(scored), 4) if scored else None,
+        "mrr": _clean_round(sum(1 / item["rank"] for item in found) / len(scored), 4) if scored else None,
         "ndcg_at_k": _mean(item["ndcg"] for item in scored),
         "map": _mean(item["ap"] for item in scored),
         "latency_ms_p50": _round(_percentile(latencies, 0.50)),
@@ -175,24 +177,68 @@ def evaluate(
     }
 
 
+def _finite_num(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _clean_round(value: Any, ndigits: int) -> float | None:
+    if not _finite_num(value):
+        return None
+    return round(float(value), ndigits)
+
+
+def _index_cases(items: list[Any]) -> dict[tuple[Any, ...], dict[str, Any]]:
+    """Index report cases by stable ``id`` or normalized ``query`` (falling back to ``number``)."""
+    indexed: dict[tuple[Any, ...], dict[str, Any]] = {}
+    seen_counts: dict[tuple[Any, ...], int] = {}
+    for pos, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            continue
+        raw_id = item.get("id")
+        raw_query = item.get("query")
+        if raw_id is not None and not isinstance(raw_id, bool) and str(raw_id).strip():
+            base: tuple[Any, ...] = ("id", str(raw_id).strip())
+        elif isinstance(raw_query, str) and raw_query.strip():
+            norm = " ".join(raw_query.split()).casefold()
+            base = ("query", norm)
+        else:
+            num = item.get("number", pos)
+            base = ("number", num)
+        occ = seen_counts.get(base, 0)
+        seen_counts[base] = occ + 1
+        key = (*base, occ) if occ else base
+        indexed[key] = item
+    return indexed
+
+
 def diff_reports(baseline: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
     """Compare two saved ``--json`` reports, per case and per summary metric.
 
-    A pure function over the two reports: no store, no library. Every case of
-    either report comes back with its rank before and after and a mark —
-    ``up`` when it is answered better now, ``down`` when worse, ``same`` when
-    unchanged, ``new`` when only the current report has it, ``gone`` when only
-    the baseline has it — and every summary metric both reports carry comes
-    back with its delta. ``recall_down`` says whether recall@k fell.
+    A pure function over the two reports: no store, no library. Cases are
+    aligned by stable ``id`` when present, otherwise by normalized ``query``
+    (disambiguating duplicates in order), falling back to ``number`` only when
+    neither is available — so insertions, deletions, and reordering never
+    misalign unrelated queries. Every case comes back with its rank before and
+    after and a mark (``up`` / ``down`` / ``same`` / ``new`` / ``gone``), and
+    every summary metric both reports carry comes back with its delta.
     """
-    before = {item["number"]: item for item in baseline.get("results", []) if isinstance(item, dict)}
-    after = {item["number"]: item for item in current.get("results", []) if isinstance(item, dict)}
+    before = _index_cases(baseline.get("results", []))
+    after = _index_cases(current.get("results", []))
+    ordered_keys = list(dict.fromkeys([*before.keys(), *after.keys()]))
+    ordered_keys.sort(key=lambda key: (
+        (after.get(key) or before.get(key) or {}).get("number")
+        if _finite_num((after.get(key) or before.get(key) or {}).get("number"))
+        else float("inf"),
+        str(key),
+    ))
     rows = []
     counts = {"up": 0, "down": 0, "same": 0, "new": 0, "gone": 0}
-    for number in sorted(set(before) | set(after)):
-        was, now = before.get(number), after.get(number)
-        old_rank = was.get("rank") if was else None
-        new_rank = now.get("rank") if now else None
+    for key in ordered_keys:
+        was, now = before.get(key), after.get(key)
+        raw_old_rank = was.get("rank") if was else None
+        raw_new_rank = now.get("rank") if now else None
+        old_rank = int(raw_old_rank) if _finite_num(raw_old_rank) and int(raw_old_rank) > 0 else None
+        new_rank = int(raw_new_rank) if _finite_num(raw_new_rank) and int(raw_new_rank) > 0 else None
         if was is None:
             change = "new"
         elif now is None:
@@ -206,29 +252,34 @@ def diff_reports(baseline: dict[str, Any], current: dict[str, Any]) -> dict[str,
         else:
             change = "same"
         counts[change] += 1
-        rows.append({
-            "number": number,
-            "query": (now or was or {}).get("query", ""),
+        chosen = now or was or {}
+        row: dict[str, Any] = {
+            "number": chosen.get("number"),
+            "query": chosen.get("query", ""),
             "rank_before": old_rank, "rank_after": new_rank,
             "status_before": (was or {}).get("status"), "status_after": (now or {}).get("status"),
             "change": change,
-        })
+        }
+        if chosen.get("id") is not None and not isinstance(chosen.get("id"), bool):
+            row["id"] = str(chosen["id"])
+        rows.append(row)
     metrics = []
     for name in _SUMMARY_METRICS:
         if name not in baseline and name not in current:
             continue
-        old_value, new_value = baseline.get(name), current.get(name)
-        delta = None
-        if isinstance(old_value, (int, float)) and isinstance(new_value, (int, float)):
-            delta = round(new_value - old_value, 4)
+        old_raw, new_raw = baseline.get(name), current.get(name)
+        old_value = float(old_raw) if _finite_num(old_raw) else None
+        new_value = float(new_raw) if _finite_num(new_raw) else None
+        delta = round(new_value - old_value, 4) if (old_value is not None and new_value is not None) else None
         metrics.append({"metric": name, "before": old_value, "after": new_value, "delta": delta})
-    recall_before, recall_after = baseline.get("recall_at_k"), current.get("recall_at_k")
+    raw_rb, raw_ra = baseline.get("recall_at_k"), current.get("recall_at_k")
+    recall_before = float(raw_rb) if _finite_num(raw_rb) else None
+    recall_after = float(raw_ra) if _finite_num(raw_ra) else None
     return {
         "rows": rows, "metrics": metrics, "moved": counts,
         "recall_before": recall_before, "recall_after": recall_after,
         "recall_down": bool(
-            isinstance(recall_before, (int, float)) and isinstance(recall_after, (int, float))
-            and recall_after < recall_before
+            recall_before is not None and recall_after is not None and recall_after < recall_before
         ),
     }
 
@@ -300,11 +351,11 @@ def _percentile(values: list[float], q: float) -> float | None:
 
 
 def _round(value: float | None) -> float | None:
-    return round(value, 2) if value is not None else None
+    return _clean_round(value, 2)
 
 
 def _mean(values: Any) -> float | None:
-    known = [value for value in values if value is not None]
+    known = [float(value) for value in values if _finite_num(value)]
     return round(sum(known) / len(known), 4) if known else None
 
 
