@@ -35,6 +35,8 @@ _SYMPTOM_LABELS: dict[str, str] = {
     "impedance_mismatch": "Impedance Mismatch",
     "geometry_or_mesh_fail": "Geometry / Mesh Fail",
     "convergence_or_timeout": "Convergence / Timeout",
+    "mesh_non_convergence": "Mesh Non-Convergence",
+    "fdtd_energy_trapped": "FDTD Energy Trapped",
     "spec_margin_fail": "Spec Margin Fail",
     "unspecified_failure": "Unspecified Failure",
 }
@@ -52,6 +54,25 @@ _SYMPTOM_RULE_TERMS: dict[str, tuple[str, ...]] = {
     "impedance_mismatch": ("impedance", "mismatch", "vswr", "matching", "z0"),
     "geometry_or_mesh_fail": ("geometry", "mesh", "meshing", "overlap", "intersect", "port"),
     "convergence_or_timeout": ("converge", "convergence", "diverge", "timeout", "adaptive", "pass"),
+    "mesh_non_convergence": (
+        "mesh",
+        "non_convergence",
+        "adaptive",
+        "pass",
+        "delta",
+        "tetrahedra",
+        "converge",
+        "convergence",
+    ),
+    "fdtd_energy_trapped": (
+        "fdtd",
+        "openems",
+        "energy",
+        "trapped",
+        "decay",
+        "timestep",
+        "cavity",
+    ),
     "spec_margin_fail": ("margin", "spec", "violation", "tolerance", "threshold"),
     "unspecified_failure": ("fail", "failure", "infeasible"),
 }
@@ -115,6 +136,25 @@ _REASON_SPEC_MARGIN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:below|above|out\s+of|failed)\s+spec", re.I),
 )
 
+_REASON_MESH_NON_CONV_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"网格不收敛|自适应网格未收敛"),
+    re.compile(r"\bmesh[\s_-]+non[\s_-]?converg", re.I),
+    re.compile(r"\bdelta[\s_-]*s[\s_-]*stall", re.I),
+    re.compile(
+        r"adaptive\s+pass(?:es)?\b.{0,40}(?:did\s+not\s+converg|not\s+converg|stall|exhaust|max(?:imum)?\s+pass)",
+        re.I,
+    ),
+    re.compile(r"delta\s*s\b.{0,30}\bstall(?:ed|ing)?\b", re.I),
+)
+
+_REASON_FDTD_TRAPPED_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"能量未衰减|能量滞留|能量陷波"),
+    re.compile(r"\bfdtd[\s_-]+energy[\s_-]+trapped\b", re.I),
+    re.compile(r"\benergy[\s_-]+trapped\b", re.I),
+    re.compile(r"max\.?\s+number\s+of\s+timesteps\s+(?:was\s+)?reached", re.I),
+    re.compile(r"openems\b.{0,50}(?:high|residual|trapped)\s+energy", re.I),
+)
+
 # High-precision patterns only for unstructured asset text (avoids benign false positives).
 _TEXT_PASSIVITY_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"无源性"),
@@ -157,6 +197,23 @@ _TEXT_SPEC_MARGIN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"spec[\s_-]*violation", re.I),
     re.compile(r"(?:out\s+of|below)\s+spec", re.I),
     re.compile(r"margin\s+(?:fail|violation)", re.I),
+)
+
+_TEXT_MESH_NON_CONV_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"网格不收敛|自适应网格未收敛"),
+    re.compile(r"\bmesh[\s_-]+non[\s_-]?converg", re.I),
+    re.compile(r"\bdelta[\s_-]*s[\s_-]*stall", re.I),
+    re.compile(
+        r"adaptive\s+pass(?:es)?\b.{0,40}(?:did\s+not\s+converg|not\s+converg|stall|exhaust)",
+        re.I,
+    ),
+)
+
+_TEXT_FDTD_TRAPPED_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"能量未衰减|能量滞留"),
+    re.compile(r"\bfdtd[\s_-]+energy[\s_-]+trapped\b", re.I),
+    re.compile(r"\benergy[\s_-]+trapped\b", re.I),
+    re.compile(r"max\.?\s+number\s+of\s+timesteps\s+(?:was\s+)?reached", re.I),
 )
 
 _FREQ_SHIFT_REL_THRESH = 0.03
@@ -353,6 +410,12 @@ def _derive_structured_symptoms(
         if _matches_any(_REASON_CONVERGE_PATTERNS, joined):
             symptoms.add("convergence_or_timeout")
             matched_specific = True
+        if _matches_any(_REASON_MESH_NON_CONV_PATTERNS, joined):
+            symptoms.add("mesh_non_convergence")
+            matched_specific = True
+        if _matches_any(_REASON_FDTD_TRAPPED_PATTERNS, joined):
+            symptoms.add("fdtd_energy_trapped")
+            matched_specific = True
         if _matches_any(_REASON_SPEC_MARGIN_PATTERNS, joined):
             symptoms.add("spec_margin_fail")
             matched_specific = True
@@ -373,6 +436,10 @@ def _derive_structured_symptoms(
             symptoms.add("geometry_or_mesh_fail")
         if _matches_any(_TEXT_CONVERGE_PATTERNS, snippet):
             symptoms.add("convergence_or_timeout")
+        if _matches_any(_TEXT_MESH_NON_CONV_PATTERNS, snippet):
+            symptoms.add("mesh_non_convergence")
+        if _matches_any(_TEXT_FDTD_TRAPPED_PATTERNS, snippet):
+            symptoms.add("fdtd_energy_trapped")
         if _matches_any(_TEXT_SPEC_MARGIN_PATTERNS, snippet):
             symptoms.add("spec_margin_fail")
 

@@ -1,0 +1,740 @@
+"""Citation-locked side-by-side datasheet and laminate comparison matrix.
+
+Queries recorded assets (plus ``design_facets`` and ``fields_json``) for each
+requested part or laminate name and assembles a comparison matrix using ONLY
+explicitly recorded values. Missing values are always ``None``; nothing is
+interpolated, estimated, or copied across parts.
+
+Every output carries ``derived=True`` and ``not_a_solver_result=True``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections.abc import Sequence
+from typing import Any
+
+from .store import STATUS_MISSING, Store
+
+_MAX_SNIPPET = 220
+_CONFLICT_REL_SPREAD = 0.10
+_FLOAT_PAT = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+
+# Canonical metric specifications:
+# canonical_name -> (aliases, default_unit, conflict_sensitive)
+_METRIC_SPECS: dict[str, tuple[tuple[str, ...], str, bool]] = {
+    "dk": (("dk", "er", "eps_r", "epsilon_r", "permittivity", "dielectric_constant"), "", True),
+    "df": (("df", "loss_tangent", "tan_d", "tand", "dissipation_factor"), "", True),
+    "h_mm": (("h_mm", "thickness_mm", "substrate_thickness_mm", "thickness"), "mm", True),
+    "freq_ghz": (("freq_ghz", "frequency_ghz", "f0_ghz"), "GHz", False),
+    "f_min_ghz": (("f_min_ghz", "fmin_ghz"), "GHz", False),
+    "f_max_ghz": (("f_max_ghz", "fmax_ghz"), "GHz", False),
+    "gain_db": (("gain_db", "gain"), "dB", True),
+    "nf_db": (("nf_db", "nf", "noise_figure", "noise_figure_db"), "dB", True),
+    "p1db_dbm": (("p1db_dbm", "p1db", "op1db_dbm", "op1db"), "dBm", True),
+    "ip3_dbm": (("ip3_dbm", "ip3", "oip3_dbm", "oip3", "iip3_dbm", "iip3"), "dBm", True),
+    "s11_min_db": (("s11_min_db", "s11_db", "return_loss_db"), "dB", False),
+    "s21_min_db": (("s21_min_db", "s21_db", "insertion_loss_db"), "dB", False),
+    "power_w": (("power_w", "pout_w", "power"), "W", True),
+    "z0_ohm": (("z0_ohm", "z0", "impedance_ohm", "impedance"), "ohm", True),
+    "vswr": (("vswr",), "", True),
+    "tg_c": (("tg_c", "tg"), "C", True),
+    "cte": (("cte", "cte_ppm_c"), "ppm/C", True),
+}
+
+_ALIAS_TO_CANONICAL: dict[str, str] = {
+    alias.lower(): canon
+    for canon, (aliases, _, _) in _METRIC_SPECS.items()
+    for alias in aliases
+}
+
+# Unit conversion factors to each metric's canonical unit.
+_LENGTH_TO_MM: dict[str, float] = {
+    "mm": 1.0,
+    "cm": 10.0,
+    "m": 1000.0,
+    "um": 0.001,
+    "µm": 0.001,
+    "mil": 0.0254,
+    "mils": 0.0254,
+    "in": 25.4,
+    "inch": 25.4,
+}
+_FREQ_TO_GHZ: dict[str, float] = {
+    "ghz": 1.0,
+    "mhz": 1e-3,
+    "khz": 1e-6,
+    "hz": 1e-9,
+}
+
+# Strict text regexes anchored to explicit key/value separators (`=` or `:`).
+_TEXT_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
+    (
+        "dk",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:dk|d_k|er|e_r|eps_?r|ε\s*_?\s*r|dielectric\s+constant|permittivity)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "",
+    ),
+    (
+        "df",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:df|d_f|tan\s*_?\s*[dδ]|tand|loss\s+tangent|dissipation\s+factor)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "",
+    ),
+    (
+        "h_mm",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:h_mm|thickness_mm|substrate\s+thickness|thickness|height|h)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(mm|cm|um|µm|mils?|inch|in|m)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "mm",
+    ),
+    (
+        "f_min_ghz",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:f_min_ghz|fmin_ghz|f_min|fmin)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(ghz|mhz|khz|hz)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "GHz",
+    ),
+    (
+        "f_max_ghz",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:f_max_ghz|fmax_ghz|f_max|fmax)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(ghz|mhz|khz|hz)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "GHz",
+    ),
+    (
+        "freq_ghz",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:freq_ghz|frequency_ghz|frequency|freq|f0)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(ghz|mhz|khz|hz)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "GHz",
+    ),
+    (
+        "gain_db",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:gain_db|gain)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(db)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "dB",
+    ),
+    (
+        "nf_db",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:nf_db|noise\s+figure|nf)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(db)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "dB",
+    ),
+    (
+        "p1db_dbm",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:p1db_dbm|op1db_dbm|op1db|p1db)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(dbm)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "dBm",
+    ),
+    (
+        "ip3_dbm",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:ip3_dbm|oip3_dbm|iip3_dbm|oip3|iip3|ip3)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(dbm)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "dBm",
+    ),
+    (
+        "s11_min_db",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:s11_min_db|s11_min|s11|return\s+loss)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(db)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "dB",
+    ),
+    (
+        "s21_min_db",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:s21_min_db|s21_min|s21|insertion\s+loss)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(db)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "dB",
+    ),
+    (
+        "power_w",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:power_w|pout_w|power)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(w|mw)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "W",
+    ),
+    (
+        "z0_ohm",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:z0_ohm|z_?0|impedance)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(ohm|ohms|Ω)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "ohm",
+    ),
+    (
+        "vswr",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:vswr)\s*[:=]\s*{_FLOAT_PAT}(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "",
+    ),
+    (
+        "tg_c",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:tg_c|tg)\s*[:=]\s*{_FLOAT_PAT}\s*(?:°\s*)?(c)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "C",
+    ),
+    (
+        "cte",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:cte_ppm_c|cte)\s*[:=]\s*{_FLOAT_PAT}\s*(ppm/°?c|ppm/c)?",
+            re.IGNORECASE,
+        ),
+        "ppm/C",
+    ),
+]
+
+_IDENTITY_KEYS = (
+    "substrate",
+    "part",
+    "part_name",
+    "part_number",
+    "material",
+    "laminate",
+    "device",
+    "model",
+    "name",
+)
+
+
+def _escape_like(term: str) -> str:
+    """Escape SQL LIKE wildcards using backslash as the ESCAPE character."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _compile_part_regex(name: str) -> re.Pattern[str]:
+    """Compile a case-insensitive matcher for a part name.
+
+    Uses alphanumeric word boundaries when the name starts/ends with an
+    alphanumeric character so ``FR4`` does not match ``XFR40``, while keeping
+    literal substring matching for punctuation-only inputs like ``%``.
+    """
+    escaped = re.escape(name)
+    prefix = r"(?<![A-Za-z0-9])" if name[0].isalnum() else ""
+    suffix = r"(?![A-Za-z0-9])" if name[-1].isalnum() else ""
+    return re.compile(f"{prefix}{escaped}{suffix}", re.IGNORECASE)
+
+
+def _to_finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return num if math.isfinite(num) else None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            num = float(text)
+            return num if math.isfinite(num) else None
+        except ValueError:
+            return None
+    return None
+
+
+def _clip_snippet(text: str, limit: int = _MAX_SNIPPET) -> str:
+    cleaned = " ".join(text.split()).strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: limit - 3].rstrip() + "..."
+
+
+def _convert_unit(canon: str, value: float, raw_unit: str | None) -> tuple[float, str]:
+    default_unit = _METRIC_SPECS[canon][1]
+    if not raw_unit:
+        return value, default_unit
+    unit_low = raw_unit.strip().lower()
+    if canon == "h_mm":
+        factor = _LENGTH_TO_MM.get(unit_low)
+        if factor is not None:
+            return value * factor, "mm"
+    elif canon in ("freq_ghz", "f_min_ghz", "f_max_ghz"):
+        factor = _FREQ_TO_GHZ.get(unit_low)
+        if factor is not None:
+            return value * factor, "GHz"
+    elif canon == "power_w":
+        if unit_low == "mw":
+            return value * 1e-3, "W"
+        if unit_low == "w":
+            return value, "W"
+    elif canon == "z0_ohm" and unit_low in ("ohm", "ohms", "ω"):
+        return value, "ohm"
+    elif canon == "tg_c" and unit_low == "c":
+        return value, "C"
+    elif canon == "cte" and unit_low.startswith("ppm"):
+        return value, "ppm/C"
+    return value, default_unit
+
+
+def _canonical_key(name: str) -> str | None:
+    return _ALIAS_TO_CANONICAL.get(name.strip().lower())
+
+
+def _extract_identity_strings(fields: dict[str, Any], facet_substrate: str) -> list[str]:
+    found: list[str] = []
+    if facet_substrate:
+        found.append(facet_substrate)
+    for key in _IDENTITY_KEYS:
+        val = fields.get(key)
+        if isinstance(val, str) and val.strip():
+            found.append(val.strip())
+        elif isinstance(val, dict):
+            for sub_key in ("name", "material", "part", "model", "substrate"):
+                sub_val = val.get(sub_key)
+                if isinstance(sub_val, str) and sub_val.strip():
+                    found.append(sub_val.strip())
+    return found
+
+
+def _asset_fields_belong_to_part(
+    part_pat: re.Pattern[str],
+    all_part_pats: list[tuple[str, re.Pattern[str]]],
+    part_name: str,
+    title: str,
+    fields: dict[str, Any],
+    facet_substrate: str,
+) -> bool:
+    """Guard against attributing one part's ``fields_json`` to another part mentioned in prose."""
+    id_strings = _extract_identity_strings(fields, facet_substrate)
+    if id_strings:
+        return any(part_pat.search(s) for s in id_strings)
+    if part_pat.search(title):
+        other_in_title = any(
+            other_name != part_name and other_pat.search(title)
+            for other_name, other_pat in all_part_pats
+        )
+        return not other_in_title
+    return False
+
+
+def _flatten_metric_fields(
+    fields: dict[str, Any],
+    *,
+    prefix: str = "",
+) -> list[tuple[str, str, float, str, str]]:
+    """Yield ``(canonical_metric, raw_key, value, unit, snippet)`` from nested dicts."""
+    out: list[tuple[str, str, float, str, str]] = []
+    for raw_k, raw_v in fields.items():
+        key_str = str(raw_k)
+        full_key = f"{prefix}.{key_str}" if prefix else key_str
+        if isinstance(raw_v, dict):
+            out.extend(_flatten_metric_fields(raw_v, prefix=full_key))
+            continue
+        canon = _canonical_key(key_str)
+        if canon is None:
+            continue
+        num = _to_finite_float(raw_v)
+        if num is None:
+            continue
+        unit = _METRIC_SPECS[canon][1]
+        snippet = _clip_snippet(f"{full_key} = {raw_v}")
+        out.append((canon, full_key, num, unit, snippet))
+    return out
+
+
+def _nearest_anchor_for_span(
+    line: str,
+    match_start: int,
+    part_pat: re.Pattern[str],
+    all_part_pats: list[tuple[str, re.Pattern[str]]],
+    part_name: str,
+) -> bool:
+    """Return True only when ``part_name`` is the closest queried anchor on ``line``."""
+    anchors: list[tuple[int, str]] = []
+    for other_name, other_pat in all_part_pats:
+        for m in other_pat.finditer(line):
+            anchors.append((m.start(), other_name))
+    if not anchors:
+        return False
+    # If only the target part appears on this line, every match on the line is anchored to it.
+    distinct_parts = {name for _, name in anchors}
+    if distinct_parts == {part_name}:
+        return True
+    # Multiple queried parts on one line: anchor to the closest preceding part mention.
+    preceding = [(pos, name) for pos, name in anchors if pos <= match_start]
+    if not preceding:
+        return False
+    preceding.sort(key=lambda item: item[0])
+    return preceding[-1][1] == part_name
+
+
+def _extract_from_text_lines(
+    text: str,
+    part_name: str,
+    part_pat: re.Pattern[str],
+    all_part_pats: list[tuple[str, re.Pattern[str]]],
+    allowed_canon: set[str] | None,
+) -> list[tuple[str, float, str, str]]:
+    """Extract ``(canonical_metric, value, unit, snippet)`` anchored to ``part_name``."""
+    results: list[tuple[str, float, str, str]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or not part_pat.search(line):
+            continue
+        for canon, pat, _ in _TEXT_PATTERNS:
+            if allowed_canon is not None and canon not in allowed_canon:
+                continue
+            for match in pat.finditer(line):
+                if not _nearest_anchor_for_span(
+                    line, match.start(), part_pat, all_part_pats, part_name
+                ):
+                    continue
+                num = _to_finite_float(match.group(1))
+                if num is None:
+                    continue
+                raw_unit = match.group(2) if match.lastindex and match.lastindex >= 2 else None
+                conv_val, unit = _convert_unit(canon, num, raw_unit)
+                if not math.isfinite(conv_val):
+                    continue
+                results.append((canon, conv_val, unit, _clip_snippet(line)))
+    return results
+
+
+def _query_candidate_assets(
+    store: Store,
+    name: str,
+    part_pat: re.Pattern[str],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Fetch matching assets for ``name`` using escaped parameterized SQL LIKE."""
+    like_arg = f"%{_escape_like(name)}%"
+    sql = """
+        SELECT
+            a.asset_id,
+            a.title,
+            a.text,
+            a.fields_json,
+            COALESCE(df.substrate, '') AS facet_substrate,
+            COALESCE(
+                (
+                    SELECT f.rel_path
+                    FROM file_assets fa
+                    JOIN files f ON f.file_id = fa.file_id
+                    WHERE fa.asset_id = a.asset_id AND f.status != ?
+                    ORDER BY fa.ordinal ASC
+                    LIMIT 1
+                ),
+                ''
+            ) AS rel_path
+        FROM assets a
+        LEFT JOIN design_facets df ON df.asset_id = a.asset_id
+        WHERE a.title LIKE ? ESCAPE '\\'
+           OR a.text LIKE ? ESCAPE '\\'
+           OR a.fields_json LIKE ? ESCAPE '\\'
+           OR COALESCE(df.substrate, '') LIKE ? ESCAPE '\\'
+        ORDER BY a.asset_id ASC
+        LIMIT ?
+    """
+    fetch_limit = max(limit * 4, 50)
+    rows = store.conn.execute(
+        sql,
+        (STATUS_MISSING, like_arg, like_arg, like_arg, like_arg, fetch_limit),
+    ).fetchall()
+
+    matched: list[dict[str, Any]] = []
+    for row in rows:
+        title = str(row["title"] or "")
+        text = str(row["text"] or "")
+        fields_raw = str(row["fields_json"] or "{}")
+        facet_substrate = str(row["facet_substrate"] or "")
+        haystack = "\n".join((title, text, fields_raw, facet_substrate))
+        if not part_pat.search(haystack):
+            continue
+        try:
+            fields = json.loads(fields_raw)
+        except json.JSONDecodeError:
+            fields = {}
+        if not isinstance(fields, dict):
+            fields = {}
+        matched.append({
+            "asset_id": str(row["asset_id"]),
+            "title": title,
+            "text": text,
+            "fields": fields,
+            "facet_substrate": facet_substrate,
+            "rel_path": str(row["rel_path"] or ""),
+        })
+        if len(matched) >= limit:
+            break
+    return matched
+
+
+def _dedupe_observations(obs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse identical ``(value, asset_id)`` hits while preserving distinct values."""
+    # Prefer structured "fields" entries over regex "text" entries for the same asset/value.
+    ordered = sorted(
+        obs,
+        key=lambda item: (0 if item["source"] == "fields" else 1, item["asset_id"], item["value"]),
+    )
+    seen_exact: set[tuple[str, float]] = set()
+    kept: list[dict[str, Any]] = []
+    for item in ordered:
+        key = (item["asset_id"], round(item["value"], 9))
+        if key in seen_exact:
+            continue
+        seen_exact.add(key)
+        kept.append(item)
+    return kept
+
+
+def _distinct_values(obs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    distinct: list[dict[str, Any]] = []
+    for item in obs:
+        if any(
+            math.isclose(item["value"], prev["value"], rel_tol=1e-6, abs_tol=1e-9)
+            for prev in distinct
+        ):
+            continue
+        distinct.append(item)
+    return distinct
+
+
+def _relative_spread(values: Sequence[float]) -> float:
+    if len(values) < 2:
+        return 0.0
+    vmin = min(values)
+    vmax = max(values)
+    denom = max(max(abs(v) for v in values), 1e-12)
+    return (vmax - vmin) / denom
+
+
+def compare_parts(
+    store: Store,
+    names: Sequence[str],
+    *,
+    metrics: Sequence[str] | None = None,
+    limit_per_part: int = 20,
+) -> dict[str, Any]:
+    """Build a citation-locked comparison matrix for parts/laminates in ``store``.
+
+    Parameters
+    ----------
+    store:
+        Open :class:`~design_kb.store.Store` to query.
+    names:
+        Part or laminate names to compare (e.g. ``["RO4350B", "FR4"]``).
+    metrics:
+        Optional explicit metric names to include in the matrix. Aliases such as
+        ``"er"``/``"dk"`` or ``"loss_tangent"``/``"df"`` are resolved while
+        preserving the requested key names in the returned matrix. When omitted,
+        all canonical metrics with at least one recorded citation are returned.
+    limit_per_part:
+        Maximum matched assets inspected per part name.
+    """
+    cleaned_names: list[str] = []
+    seen_lower: set[str] = set()
+    for raw in names:
+        name = str(raw or "").strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key not in seen_lower:
+            seen_lower.add(key)
+            cleaned_names.append(name)
+
+    if metrics is not None:
+        requested_metrics: list[str] = []
+        canon_to_output_keys: dict[str, list[str]] = {}
+        seen_m: set[str] = set()
+        for raw_m in metrics:
+            m_name = str(raw_m or "").strip()
+            if not m_name or m_name in seen_m:
+                continue
+            seen_m.add(m_name)
+            requested_metrics.append(m_name)
+            canon = _canonical_key(m_name)
+            if canon is not None:
+                canon_to_output_keys.setdefault(canon, []).append(m_name)
+        allowed_canon: set[str] | None = set(canon_to_output_keys)
+    else:
+        requested_metrics = []
+        canon_to_output_keys = {canon: [canon] for canon in _METRIC_SPECS}
+        allowed_canon = None
+
+    if not cleaned_names or limit_per_part <= 0:
+        matrix = {m: {p: None for p in cleaned_names} for m in requested_metrics}
+        coverage = {
+            p: {
+                "matched_assets": 0,
+                "populated_metrics": 0,
+                "missing_metrics": list(requested_metrics),
+            }
+            for p in cleaned_names
+        }
+        return {
+            "parts": cleaned_names,
+            "metrics": requested_metrics,
+            "matrix": matrix,
+            "coverage": coverage,
+            "conflicts": [],
+            "derived": True,
+            "not_a_solver_result": True,
+        }
+
+    limit = max(1, int(limit_per_part))
+    part_pats = [(name, _compile_part_regex(name)) for name in cleaned_names]
+
+    # part_name -> canonical_metric -> list[observation]
+    observations: dict[str, dict[str, list[dict[str, Any]]]] = {name: {} for name in cleaned_names}
+    matched_counts: dict[str, int] = {name: 0 for name in cleaned_names}
+
+    for part_name, part_pat in part_pats:
+        assets = _query_candidate_assets(store, part_name, part_pat, limit)
+        matched_counts[part_name] = len(assets)
+        for asset in assets:
+            aid = asset["asset_id"]
+            title = asset["title"]
+            rel_path = asset["rel_path"]
+
+            if _asset_fields_belong_to_part(
+                part_pat,
+                part_pats,
+                part_name,
+                title,
+                asset["fields"],
+                asset["facet_substrate"],
+            ):
+                for canon, _raw_k, num, unit, snippet in _flatten_metric_fields(asset["fields"]):
+                    if allowed_canon is not None and canon not in allowed_canon:
+                        continue
+                    observations[part_name].setdefault(canon, []).append({
+                        "value": num,
+                        "unit": unit,
+                        "asset_id": aid,
+                        "title": title,
+                        "rel_path": rel_path,
+                        "snippet": snippet,
+                        "source": "fields",
+                    })
+
+            if asset["text"]:
+                for canon, num, unit, snippet in _extract_from_text_lines(
+                    asset["text"], part_name, part_pat, part_pats, allowed_canon
+                ):
+                    observations[part_name].setdefault(canon, []).append({
+                        "value": num,
+                        "unit": unit,
+                        "asset_id": aid,
+                        "title": title,
+                        "rel_path": rel_path,
+                        "snippet": snippet,
+                        "source": "text",
+                    })
+
+            # Also accept anchored metric patterns from title when title matches part_name.
+            if title and part_pat.search(title):
+                for canon, num, unit, snippet in _extract_from_text_lines(
+                    title, part_name, part_pat, part_pats, allowed_canon
+                ):
+                    observations[part_name].setdefault(canon, []).append({
+                        "value": num,
+                        "unit": unit,
+                        "asset_id": aid,
+                        "title": title,
+                        "rel_path": rel_path,
+                        "snippet": snippet,
+                        "source": "text",
+                    })
+
+    if metrics is not None:
+        out_metrics = requested_metrics
+    else:
+        present_canons = {
+            canon
+            for by_canon in observations.values()
+            for canon, hits in by_canon.items()
+            if hits
+        }
+        out_metrics = [canon for canon in _METRIC_SPECS if canon in present_canons]
+
+    matrix: dict[str, dict[str, dict[str, Any] | None]] = {}
+    conflicts: list[dict[str, Any]] = []
+
+    for out_key in out_metrics:
+        canon = _canonical_key(out_key)
+        row: dict[str, dict[str, Any] | None] = {}
+        for part_name in cleaned_names:
+            raw_obs = observations[part_name].get(canon, []) if canon is not None else []
+            if not raw_obs:
+                row[part_name] = None
+                continue
+            deduped = _dedupe_observations(raw_obs)
+            distinct = _distinct_values(deduped)
+            primary = dict(deduped[0])
+            if len(distinct) > 1:
+                primary["all_values"] = [dict(item) for item in distinct]
+                vals = [item["value"] for item in distinct]
+                spread = _relative_spread(vals)
+                is_sensitive = _METRIC_SPECS[canon][2] if canon is not None else True
+                if is_sensitive and spread > _CONFLICT_REL_SPREAD:
+                    primary["conflict"] = True
+                    conflicts.append({
+                        "part": part_name,
+                        "metric": out_key,
+                        "min": min(vals),
+                        "max": max(vals),
+                        "rel_spread": round(spread, 4),
+                        "values": vals,
+                        "asset_ids": [item["asset_id"] for item in distinct],
+                    })
+            row[part_name] = primary
+        matrix[out_key] = row
+
+    coverage: dict[str, dict[str, Any]] = {}
+    for part_name in cleaned_names:
+        missing = [m for m in out_metrics if matrix[m][part_name] is None]
+        coverage[part_name] = {
+            "matched_assets": matched_counts[part_name],
+            "populated_metrics": len(out_metrics) - len(missing),
+            "missing_metrics": missing,
+        }
+
+    return {
+        "parts": cleaned_names,
+        "metrics": out_metrics,
+        "matrix": matrix,
+        "coverage": coverage,
+        "conflicts": conflicts,
+        "derived": True,
+        "not_a_solver_result": True,
+    }

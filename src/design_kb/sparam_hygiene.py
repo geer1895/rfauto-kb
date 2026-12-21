@@ -50,6 +50,27 @@ _POWER_ITER_STEPS = 40
 _UNITARY_BOUND = 1.001
 _ASYMMETRY_DB_THRESHOLD = -40.0
 _MAX_CSV_ROWS = 1_000_000
+_MIN_CAUSALITY_POINTS = 16
+_CAUSALITY_UNIFORM_TOL = 0.05
+_PRECURSOR_RATIO_THRESHOLD = 0.05
+_MAX_HALF_BINS_NUMPY = 2048
+_MAX_HALF_BINS_STDLIB = 128
+_DB_FLOOR_MAG = 1e-12
+_CMRR_MAX_DB = 120.0
+_CMRR_MIN_DB = -120.0
+_INV_SQRT2 = 1.0 / math.sqrt(2.0)
+
+_DIFF_PORT_MAPS: dict[str, tuple[int, int, int, int]] = {
+    "12_34": (1, 2, 3, 4),
+    "13_24": (1, 3, 2, 4),
+}
+
+_MODE_MATRIX: tuple[tuple[float, float, float, float], ...] = (
+    (_INV_SQRT2, -_INV_SQRT2, 0.0, 0.0),  # D1
+    (0.0, 0.0, _INV_SQRT2, -_INV_SQRT2),  # D2
+    (_INV_SQRT2, _INV_SQRT2, 0.0, 0.0),   # C1
+    (0.0, 0.0, _INV_SQRT2, _INV_SQRT2),   # C2
+)
 
 
 def _try_numpy() -> Any:
@@ -160,6 +181,281 @@ def _base_payload() -> dict[str, Any]:
     }
 
 
+def _validate_diff_port_map(diff_port_map: str) -> str:
+    if diff_port_map not in _DIFF_PORT_MAPS:
+        allowed = ", ".join(sorted(_DIFF_PORT_MAPS))
+        raise ValueError(
+            f"unsupported diff_port_map: {diff_port_map!r} (expected one of: {allowed})"
+        )
+    return diff_port_map
+
+
+def _mag_to_db(mag: float) -> float:
+    return 20.0 * math.log10(max(mag, _DB_FLOOR_MAG))
+
+
+def _mixed_mode_4port(
+    matrix: list[list[complex]],
+    diff_port_map: str = "12_34",
+) -> list[list[complex]]:
+    """Transform a 4x4 single-ended S-matrix into mixed-mode ``[D1, D2, C1, C2]``.
+
+    Uses the real orthogonal (unitary) transform ``S_mm = M @ S_reordered @ M.T``
+    so singular values are preserved identically.
+    """
+    _validate_diff_port_map(diff_port_map)
+    if len(matrix) != 4 or any(len(row) != 4 for row in matrix):
+        raise ValueError("expected a 4x4 S-matrix for mixed-mode transform")
+    order = tuple(p - 1 for p in _DIFF_PORT_MAPS[diff_port_map])
+    s_r = [[matrix[order[r]][order[c]] for c in range(4)] for r in range(4)]
+    # tmp = M @ S_r
+    tmp = [
+        [
+            sum(_MODE_MATRIX[r][k] * s_r[k][c] for k in range(4))
+            for c in range(4)
+        ]
+        for r in range(4)
+    ]
+    # s_mm = tmp @ M.T
+    return [
+        [
+            sum(tmp[r][k] * _MODE_MATRIX[c][k] for k in range(4))
+            for c in range(4)
+        ]
+        for r in range(4)
+    ]
+
+
+def _radix2_fft_stdlib(buf: list[complex], *, inverse: bool = False) -> list[complex]:
+    """Iterative radix-2 Cooley-Tukey FFT/IFFT over power-of-2 length."""
+    n = len(buf)
+    if n <= 1:
+        return list(buf)
+    if n & (n - 1):
+        raise ValueError(f"FFT length must be a power of 2, got {n}")
+
+    out = list(buf)
+    # Bit-reversal permutation.
+    j = 0
+    for i in range(1, n):
+        bit = n >> 1
+        while j & bit:
+            j ^= bit
+            bit >>= 1
+        j |= bit
+        if i < j:
+            out[i], out[j] = out[j], out[i]
+
+    sign = 2.0 * math.pi if inverse else -2.0 * math.pi
+    size = 2
+    while size <= n:
+        half = size >> 1
+        angle = sign / size
+        w_step = complex(math.cos(angle), math.sin(angle))
+        for start in range(0, n, size):
+            w = 1.0 + 0.0j
+            for k in range(half):
+                even = out[start + k]
+                odd = w * out[start + k + half]
+                out[start + k] = even + odd
+                out[start + k + half] = even - odd
+                w *= w_step
+        size <<= 1
+
+    if inverse:
+        inv_n = 1.0 / n
+        out = [val * inv_n for val in out]
+    return out
+
+
+def _empty_causality(skip_reason: str) -> dict[str, Any]:
+    return {
+        "checked": False,
+        "skip_reason": skip_reason,
+        "port_pair": None,
+        "backend": None,
+        "dc_extrapolated": False,
+        "n_fft": None,
+        "precursor_energy_ratio": None,
+        "kk_residual": None,
+        "non_causal_flag": False,
+    }
+
+
+def _interp_complex(freqs: list[float], vals: list[complex], target_f: float) -> complex:
+    if target_f <= freqs[0]:
+        return vals[0]
+    if target_f >= freqs[-1]:
+        return vals[-1]
+    lo = 0
+    hi = len(freqs) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) >> 1
+        if freqs[mid] <= target_f:
+            lo = mid
+        else:
+            hi = mid
+    f0, f1 = freqs[lo], freqs[hi]
+    span = f1 - f0
+    if span <= 0.0:
+        return vals[lo]
+    t = (target_f - f0) / span
+    return vals[lo] + (vals[hi] - vals[lo]) * t
+
+
+def _next_pow2(n: int) -> int:
+    p = 1
+    while p < n:
+        p <<= 1
+    return p
+
+
+def _compute_causality_telemetry(
+    *,
+    parameter: str,
+    n_points: int,
+    non_finite_count: int,
+    freq_monotonic_strict: bool,
+    s21_series: list[tuple[float, complex]],
+    s11_series: list[tuple[float, complex]],
+    np_mod: Any,
+) -> dict[str, Any]:
+    """Compute windowed Hermitian-IFFT precursor ratio and Kramers-Kronig residual."""
+    if parameter != "S":
+        return _empty_causality("non_s_parameter")
+    if n_points < _MIN_CAUSALITY_POINTS:
+        return _empty_causality("insufficient_points")
+    if non_finite_count > 0:
+        return _empty_causality("non_finite_values")
+    if not freq_monotonic_strict:
+        return _empty_causality("non_monotonic_freq")
+
+    if len(s21_series) >= _MIN_CAUSALITY_POINTS:
+        port_pair = "S21"
+        series = s21_series
+    elif len(s11_series) >= _MIN_CAUSALITY_POINTS:
+        port_pair = "S11"
+        series = s11_series
+    else:
+        return _empty_causality("missing_s21_and_s11")
+
+    freqs = [pt[0] for pt in series]
+    vals = [pt[1] for pt in series]
+    if not all(later > earlier for earlier, later in zip(freqs, freqs[1:], strict=False)):
+        return _empty_causality("non_monotonic_freq")
+    if freqs[0] < 0.0:
+        return _empty_causality("negative_freq")
+
+    dfs = [later - earlier for earlier, later in zip(freqs, freqs[1:], strict=False)]
+    dfs_sorted = sorted(dfs)
+    mid_idx = len(dfs_sorted) // 2
+    if len(dfs_sorted) % 2 == 1:
+        df_med = dfs_sorted[mid_idx]
+    else:
+        df_med = 0.5 * (dfs_sorted[mid_idx - 1] + dfs_sorted[mid_idx])
+    if df_med <= 0.0 or not math.isfinite(df_med):
+        return _empty_causality("non_uniform_freq")
+    if any(abs(d - df_med) / df_med > _CAUSALITY_UNIFORM_TOL for d in dfs):
+        return _empty_causality("non_uniform_freq")
+
+    f_min = freqs[0]
+    f_max = freqs[-1]
+    if f_max <= f_min:
+        return _empty_causality("zero_span_freq")
+
+    dc_extrapolated = abs(f_min) > 1e-12 * df_med
+    if dc_extrapolated:
+        n_dc = max(1, round(f_min / df_med))
+        ext_freqs = [0.0, *freqs]
+        ext_vals = [complex(vals[0].real, 0.0), *vals]
+        raw_half_bins = n_dc + len(freqs) - 1
+    else:
+        ext_freqs = freqs
+        ext_vals = vals
+        raw_half_bins = len(freqs) - 1
+
+    max_half_bins = _MAX_HALF_BINS_NUMPY if np_mod is not None else _MAX_HALF_BINS_STDLIB
+    # Choose power-of-2 half-spectrum size M so N_fft = 2*M is radix-2 friendly.
+    m = min(max_half_bins, _next_pow2(max(16, raw_half_bins)))
+    n_fft = 2 * m
+
+    df_grid = f_max / m
+    pos_spec = [_interp_complex(ext_freqs, ext_vals, k * df_grid) for k in range(m + 1)]
+    pos_spec[0] = complex(pos_spec[0].real, 0.0)
+    pos_spec[m] = complex(pos_spec[m].real, 0.0)
+
+    # Half-Hann (Tukey upper 25%) taper to suppress Gibbs ringing.
+    taper_start = int(0.75 * m)
+    taper_len = max(1, m - taper_start)
+    tapered = list(pos_spec)
+    for k in range(taper_start, m + 1):
+        w = 0.5 * (1.0 + math.cos(math.pi * (k - taper_start) / taper_len))
+        tapered[k] = pos_spec[k] * w
+    tapered[m] = complex(tapered[m].real, 0.0)
+
+    s_full = [
+        *tapered[:m],
+        complex(tapered[m].real, 0.0),
+        *(val.conjugate() for val in reversed(tapered[1:m])),
+    ]
+
+    # Real-even spectrum for Kramers-Kronig causal projection (exact Hilbert transform).
+    r_full = [
+        *(val.real + 0.0j for val in pos_spec[:m]),
+        pos_spec[m].real + 0.0j,
+        *(val.real + 0.0j for val in reversed(pos_spec[1:m])),
+    ]
+
+    if np_mod is not None:
+        backend = "numpy_fft"
+        h_arr = np_mod.fft.ifft(np_mod.asarray(s_full, dtype=complex)).real
+        h_vals = [float(x) for x in h_arr]
+        r_time = np_mod.fft.ifft(np_mod.asarray(r_full, dtype=complex))
+        c_time = np_mod.zeros(n_fft, dtype=complex)
+        c_time[0] = r_time[0]
+        c_time[1:m] = 2.0 * r_time[1:m]
+        c_time[m] = r_time[m]
+        h_kk = np_mod.fft.fft(c_time)
+        kk_im_pred = [float(h_kk[k].imag) for k in range(m + 1)]
+    else:
+        backend = "stdlib_dft"
+        h_vals = [val.real for val in _radix2_fft_stdlib(s_full, inverse=True)]
+        r_time = _radix2_fft_stdlib(r_full, inverse=True)
+        c_time_list = [0.0j] * n_fft
+        c_time_list[0] = r_time[0]
+        for idx in range(1, m):
+            c_time_list[idx] = 2.0 * r_time[idx]
+        c_time_list[m] = r_time[m]
+        h_kk_list = _radix2_fft_stdlib(c_time_list, inverse=False)
+        kk_im_pred = [h_kk_list[k].imag for k in range(m + 1)]
+
+    total_energy = sum(v * v for v in h_vals)
+    guard = max(4, n_fft // 32)
+    acausal_end = max(m, n_fft - guard)
+    acausal_energy = sum(h_vals[idx] * h_vals[idx] for idx in range(m, acausal_end))
+    precursor_ratio = acausal_energy / max(total_energy, 1e-30)
+
+    kk_num = sum((pos_spec[k].imag - kk_im_pred[k]) ** 2 for k in range(m + 1))
+    kk_den = sum(pos_spec[k].real ** 2 + pos_spec[k].imag ** 2 for k in range(m + 1))
+    kk_residual = math.sqrt(kk_num / max(kk_den, 1e-30))
+
+    precursor_ratio_r = round(precursor_ratio, 6)
+    kk_residual_r = round(kk_residual, 6)
+    non_causal_flag = bool(precursor_ratio > _PRECURSOR_RATIO_THRESHOLD)
+
+    return {
+        "checked": True,
+        "skip_reason": None,
+        "port_pair": port_pair,
+        "backend": backend,
+        "dc_extrapolated": dc_extrapolated,
+        "n_fft": n_fft,
+        "precursor_energy_ratio": precursor_ratio_r,
+        "kk_residual": kk_residual_r,
+        "non_causal_flag": non_causal_flag,
+    }
+
+
 def _finalize_flags(
     *,
     exceeds_unitary_bound: bool,
@@ -171,6 +467,7 @@ def _finalize_flags(
     unit_mismatch_hint: str | None,
     zero_offdiagonal_flag: bool,
     dc_extrapolation_risk: bool,
+    non_causal_flag: bool = False,
 ) -> list[str]:
     flags: list[str] = []
     if exceeds_unitary_bound:
@@ -189,6 +486,8 @@ def _finalize_flags(
         flags.append("zero_offdiagonal")
     if dc_extrapolation_risk:
         flags.append("dc_extrapolation_risk")
+    if non_causal_flag:
+        flags.append("non_causal_precursor_detected")
     return flags
 
 
@@ -204,7 +503,9 @@ class _SweepAccumulator:
         parameter: str = "S",
         data_format: str = "RI",
         use_numpy: bool = True,
+        diff_port_map: str = "12_34",
     ) -> None:
+        self.diff_port_map = _validate_diff_port_map(diff_port_map)
         self.n_ports = n_ports
         self.freq_unit = freq_unit.upper() if freq_unit else None
         self.freq_multiplier = freq_multiplier if freq_multiplier > 0 else 1.0
@@ -225,6 +526,20 @@ class _SweepAccumulator:
         self.saw_full_multiport = False
         self.all_offdiag_zero = True
         self.seen_max_port = 0
+
+        # Causality series collection.
+        self._s21_series: list[tuple[float, complex]] = []
+        self._s11_series: list[tuple[float, complex]] = []
+
+        # 4-port mixed-mode accumulators.
+        self._mm_points = 0
+        self._sdd11_min_db: float | None = None
+        self._sdd21_max_db: float | None = None
+        self._sdd21_min_db: float | None = None
+        self._scc21_max_db: float | None = None
+        self._sdc21_max_db: float | None = None
+        self._scd21_max_db: float | None = None
+        self._cmrr_min_db: float | None = None
 
     def add_point(self, freq_hz: float, by_ij: dict[tuple[int, int], complex], *, raw_freq: float | None = None) -> None:
         freq_finite = math.isfinite(freq_hz)
@@ -283,6 +598,15 @@ class _SweepAccumulator:
                     self.max_recip_diff = diff
                     self.recip_at_hz = freq_hz
 
+        # Causality series points (finite S21 / S11).
+        if freq_finite:
+            s21_val = by_ij.get((2, 1))
+            if s21_val is not None and _is_complex_finite(s21_val):
+                self._s21_series.append((freq_hz, s21_val))
+            s11_val = by_ij.get((1, 1))
+            if s11_val is not None and _is_complex_finite(s11_val):
+                self._s11_series.append((freq_hz, s11_val))
+
         # Largest singular value over complete square S-matrix.
         is_square = size >= 1 and all(
             (r + 1, c + 1) in by_ij for r in range(size) for c in range(size)
@@ -303,6 +627,36 @@ class _SweepAccumulator:
             if math.isfinite(sv) and (self.max_sv is None or sv > self.max_sv):
                 self.max_sv = sv
                 self.max_sv_at_hz = freq_hz
+
+            if size == 4:
+                s_mm = _mixed_mode_4port(matrix, self.diff_port_map)
+                sdd11_db = _mag_to_db(abs(s_mm[0][0]))
+                sdd21_mag = abs(s_mm[1][0])
+                sdd21_db = _mag_to_db(sdd21_mag)
+                scc21_db = _mag_to_db(abs(s_mm[3][2]))
+                sdc21_db = _mag_to_db(abs(s_mm[1][2]))
+                scd21_mag = abs(s_mm[3][0])
+                scd21_db = _mag_to_db(scd21_mag)
+                cmrr_raw = 20.0 * math.log10(
+                    max(sdd21_mag, _DB_FLOOR_MAG) / max(scd21_mag, _DB_FLOOR_MAG)
+                )
+                cmrr_db = max(_CMRR_MIN_DB, min(_CMRR_MAX_DB, cmrr_raw))
+
+                self._mm_points += 1
+                if self._sdd11_min_db is None or sdd11_db < self._sdd11_min_db:
+                    self._sdd11_min_db = sdd11_db
+                if self._sdd21_max_db is None or sdd21_db > self._sdd21_max_db:
+                    self._sdd21_max_db = sdd21_db
+                if self._sdd21_min_db is None or sdd21_db < self._sdd21_min_db:
+                    self._sdd21_min_db = sdd21_db
+                if self._scc21_max_db is None or scc21_db > self._scc21_max_db:
+                    self._scc21_max_db = scc21_db
+                if self._sdc21_max_db is None or sdc21_db > self._sdc21_max_db:
+                    self._sdc21_max_db = sdc21_db
+                if self._scd21_max_db is None or scd21_db > self._scd21_max_db:
+                    self._scd21_max_db = scd21_db
+                if self._cmrr_min_db is None or cmrr_db < self._cmrr_min_db:
+                    self._cmrr_min_db = cmrr_db
 
     def finalize(self) -> dict[str, Any]:
         freqs = self.finite_freqs_hz
@@ -343,6 +697,33 @@ class _SweepAccumulator:
         )
         dc_risk = bool(f_min_hz is not None and f_min_hz > 0.0)
 
+        causality = _compute_causality_telemetry(
+            parameter=self.parameter,
+            n_points=n_points,
+            non_finite_count=self.non_finite_count,
+            freq_monotonic_strict=freq_monotonic_strict,
+            s21_series=self._s21_series,
+            s11_series=self._s11_series,
+            np_mod=self._np if self._use_numpy else None,
+        )
+
+        mixed_mode: dict[str, Any] | None = None
+        if n_ports == 4 and self._mm_points > 0:
+            mixed_mode = {
+                "available": True,
+                "diff_port_map": self.diff_port_map,
+                "n_points": self._mm_points,
+                "sdd11_min_db": round(self._sdd11_min_db, 4) if self._sdd11_min_db is not None else None,
+                "sdd21_max_db": round(self._sdd21_max_db, 4) if self._sdd21_max_db is not None else None,
+                "sdd21_min_db": round(self._sdd21_min_db, 4) if self._sdd21_min_db is not None else None,
+                "scc21_max_db": round(self._scc21_max_db, 4) if self._scc21_max_db is not None else None,
+                "sdc21_max_db": round(self._sdc21_max_db, 4) if self._sdc21_max_db is not None else None,
+                "scd21_max_db": round(self._scd21_max_db, 4) if self._scd21_max_db is not None else None,
+                "cmrr_min_db": round(self._cmrr_min_db, 4) if self._cmrr_min_db is not None else None,
+                "derived": True,
+                "not_a_solver_result": True,
+            }
+
         flags = _finalize_flags(
             exceeds_unitary_bound=exceeds_unitary_bound,
             asymmetric_matrix=asymmetric_matrix,
@@ -353,6 +734,7 @@ class _SweepAccumulator:
             unit_mismatch_hint=unit_hint,
             zero_offdiagonal_flag=zero_offdiag,
             dc_extrapolation_risk=dc_risk,
+            non_causal_flag=bool(causality["non_causal_flag"]),
         )
 
         out = _base_payload()
@@ -376,13 +758,21 @@ class _SweepAccumulator:
             "unit_mismatch_hint": unit_hint,
             "zero_offdiagonal_flag": zero_offdiag,
             "dc_extrapolation_risk": dc_risk,
+            "causality": causality,
+            "mixed_mode": mixed_mode,
             "flags": flags,
             "svd_backend": self.svd_backend,
         })
         return out
 
 
-def _inspect_touchstone(path: Path, *, use_numpy: bool = True) -> dict[str, Any]:
+def _inspect_touchstone(
+    path: Path,
+    *,
+    use_numpy: bool = True,
+    diff_port_map: str = "12_34",
+) -> dict[str, Any]:
+    _validate_diff_port_map(diff_port_map)
     with open(path, "rb") as handle:
         raw = handle.read(_MAX_TOUCHSTONE_BYTES)
     if raw.startswith(b"\xef\xbb\xbf"):
@@ -408,6 +798,7 @@ def _inspect_touchstone(path: Path, *, use_numpy: bool = True) -> dict[str, Any]
             parameter=parameter,
             data_format=data_format,
             use_numpy=use_numpy,
+            diff_port_map=diff_port_map,
         )
         if meta.get("assembled") and not meta.get("sparse"):
             for freq_hz, names, pairs in point_iter:
@@ -450,6 +841,7 @@ def _inspect_touchstone(path: Path, *, use_numpy: bool = True) -> dict[str, Any]
         parameter=parameter,
         data_format=data_format,
         use_numpy=use_numpy,
+        diff_port_map=diff_port_map,
     )
     if n_ports is not None:
         point_iter, _noise = iter_points_1x(parsed, info)
@@ -468,7 +860,13 @@ def _inspect_touchstone(path: Path, *, use_numpy: bool = True) -> dict[str, Any]
     return result
 
 
-def _inspect_sparams_csv(path: Path, *, use_numpy: bool = True) -> dict[str, Any]:
+def _inspect_sparams_csv(
+    path: Path,
+    *,
+    use_numpy: bool = True,
+    diff_port_map: str = "12_34",
+) -> dict[str, Any]:
+    _validate_diff_port_map(diff_port_map)
     with _open_vna_text(path) as handle:
         dialect = detect_vna_csv_dialect_from_stream(handle)
         if dialect is None:
@@ -513,6 +911,7 @@ def _inspect_sparams_csv(path: Path, *, use_numpy: bool = True) -> dict[str, Any
             parameter="S",
             data_format="RI",
             use_numpy=use_numpy,
+            diff_port_map=diff_port_map,
         )
 
         delim = dialect.delimiter
@@ -594,18 +993,24 @@ def _inspect_sparams_csv(path: Path, *, use_numpy: bool = True) -> dict[str, Any
     return result
 
 
-def inspect_sparam_file(path: Path | str, *, use_numpy: bool = True) -> dict[str, Any]:
+def inspect_sparam_file(
+    path: Path | str,
+    *,
+    use_numpy: bool = True,
+    diff_port_map: str = "12_34",
+) -> dict[str, Any]:
     """Inspect a Touchstone (``.sNp``/``.ts``) or VNA/openEMS CSV S-parameter file.
 
     Returns factual numeric consistency telemetry with ``is_health_verdict=False``,
     ``derived=True``, and ``not_a_solver_result=True``.
     """
+    _validate_diff_port_map(diff_port_map)
     file_path = Path(path)
     ext = file_path.suffix.lstrip(".").lower()
     if _is_touchstone_ext(ext) or ext == "ts":
-        return _inspect_touchstone(file_path, use_numpy=use_numpy)
+        return _inspect_touchstone(file_path, use_numpy=use_numpy, diff_port_map=diff_port_map)
     if ext == "csv":
-        return _inspect_sparams_csv(file_path, use_numpy=use_numpy)
+        return _inspect_sparams_csv(file_path, use_numpy=use_numpy, diff_port_map=diff_port_map)
     raise ValueError(f"unsupported S-parameter file extension: {file_path.suffix!r}")
 
 
@@ -687,13 +1092,21 @@ def _telemetry_from_indexed_fields(asset: dict[str, Any], rel_path: str | None) 
         "unit_mismatch_hint": None,
         "zero_offdiagonal_flag": zero_offdiag,
         "dc_extrapolation_risk": dc_risk,
+        "causality": _empty_causality("file_unavailable_offline"),
+        "mixed_mode": None,
         "flags": flags,
         "svd_backend": None,
     })
     return out
 
 
-def inspect_sparam_asset(store: Store, asset_id: str, *, use_numpy: bool = True) -> dict[str, Any]:
+def inspect_sparam_asset(
+    store: Store,
+    asset_id: str,
+    *,
+    use_numpy: bool = True,
+    diff_port_map: str = "12_34",
+) -> dict[str, Any]:
     """Inspect an indexed S-parameter asset, preferring its file on disk.
 
     Validates that every linked file path resolves strictly inside its
@@ -701,6 +1114,7 @@ def inspect_sparam_asset(store: Store, asset_id: str, *, use_numpy: bool = True)
     ``ValueError``. Falls back to indexed ``fields_json`` telemetry when the
     file is absent or offline.
     """
+    _validate_diff_port_map(diff_port_map)
     asset = store.get_asset(asset_id)
     if asset is None:
         raise KeyError(f"asset not found: {asset_id}")
@@ -729,7 +1143,11 @@ def inspect_sparam_asset(store: Store, asset_id: str, *, use_numpy: bool = True)
 
         ext = resolved.suffix.lstrip(".").lower()
         if resolved.is_file() and (_is_touchstone_ext(ext) or ext in ("ts", "csv")):
-            report = inspect_sparam_file(resolved, use_numpy=use_numpy)
+            report = inspect_sparam_file(
+                resolved,
+                use_numpy=use_numpy,
+                diff_port_map=diff_port_map,
+            )
             report["source"] = "file"
             report["asset_id"] = asset_id
             report["rel_path"] = rel_path
