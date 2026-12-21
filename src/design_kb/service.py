@@ -1399,16 +1399,17 @@ def sparam_hygiene_report(
     *,
     path: Path | str | None = None,
     use_numpy: bool = True,
+    diff_port_map: str = "12_34",
 ) -> dict[str, Any]:
     """Audit S-parameter passivity, reciprocity, and sweep hygiene for an asset or file."""
     from .sparam_hygiene import inspect_sparam_asset, inspect_sparam_file
 
     if path is not None:
-        report = inspect_sparam_file(path, use_numpy=use_numpy)
+        report = inspect_sparam_file(path, use_numpy=use_numpy, diff_port_map=diff_port_map)
     elif target:
         if store is None:
             raise ValueError("store is required when inspecting by asset_id")
-        report = inspect_sparam_asset(store, target, use_numpy=use_numpy)
+        report = inspect_sparam_asset(store, target, use_numpy=use_numpy, diff_port_map=diff_port_map)
     else:
         raise ValueError("either target asset_id or path must be provided")
     return {"ok": True, **report}
@@ -1471,4 +1472,161 @@ def duckdb_analytics_report(
     from .duckdb_bridge import facet_analytics_summary
 
     report = facet_analytics_summary(store, use_duckdb=use_duckdb, template=template)
+    return {"ok": True, **report}
+
+
+# ------------------------------------------------------------------ Wave 34 facades
+
+
+def _open_home_readonly(home: Path | str | None) -> tuple[Any, Store | None, Path]:
+    """Load config for ``home`` and open ``dkb.sqlite3`` strictly read-only if present."""
+    from .config import LibraryConfig
+    from .federation import _open_readonly_store
+
+    cfg = LibraryConfig.load(home)
+    db_path = cfg.home / "dkb.sqlite3"
+    if not db_path.is_file():
+        return cfg, None, db_path
+    return cfg, _open_readonly_store(db_path), db_path
+
+
+def get_orchestrator_manifest(
+    home: Path | str | None = None,
+    *,
+    include_tools: bool = True,
+) -> dict[str, Any]:
+    """Build the orchestrator capability manifest read-only (works before DB exists)."""
+    from .orchestrator import build_orchestrator_manifest
+
+    cfg, store, _db_path = _open_home_readonly(home)
+    try:
+        report = build_orchestrator_manifest(store, config=cfg, include_tools=include_tools)
+    finally:
+        if store is not None:
+            store.close()
+    return {"ok": True, **report}
+
+
+def discover_tools(
+    query: str = "",
+    *,
+    category: str | None = None,
+    max_results: int = 10,
+    compact_only: bool = False,
+) -> dict[str, Any]:
+    """Progressive MCP tool discovery without loading all tool schemas."""
+    from .orchestrator import discover_mcp_tools
+
+    report = discover_mcp_tools(
+        query=query,
+        category=category,
+        max_results=max_results,
+        compact_only=compact_only,
+    )
+    return {"ok": True, **report}
+
+
+def get_design_brief(
+    home: Path | str | None,
+    *,
+    template: str,
+    band: str = "",
+    substrate: str = "",
+    target_features: Mapping[str, float] | None = None,
+    candidate_params: Mapping[str, Any] | None = None,
+    part_names: tuple[str, ...] | list[str] = (),
+    top_k: int = 5,
+) -> dict[str, Any]:
+    """Compose a one-shot pre-simulation design brief read-only."""
+    from .orchestrator import build_design_brief
+
+    _cfg, store, db_path = _open_home_readonly(home)
+    if store is None:
+        raise FileNotFoundError(f"library database not found: {db_path}")
+    try:
+        report = build_design_brief(
+            store,
+            template=template,
+            band=band,
+            substrate=substrate,
+            target_features=target_features,
+            candidate_params=candidate_params,
+            part_names=part_names,
+            top_k=top_k,
+        )
+    finally:
+        store.close()
+    return {"ok": True, **report}
+
+
+def get_solver_convergence(
+    home: Path | str | None,
+    *,
+    limit: int = 200,
+    solver: str = "auto",
+) -> dict[str, Any]:
+    """Analyze recorded HFSS/openEMS convergence telemetry in the library read-only."""
+    from .solver_convergence import analyze_library_convergence
+
+    _cfg, store, db_path = _open_home_readonly(home)
+    if store is None:
+        raise FileNotFoundError(f"library database not found: {db_path}")
+    try:
+        report = analyze_library_convergence(store, limit=limit, solver=solver)
+    finally:
+        store.close()
+    return {"ok": True, **report}
+
+
+def compare_library_parts(
+    home: Path | str | None,
+    names: tuple[str, ...] | list[str],
+    *,
+    metrics: tuple[str, ...] | list[str] | None = None,
+    limit_per_part: int = 20,
+) -> dict[str, Any]:
+    """Compare recorded component/laminate datasheets side by side read-only."""
+    from .datasheet_compare import compare_parts
+
+    _cfg, store, db_path = _open_home_readonly(home)
+    if store is None:
+        raise FileNotFoundError(f"library database not found: {db_path}")
+    try:
+        report = compare_parts(
+            store,
+            names,
+            metrics=metrics,
+            limit_per_part=limit_per_part,
+        )
+    finally:
+        store.close()
+    return {"ok": True, **report}
+
+
+def run_bench(
+    home: Path | str | None,
+    *,
+    queries: tuple[str, ...] | list[str] | None = None,
+    include_duckdb: bool = True,
+    include_manifold: bool = True,
+    include_knowledge_gap: bool = True,
+    iterations: int = 3,
+) -> dict[str, Any]:
+    """Run reproducible read-only latency benchmarks on a local library."""
+    from .bench import run_library_bench
+
+    _cfg, store, db_path = _open_home_readonly(home)
+    if store is None:
+        raise FileNotFoundError(f"library database not found: {db_path}")
+    try:
+        report = run_library_bench(
+            store,
+            queries=queries,
+            include_duckdb=include_duckdb,
+            include_manifold=include_manifold,
+            include_knowledge_gap=include_knowledge_gap,
+            iterations=iterations,
+        )
+    finally:
+        store.close()
     return {"ok": True, **report}

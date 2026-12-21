@@ -26,6 +26,7 @@ TOOLS = {
     "dkb_failure_radar", "dkb_em_manifold", "dkb_knowledge_gap", "dkb_design_lineage",
     "dkb_auto_dossier", "dkb_bench_diagnose", "dkb_robustness", "dkb_sparam_hygiene",
     "dkb_compat",
+    "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
 }
 SCHEMAD_TOOLS = {
     "dkb_search", "dkb_get", "dkb_context", "dkb_prior_pack",
@@ -33,6 +34,7 @@ SCHEMAD_TOOLS = {
     "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
     "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_hypergraph_impact", "dkb_antenna_patterns",
     "dkb_robustness", "dkb_sparam_hygiene", "dkb_compat",
+    "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
 }
 
 
@@ -278,6 +280,11 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
         "dkb_robustness": {"template": "wilkinson_power_divider"},
         "dkb_sparam_hygiene": {"asset_id": run_asset},
         "dkb_compat": {"folder": str(library)},
+        "dkb_manifest": {"include_tools": True},
+        "dkb_discover_tools": {"query": "convergence", "max_results": 5},
+        "dkb_design_brief": {"template": "wilkinson_power_divider"},
+        "dkb_convergence": {"solver": "auto", "limit": 50},
+        "dkb_compare_parts": {"names": ["RO4350B", "FR4"]},
     }
     assert set(arguments) == SCHEMAD_TOOLS
 

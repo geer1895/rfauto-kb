@@ -1173,6 +1173,10 @@ def register(app: typer.Typer) -> None:
     def sparam_hygiene_cmd(
         ctx: typer.Context,
         target: Annotated[str, typer.Argument(help="Local S-parameter file path (.sNp/.ts/.csv) or indexed asset_id.")],
+        port_map: Annotated[
+            str,
+            typer.Option("--port-map", help="Differential port pairing for 4-port files: 12_34 or 13_24."),
+        ] = "12_34",
         json_output: JsonFlag = False,
     ) -> None:
         """Audit S-parameter passivity, reciprocity, and sweep hygiene (factual telemetry only)."""
@@ -1183,9 +1187,9 @@ def register(app: typer.Typer) -> None:
         try:
             if candidate.is_file():
                 session.close()
-                report = sparam_hygiene_report(None, path=candidate)
+                report = sparam_hygiene_report(None, path=candidate, diff_port_map=port_map)
             else:
-                report = sparam_hygiene_report(session.store(), target)
+                report = sparam_hygiene_report(session.store(), target, diff_port_map=port_map)
         except (KeyError, ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=1) from exc
@@ -1198,4 +1202,128 @@ def register(app: typer.Typer) -> None:
             f"sparam-hygiene: ports={report.get('n_ports')}  points={report.get('n_points')}  "
             f"max_sv={report.get('max_singular_value')}  max_recip_db={report.get('max_reciprocity_dev_db')}  "
             f"flags={report.get('flags') or []}"
+        )
+
+    @app.command("convergence")
+    def convergence_cmd(
+        ctx: typer.Context,
+        solver: Annotated[
+            str,
+            typer.Option("--solver", help="Solver log parser mode: auto | hfss | openems."),
+        ] = "auto",
+        limit: Annotated[int, typer.Option("--limit", help="Maximum candidate assets to inspect.")] = 200,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Summarize HFSS adaptive-pass and openEMS energy-decay convergence telemetry."""
+        from ..service import get_solver_convergence
+
+        session: Session = ctx.obj
+        target_home = session.home or session.config().home
+        session.close()
+        try:
+            report = get_solver_convergence(target_home, limit=limit, solver=solver)
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        except (FileNotFoundError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"convergence: scanned={report.get('total_candidates_scanned', 0)}  "
+            f"parsed={report.get('total_parsed', 0)}  "
+            f"converged={report.get('converged_count', 0)}  "
+            f"non_converged={report.get('non_converged_count', 0)}  "
+            f"energy_trapped={report.get('energy_trapped_count', 0)}  "
+            f"diverged={report.get('diverged_count', 0)}"
+        )
+
+    @app.command("compare-parts")
+    def compare_parts_cmd(
+        ctx: typer.Context,
+        names: Annotated[list[str], typer.Argument(help="Two or more part/laminate names to compare.")],
+        metrics: Annotated[
+            str | None,
+            typer.Option("--metrics", help="Comma-separated metric filter (e.g. dk,df,h_mm)."),
+        ] = None,
+        limit: Annotated[int, typer.Option("--limit", help="Maximum matched assets inspected per part.")] = 20,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Build a citation-locked side-by-side datasheet/laminate comparison matrix."""
+        from ..service import compare_library_parts
+
+        session: Session = ctx.obj
+        target_home = session.home or session.config().home
+        session.close()
+        metric_list = [m.strip() for m in metrics.split(",") if m.strip()] if metrics else None
+        try:
+            report = compare_library_parts(
+                target_home,
+                names,
+                metrics=metric_list,
+                limit_per_part=limit,
+            )
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        except (FileNotFoundError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"compare-parts: parts={report.get('parts') or []}  "
+            f"metrics={report.get('metrics') or []}  "
+            f"conflicts={len(report.get('conflicts') or [])}"
+        )
+
+    @app.command("design-brief")
+    def design_brief_cmd(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        band: Annotated[str, typer.Option("--band", help="Optional band range, e.g. 2.3-2.5 GHz.")] = "",
+        substrate: Annotated[str, typer.Option("--substrate", help="Optional substrate name.")] = "",
+        parts: Annotated[
+            str | None,
+            typer.Option("--parts", help="Optional comma-separated part/laminate names to compare."),
+        ] = None,
+        top_k: Annotated[int, typer.Option("--top-k", help="Top entries per section.")] = 5,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Compose a one-shot pre-simulation design brief with warnings and citations."""
+        from ..service import get_design_brief
+
+        session: Session = ctx.obj
+        target_home = session.home or session.config().home
+        session.close()
+        part_names = tuple(p.strip() for p in parts.split(",") if p.strip()) if parts else ()
+        try:
+            report = get_design_brief(
+                target_home,
+                template=template,
+                band=band,
+                substrate=substrate,
+                part_names=part_names,
+                top_k=top_k,
+            )
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        except (FileNotFoundError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        if json_output:
+            _emit(report, True)
+            return
+        sections = report.get("sections") or {}
+        sec_summary = ", ".join(
+            f"{k}={v.get('status') if isinstance(v, dict) else '?'}" for k, v in sections.items()
+        )
+        typer.echo(
+            f"design-brief {report.get('template')}: {sec_summary}  "
+            f"warnings={len(report.get('warnings') or [])}  "
+            f"citations={len(report.get('citations') or [])}"
         )

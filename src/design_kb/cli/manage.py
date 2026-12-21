@@ -421,6 +421,78 @@ def register(
         for rec in report.get("recommended_extras") or []:
             typer.echo(f"recommended [{rec['extra']}]: {rec['install']}  -- {rec['reason']}")
 
+    @app.command("manifest")
+    def manifest_cmd(
+        ctx: typer.Context,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Print the orchestrator capability manifest (features, MCP tools, connectors, library)."""
+        from ..service import get_orchestrator_manifest
+
+        session: Session = ctx.obj
+        target_home = session.home or session.config().home
+        session.close()
+        report = get_orchestrator_manifest(target_home, include_tools=True)
+        if json_output:
+            _emit(report, True)
+            return
+        feats = report.get("features") or {}
+        mcp_info = report.get("mcp") or {}
+        conns = report.get("connectors") or {}
+        lib = report.get("library")
+        typer.echo(
+            f"{report.get('name')} v{report.get('version')}  "
+            f"features={feats.get('total', 0)} ({feats.get('enabled_count', 0)} on)  "
+            f"mcp={mcp_info.get('full_tool_count', 0)} full / {mcp_info.get('compact_tool_count', 0)} compact  "
+            f"connectors={conns.get('count', 0)}"
+        )
+        if isinstance(lib, dict):
+            typer.echo(
+                f"library: assets={_n(lib.get('assets', 0))}  files={_n(lib.get('files', 0))}  "
+                f"facets={_n(lib.get('design_facets', 0))}  notes={_n(lib.get('notes', 0))}"
+            )
+        else:
+            typer.echo("library: (not initialized yet)")
+
+    @app.command("bench")
+    def bench_cmd(
+        ctx: typer.Context,
+        iterations: Annotated[int, typer.Option("--iterations", help="Timing iterations per probe.")] = 3,
+        no_duckdb: Annotated[bool, typer.Option("--no-duckdb", help="Skip DuckDB vs SQLite benchmark.")] = False,
+        no_manifold: Annotated[bool, typer.Option("--no-manifold", help="Skip EM manifold benchmark.")] = False,
+        no_gap: Annotated[bool, typer.Option("--no-gap", help="Skip knowledge-gap benchmark.")] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Run reproducible read-only latency benchmarks on the library."""
+        from ..service import run_bench
+
+        session: Session = ctx.obj
+        target_home = session.home or session.config().home
+        session.close()
+        try:
+            report = run_bench(
+                target_home,
+                include_duckdb=not no_duckdb,
+                include_manifold=not no_manifold,
+                include_knowledge_gap=not no_gap,
+                iterations=iterations,
+            )
+        except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        if json_output:
+            _emit(report, True)
+            return
+        scale = report.get("scale") or {}
+        typer.echo(
+            f"bench: assets={_n(scale.get('n_assets', 0))}  facets={_n(scale.get('n_facets', 0))}  "
+            f"files={_n(scale.get('n_files', 0))}  iterations={report.get('iterations')}"
+        )
+        for key, item in (report.get("timings") or {}).items():
+            med = item.get("median_ms")
+            med_s = f"{med:.3f} ms" if isinstance(med, (int, float)) else "-"
+            typer.echo(f"  {key:18s} status={item.get('status')}  median={med_s}")
+
     @app.command()
     def review(
         ctx: typer.Context,

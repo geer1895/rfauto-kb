@@ -534,7 +534,7 @@ def test_mcp_wave18_profiles_and_new_tools(tmp_path: Path) -> None:
 
         full = build_server(home, profile="full")
         full_tools = {t.name: t for t in await full.list_tools()}
-        assert len(full_tools) == 44
+        assert len(full_tools) == 49
         assert set(full_tools) == set(TOOL_META)
         new_tools = {
             "dkb_dimensionless_analogs",

@@ -34,7 +34,7 @@ class FeatureSpec:
 
 
 BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
-    # ---- Default ON (14) ----
+    # ---- Default ON (18) ----
     FeatureSpec(
         feature_id="retrieval_xray",
         category="retrieval",
@@ -161,7 +161,43 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         description_en="Compact oversized MCP tool payloads to stay within caller token budgets.",
         description_zh="按调用方令牌预算自动压缩过大的 MCP 工具响应。",
     ),
-    # ---- Default OFF (10) ----
+    FeatureSpec(
+        feature_id="sibling_drilldown",
+        category="retrieval",
+        default_enabled=True,
+        requires_extras=(),
+        module_path="design_kb.search",
+        description_en="Drill down from matched summary assets to high-value sibling evidence.",
+        description_zh="从命中的摘要资产向下钻取同源高价值兄弟证据。",
+    ),
+    FeatureSpec(
+        feature_id="solver_convergence",
+        category="rf_brain",
+        default_enabled=True,
+        requires_extras=(),
+        module_path="design_kb.solver_convergence",
+        description_en="Parse HFSS adaptive pass and openEMS FDTD energy-decay convergence telemetry.",
+        description_zh="解析 HFSS 自适应网格迭代与 openEMS FDTD 能量衰减收敛遥测。",
+    ),
+    FeatureSpec(
+        feature_id="datasheet_compare",
+        category="rf_brain",
+        default_enabled=True,
+        requires_extras=(),
+        module_path="design_kb.datasheet_compare",
+        description_en="Compare indexed RF component datasheet specifications side by side.",
+        description_zh="横向对比已入库射频器件数据手册的关键规格参数。",
+    ),
+    FeatureSpec(
+        feature_id="orchestrator_manifest",
+        category="automation",
+        default_enabled=True,
+        requires_extras=(),
+        module_path="design_kb.orchestrator",
+        description_en="Expose capability manifest, progressive MCP tool discovery, and design briefs.",
+        description_zh="暴露能力清单、渐进式 MCP 工具发现与仿真前设计简报。",
+    ),
+    # ---- Default OFF (12) ----
     FeatureSpec(
         feature_id="late_chunking",
         category="retrieval",
@@ -251,6 +287,24 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         module_path="design_kb.duckdb_bridge",
         description_en="Accelerate large analytical aggregations over library tables with DuckDB.",
         description_zh="使用 DuckDB 加速库内大规模分析聚合查询。",
+    ),
+    FeatureSpec(
+        feature_id="muvera_fde",
+        category="retrieval",
+        default_enabled=False,
+        requires_extras=(),
+        module_path="design_kb.muvera",
+        description_en="Compress multi-vector embeddings into fixed-dimensional encodings (MUVERA FDE).",
+        description_zh="将多向量嵌入压缩为定长编码以加速近似检索（MUVERA FDE）。",
+    ),
+    FeatureSpec(
+        feature_id="rational_fingerprint",
+        category="rf_brain",
+        default_enabled=False,
+        requires_extras=(),
+        module_path="design_kb.rational_fingerprint",
+        description_en="Extract rational pole-residue fingerprints from recorded S-parameter sweeps.",
+        description_zh="从已记录的 S 参数扫频数据中提取有理拟合极点留数指纹。",
     ),
 )
 

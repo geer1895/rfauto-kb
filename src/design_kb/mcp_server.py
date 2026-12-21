@@ -56,7 +56,10 @@ INSTRUCTIONS_FULL = (
     "dkb_bench_diagnose performs multimodal bench co-diagnosis, dkb_robustness computes "
     "empirical neighborhood robustness atlases, dkb_sparam_hygiene audits S-parameter passivity, "
     "reciprocity and sweep hygiene, dkb_compat inspects folder compatibility and optional parser "
-    "recommendations read-only, and dkb_record_note "
+    "recommendations read-only, dkb_manifest exposes the orchestrator capability manifest, "
+    "dkb_discover_tools discovers MCP tools progressively, dkb_design_brief composes a one-shot "
+    "pre-simulation brief, dkb_convergence summarizes HFSS/openEMS convergence telemetry, "
+    "dkb_compare_parts builds citation-locked datasheet comparison matrices, and dkb_record_note "
     "proposes an evidence-checked note for human review. Heavy read tools accept optional "
     "max_tokens to compact oversized responses within a caller budget. Use dkb_verify_citations to check verbatim "
     "quotes and parameter provenance before citing them. Clients invoking on-demand reads or large "
@@ -146,6 +149,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         browse_document_tree,
         compare_curves,
         compare_design_assets,
+        compare_library_parts,
         compat_scan_report,
         consolidate_library,
         consolidate_template,
@@ -153,6 +157,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         detect_note_conflicts_service,
         diagnose_design_issue,
         dimensionless_analogs,
+        discover_tools,
         drill_down_tree,
         em_manifold_search,
         empirical_jacobian,
@@ -161,6 +166,9 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         failure_radar_report,
         fidelity_bias_profile,
         find_designs_by_spec,
+        get_design_brief,
+        get_orchestrator_manifest,
+        get_solver_convergence,
         group_stats,
         hypergraph_impact,
         knowledge_gap_report,
@@ -1584,11 +1592,11 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                     return {"ok": False, "error": str(exc), "template": template}
 
         @server.tool()
-        def dkb_sparam_hygiene(asset_id: str) -> dict[str, Any]:
+        def dkb_sparam_hygiene(asset_id: str, diff_port_map: str = "12_34") -> dict[str, Any]:
             """Audit an S-parameter asset for passivity, reciprocity, and sweep hygiene."""
             with lock:
                 try:
-                    return sparam_hygiene_report(store, asset_id)
+                    return sparam_hygiene_report(store, asset_id, diff_port_map=diff_port_map)
                 except (KeyError, ValueError, RuntimeError, OSError, ImportError) as exc:
                     return {"ok": False, "error": str(exc), "asset_id": asset_id}
 
@@ -1599,6 +1607,87 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                 return compat_scan_report(folder, max_files=max_files)
             except (ValueError, RuntimeError, OSError) as exc:
                 return {"ok": False, "error": str(exc), "folder": folder}
+
+        @server.tool()
+        def dkb_manifest(include_tools: bool = True) -> dict[str, Any]:
+            """Return the orchestrator capability manifest (features, MCP tools, connectors, library)."""
+            try:
+                return get_orchestrator_manifest(config.home, include_tools=include_tools)
+            except (ValueError, RuntimeError, OSError) as exc:
+                return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_discover_tools(
+            query: str = "",
+            category: str | None = None,
+            max_results: int = 10,
+            compact_only: bool = False,
+        ) -> dict[str, Any]:
+            """Discover relevant MCP tools progressively without loading all schemas."""
+            try:
+                return discover_tools(
+                    query=query,
+                    category=category,
+                    max_results=max_results,
+                    compact_only=compact_only,
+                )
+            except (ValueError, RuntimeError, OSError) as exc:
+                return {"ok": False, "error": str(exc), "tools": [], "matched": 0}
+
+        @server.tool()
+        def dkb_design_brief(
+            template: str,
+            band: str = "",
+            substrate: str = "",
+            parts: list[str] | None = None,
+            top_k: int = 5,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Compose a one-shot pre-simulation design brief with warnings and citations."""
+            try:
+                res = get_design_brief(
+                    config.home,
+                    template=template,
+                    band=band,
+                    substrate=substrate,
+                    part_names=parts or (),
+                    top_k=top_k,
+                )
+                return _apply_budget(res, max_tokens)
+            except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                return {"ok": False, "error": str(exc), "template": template}
+
+        @server.tool()
+        def dkb_convergence(
+            solver: str = "auto",
+            limit: int = 200,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Summarize recorded HFSS adaptive-pass and openEMS energy-decay convergence telemetry."""
+            try:
+                res = get_solver_convergence(config.home, limit=limit, solver=solver)
+                return _apply_budget(res, max_tokens)
+            except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_compare_parts(
+            names: list[str],
+            metrics: list[str] | None = None,
+            limit_per_part: int = 20,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Build a citation-locked side-by-side datasheet/laminate comparison matrix."""
+            try:
+                res = compare_library_parts(
+                    config.home,
+                    names,
+                    metrics=metrics,
+                    limit_per_part=limit_per_part,
+                )
+                return _apply_budget(res, max_tokens)
+            except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                return {"ok": False, "error": str(exc), "parts": names}
 
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
     register(server, store, lock=lock, profile=profile)
@@ -1641,7 +1730,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1", help="http only. Loopback by default.")
     parser.add_argument("--port", type=int, default=8765, help="http only.")
     parser.add_argument("--profile", choices=("compact", "full"), default="full",
-                        help="Tool profile: compact (7 core tools) or full (all 44 tools).")
+                        help="Tool profile: compact (7 core tools) or full (all 49 tools).")
     parser.add_argument("--print-config", action="store_true",
                         help="Print a client registration snippet and exit.")
     args = parser.parse_args(argv)
