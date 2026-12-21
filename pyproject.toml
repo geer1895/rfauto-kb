@@ -78,6 +78,10 @@ dkb = "design_kb.cli:main"
 # Third-party connectors register here. Built-in connectors are listed in
 # design_kb.connectors.BUILTIN and do not need an entry point.
 
+[project.entry-points."design_kb.plugins"]
+# Third-party plugins register here. Built-in features are listed in
+# design_kb.features.BUILTIN_FEATURES and do not need an entry point.
+
 [project.entry-points."rfauto.hooks"]
 kb = "design_kb.plugins.rfauto:rfauto_kb_hook"
 

@@ -23,6 +23,8 @@ absolute filesystem paths never enter a pack.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -36,15 +38,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .bitemporal import fidelity_rank, normalize_fidelity_tier
 from .contracts import AssetDraft, FileRecord, Level
 from .ids import sha256_bytes, sha256_file, short_id
-from .memory import _enrich_confidence, _normalize_tpl, _scope_matches
+from .memory import _enrich_confidence, _normalize_tpl, _note_columns, _scope_matches
 from .security import _accept_ipv4, learn_users
 from .security import scan as security_scan
 from .security import scrub as security_scrub
 from .store import Store, file_id_for, utcnow
+from .textutil import meaningful, tokenize
 
 SCHEMA = "dkb.pack.v1"
+SCHEMA_V2 = "dkb.pack.v2"
+SUPPORTED_SCHEMAS: tuple[str, ...] = (SCHEMA, SCHEMA_V2)
+SIGNATURE_MEMBER = "signature.json"
+MERGE_POLICIES: tuple[str, ...] = ("skip_existing", "prefer_higher_fidelity", "keep_both")
 MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024  # 64 MiB safety limit
 _PACK_ROOT_NAME = "pack-imports"
 _PACK_ROOT_PATH = "virtual:pack-imports"
@@ -376,7 +384,7 @@ def _collect_notes(
         if state not in ("active", "validated", "contested"):
             continue
         anon_evidence = [{"quote": str(item.get("quote") or "")} for item in evidence]
-        out.append({
+        entry: dict[str, Any] = {
             "claim": str(note.get("claim") or ""),
             "scope_template": scope_tpl,
             "scope_band": str(note.get("scope_band") or ""),
@@ -385,7 +393,13 @@ def _collect_notes(
             "refuted_count": int(enriched.get("refuted_count") or 0),
             "evidence": anon_evidence,
             "provenance": {"origin": "design_note", "anonymized": True},
-        })
+        }
+        if note.get("event_time"):
+            entry["event_time"] = str(note["event_time"])
+        tier = normalize_fidelity_tier(note.get("fidelity_tier"))
+        if tier:
+            entry["fidelity_tier"] = tier
+        out.append(entry)
     return out
 
 
@@ -541,6 +555,28 @@ def _collect_hypergraph(
     return out
 
 
+def _resolve_sign_key(sign_key: str | None, sign_key_env: str | None) -> str | None:
+    """Resolve an HMAC signing secret from explicit value or environment variable."""
+    if sign_key is not None:
+        key = str(sign_key)
+        if not key:
+            raise ValueError("sign_key must not be empty")
+        return key
+    if sign_key_env is not None:
+        env_name = str(sign_key_env).strip()
+        if not env_name:
+            raise ValueError("sign_key_env must not be empty")
+        val = os.environ.get(env_name)
+        if not val:
+            raise ValueError(f"signing key environment variable {env_name!r} is missing or empty")
+        return val
+    return None
+
+
+def _hmac_sha256_hex(key: str, data: bytes) -> str:
+    return hmac.new(key.encode("utf-8"), data, hashlib.sha256).hexdigest()
+
+
 def export_pack(
     store: Store,
     out_path: str | Path,
@@ -552,8 +588,14 @@ def export_pack(
     include_wave_features: bool = True,
     include_hypergraph: bool = True,
     allow_fake: bool = False,
+    sign_key: str | None = None,
+    sign_key_env: str | None = None,
+    publisher: str = "",
+    nda_attestation: bool = True,
 ) -> dict[str, Any]:
     """Export an anonymized, leak-checked ``.dkbpack`` zip archive atomically."""
+    resolved_key = _resolve_sign_key(sign_key, sign_key_env)
+    pack_schema = SCHEMA_V2 if resolved_key is not None else SCHEMA
     dest = Path(out_path)
     nda_blocked = _nda_blocked_assets(store)
     fake_ids = set() if allow_fake else _fake_asset_ids(store)
@@ -601,6 +643,7 @@ def export_pack(
 
     # Learn usernames across all collected content before scrubbing every string.
     learned_users = learn_users(sections)
+    scrubbed_publisher = redact_text(str(publisher or ""), learned_users)
     redacted_sections: dict[str, Any] = _redact_value(sections, learned_users)
 
     # Attach deterministic content hashes to redacted rules for idempotent import.
@@ -627,17 +670,34 @@ def export_pack(
         }
 
     manifest: dict[str, Any] = {
-        "schema": SCHEMA,
+        "schema": pack_schema,
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "allow_fake": bool(allow_fake),
         "templates": [redact_text(str(t), learned_users) for t in templates] if templates else None,
         "counts": counts,
         "redacted": True,
+        "nda_attestation": bool(nda_attestation),
         "files": files_meta,
     }
+    if scrubbed_publisher:
+        manifest["publisher"] = scrubbed_publisher
     manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True)
     _assert_no_leaks(manifest_text)
     manifest_bytes = manifest_text.encode("utf-8")
+
+    signature_bytes: bytes | None = None
+    if resolved_key is not None:
+        signature_payload = {
+            "algorithm": "hmac-sha256",
+            "manifest_sha256": sha256_bytes(manifest_bytes),
+            "signature_hex": _hmac_sha256_hex(resolved_key, manifest_bytes),
+            "publisher": scrubbed_publisher,
+            "signed_at": utcnow(),
+            "nda_attestation": bool(nda_attestation),
+        }
+        sig_text = json.dumps(signature_payload, ensure_ascii=False, indent=2, sort_keys=True)
+        _assert_no_leaks(sig_text)
+        signature_bytes = sig_text.encode("utf-8")
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest.with_name(dest.name + ".part")
@@ -646,6 +706,8 @@ def export_pack(
             zf.writestr("manifest.json", manifest_bytes)
             for name in sorted(encoded_members):
                 zf.writestr(name, encoded_members[name])
+            if signature_bytes is not None:
+                zf.writestr(SIGNATURE_MEMBER, signature_bytes)
         os.replace(tmp_path, dest)
     except BaseException:
         if tmp_path.exists():
@@ -656,7 +718,10 @@ def export_pack(
         "path": str(dest),
         "sha256": sha256_file(dest),
         "bytes": dest.stat().st_size,
-        "schema": SCHEMA,
+        "schema": pack_schema,
+        "signed": signature_bytes is not None,
+        "publisher": scrubbed_publisher,
+        "nda_attestation": bool(nda_attestation),
         "counts": counts,
         "files": files_meta,
     }
@@ -704,6 +769,7 @@ def inspect_pack(pack_path: str | Path) -> dict[str, Any]:
     manifest: dict[str, Any] | None = None
     schema: str | None = None
     counts: dict[str, int] = {}
+    sig_data: dict[str, Any] | None = None
 
     try:
         zf = zipfile.ZipFile(path, "r")
@@ -714,6 +780,9 @@ def inspect_pack(pack_path: str | Path) -> dict[str, Any]:
             "manifest": None,
             "errors": [f"cannot open pack archive: {exc}"],
             "counts": {},
+            "signed": False,
+            "publisher": "",
+            "nda_attestation": None,
         }
 
     with zf:
@@ -746,6 +815,9 @@ def inspect_pack(pack_path: str | Path) -> dict[str, Any]:
                 "manifest": None,
                 "errors": errors,
                 "counts": {},
+                "signed": False,
+                "publisher": "",
+                "nda_attestation": None,
             }
 
         if "manifest.json" not in by_name:
@@ -755,6 +827,9 @@ def inspect_pack(pack_path: str | Path) -> dict[str, Any]:
                 "manifest": None,
                 "errors": ["missing manifest.json"],
                 "counts": {},
+                "signed": False,
+                "publisher": "",
+                "nda_attestation": None,
             }
 
         remaining = MAX_UNCOMPRESSED_BYTES
@@ -769,6 +844,9 @@ def inspect_pack(pack_path: str | Path) -> dict[str, Any]:
                 "manifest": None,
                 "errors": [f"invalid manifest.json: {exc}"],
                 "counts": {},
+                "signed": False,
+                "publisher": "",
+                "nda_attestation": None,
             }
 
         if not isinstance(parsed, dict):
@@ -778,12 +856,17 @@ def inspect_pack(pack_path: str | Path) -> dict[str, Any]:
                 "manifest": None,
                 "errors": ["manifest.json must be a JSON object"],
                 "counts": {},
+                "signed": False,
+                "publisher": "",
+                "nda_attestation": None,
             }
 
         manifest = parsed
         schema = str(manifest.get("schema") or "") or None
-        if schema != SCHEMA:
-            errors.append(f"unsupported pack schema: {schema!r} (expected {SCHEMA!r})")
+        if schema not in SUPPORTED_SCHEMAS:
+            errors.append(
+                f"unsupported pack schema: {schema!r} (expected one of {SUPPORTED_SCHEMAS!r})"
+            )
 
         raw_counts = manifest.get("counts")
         if isinstance(raw_counts, dict):
@@ -827,8 +910,33 @@ def inspect_pack(pack_path: str | Path) -> dict[str, Any]:
                     errors.append(f"member {member_name!r} is not valid UTF-8 JSON: {exc}")
 
             expected_all = {"manifest.json", *(str(k) for k in files_spec)}
+            if SIGNATURE_MEMBER in by_name:
+                expected_all.add(SIGNATURE_MEMBER)
             for extra in sorted(set(by_name) - expected_all):
                 errors.append(f"unexpected member not listed in manifest: {extra!r}")
+
+        if SIGNATURE_MEMBER in by_name:
+            try:
+                raw_sig = _read_member_bounded(zf, by_name[SIGNATURE_MEMBER], remaining)
+                remaining -= len(raw_sig)
+                parsed_sig = json.loads(raw_sig.decode("utf-8"))
+                if not isinstance(parsed_sig, dict):
+                    errors.append("signature.json must be a JSON object")
+                else:
+                    sig_data = parsed_sig
+            except (OSError, ValueError, UnicodeDecodeError, zipfile.BadZipFile) as exc:
+                errors.append(f"invalid signature.json: {exc}")
+
+    publisher = str(
+        (sig_data.get("publisher") if sig_data else None)
+        or (manifest.get("publisher") if manifest else None)
+        or ""
+    )
+    nda_attestation: bool | None = None
+    if sig_data is not None and "nda_attestation" in sig_data:
+        nda_attestation = bool(sig_data["nda_attestation"])
+    elif manifest is not None and "nda_attestation" in manifest:
+        nda_attestation = bool(manifest["nda_attestation"])
 
     return {
         "valid": not errors,
@@ -836,7 +944,56 @@ def inspect_pack(pack_path: str | Path) -> dict[str, Any]:
         "manifest": manifest,
         "errors": errors,
         "counts": counts,
+        "signed": sig_data is not None,
+        "publisher": publisher,
+        "nda_attestation": nda_attestation,
     }
+
+
+def verify_pack_signature(
+    pack_path: str | Path,
+    *,
+    sign_key: str | None = None,
+    sign_key_env: str | None = None,
+) -> dict[str, Any]:
+    """Verify archive integrity, member SHA-256 checksums, and HMAC-SHA256 signature."""
+    info = inspect_pack(pack_path)
+    base: dict[str, Any] = {
+        "signed": bool(info.get("signed")),
+        "schema": info.get("schema"),
+        "publisher": str(info.get("publisher") or ""),
+        "nda_attestation": info.get("nda_attestation"),
+    }
+    if not info["valid"]:
+        return {**base, "valid": False, "reason": "; ".join(info["errors"])}
+    if not info.get("signed"):
+        return {**base, "valid": False, "reason": "pack is unsigned (no signature.json)"}
+
+    resolved_key = _resolve_sign_key(sign_key, sign_key_env)
+    if resolved_key is None:
+        return {**base, "valid": False, "reason": "signing key required to verify signature"}
+
+    path = Path(pack_path)
+    with zipfile.ZipFile(path, "r") as zf:
+        manifest_bytes = _read_member_bounded(zf, zf.getinfo("manifest.json"), MAX_UNCOMPRESSED_BYTES)
+        sig_bytes = _read_member_bounded(
+            zf, zf.getinfo(SIGNATURE_MEMBER), MAX_UNCOMPRESSED_BYTES - len(manifest_bytes)
+        )
+    sig = json.loads(sig_bytes.decode("utf-8"))
+    if str(sig.get("algorithm") or "") != "hmac-sha256":
+        return {**base, "valid": False, "reason": f"unsupported signature algorithm: {sig.get('algorithm')!r}"}
+
+    actual_manifest_sha = sha256_bytes(manifest_bytes)
+    expected_manifest_sha = str(sig.get("manifest_sha256") or "")
+    if not hmac.compare_digest(actual_manifest_sha, expected_manifest_sha):
+        return {**base, "valid": False, "reason": "manifest_sha256 mismatch"}
+
+    expected_sig = _hmac_sha256_hex(resolved_key, manifest_bytes)
+    recorded_sig = str(sig.get("signature_hex") or "")
+    if not hmac.compare_digest(expected_sig, recorded_sig):
+        return {**base, "valid": False, "reason": "HMAC-SHA256 signature mismatch"}
+
+    return {**base, "valid": True, "reason": "ok"}
 
 
 @contextmanager
@@ -945,17 +1102,89 @@ def _ensure_pack_file(store: Store, pack_sha: str) -> str:
     return fid
 
 
+def _existing_active_notes(store: Store) -> list[dict[str, Any]]:
+    cols = _note_columns(store)
+    select_cols = ["note_id", "claim", "scope_template", "scope_band"]
+    if "fidelity_tier" in cols:
+        select_cols.append("fidelity_tier")
+    rows = store.conn.execute(
+        f"SELECT {', '.join(select_cols)} FROM design_notes "
+        "WHERE invalid_at IS NULL AND status != 'superseded'"
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        claim = str(row["claim"] or "").strip()
+        toks = tokenize(claim)
+        tier = normalize_fidelity_tier(row["fidelity_tier"] if "fidelity_tier" in cols else "")
+        out.append({
+            "note_id": str(row["note_id"]),
+            "claim": claim,
+            "claim_key": claim.casefold(),
+            "norm_tpl": _normalize_tpl(str(row["scope_template"] or "")),
+            "norm_band": str(row["scope_band"] or "").strip().casefold(),
+            "tokens": set(meaningful(toks) or toks),
+            "fidelity_tier": tier,
+            "rank": fidelity_rank(tier),
+        })
+    return out
+
+
+def _find_matching_active_note(
+    existing: list[dict[str, Any]],
+    *,
+    claim: str,
+    norm_tpl: str,
+    norm_band: str,
+) -> dict[str, Any] | None:
+    claim_key = claim.casefold()
+    in_toks_raw = tokenize(claim)
+    in_toks = set(meaningful(in_toks_raw) or in_toks_raw)
+
+    best: dict[str, Any] | None = None
+    best_score = 0.0
+    for cand in existing:
+        if cand["norm_tpl"] != norm_tpl or cand["norm_band"] != norm_band:
+            continue
+        if cand["claim_key"] == claim_key:
+            return cand
+        shared = len(in_toks & cand["tokens"])
+        if shared == 0:
+            continue
+        union = len(in_toks | cand["tokens"])
+        min_len = min(len(in_toks), len(cand["tokens"]))
+        jaccard = shared / union if union else 0.0
+        overlap = shared / min_len if min_len else 0.0
+        if (shared >= 2 or min_len == 1) and (jaccard >= 0.5 or overlap >= 0.6):
+            score = max(jaccard, overlap)
+            if score > best_score:
+                best_score = score
+                best = cand
+    return best
+
+
 def import_pack(
     store: Store,
     pack_path: str | Path,
     *,
     dry_run: bool = False,
+    merge_policy: str = "skip_existing",
 ) -> dict[str, Any]:
     """Validate and idempotently import rules and design notes from a ``.dkbpack`` archive.
 
     Never writes any file to disk; imported rules are attached to a virtual
     ``pack-imports`` root inside SQLite.
+
+    Supported ``merge_policy`` values:
+    - ``"skip_existing"`` (default): exact idempotent skip on matching active note.
+    - ``"prefer_higher_fidelity"``: supersede an existing matching active note
+      when the incoming note carries a strictly higher ``fidelity_tier`` rank.
+    - ``"keep_both"``: keep existing notes active and import incoming notes with
+      distinct provenance tags.
     """
+    if merge_policy not in MERGE_POLICIES:
+        raise ValueError(
+            f"unsupported merge_policy: {merge_policy!r} (expected one of {MERGE_POLICIES!r})"
+        )
     info = inspect_pack(pack_path)
     if not info["valid"]:
         raise ValueError(f"invalid pack: {'; '.join(info['errors'])}")
@@ -982,6 +1211,7 @@ def import_pack(
 
     seen_rule_shas = _existing_rule_hashes(store)
     seen_note_keys = _existing_note_keys(store)
+    active_notes = _existing_active_notes(store) if merge_policy == "prefer_higher_fidelity" else []
 
     rules_to_add: list[tuple[str, dict[str, Any]]] = []
     rules_skipped = 0
@@ -1020,7 +1250,8 @@ def import_pack(
 
     notes_to_add: list[dict[str, Any]] = []
     notes_skipped = 0
-    for item in notes_payload:
+    notes_superseded = 0
+    for idx_note, item in enumerate(notes_payload):
         if not isinstance(item, dict):
             notes_skipped += 1
             continue
@@ -1030,11 +1261,47 @@ def import_pack(
             continue
         scope_tpl = str(item.get("scope_template") or "")
         scope_band = str(item.get("scope_band") or "")
-        key = (claim.casefold(), _normalize_tpl(scope_tpl), scope_band.strip().casefold())
-        if key in seen_note_keys:
-            notes_skipped += 1
-            continue
-        seen_note_keys.add(key)
+        norm_tpl = _normalize_tpl(scope_tpl)
+        norm_band = scope_band.strip().casefold()
+        key = (claim.casefold(), norm_tpl, norm_band)
+        in_tier = normalize_fidelity_tier(item.get("fidelity_tier"))
+        in_rank = fidelity_rank(in_tier)
+        in_event_time = str(item.get("event_time") or "") or None
+        supersedes_id: str | None = None
+        note_model = f"pack:{short_sha}"
+        note_reason = f"imported from pack {short_sha}"
+
+        if merge_policy == "skip_existing":
+            if key in seen_note_keys:
+                notes_skipped += 1
+                continue
+            seen_note_keys.add(key)
+        elif merge_policy == "prefer_higher_fidelity":
+            match = _find_matching_active_note(
+                active_notes, claim=claim, norm_tpl=norm_tpl, norm_band=norm_band
+            )
+            if match is not None:
+                if in_rank > match["rank"] and in_rank > 0:
+                    supersedes_id = match["note_id"]
+                    notes_superseded += 1
+                    active_notes = [n for n in active_notes if n["note_id"] != supersedes_id]
+                    note_reason = (
+                        f"imported from pack {short_sha} "
+                        f"(supersedes {supersedes_id}: {in_tier} > {match['fidelity_tier'] or 'unknown'})"
+                    )
+                else:
+                    notes_skipped += 1
+                    continue
+            elif key in seen_note_keys:
+                notes_skipped += 1
+                continue
+            seen_note_keys.add(key)
+        else:  # keep_both
+            if key in seen_note_keys:
+                note_model = f"pack:{short_sha}#keep-{idx_note}"
+                note_reason = f"imported from pack {short_sha} (keep_both #{idx_note})"
+            seen_note_keys.add(key)
+
         raw_ev = item.get("evidence") if isinstance(item.get("evidence"), list) else []
         evidence_pairs = [
             (f"pack:{short_sha}:{idx}", str(ev.get("quote") or ""))
@@ -1048,9 +1315,15 @@ def import_pack(
             "scope_template": scope_tpl,
             "scope_band": scope_band,
             "evidence_pairs": evidence_pairs,
+            "event_time": in_event_time,
+            "fidelity_tier": in_tier,
+            "model": note_model,
+            "reason": note_reason,
+            "supersedes_id": supersedes_id,
         })
 
     if not dry_run and (rules_to_add or notes_to_add):
+        note_cols = _note_columns(store)
         with _atomic(store):
             if rules_to_add:
                 fid = _ensure_pack_file(store, pack_sha)
@@ -1083,16 +1356,44 @@ def import_pack(
                         content_sha256=content_sha,
                     )
             for note in notes_to_add:
-                store.add_note(
+                new_note_id = store.add_note(
                     note["claim"],
                     note["evidence_pairs"],
                     scope_template=note["scope_template"],
                     scope_band=note["scope_band"],
                     origin="pack",
-                    model=f"pack:{short_sha}",
+                    model=note["model"],
                     status="approved",
-                    reason=f"imported from pack {short_sha}",
+                    reason=note["reason"],
                 )
+                updates: list[str] = []
+                params: list[Any] = []
+                if "event_time" in note_cols:
+                    if note["event_time"]:
+                        updates.append("event_time = ?")
+                        params.append(note["event_time"])
+                    else:
+                        fallback_col = "valid_from" if "valid_from" in note_cols else "created_at"
+                        updates.append(f"event_time = COALESCE({fallback_col}, created_at)")
+                if "fidelity_tier" in note_cols and note["fidelity_tier"]:
+                    updates.append("fidelity_tier = ?")
+                    params.append(note["fidelity_tier"])
+                if updates:
+                    params.append(new_note_id)
+                    store.conn.execute(
+                        f"UPDATE design_notes SET {', '.join(updates)} WHERE note_id = ?",
+                        params,
+                    )
+                old_id = note.get("supersedes_id")
+                if old_id:
+                    now = utcnow()
+                    store.supersede_note(old_id, new_note_id, note["reason"])
+                    if "valid_until" in note_cols:
+                        store.conn.execute(
+                            "UPDATE design_notes SET valid_until = ? WHERE note_id = ?",
+                            (now, old_id),
+                        )
+                    store.clear_edges([f"note:{old_id}"])
 
     return {
         "ok": True,
@@ -1102,4 +1403,6 @@ def import_pack(
         "rules_skipped": rules_skipped,
         "notes_imported": len(notes_to_add),
         "notes_skipped": notes_skipped,
+        "notes_superseded": notes_superseded,
+        "merge_policy": merge_policy,
     }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -171,6 +172,8 @@ class LibraryConfig:
     # Substrate constants a person attested, by the name designs record for the substrate (or by the
     # material part of it): name -> {"er": ..., "h_mm": ...}. The library never looks these up itself.
     substrates: dict[str, dict[str, float]] = field(default_factory=dict)
+    # Optional feature flag overrides: feature_id -> bool.
+    features: dict[str, bool] = field(default_factory=dict)
 
     @property
     def path(self) -> Path:
@@ -217,6 +220,14 @@ class LibraryConfig:
                 }
                 if numbers:
                     config.substrates[str(name)] = numbers
+            features_raw = raw.get("features")
+            if features_raw is not None:
+                if not isinstance(features_raw, dict):
+                    raise ValueError(
+                        f"config section 'features' must be a table, got {type(features_raw).__name__}"
+                    )
+                for key, value in features_raw.items():
+                    config.features[str(key)] = _coerce_bool(f"features.{key}", value)
         return config
 
     def save(self) -> None:
@@ -253,6 +264,12 @@ class LibraryConfig:
         for name, numbers in self.substrates.items():
             lines += ["", f"[substrates.{quote(name)}]"]
             lines += [f"{key} = {value}" for key, value in numbers.items()]
+        if self.features:
+            lines += ["", "[features]"]
+            for key in sorted(self.features):
+                val = _coerce_bool(f"features.{key}", self.features[key])
+                toml_key = key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else quote(key)
+                lines.append(f"{toml_key} = {'true' if val else 'false'}")
         for root in self.roots:
             lines += ["", "[[roots]]", f"name = {quote(root.name)}",
                       f"path = {quote(root.path)}", f"nda = {'true' if root.nda else 'false'}",
@@ -270,3 +287,24 @@ class LibraryConfig:
             if candidate.name == name:
                 return candidate
         return None
+
+    def feature_enabled(self, feature_id: str) -> bool:
+        """Return whether ``feature_id`` is enabled for this library config and environment."""
+        from .features import is_feature_enabled
+
+        return is_feature_enabled(feature_id, config=self)
+
+    def set_feature(self, feature_id: str, enabled: bool) -> None:
+        """Set a validated feature flag override on this config (does not write to disk)."""
+        if not isinstance(feature_id, str) or not feature_id.strip():
+            raise ValueError("feature_id must be a non-empty string")
+        if not isinstance(enabled, bool):
+            raise ValueError(
+                f"feature value for {feature_id!r} must be a boolean, got {type(enabled).__name__}"
+            )
+        from .features import known_feature_ids
+
+        fid = feature_id.strip()
+        if fid not in known_feature_ids():
+            raise ValueError(f"unknown feature: {fid!r}")
+        self.features[fid] = enabled

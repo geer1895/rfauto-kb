@@ -27,7 +27,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 FACET_KINDS = frozenset({
     "design_run", "eval_point", "design_point", "s_param", "template",
@@ -187,6 +187,8 @@ CREATE TABLE IF NOT EXISTS design_notes (
     superseded_by TEXT,
     validated_count INTEGER NOT NULL DEFAULT 0,
     refuted_count INTEGER NOT NULL DEFAULT 0,
+    event_time TEXT NOT NULL DEFAULT '',
+    fidelity_tier TEXT NOT NULL DEFAULT '',
     reason TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -313,6 +315,43 @@ CREATE TABLE IF NOT EXISTS inference_cache (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inference_cache_kind_model ON inference_cache (kind, model_id);
+-- Sparse lexical weights per asset and encoder (e.g., BGE-M3 multi-head).
+CREATE TABLE IF NOT EXISTS asset_sparse_vectors (
+    asset_id TEXT NOT NULL,
+    encoder TEXT NOT NULL,
+    weights_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (asset_id, encoder)
+);
+-- Multi-patch visual embeddings per document page (e.g., ColPali/ColQwen style).
+CREATE TABLE IF NOT EXISTS visual_page_index (
+    page_id TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL,
+    page_no INTEGER NOT NULL,
+    encoder TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    n_patches INTEGER NOT NULL DEFAULT 0,
+    patch_dim INTEGER NOT NULL DEFAULT 0,
+    patches_blob BLOB NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_visual_page_file ON visual_page_index (file_id, page_no);
+-- Hierarchical tree summary nodes over ingested files (deterministic or RAPTOR-style).
+CREATE TABLE IF NOT EXISTS tree_summaries (
+    node_id TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL,
+    parent_node_id TEXT NOT NULL DEFAULT '',
+    level INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    child_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    model TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tree_summaries_file ON tree_summaries (file_id, level);
 """
 
 
@@ -685,6 +724,8 @@ class Store:
                 ("superseded_by", "TEXT"),
                 ("validated_count", "INTEGER NOT NULL DEFAULT 0"),
                 ("refuted_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("event_time", "TEXT NOT NULL DEFAULT ''"),
+                ("fidelity_tier", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if column not in note_cols:
                     self.conn.execute(f"ALTER TABLE design_notes ADD COLUMN {column} {declaration}")
@@ -994,7 +1035,7 @@ class Store:
             self.conn.execute(f"DELETE FROM assets WHERE asset_id IN ({marks})", chunk)
             # Reviews are kept: they are the record of what was asked and what came back.
             # So are design notes: whether their evidence is still there is checked when they are read.
-            for table in ("asset_vectors", "promotions", "design_facets", "waveform_signatures"):
+            for table in ("asset_vectors", "asset_sparse_vectors", "promotions", "design_facets", "waveform_signatures"):
                 self.conn.execute(f"DELETE FROM {table} WHERE asset_id IN ({marks})", chunk)
             # Relations are derived from the assets, so they go with the asset, both ways. So does
             # what stood behind the asset or pointed to it: the copies are found again, not guessed.
@@ -1745,6 +1786,169 @@ class Store:
             "value_blob = excluded.value_blob, updated_at = excluded.updated_at",
             (str(cache_key), str(kind), str(model_id), bytes(value_blob), utcnow()),
         )
+
+    # --------------------------------------------------------- sparse vectors
+    def upsert_sparse_vector(
+        self, asset_id: str, encoder: str, weights: dict[str, float]
+    ) -> None:
+        """Insert or update sparse lexical weights for ``(asset_id, encoder)``."""
+        cleaned = {str(k): float(v) for k, v in weights.items()}
+        self.conn.execute(
+            "INSERT INTO asset_sparse_vectors (asset_id, encoder, weights_json, updated_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(asset_id, encoder) DO UPDATE SET "
+            "weights_json = excluded.weights_json, updated_at = excluded.updated_at",
+            (str(asset_id), str(encoder), json.dumps(cleaned, ensure_ascii=False, sort_keys=True), utcnow()),
+        )
+
+    def sparse_vectors(
+        self, encoder: str, asset_ids: Sequence[str] | None = None
+    ) -> list[tuple[str, dict[str, float]]]:
+        """Return ``(asset_id, weights)`` pairs stored for ``encoder``."""
+        if asset_ids is None:
+            rows = self.conn.execute(
+                "SELECT asset_id, weights_json FROM asset_sparse_vectors "
+                "WHERE encoder = ? ORDER BY asset_id",
+                (str(encoder),),
+            ).fetchall()
+            return [(str(r["asset_id"]), _decode_json(r["weights_json"], {})) for r in rows]
+        if not asset_ids:
+            return []
+        out: list[tuple[str, dict[str, float]]] = []
+        for chunk in _chunks(asset_ids):
+            marks = ",".join("?" * len(chunk))
+            rows = self.conn.execute(
+                f"SELECT asset_id, weights_json FROM asset_sparse_vectors "
+                f"WHERE encoder = ? AND asset_id IN ({marks}) ORDER BY asset_id",
+                (str(encoder), *chunk),
+            ).fetchall()
+            out.extend((str(r["asset_id"]), _decode_json(r["weights_json"], {})) for r in rows)
+        return out
+
+    # ------------------------------------------------------ visual page index
+    def upsert_visual_page(
+        self,
+        page_id: str,
+        file_id: str,
+        page_no: int,
+        encoder: str,
+        patches_blob: bytes,
+        *,
+        width: int | None = None,
+        height: int | None = None,
+        n_patches: int = 0,
+        patch_dim: int = 0,
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        """Insert or update a multi-patch visual page embedding record."""
+        self.conn.execute(
+            "INSERT INTO visual_page_index ("
+            "page_id, file_id, page_no, encoder, width, height, "
+            "n_patches, patch_dim, patches_blob, meta_json, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(page_id) DO UPDATE SET "
+            "file_id = excluded.file_id, page_no = excluded.page_no, "
+            "encoder = excluded.encoder, width = excluded.width, height = excluded.height, "
+            "n_patches = excluded.n_patches, patch_dim = excluded.patch_dim, "
+            "patches_blob = excluded.patches_blob, meta_json = excluded.meta_json, "
+            "updated_at = excluded.updated_at",
+            (
+                str(page_id),
+                str(file_id),
+                int(page_no),
+                str(encoder),
+                int(width) if width is not None else None,
+                int(height) if height is not None else None,
+                int(n_patches),
+                int(patch_dim),
+                bytes(patches_blob),
+                json.dumps(meta or {}, ensure_ascii=False, sort_keys=True),
+                utcnow(),
+            ),
+        )
+
+    def visual_pages(
+        self, encoder: str | None = None, file_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Query stored visual page embedding records filtered by ``encoder`` and/or ``file_id``."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if encoder is not None:
+            clauses.append("encoder = ?")
+            params.append(str(encoder))
+        if file_id is not None:
+            clauses.append("file_id = ?")
+            params.append(str(file_id))
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = self.conn.execute(
+            f"SELECT page_id, file_id, page_no, encoder, width, height, "
+            f"n_patches, patch_dim, patches_blob, meta_json, updated_at "
+            f"FROM visual_page_index{where} ORDER BY file_id, page_no, page_id",
+            params,
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["patches_blob"] = bytes(item["patches_blob"])
+            item["meta"] = _decode_json(item.pop("meta_json", "{}"), {})
+            out.append(item)
+        return out
+
+    # --------------------------------------------------------- tree summaries
+    def upsert_tree_summary(
+        self,
+        node_id: str,
+        file_id: str,
+        *,
+        parent_node_id: str = "",
+        level: int = 0,
+        title: str = "",
+        summary: str = "",
+        child_asset_ids: Sequence[str] = (),
+        metrics: dict[str, Any] | None = None,
+        model: str = "",
+    ) -> None:
+        """Insert or update a hierarchical summary tree node for a file."""
+        self.conn.execute(
+            "INSERT INTO tree_summaries ("
+            "node_id, file_id, parent_node_id, level, title, summary, "
+            "child_asset_ids_json, metrics_json, model, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(node_id) DO UPDATE SET "
+            "file_id = excluded.file_id, parent_node_id = excluded.parent_node_id, "
+            "level = excluded.level, title = excluded.title, summary = excluded.summary, "
+            "child_asset_ids_json = excluded.child_asset_ids_json, "
+            "metrics_json = excluded.metrics_json, model = excluded.model, "
+            "updated_at = excluded.updated_at",
+            (
+                str(node_id),
+                str(file_id),
+                str(parent_node_id),
+                int(level),
+                str(title),
+                str(summary),
+                json.dumps([str(aid) for aid in child_asset_ids], ensure_ascii=False),
+                json.dumps(metrics or {}, ensure_ascii=False, sort_keys=True),
+                str(model),
+                utcnow(),
+            ),
+        )
+
+    def tree_summaries_for_file(self, file_id: str) -> list[dict[str, Any]]:
+        """Return all tree summary nodes for ``file_id``, ordered by level and node id."""
+        rows = self.conn.execute(
+            "SELECT node_id, file_id, parent_node_id, level, title, summary, "
+            "child_asset_ids_json, metrics_json, model, updated_at "
+            "FROM tree_summaries WHERE file_id = ? ORDER BY level ASC, node_id ASC",
+            (str(file_id),),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["child_asset_ids"] = _decode_json(item.pop("child_asset_ids_json", "[]"), [])
+            item["metrics"] = _decode_json(item.pop("metrics_json", "{}"), {})
+            out.append(item)
+        return out
 
     # ------------------------------------------------------------- hyperedges
     def upsert_hyperedge(self, row: dict[str, Any]) -> None:

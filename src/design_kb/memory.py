@@ -142,6 +142,38 @@ def _edge_rows(note_id: str, asset_ids: list[str]) -> list[tuple[str, str, str, 
     return [(f"note:{note_id}", asset_id, EDGE_REL, 1.0, EDGE_METHOD) for asset_id in asset_ids]
 
 
+def _infer_fidelity_tier(store: Store, asset_ids: list[str]) -> str:
+    """Infer the highest fidelity tier supported by linked evidence assets."""
+    from .bitemporal import fidelity_rank, normalize_fidelity_tier
+
+    best_tier = ""
+    best_rank = -1
+
+    def _consider(raw: Any) -> None:
+        nonlocal best_tier, best_rank
+        tier = normalize_fidelity_tier(str(raw or ""))
+        rank = fidelity_rank(tier)
+        if tier and rank > best_rank:
+            best_tier = tier
+            best_rank = rank
+
+    for asset_id in asset_ids:
+        asset = store.get_asset(asset_id)
+        if asset is None:
+            continue
+        fields = asset.get("fields") if isinstance(asset.get("fields"), dict) else {}
+        for key in ("fidelity_tier", "solver", "channel"):
+            if fields.get(key):
+                _consider(fields.get(key))
+        kind = str(asset.get("kind") or "").strip().lower()
+        if kind in ("measurement", "vna_measurement", "measured"):
+            _consider("measured")
+        for fmeta in asset.get("files") or []:
+            if isinstance(fmeta, dict) and fmeta.get("rel_path"):
+                _consider(fmeta["rel_path"])
+    return best_tier
+
+
 def add_note(
     store: Store,
     claim: str,
@@ -153,6 +185,8 @@ def add_note(
     model: str = "",
     expected_path: str | None = None,
     valid_from: str | None = None,
+    event_time: str | None = None,
+    fidelity_tier: str = "",
 ) -> dict[str, Any]:
     """Verify the evidence, then record the note and, for a person's note, its links.
 
@@ -175,18 +209,40 @@ def add_note(
     if verification["failed"]:
         raise _refused(verification)
     pairs = [(str(item["asset_id"]), str(item.get("quote") or "")) for item in evidence]
+    asset_ids = [asset_id for asset_id, _quote in pairs]
+    resolved_tier = str(fidelity_tier or "").strip().lower()
+    if not resolved_tier:
+        resolved_tier = _infer_fidelity_tier(store, asset_ids)
+    cols = _note_columns(store)
     with _atomic(store):
         note_id = store.add_note(
             claim, pairs, scope_template=scope_template, scope_band=scope_band,
             origin=origin, model=model,
         )
-        if "valid_from" in _note_columns(store):
+        updates: list[str] = []
+        params: list[Any] = []
+        if "valid_from" in cols:
+            updates.append("valid_from = COALESCE(?, valid_at)")
+            params.append(valid_from)
+        if "event_time" in cols:
+            if event_time is not None:
+                updates.append("event_time = ?")
+                params.append(event_time)
+            else:
+                fallback_col = "valid_from" if "valid_from" in cols else "created_at"
+                updates.append(f"event_time = COALESCE(?, {fallback_col}, created_at)")
+                params.append(valid_from)
+        if "fidelity_tier" in cols:
+            updates.append("fidelity_tier = ?")
+            params.append(resolved_tier)
+        if updates:
+            params.append(note_id)
             store.conn.execute(
-                "UPDATE design_notes SET valid_from = COALESCE(?, valid_at) WHERE note_id = ?",
-                (valid_from, note_id),
+                f"UPDATE design_notes SET {', '.join(updates)} WHERE note_id = ?",
+                params,
             )
         if origin == "person":
-            store.set_edges(_edge_rows(note_id, [asset_id for asset_id, _quote in pairs]))
+            store.set_edges(_edge_rows(note_id, asset_ids))
     return _enrich_confidence(store.get_note(note_id))  # type: ignore[arg-type]
 
 
@@ -278,6 +334,11 @@ def supersede(
             raise _refused(verification)
         pairs = [(str(item["asset_id"]), str(item.get("quote") or "")) for item in evidence]
         pending_reason = f"{_PENDING_SUPERSEDE_PREFIX}{old_note_id}" + (f" | {reason}" if reason else "")
+        asset_ids = [asset_id for asset_id, _quote in pairs]
+        resolved_tier = str(scope.get("fidelity_tier") or "").strip().lower()
+        if not resolved_tier:
+            resolved_tier = _infer_fidelity_tier(store, asset_ids)
+        cols = _note_columns(store)
         with _atomic(store):
             new_id = store.add_note(
                 claim,
@@ -288,6 +349,29 @@ def supersede(
                 model=str(scope.get("model") or ""),
                 reason=pending_reason,
             )
+            updates: list[str] = []
+            params: list[Any] = []
+            if "valid_from" in cols and scope.get("valid_from") is not None:
+                updates.append("valid_from = ?")
+                params.append(scope.get("valid_from"))
+            if "event_time" in cols:
+                ev_time = scope.get("event_time")
+                if ev_time is not None:
+                    updates.append("event_time = ?")
+                    params.append(ev_time)
+                else:
+                    fallback_col = "valid_from" if "valid_from" in cols else "created_at"
+                    updates.append(f"event_time = COALESCE(?, {fallback_col}, created_at)")
+                    params.append(scope.get("valid_from"))
+            if "fidelity_tier" in cols:
+                updates.append("fidelity_tier = ?")
+                params.append(resolved_tier)
+            if updates:
+                params.append(new_id)
+                store.conn.execute(
+                    f"UPDATE design_notes SET {', '.join(updates)} WHERE note_id = ?",
+                    params,
+                )
         return {
             "old": _enrich_confidence(store.get_note(old_note_id)),  # type: ignore[arg-type]
             "new": _enrich_confidence(store.get_note(new_id)),  # type: ignore[arg-type]
