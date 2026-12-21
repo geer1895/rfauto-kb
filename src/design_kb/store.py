@@ -27,7 +27,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 FACET_KINDS = frozenset({
     "design_run", "eval_point", "design_point", "s_param", "template",
@@ -228,6 +228,7 @@ CREATE TABLE IF NOT EXISTS design_facets (
     contract_verified INTEGER,
     n_ports INTEGER,
     params_json TEXT NOT NULL DEFAULT '{}',
+    dimensionless_json TEXT NOT NULL DEFAULT '{}',
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS design_facets_tpl_band ON design_facets (template, band, feasible);
@@ -280,8 +281,29 @@ CREATE TABLE IF NOT EXISTS waveform_features (
     tdr_peaks_json TEXT NOT NULL DEFAULT '[]',
     tdr_res_ps REAL,
     features_json TEXT NOT NULL DEFAULT '{}',
+    n_ports INTEGER,
     updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_wf_feat_ports_fres ON waveform_features (n_ports, f_res_ghz, s11_min_db);
+-- Co-occurrence hyperedges summarizing template/substrate/band/solver/tier outcomes.
+CREATE TABLE IF NOT EXISTS hyperedges (
+    edge_id TEXT PRIMARY KEY,
+    template TEXT NOT NULL DEFAULT '',
+    substrate TEXT NOT NULL DEFAULT '',
+    band_bucket TEXT NOT NULL DEFAULT '',
+    solver TEXT NOT NULL DEFAULT '',
+    fidelity_tier TEXT NOT NULL DEFAULT '',
+    verdict TEXT NOT NULL DEFAULT '',
+    failure_cluster TEXT NOT NULL DEFAULT '',
+    rules_json TEXT NOT NULL DEFAULT '[]',
+    notes_json TEXT NOT NULL DEFAULT '[]',
+    asset_ids_json TEXT NOT NULL DEFAULT '[]',
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hyperedges_tpl_sub ON hyperedges (template, substrate);
+CREATE INDEX IF NOT EXISTS idx_hyperedges_tpl_band ON hyperedges (template, band_bucket);
+CREATE INDEX IF NOT EXISTS idx_hyperedges_tpl_tier ON hyperedges (template, fidelity_tier);
 -- Persistent cache for model/reranker/embedding inference outputs.
 CREATE TABLE IF NOT EXISTS inference_cache (
     cache_key TEXT PRIMARY KEY,
@@ -579,11 +601,13 @@ class Store:
         )
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA temp_store=MEMORY")
-        # A batch of a few hundred indexed files dirties well over the 2 MB default
-        # page cache, and every spill mid-transaction is a random write. With a
-        # large cache the batch stays in memory until it is committed in one go.
-        conn.execute("PRAGMA cache_size=-131072")
+        conn.execute("PRAGMA temp_store = MEMORY")
+        conn.execute("PRAGMA cache_size = -65536")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        try:
+            conn.execute("PRAGMA mmap_size = 268435456")
+        except sqlite3.Error:
+            pass
         store = cls(conn)
         store._migrate()
         return store
@@ -609,6 +633,23 @@ class Store:
             for column, declaration in (("claimed_by", "TEXT"), ("claims_json", "TEXT")):
                 if column not in present:
                     self.conn.execute(f"ALTER TABLE files ADD COLUMN {column} {declaration}")
+        # Additive v10 columns MUST exist before executescript creates indexes referencing them.
+        has_facets = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'design_facets'"
+        ).fetchone()
+        if has_facets:
+            facet_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(design_facets)")}
+            if "dimensionless_json" not in facet_cols:
+                self.conn.execute(
+                    "ALTER TABLE design_facets ADD COLUMN dimensionless_json TEXT NOT NULL DEFAULT '{}'"
+                )
+        has_wf_feat = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'waveform_features'"
+        ).fetchone()
+        if has_wf_feat:
+            wf_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(waveform_features)")}
+            if "n_ports" not in wf_cols:
+                self.conn.execute("ALTER TABLE waveform_features ADD COLUMN n_ports INTEGER")
         try:
             self.conn.executescript(_SCHEMA)
         except sqlite3.OperationalError as exc:
@@ -660,6 +701,23 @@ class Store:
                 need_facets = has_facet_assets is not None
         if need_facets:
             self.rebuild_design_facets()
+        # Best-effort FTS5 vocabulary virtual table (gracefully skipped if unsupported).
+        try:
+            self.conn.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts_vocab USING fts5vocab(assets_fts, row)"
+            )
+        except sqlite3.OperationalError:
+            pass
+        # Backfill waveform_features.n_ports from waveform_signatures where available (v10).
+        if version < 10:
+            self.conn.execute(
+                "UPDATE waveform_features "
+                "SET n_ports = ("
+                "    SELECT ws.n_ports FROM waveform_signatures ws "
+                "    WHERE ws.asset_id = waveform_features.asset_id"
+                ") "
+                "WHERE n_ports IS NULL"
+            )
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 
@@ -1688,6 +1746,131 @@ class Store:
             (str(cache_key), str(kind), str(model_id), bytes(value_blob), utcnow()),
         )
 
+    # ------------------------------------------------------------- hyperedges
+    def upsert_hyperedge(self, row: dict[str, Any]) -> None:
+        """Insert or update a co-occurrence hyperedge record."""
+        edge_id = _clean_text(row.get("edge_id"))
+        if not edge_id:
+            raise ValueError("hyperedge requires non-empty edge_id")
+
+        def _encode_json(json_key: str, raw_key: str, default: Any) -> str:
+            if json_key in row and row[json_key] is not None:
+                val = row[json_key]
+                return val if isinstance(val, str) else json.dumps(
+                    val, ensure_ascii=False, sort_keys=isinstance(val, dict)
+                )
+            val = row.get(raw_key, default)
+            return val if isinstance(val, str) else json.dumps(
+                val, ensure_ascii=False, sort_keys=isinstance(val, dict)
+            )
+
+        self.conn.execute(
+            "INSERT INTO hyperedges ("
+            "edge_id, template, substrate, band_bucket, solver, fidelity_tier, "
+            "verdict, failure_cluster, rules_json, notes_json, asset_ids_json, "
+            "metrics_json, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(edge_id) DO UPDATE SET "
+            "template = excluded.template, substrate = excluded.substrate, "
+            "band_bucket = excluded.band_bucket, solver = excluded.solver, "
+            "fidelity_tier = excluded.fidelity_tier, verdict = excluded.verdict, "
+            "failure_cluster = excluded.failure_cluster, rules_json = excluded.rules_json, "
+            "notes_json = excluded.notes_json, asset_ids_json = excluded.asset_ids_json, "
+            "metrics_json = excluded.metrics_json, updated_at = excluded.updated_at",
+            (
+                edge_id,
+                _clean_text(row.get("template")),
+                _clean_text(row.get("substrate")),
+                _clean_text(row.get("band_bucket")),
+                _clean_text(row.get("solver")),
+                _clean_text(row.get("fidelity_tier")),
+                _clean_text(row.get("verdict")),
+                _clean_text(row.get("failure_cluster")),
+                _encode_json("rules_json", "rules", []),
+                _encode_json("notes_json", "notes", []),
+                _encode_json("asset_ids_json", "asset_ids", []),
+                _encode_json("metrics_json", "metrics", {}),
+                _clean_text(row.get("updated_at")) or utcnow(),
+            ),
+        )
+
+    def clear_hyperedges(self) -> int:
+        """Delete all hyperedge rows and return how many were removed."""
+        return int(self.conn.execute("DELETE FROM hyperedges").rowcount)
+
+    def query_hyperedges(
+        self,
+        *,
+        template: str | None = None,
+        substrate: str | None = None,
+        band_bucket: str | None = None,
+        solver: str | None = None,
+        fidelity_tier: str | None = None,
+        verdict: str | None = None,
+        exclude_fake: bool = True,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Filter hyperedges by structured facet columns."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        for col, val in (
+            ("template", template),
+            ("substrate", substrate),
+            ("band_bucket", band_bucket),
+            ("solver", solver),
+            ("fidelity_tier", fidelity_tier),
+            ("verdict", verdict),
+        ):
+            if val:
+                clauses.append(f"{col} = ?")
+                params.append(str(val))
+        if exclude_fake:
+            clauses.append("LOWER(fidelity_tier) != 'fake' AND LOWER(solver) != 'fake'")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = (
+            f"SELECT * FROM hyperedges{where} "
+            "ORDER BY updated_at DESC, edge_id ASC LIMIT ?"
+        )
+        params.append(int(limit))
+        out: list[dict[str, Any]] = []
+        for row in self.conn.execute(sql, params):
+            item = dict(row)
+            item["rules"] = _decode_json(item.pop("rules_json", "[]"), [])
+            item["notes"] = _decode_json(item.pop("notes_json", "[]"), [])
+            item["asset_ids"] = _decode_json(item.pop("asset_ids_json", "[]"), [])
+            item["metrics"] = _decode_json(item.pop("metrics_json", "{}"), {})
+            out.append(item)
+        return out
+
+    # ------------------------------------------------------- fts vocabulary
+    def fts_term_df(self, terms: Sequence[str]) -> dict[str, int]:
+        """Look up document frequencies from ``assets_fts_vocab`` in chunks of 400."""
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in terms:
+            term = str(raw).replace('"', "").replace("'", "").strip().lower()
+            if term and term not in seen:
+                seen.add(term)
+                cleaned.append(term)
+        if not cleaned:
+            return {}
+        out: dict[str, int] = {}
+        try:
+            for chunk in _chunks(cleaned, 400):
+                marks = ",".join("?" * len(chunk))
+                for row in self.conn.execute(
+                    f"SELECT term, doc FROM assets_fts_vocab WHERE term IN ({marks})",
+                    chunk,
+                ):
+                    out[str(row[0])] = int(row[1])
+        except sqlite3.OperationalError:
+            return {}
+        return out
+
+    def optimize(self) -> None:
+        """Run SQLite query planner maintenance."""
+        self.conn.execute("PRAGMA optimize")
+
     # ------------------------------------------------------------- design notes
     def add_note(
         self, claim: str, evidence: Sequence[Sequence[str]], *, scope_template: str = "",
@@ -2059,6 +2242,15 @@ def _edges(conn: sqlite3.Connection, column: str, ids: Iterable[str], rel: str |
             (*chunk, rel) if rel else chunk,
         ).fetchall())
     return out
+
+
+def _decode_json(raw: Any, default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return default
 
 
 def _review(row: sqlite3.Row) -> dict[str, Any]:

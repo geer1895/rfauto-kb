@@ -627,13 +627,14 @@ def vector_rank(
     """Return ``[(asset_id, similarity), ...]`` ordered nearest-first for positive cosine scores.
 
     The lookup goes through the configured index backend - ``[models]
-    vector_index`` in ``dkb.toml``: empty (auto: an approximate index when its
-    extra is installed, else this exact scan), ``flat``, ``usearch`` or
-    ``sqlite-vec``. An approximate backend is asked for ``k * 4`` candidates
-    (at least 64) and the hits are filtered and truncated afterwards, which
-    keeps recall@k above 0.995 against the exact scan. When ``allowed_ids`` is
-    small - at most 2000 ids and at most 2% of the index, never fewer than 64 -
-    those vectors are read from the table and scanned exactly instead.
+    vector_index`` in ``dkb.toml``: empty (auto: exact below 10k, ``int8-mmap``
+    between 10k and 200k, and optional ANN extras above 200k), ``flat``,
+    ``int8-mmap``, ``binary-int8``, ``usearch`` or ``sqlite-vec``. An
+    approximate backend is asked for ``k * 4`` candidates (at least 64) and the
+    hits are filtered and truncated afterwards, which keeps recall@k above 0.995
+    against the exact scan. When ``allowed_ids`` is small - at most 2000 ids
+    and at most 2% of the index, never fewer than 64 - those vectors are read
+    from the table and scanned exactly instead.
     """
     if not text.strip():
         return []
@@ -658,7 +659,14 @@ def vector_rank(
             return []
         if total_allowed <= _exact_allowed_threshold(total):
             return _rank_allowed_exactly(store, encoder.name, probe, allowed_ids, k)
-    backend = cached_backend(store, _vector_index_spec(store), encoder_name=encoder.name, dim=encoder.dim)
+    spec = _vector_index_spec(store)
+    try:
+        backend = cached_backend(store, spec, encoder_name=encoder.name, dim=encoder.dim)
+    except ImportError:
+        if spec.strip().lower() in ("", "int8-mmap", "binary-int8"):
+            backend = None
+        else:
+            raise
     if backend is None:
         return _rank_exactly(store, encoder.name, probe, k, allowed_ids)
     # Dynamically expand ANN fetch multiplier under allowed_ids filtering.

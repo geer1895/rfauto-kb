@@ -22,6 +22,7 @@ import os
 import sqlite3
 import time
 from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -271,6 +272,7 @@ class Ingestor:
         dry_run: bool = False,
         limit: int | None = None,
         force: bool = False,
+        workers: int = 1,
     ) -> ScanReport:
         root_path = Path(root.path).expanduser().resolve()
         if not root_path.is_dir():
@@ -279,6 +281,8 @@ class Ingestor:
         if is_within(root_path, home):
             raise ValueError("a root must not be the library folder or live inside it")
         report = ScanReport(root=root.name, path=str(root_path), dry_run=dry_run)
+        max_workers = max(1, min(int(workers), 8))
+        use_parallel = max_workers > 1 and not dry_run
         if self.guard and not dry_run:
             write_guard.install([str(root_path)], [str(home)])
             report.guarded = True
@@ -296,22 +300,26 @@ class Ingestor:
         self._claims = {}
         self._graph_ids, self._graph_linked, self._graph_hubs = [], set(), False
         try:
-            for path, rel, siblings in iter_dir(
+            walk = iter_dir(
                 root_path, list(root.exclude), set(self.settings.exclude_dirs),
                 skip_inside, self.logger, self.registry.trigger_names,
-            ):
-                try:
-                    self._process(root, root_path, path, rel, None, 0, siblings, report, seen,
-                                  dry_run, force)
-                except Exception as exc:  # nothing one file does stops the walk
-                    report.failed += 1
-                    self._note(report, rel, "failed", 0)
-                    self._error(report, rel, f"{type(exc).__name__}: {exc}")
-                if limit is not None and (
-                    report.ok + report.empty + report.failed + report.degraded + report.too_large
-                ) >= limit:
-                    report.complete = False
-                    break
+            )
+            if not use_parallel:
+                for path, rel, siblings in walk:
+                    try:
+                        self._process(root, root_path, path, rel, None, 0, siblings, report, seen,
+                                      dry_run, force)
+                    except Exception as exc:  # nothing one file does stops the walk
+                        report.failed += 1
+                        self._note(report, rel, "failed", 0)
+                        self._error(report, rel, f"{type(exc).__name__}: {exc}")
+                    if limit is not None and (
+                        report.ok + report.empty + report.failed + report.degraded + report.too_large
+                    ) >= limit:
+                        report.complete = False
+                        break
+            else:
+                self._scan_parallel(root, root_path, walk, max_workers, limit, force, report, seen)
         finally:
             if not dry_run:
                 self._index_graph(report)  # the last, partial batch: with its assets, in one transaction
@@ -331,6 +339,336 @@ class Ingestor:
             self._rebuild_graph(report)
         report.finished = time.time()
         return report
+
+    def _processed_count(self, report: ScanReport) -> int:
+        return report.ok + report.empty + report.failed + report.degraded + report.too_large
+
+    def _pre_extract_worker(
+        self,
+        record: FileRecord,
+        file_id: str,
+        connector: Connector,
+        existing_sha: str,
+        settled: bool,
+    ) -> dict[str, Any]:
+        """Hash and run connector extraction off the SQLite thread (no DB access)."""
+        bytes_hashed = record.size
+        try:
+            content_hash = sha256_file(record.path)
+        except PermissionError as exc:
+            return {"kind": "perm_error", "error": str(exc), "bytes_hashed": bytes_hashed}
+        if settled and content_hash and existing_sha and content_hash == existing_sha:
+            return {"kind": "unchanged", "content_hash": content_hash, "bytes_hashed": bytes_hashed}
+        rec = replace(record, content_sha256=content_hash or "")
+        ctx = self._context(rec, file_id)
+        try:
+            drafts = [
+                draft for draft in connector.extract(ctx)
+                if draft.title or draft.text or draft.fields
+            ]
+        except Exception as exc:
+            ctx.cleanup()
+            return {
+                "kind": "extract_error",
+                "content_hash": content_hash or "",
+                "bytes_hashed": bytes_hashed,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        ctx.cleanup()
+        return {
+            "kind": "extracted",
+            "content_hash": content_hash or "",
+            "bytes_hashed": bytes_hashed,
+            "drafts": drafts,
+            "claims": sorted(ctx.claims),
+            "ignore_dirs": sorted(ctx.ignore_dirs),
+        }
+
+    def _commit_pre_extracted(
+        self,
+        root: RootConfig,
+        record: FileRecord,
+        existing: Any,
+        connector: Connector,
+        stamp: str,
+        res: dict[str, Any],
+        report: ScanReport,
+        seen: set[str],
+    ) -> None:
+        report.seen += 1
+        report.bytes_hashed += int(res.get("bytes_hashed", 0))
+        kind = res["kind"]
+        if kind == "perm_error":
+            rec = replace(record, content_sha256=f"unreadable:{record.rel_path}")
+            file_id = self.store.upsert_file(rec)
+            seen.add(file_id)
+            self._degrade(
+                rec, file_id, self.catalog.id, self._stamp(self.catalog, record.ext),
+                f"cannot read: {res['error']}", report,
+            )
+            return
+        if kind == "unchanged":
+            seen.add(existing["file_id"])
+            report.skipped += 1
+            if record.depth == 0:
+                self.store.touch_file(existing["file_id"], record.size, record.mtime_ns)
+            return
+        prev_content_sha256 = existing["content_sha256"] if existing is not None else None
+        rec = replace(record, content_sha256=res["content_hash"])
+        file_id = self.store.upsert_file(rec)
+        seen.add(file_id)
+        if kind == "extract_error":
+            self._degrade(rec, file_id, connector.id, stamp, res["error"], report)
+            return
+        drafts = res["drafts"]
+        if not drafts:
+            self.store.finish_file(file_id, status="empty", connector_id=connector.id,
+                                   connector_version=stamp, level=0)
+            report.empty += 1
+            self._note(report, rec.rel_path, "empty", 0)
+            return
+        linked = self._linked_outside(file_id)
+        try:
+            has_claims = bool(res["claims"] or res["ignore_dirs"])
+            asset_sha = rec.content_sha256
+            claims: dict[str, Any] | None = None
+            if has_claims:
+                folder_path = rec.path.parent if rec.path is not None else None
+                dir_files: list[str] | None = None
+                if folder_path is not None and folder_path.is_dir():
+                    dir_files = self._walk_claim_tree(
+                        folder_path, rec.root_path, list(root.exclude), tuple(res["ignore_dirs"])
+                    )
+                claims = {
+                    "files": list(res["claims"]),
+                    "ignore": list(res["ignore_dirs"]),
+                }
+                if dir_files is not None:
+                    claims["dir_files"] = dir_files
+                if res["claims"] and folder_path is not None:
+                    folder_rel = PurePosixPath(rec.rel_path).parent.as_posix()
+                    h = hashlib.sha256(rec.content_sha256.encode("utf-8"))
+                    h.update(f"\0folder\0{folder_rel}\0".encode("utf-8", "replace"))
+                    asset_sha = h.hexdigest()
+            ids = self.store.replace_assets(
+                file_id, drafts, content_sha256=asset_sha,
+                connector_id=connector.id, connector_version=stamp,
+                prev_content_sha256=prev_content_sha256,
+            )
+            level = max(int(draft.level) for draft in drafts)
+            self.store.finish_file(file_id, status=STATUS_OK, connector_id=connector.id,
+                                   connector_version=stamp, level=level,
+                                   n_assets=len(ids), claims=claims)
+            if has_claims and claims is not None:
+                self._register_claims(self.store.get_file_by_id(file_id), claims)
+        except ValueError as exc:
+            self._degrade(rec, file_id, connector.id, stamp, str(exc), report)
+            return
+        except Exception as exc:
+            self._degrade(rec, file_id, connector.id, stamp,
+                          f"could not be recorded: {type(exc).__name__}: {exc}", report)
+            return
+        report.ok += 1
+        report.assets_written += len(ids)
+        self._note(report, rec.rel_path, "ok", level)
+        self._graph_ids.extend(ids)
+        self._graph_linked.update(linked)
+        self._graph_hubs = self._graph_hubs or any(draft.kind in _GRAPH_HUBS for draft in drafts)
+        self._index_sparam_waveforms(rec, connector, drafts, ids)
+        self._maybe_commit(report)
+
+    def _scan_parallel(
+        self,
+        root: RootConfig,
+        root_path: Path,
+        walk: Iterator[tuple[Path, str, tuple[str, ...]]],
+        max_workers: int,
+        limit: int | None,
+        force: bool,
+        report: ScanReport,
+        seen: set[str],
+    ) -> None:
+        """Walk in deterministic order, parallelizing independent read/hash/extract work."""
+        max_pending = max(max_workers * 4, int(self.settings.batch_size))
+        pending: list[tuple[FileRecord, Any, Connector, str, Future[dict[str, Any]]]] = []
+        stop = False
+
+        def flush() -> bool:
+            nonlocal stop
+            while pending:
+                record, existing, connector, stamp, fut = pending.pop(0)
+                try:
+                    res = fut.result()
+                    self._commit_pre_extracted(root, record, existing, connector, stamp, res, report, seen)
+                except Exception as exc:
+                    report.failed += 1
+                    self._note(report, record.rel_path, "failed", 0)
+                    self._error(report, record.rel_path, f"{type(exc).__name__}: {exc}")
+                if limit is not None and self._processed_count(report) >= limit:
+                    report.complete = False
+                    stop = True
+                    # Cancel any remaining queued work and drain futures cleanly.
+                    for _r, _e, _c, _s, rem in pending:
+                        rem.cancel()
+                    pending.clear()
+                    return True
+            return False
+
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for path, rel, siblings in walk:
+                if stop:
+                    break
+                try:
+                    stat = path.stat()
+                except OSError as exc:
+                    if flush():
+                        break
+                    report.seen += 1
+                    report.failed += 1
+                    self._note(report, rel, "failed", 0)
+                    self._error(report, rel, f"cannot stat: {exc}")
+                    if limit is not None and self._processed_count(report) >= limit:
+                        report.complete = False
+                        break
+                    continue
+
+                record = FileRecord(
+                    path=path,
+                    rel_path=rel,
+                    name=path.name,
+                    ext=path.suffix.lstrip(".").lower(),
+                    size=stat.st_size,
+                    mtime_ns=stat.st_mtime_ns,
+                    content_sha256="",
+                    root_id=root.name,
+                    root_path=root_path,
+                    container=None,
+                    depth=0,
+                    siblings=tuple(name for name in siblings if name != path.name)[:50],
+                )
+                too_large = record.size > (self.settings.max_file_mb << 20)
+                trigger = self.registry.trigger_for(record.name, record.path)
+                expander = (
+                    None if trigger else self.registry.expander_for(record.ext, record.path)
+                ) if record.depth < self.settings.archive_depth else None
+                existing = self.store.get_file(root.name, rel)
+                claim, _ignored = self._claim_for(root.name, rel)
+                has_claim = claim is not None or (existing is not None and existing["status"] == "claimed")
+
+                if trigger is not None or expander is not None or has_claim or too_large:
+                    if flush():
+                        break
+                    try:
+                        self._ingest(root, record, report, seen, False, force)
+                    except Exception as exc:
+                        report.failed += 1
+                        self._note(report, rel, "failed", 0)
+                        self._error(report, rel, f"{type(exc).__name__}: {exc}")
+                    if limit is not None and self._processed_count(report) >= limit:
+                        report.complete = False
+                        break
+                    continue
+
+                connector = self.registry.resolve(record.ext, record.path) or self.catalog
+                stamp = self._stamp(connector, record.ext)
+                settled = (
+                    existing is not None
+                    and existing["status"] in _SETTLED
+                    and existing["connector_version"] == stamp
+                    and not force
+                )
+                same_stamp = (
+                    existing is not None
+                    and existing["size"] == record.size
+                    and existing["mtime_ns"] == record.mtime_ns
+                )
+                if settled and same_stamp and not existing["claims_json"]:
+                    report.seen += 1
+                    seen.add(existing["file_id"])
+                    report.skipped += 1
+                    continue
+                if settled and existing["claims_json"]:
+                    if flush():
+                        break
+                    try:
+                        self._ingest(root, record, report, seen, False, force)
+                    except Exception as exc:
+                        report.failed += 1
+                        self._note(report, rel, "failed", 0)
+                        self._error(report, rel, f"{type(exc).__name__}: {exc}")
+                    if limit is not None and self._processed_count(report) >= limit:
+                        report.complete = False
+                        break
+                    continue
+
+                file_id = existing["file_id"] if existing is not None else file_id_for(record.root_id, rel)
+                existing_sha = existing["content_sha256"] if existing is not None else ""
+                fut = pool.submit(
+                    self._pre_extract_worker, record, file_id, connector, existing_sha, settled
+                )
+                pending.append((record, existing, connector, stamp, fut))
+                if len(pending) >= max_pending:
+                    if flush():
+                        break
+                elif limit is not None and (self._processed_count(report) + len(pending)) >= limit:
+                    if flush():
+                        break
+            if not stop and pending:
+                flush()
+
+    def _index_sparam_waveforms(
+        self,
+        rec: FileRecord,
+        connector: Connector,
+        drafts: list[AssetDraft],
+        ids: list[str],
+    ) -> None:
+        if rec.path is not None and rec.container is None:
+            ts_exts = ("s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts")
+            root_resolved = rec.root_path.resolve()
+            for draft, asset_id in zip(drafts, ids, strict=True):
+                if draft.kind != "s_param":
+                    continue
+                target_path: Path | None = None
+                target_ext = rec.ext
+                if connector.id == "rfauto_run":
+                    loc = draft.locator or ""
+                    child_rel = (
+                        draft.fields.get("file")
+                        or draft.fields.get("source_file")
+                        or (loc[len("s_param:"):] if loc.startswith("s_param:") else "")
+                    )
+                    if isinstance(child_rel, str) and child_rel.strip():
+                        cand = (rec.path.parent / child_rel.strip()).resolve()
+                        try:
+                            common = os.path.commonpath([
+                                os.path.normcase(str(cand)),
+                                os.path.normcase(str(root_resolved)),
+                            ])
+                        except ValueError:
+                            common = ""
+                        if common == os.path.normcase(str(root_resolved)) and cand.is_file():
+                            target_path = cand
+                            target_ext = cand.suffix.lstrip(".").lower()
+                else:
+                    target_path = rec.path
+                if target_path is None:
+                    continue
+                try:
+                    from .waveforms import (
+                        index_waveform_from_csv,
+                        index_waveform_from_touchstone,
+                    )
+
+                    if target_ext in ts_exts:
+                        index_waveform_from_touchstone(self.store, asset_id, target_path)
+                    elif target_ext == "csv":
+                        index_waveform_from_csv(self.store, asset_id, target_path)
+                except Exception as exc:  # best-effort derived index
+                    self.logger.warning(
+                        "waveform signature skipped for %s: %s: %s",
+                        rec.rel_path, type(exc).__name__, str(exc)[:160],
+                    )
 
     def read_one(
         self,
@@ -1044,52 +1382,7 @@ class Ingestor:
         self._graph_ids.extend(ids)
         self._graph_linked.update(linked)
         self._graph_hubs = self._graph_hubs or any(draft.kind in _GRAPH_HUBS for draft in drafts)
-        if rec.path is not None and rec.container is None:
-            ts_exts = ("s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts")
-            root_resolved = rec.root_path.resolve()
-            for draft, asset_id in zip(drafts, ids, strict=True):
-                if draft.kind != "s_param":
-                    continue
-                target_path: Path | None = None
-                target_ext = rec.ext
-                if connector.id == "rfauto_run":
-                    loc = draft.locator or ""
-                    child_rel = (
-                        draft.fields.get("file")
-                        or draft.fields.get("source_file")
-                        or (loc[len("s_param:"):] if loc.startswith("s_param:") else "")
-                    )
-                    if isinstance(child_rel, str) and child_rel.strip():
-                        cand = (rec.path.parent / child_rel.strip()).resolve()
-                        try:
-                            common = os.path.commonpath([
-                                os.path.normcase(str(cand)),
-                                os.path.normcase(str(root_resolved)),
-                            ])
-                        except ValueError:
-                            common = ""
-                        if common == os.path.normcase(str(root_resolved)) and cand.is_file():
-                            target_path = cand
-                            target_ext = cand.suffix.lstrip(".").lower()
-                else:
-                    target_path = rec.path
-                if target_path is None:
-                    continue
-                try:
-                    from .waveforms import (
-                        index_waveform_from_csv,
-                        index_waveform_from_touchstone,
-                    )
-
-                    if target_ext in ts_exts:
-                        index_waveform_from_touchstone(self.store, asset_id, target_path)
-                    elif target_ext == "csv":
-                        index_waveform_from_csv(self.store, asset_id, target_path)
-                except Exception as exc:  # best-effort derived index
-                    self.logger.warning(
-                        "waveform signature skipped for %s: %s: %s",
-                        rec.rel_path, type(exc).__name__, str(exc)[:160],
-                    )
+        self._index_sparam_waveforms(rec, connector, drafts, ids)
         self._maybe_commit(report)
 
     def _expand(

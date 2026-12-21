@@ -21,6 +21,7 @@ import sys
 from array import array
 from collections import deque
 from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -1162,11 +1163,56 @@ def _resolve_sparam_target(row: sqlite3.Row) -> tuple[Path | None, str]:
     return target_resolved, target_resolved.suffix.lstrip(".").lower()
 
 
+def _extract_waveform_bundle(
+    target: Path,
+    ext: str,
+    *,
+    n_bins: int = DEFAULT_BINS,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Pure file I/O + signature/physics-feature extraction (no SQLite access)."""
+    try:
+        if ext in _TS_EXTS:
+            curves = load_touchstone_curves(target)
+        elif ext == "csv":
+            curves = load_csv_sparams_curves(target)
+        else:
+            return None, None
+    except (ValueError, OSError):
+        return None, None
+
+    sig = extract_waveform_signature(
+        curves["freqs_hz"],
+        s11_db=curves["s11_db"],
+        s21_db=curves["s21_db"],
+        s11_phase_rad=curves["s11_phase_rad"],
+        n_ports=curves["n_ports"],
+        n_bins=n_bins,
+    )
+    if sig is None:
+        return None, None
+
+    feats: dict[str, Any] | None = None
+    try:
+        from .waveform_features import extract_waveform_features, load_multiport_curves
+
+        mp = load_multiport_curves(target)
+        feats = extract_waveform_features(
+            mp["freqs_hz"],
+            mp["s_params_complex"],
+            s_params_db=mp.get("s_params_db"),
+            n_ports=mp["n_ports"],
+        )
+    except Exception:
+        feats = None
+    return sig, feats
+
+
 def rebuild_waveform_signatures(
     store: Store,
     *,
     n_bins: int = DEFAULT_BINS,
     limit: int | None = None,
+    workers: int = 1,
 ) -> dict[str, int]:
     """Scan all on-disk ``s_param`` assets (incl. run-bundled ``meta.json``) and populate ``waveform_signatures``."""
     sql = (
@@ -1184,26 +1230,69 @@ def rebuild_waveform_signatures(
     indexed = 0
     skipped = 0
     failed = 0
-    for row in rows:
-        target, ext = _resolve_sparam_target(row)
-        if target is None:
-            skipped += 1
-            continue
-        try:
-            if ext in _TS_EXTS:
-                ok = index_waveform_from_touchstone(store, row["asset_id"], target, n_bins=n_bins)
-            elif ext == "csv":
-                ok = index_waveform_from_csv(store, row["asset_id"], target, n_bins=n_bins)
-            else:
+    max_workers = max(1, min(int(workers), 8))
+    if max_workers <= 1:
+        for row in rows:
+            target, ext = _resolve_sparam_target(row)
+            if target is None:
                 skipped += 1
                 continue
-        except Exception:
-            failed += 1
-            continue
-        if ok:
+            try:
+                if ext in _TS_EXTS:
+                    ok = index_waveform_from_touchstone(store, row["asset_id"], target, n_bins=n_bins)
+                elif ext == "csv":
+                    ok = index_waveform_from_csv(store, row["asset_id"], target, n_bins=n_bins)
+                else:
+                    skipped += 1
+                    continue
+            except Exception:
+                failed += 1
+                continue
+            if ok:
+                indexed += 1
+            else:
+                skipped += 1
+        store.commit()
+        return {"scanned": len(rows), "indexed": indexed, "skipped": skipped, "failed": failed}
+
+    jobs: list[tuple[str, Future[tuple[dict[str, Any] | None, dict[str, Any] | None]]]] = []
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        for row in rows:
+            target, ext = _resolve_sparam_target(row)
+            if target is None or (ext not in _TS_EXTS and ext != "csv"):
+                skipped += 1
+                continue
+            jobs.append(
+                (str(row["asset_id"]), pool.submit(_extract_waveform_bundle, target, ext, n_bins=n_bins))
+            )
+
+        since_commit = 0
+        for asset_id, fut in jobs:
+            try:
+                sig, feats = fut.result()
+            except Exception:
+                failed += 1
+                continue
+            if sig is None:
+                skipped += 1
+                continue
+            try:
+                store_signature(store, asset_id, sig, kind="s_param")
+                if feats is not None:
+                    try:
+                        from .waveform_features import upsert_waveform_features
+
+                        upsert_waveform_features(store, asset_id, feats)
+                    except Exception:
+                        pass
+            except Exception:
+                failed += 1
+                continue
             indexed += 1
-        else:
-            skipped += 1
+            since_commit += 1
+            if since_commit >= 100:
+                store.commit()
+                since_commit = 0
     store.commit()
     return {"scanned": len(rows), "indexed": indexed, "skipped": skipped, "failed": failed}
 

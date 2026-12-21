@@ -67,24 +67,29 @@ from typing import TYPE_CHECKING, Any, Protocol
 if TYPE_CHECKING:
     from .store import Store
 
-BACKEND_SPECS = ("", "flat", "usearch", "sqlite-vec")
+BACKEND_SPECS = ("", "flat", "usearch", "sqlite-vec", "int8-mmap", "binary-int8")
 # What spec "" tries above AUTO_EXACT_MAX, best first. usearch needs numpy (its own
 # dependency); sqlite-vec works from the standard library alone.
 _AUTO_ORDER = ("usearch", "sqlite-vec")
 # keyed by the setting's spelling, as in BACKEND_SPECS
-_BACKEND_MODULES = {"usearch": "usearch", "sqlite-vec": "sqlite_vec"}
+_BACKEND_MODULES = {
+    "usearch": "usearch",
+    "sqlite-vec": "sqlite_vec",
+    "int8-mmap": "numpy",
+    "binary-int8": "numpy",
+}
 STAMP_VERSION = 1
 INDEX_DIR_NAME = "index"
 
-# Spec "" (auto) keeps the exact scan up to this many vectors. Measured on a real library of
-# 31,864 vectors in 1024 dimensions (54 real questions and 200 probes): the exact scan answered
-# in 2.6-3.4 ms, an HNSW graph was only 1.75 times faster and, on the real questions, missed
-# 6-9% of the top ten the exact scan returns (a quarter of those vectors were exact duplicates,
-# and the graph finds only some copies of a duplicated point); sqlite-vec was exact but a
-# hundred times slower than the scan. Above this size the exact matrix (4 bytes per value in
-# memory) and its scan begin to cost real memory and time, and the graph is tried first.
-# Nothing above 52,000 vectors has been measured: set the backend explicitly there.
+# Spec "" (auto) keeps the exact scan below AUTO_QUANT_MIN, uses the zero-extra
+# int8 mmap scan between AUTO_QUANT_MIN and AUTO_EXACT_MAX (when numpy and a
+# library home exist), and above AUTO_EXACT_MAX tries optional ANN extras first
+# before falling back to int8-mmap (when numpy is available) and then exact.
+AUTO_QUANT_MIN = 10_000
 AUTO_EXACT_MAX = 200_000
+
+_POPCOUNT_TABLE_BYTES = bytes(bin(i).count("1") for i in range(256))
+_QUERY_CHUNK = 8192
 
 # HNSW shape: recall first, because callers over-search and filter before they
 # truncate, so a missed true neighbour costs more than a slower hop.
@@ -111,6 +116,12 @@ def _available(module_name: str) -> bool:
 
 def _missing_extra(backend: str) -> ImportError:
     package = _BACKEND_MODULES[backend]
+    if package == "numpy":
+        return ImportError(
+            f'vector_index = "{backend}" needs the optional package "numpy", which is not '
+            f'installed. Install it from the source checkout with \'pip install -e ".[vectors]"\' '
+            f'(or "pip install numpy"); nothing is ever downloaded or installed at run time.'
+        )
     return ImportError(
         f'vector_index = "{backend}" needs the optional package "{package}", which is not '
         f'installed. Install it from the source checkout with \'pip install -e ".[ann]"\' '
@@ -1053,7 +1064,626 @@ class SqliteVecBackend:
                 self._conn = None
 
 
-_BACKEND_CLASSES = {"usearch": USearchHnswBackend, "sqlite-vec": SqliteVecBackend}
+def _release_mmap(arr: Any) -> None:
+    """Best-effort close of a numpy memmap handle (avoids Windows file locks)."""
+    if arr is None:
+        return
+    mm = getattr(arr, "_mmap", None)
+    if mm is not None:
+        try:
+            mm.close()
+        except Exception:
+            pass
+
+
+def _save_npy_atomic(path: Path, arr: Any) -> None:
+    import numpy as np
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as fh:
+        np.save(fh, arr, allow_pickle=False)
+    _replace_file(tmp, path)
+
+
+def _merge_top_k(
+    acc_ids: list[int],
+    acc_scores: list[float],
+    cand_ids: Sequence[int],
+    cand_scores: Sequence[float],
+    k: int,
+) -> tuple[list[int], list[float]]:
+    if not cand_ids:
+        return acc_ids, acc_scores
+    pairs = list(zip(acc_ids, acc_scores, strict=True))
+    pairs.extend(zip(cand_ids, cand_scores, strict=True))
+    pairs.sort(key=lambda item: -item[1])
+    pairs = pairs[:k]
+    return [p[0] for p in pairs], [p[1] for p in pairs]
+
+
+# -------------------------------------------------------- int8 mmap backend
+class Int8MmapBackend:
+    """Row-wise symmetrically quantized int8 matrix mapped directly from disk.
+
+    Stores ``<safe>.int8.npy`` (int8), ``<safe>.scales.npy`` (float32), and
+    ``<safe>.int8.json`` sidecar. Queries stream in bounded chunks so peak RAM
+    stays small even at hundreds of thousands of vectors.
+    """
+
+    name = "int8-mmap"
+    _SIDECAR_EXT = ".int8.json"
+
+    def __init__(
+        self,
+        *,
+        encoder_name: str,
+        dim: int,
+        home: str | os.PathLike[str] | None = None,
+        store: Store | None = None,
+    ) -> None:
+        try:
+            import numpy as np  # noqa: F401
+        except ImportError as exc:
+            raise _missing_extra(self.name) from exc
+        if home is None:
+            raise RuntimeError(f"{self.name} index needs the library home (pass home= or a file-backed store)")
+        self.encoder_name = encoder_name
+        self.dim = int(dim)
+        self._store = weakref.ref(store) if store is not None else None
+        self._lock = threading.RLock()
+        folder = index_dir(home)
+        folder.mkdir(parents=True, exist_ok=True)
+        safe = safe_encoder_name(encoder_name)
+        self._folder = folder
+        self._safe = safe
+        self._q_path = folder / f"{safe}.int8.npy"
+        self._scales_path = folder / f"{safe}.scales.npy"
+        self._sidecar_path = folder / f"{safe}{self._SIDECAR_EXT}"
+        self._q_mat: Any = None
+        self._scales: Any = None
+        self._ids: list[str] = []
+        self._loaded_from_disk = False
+        self.stamp: dict[str, Any] = {}
+        if not self._load_existing():
+            self._start_empty()
+            if store is not None:
+                self.rebuild_from_store()
+
+    def _store_ref(self) -> Store | None:
+        try:
+            return self._store() if self._store else None
+        except ReferenceError:
+            return None
+
+    def _release_mmaps(self) -> None:
+        _release_mmap(self._q_mat)
+        _release_mmap(self._scales)
+        self._q_mat = None
+        self._scales = None
+
+    def _start_empty(self) -> None:
+        with self._lock:
+            self._release_mmaps()
+            self._ids = []
+            store = self._store_ref()
+            self.stamp = _stamp_from_ids([], self.dim, store, self.encoder_name)
+            self._loaded_from_disk = False
+            self._persist_sidecar()
+
+    def _validate_int8_files(self, sidecar: dict[str, Any]) -> tuple[list[str], Any, Any, dict[str, Any]] | None:
+        import numpy as np
+
+        if not isinstance(sidecar, dict) or sidecar.get("version") != STAMP_VERSION:
+            return None
+        if sidecar.get("backend") != self.name or sidecar.get("encoder") != self.encoder_name:
+            return None
+        if int(sidecar.get("dim") or 0) != self.dim:
+            return None
+        ids = sidecar.get("ids")
+        count = sidecar.get("count")
+        stamp = sidecar.get("stamp")
+        if not isinstance(ids, list) or not isinstance(count, int) or count != len(ids):
+            return None
+        if not isinstance(stamp, dict) or int(stamp.get("count", -1)) != count:
+            return None
+        str_ids = [str(item) for item in ids]
+        if stamp.get("id_xor") != ids_xor(str_ids):
+            return None
+        store = self._store_ref()
+        if store is not None and store_stamp(store, self.encoder_name) != stamp:
+            return None
+        if count == 0:
+            return str_ids, None, None, dict(stamp)
+        if not (self._q_path.is_file() and self._scales_path.is_file()):
+            return None
+        q_mat = None
+        scales = None
+        try:
+            q_mat = np.load(str(self._q_path), mmap_mode="r", allow_pickle=False)
+            scales = np.load(str(self._scales_path), mmap_mode="r", allow_pickle=False)
+            if q_mat.dtype != np.int8 or q_mat.ndim != 2 or q_mat.shape != (count, self.dim):
+                _release_mmap(q_mat)
+                _release_mmap(scales)
+                return None
+            if scales.dtype != np.float32 or scales.ndim != 1 or scales.shape != (count,):
+                _release_mmap(q_mat)
+                _release_mmap(scales)
+                return None
+            # Touch head/tail elements so truncated or NaN-corrupted scales fail early.
+            if not bool(np.all(np.isfinite(scales[: min(count, 64)]))):
+                _release_mmap(q_mat)
+                _release_mmap(scales)
+                return None
+            if count > 64 and not bool(np.isfinite(scales[-1])):
+                _release_mmap(q_mat)
+                _release_mmap(scales)
+                return None
+            _ = int(q_mat[-1, -1])
+        except Exception:
+            _release_mmap(q_mat)
+            _release_mmap(scales)
+            return None
+        return str_ids, q_mat, scales, dict(stamp)
+
+    def _load_existing(self) -> bool:
+        if not self._sidecar_path.is_file():
+            return False
+        sidecar = _read_json(self._sidecar_path)
+        if sidecar is None:
+            return False
+        loaded = self._validate_int8_files(sidecar)
+        if loaded is None:
+            return False
+        str_ids, q_mat, scales, stamp = loaded
+        self._ids = str_ids
+        self._q_mat = q_mat
+        self._scales = scales
+        self.stamp = stamp
+        self._loaded_from_disk = len(str_ids) > 0
+        return True
+
+    def _persist_sidecar(self) -> None:
+        _write_json_atomic(
+            self._sidecar_path,
+            {
+                "version": STAMP_VERSION,
+                "backend": self.name,
+                "encoder": self.encoder_name,
+                "dim": self.dim,
+                "count": len(self._ids),
+                "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "stamp": dict(self.stamp),
+                "ids": self._ids,
+            },
+        )
+
+    def _as_matrix(self, vectors: Sequence[Any], n: int) -> Any:
+        import numpy as np
+
+        matrix = np.asarray(vectors, dtype=np.float32)
+        if matrix.ndim != 2 or matrix.shape != (n, self.dim):
+            raise ValueError(
+                f"vectors shape {matrix.shape} does not match {n} ids at dimension {self.dim}"
+            )
+        return matrix
+
+    @staticmethod
+    def _quantize(matrix: Any) -> tuple[Any, Any]:
+        import numpy as np
+
+        abs_max = np.max(np.abs(matrix), axis=1)
+        scales = (np.maximum(abs_max, 1e-12) / 127.0).astype(np.float32)
+        q_mat = np.clip(np.rint(matrix / scales[:, None]), -127, 127).astype(np.int8)
+        return q_mat, scales
+
+    def rebuild_from_store(self) -> None:
+        store = self._store_ref()
+        if store is None:
+            return
+        ids, vectors = _store_vectors(store, self.encoder_name)
+        self.rebuild(ids, vectors)
+
+    def rebuild(self, ids: Sequence[str], vectors: Sequence[Any]) -> None:
+        import numpy as np
+
+        id_list = [str(item) for item in ids]
+        n = len(id_list)
+        store = self._store_ref()
+        stamp = (
+            store_stamp(store, self.encoder_name)
+            if store is not None
+            else _stamp_from_ids(id_list, self.dim, None, self.encoder_name)
+        )
+        with self._lock:
+            self._release_mmaps()
+            if n == 0:
+                for p in (self._q_path, self._scales_path):
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+                self._ids = []
+                self.stamp = stamp
+                self._loaded_from_disk = False
+                self._persist_sidecar()
+                return
+            matrix = self._as_matrix(vectors, n)
+            q_mat, scales = self._quantize(matrix)
+            _save_npy_atomic(self._q_path, q_mat)
+            _save_npy_atomic(self._scales_path, scales)
+            self._q_mat = np.load(str(self._q_path), mmap_mode="r", allow_pickle=False)
+            self._scales = np.load(str(self._scales_path), mmap_mode="r", allow_pickle=False)
+            self._ids = id_list
+            self.stamp = stamp
+            self._loaded_from_disk = False
+            self._persist_sidecar()
+
+    def _dequant_rows(self) -> Any:
+        import numpy as np
+
+        if self._q_mat is None or not self._ids:
+            return np.empty((0, self.dim), dtype=np.float32)
+        return self._q_mat.astype(np.float32) * self._scales[:, None]
+
+    def upsert(self, ids: Sequence[str], vectors: Sequence[Any]) -> None:
+        import numpy as np
+
+        add_ids = [str(item) for item in ids]
+        if not add_ids:
+            return
+        add_mat = self._as_matrix(vectors, len(add_ids))
+        with self._lock:
+            old_ids = list(self._ids)
+            replace = set(add_ids)
+            keep_idx = [i for i, aid in enumerate(old_ids) if aid not in replace]
+            if keep_idx and self._q_mat is not None:
+                old_mat = self._dequant_rows()
+                merged_ids = [old_ids[i] for i in keep_idx] + add_ids
+                merged_mat = np.vstack([old_mat[keep_idx], add_mat])
+            else:
+                merged_ids = add_ids
+                merged_mat = add_mat
+        self.rebuild(merged_ids, merged_mat)
+
+    def delete(self, ids: Sequence[str]) -> None:
+        import numpy as np
+
+        gone = {str(item) for item in ids}
+        if not gone:
+            return
+        with self._lock:
+            old_ids = list(self._ids)
+            keep_idx = [i for i, aid in enumerate(old_ids) if aid not in gone]
+            if len(keep_idx) == len(old_ids):
+                return
+            if not keep_idx:
+                merged_ids: list[str] = []
+                merged_mat = np.empty((0, self.dim), dtype=np.float32)
+            else:
+                old_mat = self._dequant_rows()
+                merged_ids = [old_ids[i] for i in keep_idx]
+                merged_mat = old_mat[keep_idx]
+        self.rebuild(merged_ids, merged_mat)
+
+    def query(self, vector: Sequence[float], k: int, allowed_ids: set[str] | None = None) -> list[tuple[str, float]]:
+        import numpy as np
+
+        k = int(k)
+        if k <= 0 or self._q_mat is None or not self._ids:
+            return []
+        if allowed_ids is not None and not allowed_ids:
+            return []
+        probe = np.asarray(vector, dtype=np.float32)
+        if probe.shape != (self.dim,):
+            raise ValueError(f"query vector has dim {probe.shape}, expected ({self.dim},)")
+        with self._lock:
+            q_mat = self._q_mat
+            scales = self._scales
+            ids = self._ids
+            n = len(ids)
+            if q_mat is None or scales is None or n == 0:
+                return []
+            best_ids: list[int] = []
+            best_scores: list[float] = []
+            for start in range(0, n, _QUERY_CHUNK):
+                end = min(start + _QUERY_CHUNK, n)
+                if allowed_ids is not None:
+                    local = [i - start for i in range(start, end) if ids[i] in allowed_ids]
+                    if not local:
+                        continue
+                    idx_arr = np.asarray(local, dtype=np.intp)
+                    chunk_q = np.asarray(q_mat[start:end][idx_arr], dtype=np.float32)
+                    chunk_s = scales[start:end][idx_arr]
+                    row_indices = start + idx_arr
+                else:
+                    chunk_q = np.asarray(q_mat[start:end], dtype=np.float32)
+                    chunk_s = scales[start:end]
+                    row_indices = None
+                scores = (chunk_q @ probe) * chunk_s
+                pos = np.flatnonzero(scores > 0.0)
+                if len(pos) == 0:
+                    continue
+                if len(pos) > k:
+                    top_local = np.argpartition(scores[pos], -k)[-k:]
+                    chosen = pos[top_local]
+                else:
+                    chosen = pos
+                cand_rows = (
+                    row_indices[chosen].tolist()
+                    if row_indices is not None
+                    else (start + chosen).tolist()
+                )
+                cand_vals = scores[chosen].tolist()
+                best_ids, best_scores = _merge_top_k(best_ids, best_scores, cand_rows, cand_vals, k)
+            return [(ids[idx], float(score)) for idx, score in zip(best_ids, best_scores, strict=True)]
+
+    def _index_bytes(self) -> int | None:
+        total = 0
+        found = False
+        for p in (self._q_path, self._scales_path):
+            if p.is_file():
+                total += p.stat().st_size
+                found = True
+        return total if found else None
+
+    def health_check(self) -> dict[str, Any]:
+        return {
+            "backend": self.name,
+            "encoder": self.encoder_name,
+            "dim": self.dim,
+            "count": len(self._ids),
+            "index_file": str(self._q_path) if self._q_path.is_file() else None,
+            "index_bytes": self._index_bytes(),
+            "sidecar": self._sidecar_path.is_file(),
+            "loaded_from_disk": self._loaded_from_disk,
+            "stamp": dict(self.stamp),
+        }
+
+    def close(self) -> None:
+        with self._lock:
+            self._release_mmaps()
+            self._loaded_from_disk = False
+
+
+# ------------------------------------------------------ binary-int8 backend
+class BinaryCoarseBackend(Int8MmapBackend):
+    """Two-stage quantized index: 1-bit Hamming coarse filter + int8 mmap rescore.
+
+    Uses the same ``.int8.npy`` / ``.scales.npy`` files as
+    :class:`Int8MmapBackend`, plus ``<safe>.bin.npy`` (packed uint8 sign bits)
+    and ``<safe>.bin.json``.
+    """
+
+    name = "binary-int8"
+
+    def __init__(
+        self,
+        *,
+        encoder_name: str,
+        dim: int,
+        home: str | os.PathLike[str] | None = None,
+        store: Store | None = None,
+    ) -> None:
+        self._bin_mat: Any = None
+        self._popcount_lut: Any = None
+        folder = index_dir(home) if home is not None else None
+        safe = safe_encoder_name(encoder_name)
+        self._bin_path = (folder / f"{safe}.bin.npy") if folder is not None else Path()
+        self._bin_sidecar_path = (folder / f"{safe}.bin.json") if folder is not None else Path()
+        self._packed_dim = (int(dim) + 7) // 8
+        super().__init__(encoder_name=encoder_name, dim=dim, home=home, store=store)
+
+    def _lut(self) -> Any:
+        if self._popcount_lut is None:
+            import numpy as np
+
+            self._popcount_lut = np.frombuffer(_POPCOUNT_TABLE_BYTES, dtype=np.uint8)
+        return self._popcount_lut
+
+    def _release_mmaps(self) -> None:
+        _release_mmap(self._bin_mat)
+        self._bin_mat = None
+        super()._release_mmaps()
+
+    def _validate_bin_files(self, count: int, stamp: dict[str, Any]) -> Any | None:
+        import numpy as np
+
+        if count == 0:
+            return None
+        if not (self._bin_path.is_file() and self._bin_sidecar_path.is_file()):
+            return False
+        bin_sidecar = _read_json(self._bin_sidecar_path)
+        if not isinstance(bin_sidecar, dict) or bin_sidecar.get("version") != STAMP_VERSION:
+            return False
+        if bin_sidecar.get("backend") != self.name or bin_sidecar.get("encoder") != self.encoder_name:
+            return False
+        if int(bin_sidecar.get("dim") or 0) != self.dim:
+            return False
+        if int(bin_sidecar.get("packed_dim") or 0) != self._packed_dim:
+            return False
+        if int(bin_sidecar.get("count", -1)) != count or bin_sidecar.get("stamp") != stamp:
+            return False
+        bin_mat = None
+        try:
+            bin_mat = np.load(str(self._bin_path), mmap_mode="r", allow_pickle=False)
+            if bin_mat.dtype != np.uint8 or bin_mat.ndim != 2 or bin_mat.shape != (count, self._packed_dim):
+                _release_mmap(bin_mat)
+                return False
+            _ = int(bin_mat[-1, -1])
+        except Exception:
+            _release_mmap(bin_mat)
+            return False
+        return bin_mat
+
+    def _load_existing(self) -> bool:
+        if not self._sidecar_path.is_file():
+            return False
+        sidecar = _read_json(self._sidecar_path)
+        if sidecar is None:
+            return False
+        loaded = self._validate_int8_files(sidecar)
+        if loaded is None:
+            return False
+        str_ids, q_mat, scales, stamp = loaded
+        bin_mat = self._validate_bin_files(len(str_ids), stamp)
+        if bin_mat is False:
+            _release_mmap(q_mat)
+            _release_mmap(scales)
+            return False
+        self._ids = str_ids
+        self._q_mat = q_mat
+        self._scales = scales
+        self._bin_mat = bin_mat
+        self.stamp = stamp
+        self._loaded_from_disk = len(str_ids) > 0
+        return True
+
+    def _persist_bin_sidecar(self) -> None:
+        _write_json_atomic(
+            self._bin_sidecar_path,
+            {
+                "version": STAMP_VERSION,
+                "backend": self.name,
+                "encoder": self.encoder_name,
+                "dim": self.dim,
+                "packed_dim": self._packed_dim,
+                "count": len(self._ids),
+                "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "stamp": dict(self.stamp),
+            },
+        )
+
+    def _start_empty(self) -> None:
+        super()._start_empty()
+        with self._lock:
+            self._persist_bin_sidecar()
+
+    def rebuild(self, ids: Sequence[str], vectors: Sequence[Any]) -> None:
+        import numpy as np
+
+        id_list = [str(item) for item in ids]
+        n = len(id_list)
+        store = self._store_ref()
+        stamp = (
+            store_stamp(store, self.encoder_name)
+            if store is not None
+            else _stamp_from_ids(id_list, self.dim, None, self.encoder_name)
+        )
+        with self._lock:
+            self._release_mmaps()
+            if n == 0:
+                for p in (self._q_path, self._scales_path, self._bin_path):
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+                self._ids = []
+                self.stamp = stamp
+                self._loaded_from_disk = False
+                self._persist_sidecar()
+                self._persist_bin_sidecar()
+                return
+            matrix = self._as_matrix(vectors, n)
+            q_mat, scales = self._quantize(matrix)
+            bin_mat = np.packbits((matrix >= 0).astype(np.uint8), axis=1)
+            _save_npy_atomic(self._q_path, q_mat)
+            _save_npy_atomic(self._scales_path, scales)
+            _save_npy_atomic(self._bin_path, bin_mat)
+            self._q_mat = np.load(str(self._q_path), mmap_mode="r", allow_pickle=False)
+            self._scales = np.load(str(self._scales_path), mmap_mode="r", allow_pickle=False)
+            self._bin_mat = np.load(str(self._bin_path), mmap_mode="r", allow_pickle=False)
+            self._ids = id_list
+            self.stamp = stamp
+            self._loaded_from_disk = False
+            self._persist_sidecar()
+            self._persist_bin_sidecar()
+
+    def query(self, vector: Sequence[float], k: int, allowed_ids: set[str] | None = None) -> list[tuple[str, float]]:
+        import numpy as np
+
+        k = int(k)
+        if k <= 0 or self._q_mat is None or self._bin_mat is None or not self._ids:
+            return []
+        if allowed_ids is not None and not allowed_ids:
+            return []
+        probe = np.asarray(vector, dtype=np.float32)
+        if probe.shape != (self.dim,):
+            raise ValueError(f"query vector has dim {probe.shape}, expected ({self.dim},)")
+        q_bits = np.packbits((probe >= 0).astype(np.uint8))
+        lut = self._lut()
+        with self._lock:
+            q_mat = self._q_mat
+            scales = self._scales
+            bin_mat = self._bin_mat
+            ids = self._ids
+            n = len(ids)
+            if q_mat is None or scales is None or bin_mat is None or n == 0:
+                return []
+            cand_k = min(n, max(k * 16, 512))
+            best_rows: list[int] = []
+            best_neg_dists: list[float] = []
+            for start in range(0, n, _QUERY_CHUNK):
+                end = min(start + _QUERY_CHUNK, n)
+                if allowed_ids is not None:
+                    local = [i - start for i in range(start, end) if ids[i] in allowed_ids]
+                    if not local:
+                        continue
+                    idx_arr = np.asarray(local, dtype=np.intp)
+                    b_chunk = bin_mat[start:end][idx_arr]
+                    row_indices = start + idx_arr
+                else:
+                    b_chunk = bin_mat[start:end]
+                    row_indices = None
+                dists = lut[np.bitwise_xor(b_chunk, q_bits)].sum(axis=1, dtype=np.int32)
+                if len(dists) > cand_k:
+                    top_local = np.argpartition(dists, cand_k - 1)[:cand_k]
+                    chosen = top_local
+                else:
+                    chosen = np.arange(len(dists))
+                cand_rows = (
+                    row_indices[chosen].tolist()
+                    if row_indices is not None
+                    else (start + chosen).tolist()
+                )
+                # Negate Hamming distance so _merge_top_k keeps the smallest distances.
+                cand_neg = (-dists[chosen].astype(np.float32)).tolist()
+                best_rows, best_neg_dists = _merge_top_k(best_rows, best_neg_dists, cand_rows, cand_neg, cand_k)
+            if not best_rows:
+                return []
+            sel = np.asarray(best_rows, dtype=np.intp)
+            scores = (np.asarray(q_mat[sel], dtype=np.float32) @ probe) * scales[sel]
+            order = np.argsort(-scores)
+            out: list[tuple[str, float]] = []
+            for pos in order.tolist():
+                sim = float(scores[pos])
+                if sim <= 0.0:
+                    break
+                out.append((ids[best_rows[pos]], sim))
+                if len(out) >= k:
+                    break
+            return out
+
+    def _index_bytes(self) -> int | None:
+        total = super()._index_bytes() or 0
+        found = total > 0
+        if self._bin_path.is_file():
+            total += self._bin_path.stat().st_size
+            found = True
+        return total if found else None
+
+    def health_check(self) -> dict[str, Any]:
+        info = super().health_check()
+        info["sidecar"] = self._sidecar_path.is_file() and self._bin_sidecar_path.is_file()
+        return info
+
+
+_BACKEND_CLASSES = {
+    "usearch": USearchHnswBackend,
+    "sqlite-vec": SqliteVecBackend,
+    "int8-mmap": Int8MmapBackend,
+    "binary-int8": BinaryCoarseBackend,
+}
 
 
 def open_backend(
@@ -1066,26 +1696,40 @@ def open_backend(
 ) -> VectorIndexBackend:
     """Open the vector index backend named by ``spec``.
 
-    ``""`` (auto) is the exact scan while the encoder has at most
-    :data:`AUTO_EXACT_MAX` vectors, and above that the best importable extra
-    (usearch, then sqlite-vec), else the exact scan. ``"flat"`` is the exact
-    scan always. An explicit backend whose package is missing raises an error
-    naming the extra and the install form. A backend is returned ready to
-    query; file backends rebuild from the store when the on-disk index is
-    missing, stale or unreadable.
+    ``""`` (auto) keeps the exact scan below :data:`AUTO_QUANT_MIN`, selects
+    :class:`Int8MmapBackend` between :data:`AUTO_QUANT_MIN` and
+    :data:`AUTO_EXACT_MAX` (when numpy and a library home exist), and above
+    :data:`AUTO_EXACT_MAX` tries optional ANN extras (usearch, then sqlite-vec)
+    before falling back to :class:`Int8MmapBackend` (when numpy is available)
+    and then the exact scan. ``"flat"`` is the exact scan always. Explicit
+    names (``"usearch"``, ``"sqlite-vec"``, ``"int8-mmap"``, ``"binary-int8"``)
+    are honoured at any size.
     """
     cleaned = (spec or "").strip().lower()
     if cleaned not in BACKEND_SPECS:
         raise ValueError(
-            f'unknown vector_index {spec!r}; expected one of: "" (auto), "flat", "usearch", "sqlite-vec"'
+            f'unknown vector_index {spec!r}; expected one of: '
+            f'"" (auto), "flat", "usearch", "sqlite-vec", "int8-mmap", "binary-int8"'
         )
     resolved_home = Path(home).expanduser() if home else (db_home(store) if store is not None else None)
     exact = NumpyFlatBackend(encoder_name=encoder_name, dim=dim, home=resolved_home, store=store)
     if cleaned == "flat":
         return exact
-    if cleaned == "" and (store is None or store.vector_count(encoder_name) <= AUTO_EXACT_MAX):
-        return exact  # auto: the exact scan, until an approximate index is worth its recall
-    order = _AUTO_ORDER if cleaned == "" else (cleaned,)
+    if cleaned == "":
+        if store is None:
+            return exact
+        count = store.vector_count(encoder_name)
+        if count > AUTO_EXACT_MAX:
+            order: tuple[str, ...] = (*_AUTO_ORDER, "int8-mmap")
+        elif count >= AUTO_QUANT_MIN and resolved_home is not None and _available("numpy"):
+            try:
+                return Int8MmapBackend(encoder_name=encoder_name, dim=dim, home=resolved_home, store=store)
+            except ImportError:
+                return exact
+        else:
+            return exact
+    else:
+        order = (cleaned,)
     for choice in order:
         if not _available(_BACKEND_MODULES[choice]):
             if cleaned != "":
@@ -1104,6 +1748,34 @@ def open_backend(
                 raise
             continue
     return exact
+
+
+def build_vector_index(store: Store, encoder_name: str, backend_spec: str = "") -> dict[str, Any]:
+    """Force-build (or rebuild) the vector index for ``encoder_name`` and return its health report."""
+    home = db_home(store)
+    if home is None:
+        raise RuntimeError("build_vector_index requires a file-backed store")
+    row = store.conn.execute(
+        "SELECT dim FROM asset_vectors WHERE encoder = ? LIMIT 1", (encoder_name,)
+    ).fetchone()
+    dim = int(row[0]) if row is not None else 0
+    invalidate_index(store, encoder_name)
+    if dim <= 0:
+        return {
+            "backend": (backend_spec or "").strip().lower() or "flat",
+            "encoder": encoder_name,
+            "dim": 0,
+            "count": 0,
+            "index_file": None,
+            "index_bytes": None,
+            "sidecar": False,
+            "stamp": store_stamp(store, encoder_name),
+        }
+    backend = open_backend(backend_spec, encoder_name=encoder_name, dim=dim, home=home, store=store)
+    try:
+        return backend.health_check()
+    finally:
+        backend.close()
 
 
 # -------------------------------------------------- cache shared per store
@@ -1169,7 +1841,10 @@ def invalidate_index(store: Store, encoder_name: str) -> None:
         entry["backend"].close()
     home = db_home(store)
     if home is not None:
-        try:
-            sidecar_path(home, encoder_name).unlink()
-        except OSError:
-            pass
+        folder = index_dir(home)
+        safe = safe_encoder_name(encoder_name)
+        for suffix in (".json", ".int8.npy", ".scales.npy", ".int8.json", ".bin.npy", ".bin.json"):
+            try:
+                (folder / f"{safe}{suffix}").unlink()
+            except OSError:
+                pass
