@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 from .graph import ppr_expand
 from .store import Store, embed_text
 from .synonyms import SynonymGroup, expand_terms
-from .textutil import make_snippet, match_terms, tokenize
+from .textutil import make_snippet, match_terms, meaningful, tokenize
 
 if TYPE_CHECKING:
     from .vectors import Encoder, Reranker
@@ -62,6 +62,13 @@ _ALIAS_PRUNE_KEEP = 10
 _ALIAS_BROAD_RATIO = 0.25
 _PARENT_CTX_MAX_CHARS = 450
 _PARENT_CTX_TOTAL_CHARS = 260
+_SIBLING_DRILLDOWN_TOP_FILES = 8
+_SIBLING_DRILLDOWN_MAX_FILE_SECTIONS = 25  # P-112 safety: never drill into mega-index files
+_SIBLING_DRILLDOWN_MAX_CHARS = 800
+_SIBLING_DRILLDOWN_MAX_TOTAL = 4
+_SIBLING_DRILLDOWN_MAX_PER_FILE = 2
+_ANCHOR_MAX_DF_RATIO = 0.05
+_ANCHOR_MAX_TERMS = 2
 _PROSE_KINDS = frozenset({"document", "section", "chunk"})
 
 _CJK_CHAR = re.compile(r"[\u4e00-\u9fff]")
@@ -89,6 +96,15 @@ _STOP_SIBLING_TOKENS = frozenset({
     "into", "over", "under", "about", "where", "which", "when", "does", "can", "all", "its", "not",
     "param", "params", "parameter", "parameters", "value", "values", "table", "section", "page",
     "的参数", "什么", "如何", "怎么", "哪些", "是多少",
+})
+_STOP_ANCHOR_TOKENS = _STOP_SIBLING_TOKENS | frozenset({
+    "did", "could", "should", "would", "will", "shall", "may", "might", "must", "any", "our", "your",
+    "their", "his", "her", "have", "has", "had", "been", "being", "than", "then", "also", "between",
+    "doc", "docs", "file", "files", "ghz", "mhz", "khz", "hz", "mm", "cm", "um", "nm", "mil", "mils",
+    "db", "dbm", "ohm", "ohms", "deg", "degree", "degrees", "rad", "sec", "ms", "ns", "ps", "pct",
+    "percent", "nominal", "width", "widths", "length", "lengths", "height", "size", "sizes",
+    "哪个", "为什么", "多少", "参数", "数值", "宽度", "长度", "高度", "设计", "结果", "数据", "问题",
+    "方法", "说明",
 })
 
 
@@ -268,6 +284,67 @@ def _is_natural_question(query_text: str) -> bool:
     return len(tokenize(text)) >= 5
 
 
+def _extract_query_anchors(
+    store: Store,
+    query_text: str,
+    *,
+    max_anchors: int = _ANCHOR_MAX_TERMS,
+    max_df_ratio: float = _ANCHOR_MAX_DF_RATIO,
+) -> list[str]:
+    """Return top 1..``max_anchors`` rarest positive-DF topic anchor terms from ``query_text``.
+
+    Uses ``assets_fts_vocab`` document frequencies via ``store.fts_term_df`` to keep
+    cross-lingual synonym expansions anchored to the query's specific topology/component.
+    """
+    text = (query_text or "").strip()
+    if not text or max_anchors <= 0:
+        return []
+    total_row = store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()
+    total_assets = int(total_row[0]) if total_row else 0
+    if total_assets <= 0:
+        return []
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for tok in meaningful(tokenize(text)):
+        low = tok.lower()
+        if low in seen or low in _STOP_ANCHOR_TOKENS:
+            continue
+        if _NUMBER.match(low) or low.isdigit():
+            continue
+        if _CJK_CHAR.search(low):
+            if len(low) < 2:
+                continue
+        elif len(low) < 3 or not (low.isascii() and low.isalpha()):
+            continue
+        seen.add(low)
+        candidates.append(low)
+    if not candidates:
+        return []
+
+    stems = {tok: _porter_stem(tok) for tok in candidates if tok.isascii() and tok.isalpha()}
+    probe_terms = list(dict.fromkeys([*candidates, *stems.values()]))
+    df_map = store.fts_term_df(probe_terms)
+    if not df_map:
+        return []
+
+    threshold = max_df_ratio * total_assets
+    if threshold < 1.0:
+        return []
+    scored: list[tuple[int, int, int, str]] = []
+    for idx, tok in enumerate(candidates):
+        if tok in stems:
+            df = max(df_map.get(tok, 0), df_map.get(stems[tok], 0))
+        else:
+            df = df_map.get(tok, 0)
+        if 0 < df <= threshold:
+            scored.append((df, -len(tok), idx, tok))
+    if not scored:
+        return []
+    scored.sort()
+    return [tok for _df, _neg_len, _idx, tok in scored[:max_anchors]]
+
+
 def _prune_alias_terms(
     store: Store,
     alias_text: str,
@@ -275,11 +352,14 @@ def _prune_alias_terms(
     max_trigger: int = _ALIAS_PRUNE_TRIGGER,
     max_keep: int = _ALIAS_PRUNE_KEEP,
     max_df_ratio: float = _ALIAS_BROAD_RATIO,
+    phrases: Sequence[str] | None = None,
 ) -> str:
     """Prune overly broad plain-ASCII alias tokens using ``assets_fts_vocab`` document frequencies.
 
     Splits on whitespace so CJK phrases and compound identifiers (e.g. ``nrw_extract``,
     ``series_w_mm``) are never shredded into bigrams or dropped as broad terms.
+    When ``phrases`` are supplied (in round-robin synonym-group order from ``expand_terms``),
+    selects fairly across phrases so no single multi-word phrase starves the cap.
     Falls back cleanly to the original ``alias_text`` when vocabulary stats are absent.
     """
     raw_tokens = list(dict.fromkeys(t.strip() for t in (alias_text or "").split() if t.strip()))
@@ -317,14 +397,55 @@ def _prune_alias_terms(
 
     order_index = {tok: idx for idx, tok in enumerate(raw_tokens)}
     # Keep CJK/compound identifiers first, then lowest positive-df ASCII tokens, then unseen ASCII.
-    ranked = sorted(
-        candidates,
-        key=lambda tok: (
-            0 if not (tok.isascii() and tok.isalpha()) else (1 if df_of[tok] > 0 else 2),
-            0 if not (tok.isascii() and tok.isalpha()) else df_of[tok],
+    def _rank_key(tok: str) -> tuple[int, int, int]:
+        is_plain_ascii = tok.isascii() and tok.isalpha()
+        return (
+            0 if not is_plain_ascii else (1 if df_of[tok] > 0 else 2),
+            0 if not is_plain_ascii else df_of[tok],
             order_index[tok],
-        ),
-    )
+        )
+
+    if phrases:
+        cand_set = set(candidates)
+        phrase_buckets: list[list[str]] = []
+        seen_in_bucket: set[str] = set()
+        for phrase in phrases:
+            toks = [t.strip() for t in phrase.split() if t.strip() and t.strip() in cand_set]
+            uniq_toks = list(dict.fromkeys(toks))
+            if not uniq_toks:
+                continue
+            uniq_toks.sort(key=_rank_key)
+            # Cap each phrase to its best 2 representative tokens during round-robin selection.
+            bucket = [t for t in uniq_toks if t not in seen_in_bucket][:2]
+            if bucket:
+                seen_in_bucket.update(bucket)
+                phrase_buckets.append(bucket)
+        # Round-robin across phrase buckets so every matched synonym group gets represented.
+        selected: list[str] = []
+        round_idx = 0
+        while len(selected) < max_keep and phrase_buckets:
+            progressed = False
+            for bucket in phrase_buckets:
+                if round_idx >= len(bucket):
+                    continue
+                selected.append(bucket[round_idx])
+                progressed = True
+                if len(selected) >= max_keep:
+                    break
+            if not progressed:
+                break
+            round_idx += 1
+        if len(selected) < max_keep:
+            chosen = set(selected)
+            for tok in sorted(candidates, key=_rank_key):
+                if tok not in chosen:
+                    selected.append(tok)
+                    chosen.add(tok)
+                    if len(selected) >= max_keep:
+                        break
+        return " ".join(selected)
+
+    ranked = sorted(candidates, key=_rank_key)
     return " ".join(ranked[:max_keep])
 
 
@@ -1128,9 +1249,10 @@ def _run_search(
             narrow_terms, df_by_term, total_assets = plan
             stage1_sql = _build_sql_for_terms(query, narrow_terms)
             stage1_limit = max(int(query.limit) + int(query.offset), 60)
-            if not count_total and not stage1_sql.params:
+            if not stage1_sql.params:
                 # Single-pass BM25 fast path skips the per-term coverage CTE and
-                # COUNT(*) OVER() window when exact total counts are discarded.
+                # COUNT(*) OVER() window. When count_total is requested, count
+                # matching FTS rows directly without invoking bm25() across all rows.
                 s1_rows = conn.execute(
                     "WITH ranked AS MATERIALIZED ("
                     f"SELECT asset_id, {_RANK} AS rank FROM assets_fts "
@@ -1141,6 +1263,16 @@ def _run_search(
                     "FROM ranked r JOIN assets a ON a.asset_id = r.asset_id",
                     (stage1_sql.expression, stage1_limit),
                 ).fetchall()
+                s1_total = (
+                    int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM assets_fts WHERE assets_fts MATCH ?",
+                            (stage1_sql.expression,),
+                        ).fetchone()[0]
+                    )
+                    if (count_total and s1_rows)
+                    else len(s1_rows)
+                )
             else:
                 total_col = ", COUNT(*) OVER() AS _total_rows " if count_total else " "
                 s1_rows = conn.execute(
@@ -1152,6 +1284,7 @@ def _run_search(
                     f"WHERE {stage1_sql.where} ORDER BY {stage1_sql.order} LIMIT ? OFFSET 0",
                     (*stage1_sql.params_for(ranked=True), stage1_limit),
                 ).fetchall()
+                s1_total = int(s1_rows[0]["_total_rows"]) if (count_total and s1_rows) else len(s1_rows)
             need_rows = min(max(int(query.limit) + int(query.offset), 20), 60)
             narrow_set = set(narrow_terms)
             has_specific_dropped = any(
@@ -1196,7 +1329,7 @@ def _run_search(
                     for hit in hits:
                         if hit["asset_id"] == asset_id:
                             hit["files"] = files
-                total = int(s1_rows[0]["_total_rows"]) if (count_total and s1_rows) else len(hits)
+                total = s1_total if count_total else len(hits)
                 if _fts_meta is not None:
                     _fts_meta["fts_stage"] = "stage1_high_idf"
                     _fts_meta["fts_narrow_terms"] = list(narrow_terms)
@@ -1581,6 +1714,249 @@ def _batch_parent_context(
     return out
 
 
+def _small_file_ids(
+    store: Store,
+    file_ids: Sequence[str],
+    max_sections: int = _SIBLING_DRILLDOWN_MAX_FILE_SECTIONS,
+) -> set[str]:
+    """Return subset of ``file_ids`` with at most ``max_sections`` section/table assets (P-112 guard)."""
+    unique = list(dict.fromkeys(file_ids))
+    if not unique:
+        return set()
+    small: set[str] = set()
+    for start in range(0, len(unique), 400):
+        chunk = unique[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        rows = store.conn.execute(
+            f"SELECT fa.file_id, COUNT(*) AS n_sec "
+            f"FROM file_assets fa "
+            f"JOIN assets a ON a.asset_id = fa.asset_id "
+            f"WHERE fa.file_id IN ({marks}) AND a.kind IN ('section', 'table') "
+            f"GROUP BY fa.file_id "
+            f"HAVING n_sec <= ?",
+            (*chunk, max_sections),
+        ).fetchall()
+        for row in rows:
+            small.add(str(row["file_id"]))
+    return small
+
+
+def _drilldown_siblings(
+    store: Store,
+    seed_asset_ids: Sequence[str],
+    *,
+    query_text: str,
+    expanded_terms: Sequence[str],
+    already_seen: set[Any],
+    allowed_ids: set[str] | None,
+    texts_map: dict[str, tuple[str, str, str, str]],
+    clusters: dict[str, str],
+    top_files: int = _SIBLING_DRILLDOWN_TOP_FILES,
+    max_file_sections: int = _SIBLING_DRILLDOWN_MAX_FILE_SECTIONS,
+    max_chars: int = _SIBLING_DRILLDOWN_MAX_CHARS,
+    max_total: int = _SIBLING_DRILLDOWN_MAX_TOTAL,
+    max_per_file: int = _SIBLING_DRILLDOWN_MAX_PER_FILE,
+) -> list[str]:
+    """Fetch up to ``max_total`` short matching siblings from top non-mega-index files."""
+    if not seed_asset_ids or not query_text or max_total <= 0 or top_files <= 0:
+        return []
+    seeds = list(dict.fromkeys(seed_asset_ids))[:64]
+    marks = ",".join("?" * len(seeds))
+    fa_rows = store.conn.execute(
+        f"SELECT asset_id, file_id FROM file_assets WHERE asset_id IN ({marks})",
+        seeds,
+    ).fetchall()
+    asset_to_files: dict[str, list[str]] = {}
+    for row in fa_rows:
+        asset_to_files.setdefault(str(row["asset_id"]), []).append(str(row["file_id"]))
+
+    ordered_files: list[str] = []
+    seen_files: set[str] = set()
+    for aid in seeds:
+        for fid in asset_to_files.get(aid, ()):
+            if fid not in seen_files:
+                seen_files.add(fid)
+                ordered_files.append(fid)
+                if len(ordered_files) >= top_files * 3:
+                    break
+        if len(ordered_files) >= top_files * 3:
+            break
+    if not ordered_files:
+        return []
+
+    small_set = _small_file_ids(store, ordered_files, max_sections=max_file_sections)
+    target_files = [fid for fid in ordered_files if fid in small_set][:top_files]
+    if not target_files:
+        return []
+    file_rank = {fid: idx for idx, fid in enumerate(target_files)}
+
+    q_toks = {
+        tok.lower()
+        for tok in meaningful(tokenize(query_text))
+        if tok.lower() not in _STOP_ANCHOR_TOKENS
+        and not _NUMBER.match(tok)
+        and (len(tok) >= 2 if _CJK_CHAR.search(tok) else len(tok) >= 3)
+    }
+    alias_toks: set[str] = set()
+    compound_terms: set[str] = set()
+    for term in expanded_terms:
+        low_term = term.strip().lower()
+        if not low_term:
+            continue
+        if "_" in low_term or ("-" in low_term and any(ch.isalpha() for ch in low_term)):
+            compound_terms.add(low_term)
+        for tok in meaningful(tokenize(low_term)):
+            tl = tok.lower()
+            if tl in _STOP_ANCHOR_TOKENS or _NUMBER.match(tl):
+                continue
+            if len(tl) >= 2 if _CJK_CHAR.search(tl) else len(tl) >= 3:
+                alias_toks.add(tl)
+    probe_toks = q_toks | alias_toks
+    if not probe_toks and not compound_terms:
+        return []
+
+    t_marks = ",".join("?" * len(target_files))
+    sib_rows = store.conn.execute(
+        f"SELECT fa.file_id, a.asset_id, a.kind, a.title, a.text, f.rel_path "
+        f"FROM file_assets fa "
+        f"JOIN assets a ON a.asset_id = fa.asset_id "
+        f"JOIN files f ON f.file_id = fa.file_id "
+        f"WHERE fa.file_id IN ({t_marks}) "
+        f"  AND a.kind IN ('section', 'table') "
+        f"  AND LENGTH(a.text) <= ?",
+        (*target_files, max_chars),
+    ).fetchall()
+    if not sib_rows:
+        return []
+
+    temp_meta: dict[str, tuple[str, str, str, str]] = {}
+    new_ids: list[str] = []
+    for row in sib_rows:
+        aid = str(row["asset_id"])
+        if aid in already_seen:
+            continue
+        if allowed_ids is not None and aid not in allowed_ids:
+            continue
+        if aid not in temp_meta:
+            new_ids.append(aid)
+            temp_meta[aid] = (
+                row["kind"] or "",
+                row["title"] or "",
+                row["text"] or "",
+                row["rel_path"] or "",
+            )
+    if not new_ids:
+        return []
+    sib_clusters = copy_clusters(store, new_ids)
+    merged_clusters = {**clusters, **sib_clusters}
+
+    best_by_aid: dict[str, tuple[float, int, int, str]] = {}
+    for row in sib_rows:
+        aid = str(row["asset_id"])
+        if aid not in temp_meta:
+            continue
+        fid = str(row["file_id"])
+        title_low = (row["title"] or "").lower()
+        text_low = (row["text"] or "").lower()
+        title_toks = set(tokenize(title_low))
+        body_toks = set(tokenize(text_low))
+
+        score = 0.0
+        for tok in probe_toks:
+            weight = 1.0 if tok in q_toks else 1.15
+            if tok in title_toks:
+                score += 2.0 * weight
+            elif tok in body_toks:
+                score += 1.0 * weight
+        for comp in compound_terms:
+            if comp in title_low:
+                score += 3.0
+            elif comp in text_low:
+                score += 2.0
+        if score <= 0.0:
+            continue
+        frank = file_rank[fid]
+        cur = best_by_aid.get(aid)
+        if cur is None or (score, -frank, -len(text_low)) > (cur[0], -cur[1], -cur[2]):
+            best_by_aid[aid] = (score, frank, len(text_low), fid)
+
+    scored = sorted((-sc, frank, tlen, aid, fid) for aid, (sc, frank, tlen, fid) in best_by_aid.items())
+    picked: list[str] = []
+    per_file: dict[str, int] = {}
+    local_seen: set[Any] = set(already_seen)
+    for _neg_sc, _frank, _tlen, aid, fid in scored:
+        if len(picked) >= max_total:
+            break
+        if per_file.get(fid, 0) >= max_per_file:
+            continue
+        keys = _fold_keys(aid, temp_meta, merged_clusters)
+        if keys and any(k in local_seen for k in keys):
+            continue
+        local_seen.add(aid)
+        if keys:
+            local_seen.update(keys)
+        per_file[fid] = per_file.get(fid, 0) + 1
+        picked.append(aid)
+        texts_map[aid] = temp_meta[aid]
+        standing = sib_clusters.get(aid)
+        if standing:
+            clusters[aid] = standing
+            clusters[standing] = standing
+    return picked
+
+
+def _context_eligible_pool_ids(
+    store: Store,
+    rerank_ids: Sequence[str],
+    drilled_ids: Sequence[str],
+    texts_map: dict[str, tuple[str, str, str, str]],
+    *,
+    query_text: str,
+    anchor_terms: Sequence[str],
+    alias_only_ids: set[str] | None = None,
+    max_file_sections: int = _SIBLING_DRILLDOWN_MAX_FILE_SECTIONS,
+    max_extra: int = 4,
+) -> list[str]:
+    """Select drilled siblings plus up to ``max_extra`` short alias-discovered items missing query facets."""
+    out = list(dict.fromkeys(drilled_ids))
+    drilled_set = set(out)
+    facets = list(dict.fromkeys([*anchor_terms, *re.findall(r"\b\d+\.\d+\b", query_text)]))
+    if not facets or max_extra <= 0 or not alias_only_ids:
+        return out
+    short_cands: list[str] = []
+    for aid in rerank_ids:
+        if aid in drilled_set or aid not in alias_only_ids:
+            continue
+        kind, title, text, _rel = texts_map.get(aid, ("", "", "", ""))
+        if kind not in ("section", "table") or len(text) > _PARENT_CTX_MAX_CHARS:
+            continue
+        own_low = f"{title}\n{text}".lower()
+        if any(f.lower() not in own_low for f in facets):
+            short_cands.append(aid)
+    if not short_cands:
+        return out
+    marks = ",".join("?" * len(short_cands))
+    fa_rows = store.conn.execute(
+        f"SELECT asset_id, file_id FROM file_assets WHERE asset_id IN ({marks})",
+        short_cands,
+    ).fetchall()
+    asset_files: dict[str, list[str]] = {}
+    all_fids: list[str] = []
+    for row in fa_rows:
+        aid_s, fid_s = str(row["asset_id"]), str(row["file_id"])
+        asset_files.setdefault(aid_s, []).append(fid_s)
+        all_fids.append(fid_s)
+    small_set = _small_file_ids(store, all_fids, max_sections=max_file_sections)
+    added = 0
+    for aid in short_cands:
+        if any(fid in small_set for fid in asset_files.get(aid, ())):
+            out.append(aid)
+            added += 1
+            if added >= max_extra:
+                break
+    return out
+
+
 def _rerank_passage(
     kind: str,
     title: str,
@@ -1705,6 +2081,7 @@ def _hybrid_search_impl(
     extra_synonyms: tuple[SynonymGroup, ...] = (),
     use_sparse: bool = False,
     use_colbert: bool = False,
+    sibling_drilldown: bool = True,
     _xray: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Internal implementation shared by ``hybrid_search`` and ``explain_search``."""
@@ -1905,10 +2282,18 @@ def _hybrid_search_impl(
     alias_hits: list[dict[str, Any]] = []
     alias_vec: list[tuple[str, float]] = []
     pruned_alias_terms: list[str] = []
+    anchor_terms: list[str] = []
     if alias_text:
         t_a = time.perf_counter() if _xray is not None else 0.0
         alias_pool = max(pool // 2, 30)
-        pruned_alias_text = _prune_alias_terms(store, alias_text)
+        pruned_alias_text = _prune_alias_terms(store, alias_text, phrases=expanded_terms)
+        anchor_terms = _extract_query_anchors(store, query.text)
+        if anchor_terms:
+            pruned_tokens = [tok for tok in pruned_alias_text.split() if tok.strip()]
+            seen_lower = {tok.lower() for tok in pruned_tokens}
+            lead = [tok for tok in anchor_terms if tok.lower() not in seen_lower]
+            if lead:
+                pruned_alias_text = " ".join([*lead, *pruned_tokens])
         if _xray is not None:
             pruned_alias_terms = [tok for tok in pruned_alias_text.split() if tok.strip()]
         alias_hits, _ = _run_search(
@@ -2018,6 +2403,7 @@ def _hybrid_search_impl(
         stages_ms["rrf_ms"] = round((time.perf_counter() - t_rrf) * 1000.0, 3)
 
     xray_breakdown: dict[str, dict[str, Any]] | None = {} if _xray is not None else None
+    drilled_ids: list[str] = []
     final_order: list[tuple[str, float, float | None]]
     if effective_reranker is not None and fused and query.offset < max(need, 16):
         t_rr = time.perf_counter() if _xray is not None else 0.0
@@ -2080,10 +2466,56 @@ def _hybrid_search_impl(
                 break
             _add_pool(aid, allow_overflow_record=True)
 
+        parent_ctx_map: dict[str, str] = {}
+        if sibling_drilldown:
+            seed_ids = (
+                [aid for aid, _score in fused[:16]]
+                + [h["asset_id"] for h in wh_dedup[:8]]
+                + [aid for aid, _sim in vec_dedup[:8]]
+                + [h["asset_id"] for h in awh_dedup[:8]]
+                + [aid for aid, _sim in avec_dedup[:8]]
+            )
+            drilled_ids = _drilldown_siblings(
+                store,
+                seed_ids,
+                query_text=query.text,
+                expanded_terms=[*anchor_terms, *expanded_terms],
+                already_seen=seen_pool,
+                allowed_ids=allowed,
+                texts_map=texts_map,
+                clusters=clusters,
+            )
+            for aid in drilled_ids:
+                seen_pool.add(aid)
+                keys = _fold_keys(aid, texts_map, clusters)
+                if keys:
+                    seen_pool.update(keys)
+                rerank_ids.append(aid)
+            if not anchor_terms:
+                anchor_terms = _extract_query_anchors(store, query.text)
+            alias_only_ids = set(alias_cov_by_id) - set(word_by_id)
+            ctx_targets = _context_eligible_pool_ids(
+                store,
+                rerank_ids,
+                drilled_ids,
+                texts_map,
+                query_text=query.text,
+                anchor_terms=anchor_terms,
+                alias_only_ids=alias_only_ids,
+            )
+            if ctx_targets:
+                parent_ctx_map = _batch_parent_context(
+                    store,
+                    ctx_targets,
+                    texts_map,
+                    max_chars=_SIBLING_DRILLDOWN_MAX_CHARS,
+                )
+
         passages = [
             _rerank_passage(
                 *texts_map.get(aid, ("", "", "", "")),
                 query_text=query.text,
+                parent_context=parent_ctx_map.get(aid, ""),
             )
             for aid in rerank_ids
         ]
@@ -2136,15 +2568,20 @@ def _hybrid_search_impl(
             stages_ms["rerank_ms"] = round((time.perf_counter() - t_rr) * 1000.0, 3)
 
         t_sib = time.perf_counter() if _xray is not None else 0.0
-        # Compute sibling context boosts over top-30 fused candidates.
+        # Compute sibling context boosts over top-30 fused candidates (+ rerank pool & drilled siblings).
+        sib_cands = list(dict.fromkeys([
+            *(aid for aid, _score in fused[:_SIBLING_TOP_CANDIDATES]),
+            *rerank_ids,
+            *drilled_ids,
+        ]))
         sib_boosts = _sibling_context_boosts(
             store,
-            [aid for aid, _score in fused[:_SIBLING_TOP_CANDIDATES]],
+            sib_cands,
             texts_map,
             query.text,
             extra_synonyms=extra_synonyms,
             expand=expand,
-            max_candidates=_SIBLING_TOP_CANDIDATES,
+            max_candidates=len(sib_cands),
         )
         if _xray is not None:
             stages_ms["sibling_ms"] = round((time.perf_counter() - t_sib) * 1000.0, 3)
@@ -2328,6 +2765,7 @@ def _hybrid_search_impl(
             },
             "expanded_aliases": expanded_terms,
             "pruned_aliases": pruned_alias_terms,
+            "drilled_siblings": len(drilled_ids),
             "stages_ms": stages_ms,
             "candidates": candidates,
         })
@@ -2346,6 +2784,7 @@ def hybrid_search(
     extra_synonyms: tuple[SynonymGroup, ...] = (),
     use_sparse: bool = False,
     use_colbert: bool = False,
+    sibling_drilldown: bool = True,
 ) -> tuple[list[dict[str, Any]], int]:
     """Run word, vector, or RRF hybrid search (with optional local reranker) depending on ``mode``."""
     return _hybrid_search_impl(
@@ -2358,6 +2797,7 @@ def hybrid_search(
         extra_synonyms=extra_synonyms,
         use_sparse=use_sparse,
         use_colbert=use_colbert,
+        sibling_drilldown=sibling_drilldown,
     )
 
 
@@ -2372,6 +2812,7 @@ def explain_search(
     expand: bool = True,
     use_sparse: bool = False,
     use_colbert: bool = False,
+    sibling_drilldown: bool = True,
 ) -> dict[str, Any]:
     """Run search and return ``{"hits", "total", "xray"}`` with stage timings and score breakdown."""
     xray: dict[str, Any] = {}
@@ -2385,6 +2826,7 @@ def explain_search(
         extra_synonyms=extra_synonyms,
         use_sparse=use_sparse,
         use_colbert=use_colbert,
+        sibling_drilldown=sibling_drilldown,
         _xray=xray,
     )
     return {"hits": hits, "total": total, "xray": xray}
