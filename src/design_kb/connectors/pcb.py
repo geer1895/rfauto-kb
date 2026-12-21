@@ -50,7 +50,7 @@ _FORMS = {  # the word a KiCad file starts with -> the kind of asset it is
     "kicad_wks": ("worksheet", "KiCad worksheet"),
 }
 _EDGE_POINTS = ("start", "end", "mid", "center", "xy")
-_STACKUP_WORDS = ("material", "thickness", "epsilon_r", "loss_tangent", "color")
+_STACKUP_WORDS = ("type", "material", "thickness", "epsilon_r", "loss_tangent", "color")
 _COUNTED = "counts of the items found in the parsed file"
 
 
@@ -171,8 +171,12 @@ def _title_block(root: list) -> dict[str, str]:
 
 def _stated(root: list) -> dict[str, Any]:
     """What the file says about itself: the format version, the generator, the page size."""
-    return {"version": _number(_value(root, "version")), "generator": _value(root, "generator"),
-            "paper": _value(root, "paper")}
+    return {
+        "version": _number(_value(root, "version")),
+        "generator": _value(root, "generator"),
+        "generator_version": _value(root, "generator_version"),
+        "paper": _value(root, "paper"),
+    }
 
 
 # ------------------------------------------------------------------------ KiCad
@@ -208,29 +212,37 @@ def _layers(root: list) -> list[dict[str, Any]]:
 def _stackup(root: list) -> list[dict[str, str]]:
     """The layers of the stackup in order, each with what it says it is made of, as written."""
     out: list[dict[str, str]] = []
-    for setup in _kids(root, "setup"):
-        for stackup in _kids(setup, "stackup"):
-            for layer in _kids(stackup, "layer"):
-                items = layer[1:]
-                entry: dict[str, str] = {}
-                if items and type(items[0]) is str:
-                    entry["name"] = items[0][:60]
-                if len(items) > 1 and type(items[1]) is str:
-                    entry["type"] = items[1]
+    stackup_nodes = [
+        stackup
+        for setup in _kids(root, "setup")
+        for stackup in _kids(setup, "stackup")
+    ]
+    if not stackup_nodes:
+        stackup_nodes = _kids(root, "stackup")
+    for stackup in stackup_nodes:
+        for layer in _kids(stackup, "layer"):
+            items = layer[1:]
+            entry: dict[str, str] = {}
+            if items and type(items[0]) is str:
+                entry["name"] = items[0][:60]
+            index = 1
+            if len(items) > 1 and type(items[1]) is str:
+                entry["type"] = items[1]
                 index = 2
-                while index < len(items):
-                    item = items[index]
-                    # A dielectric says its material and thickness in bare words, or each in a node.
-                    if type(item) is list and _head(item) in _STACKUP_WORDS and len(item) > 1 and type(item[1]) is str:
-                        entry[_head(item)] = item[1][:60]
-                    elif (type(item) is str and item in _STACKUP_WORDS and index + 1 < len(items)
-                          and type(items[index + 1]) is str):
-                        entry[item] = items[index + 1][:60]
-                        index += 1
+            while index < len(items):
+                item = items[index]
+                # A layer says its properties in bare word pairs or each in a child node
+                # (KiCad 7/8/9 emits `(type "copper") (thickness 0.035)` nodes).
+                if type(item) is list and _head(item) in _STACKUP_WORDS and len(item) > 1 and type(item[1]) is str:
+                    entry[_head(item)] = item[1][:60]
+                elif (type(item) is str and item in _STACKUP_WORDS and index + 1 < len(items)
+                      and type(items[index + 1]) is str):
+                    entry[item] = items[index + 1][:60]
                     index += 1
-                out.append(entry)
-                if len(out) >= 64:
-                    return out
+                index += 1
+            out.append(entry)
+            if len(out) >= 64:
+                return out
     return out
 
 

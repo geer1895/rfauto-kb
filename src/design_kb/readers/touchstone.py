@@ -59,6 +59,9 @@ class TouchstoneInfo:
     offdiagonal_all_zero: bool | None = None  # only set for full matrices read to the end
     truncated: bool = False
     version_2: bool = False
+    two_port_data_order: str | None = None
+    mixed_mode_order: str | None = None
+    port_reference_ohms: list[float] | None = None
     issues: list[str] = field(default_factory=list)
 
     def to_fields(self) -> dict[str, Any]:
@@ -77,6 +80,12 @@ class TouchstoneInfo:
             "truncated": self.truncated,
             "version_2": self.version_2,
         }
+        if self.two_port_data_order:
+            data["two_port_data_order"] = self.two_port_data_order
+        if self.mixed_mode_order:
+            data["mixed_mode_order"] = self.mixed_mode_order
+        if self.port_reference_ohms:
+            data["port_reference_ohms"] = self.port_reference_ohms
         if self.issues:
             data["issues"] = self.issues
         return data
@@ -143,7 +152,11 @@ def parse_option_line(line: str) -> dict[str, Any] | None:
     return result
 
 
-def matrix_order(ports: int, matrix_format: str = "Full") -> list[tuple[int, int]]:
+def matrix_order(
+    ports: int,
+    matrix_format: str = "Full",
+    two_port_order: str = "21_12",
+) -> list[tuple[int, int]]:
     """Matrix ``(row, col)`` positions (0-based) in the order Touchstone stores them."""
     fmt = (matrix_format or "Full").strip().lower()
     if fmt.startswith("lower"):
@@ -151,6 +164,9 @@ def matrix_order(ports: int, matrix_format: str = "Full") -> list[tuple[int, int
     if fmt.startswith("upper"):
         return [(r, c) for r in range(ports) for c in range(r, ports)]
     if ports == 2:
+        order_key = (two_port_order or "21_12").strip().upper()
+        if order_key == "12_21":
+            return [(0, 0), (0, 1), (1, 0), (1, 1)]
         return [(0, 0), (1, 0), (0, 1), (1, 1)]
     return [(r, c) for r in range(ports) for c in range(ports)]
 
@@ -186,6 +202,18 @@ def expand_triangular(
     return names, full_pairs
 
 
+_MULTILINE_STATED_BLOCKS = frozenset({
+    "two-port data order",
+    "mixed-mode order",
+    "reference",
+    "number of ports",
+    "number of frequencies",
+    "matrix format",
+    "port order",
+})
+_APPEND_STATED_BLOCKS = frozenset({"reference", "mixed-mode order", "port order"})
+
+
 def parse_touchstone_stream(
     text: str,
     *,
@@ -197,8 +225,11 @@ def parse_touchstone_stream(
     Handles inline ``!`` comments, free-order ``#`` option lines with spec
     defaults, ``[Noise Data]`` skipping, arbitrary line wrapping (with or
     without filler frequency tokens on continuation rows), and Touchstone 2.0
-    ``[Matrix Format]`` (Full / Lower / Upper / Sparse).
+    ``[Matrix Format]`` (Full / Lower / Upper / Sparse), ``[Two-Port Data Order]``,
+    ``[Mixed-Mode Order]``, and ``[Reference]``.
     """
+    if text.startswith("\ufeff"):
+        text = text[1:]
     comments: list[str] = []
     comment_count = 0
     stated: dict[str, str] = {}
@@ -226,13 +257,22 @@ def parse_touchstone_stream(
                 block_name = match.group(1).strip()
                 inside = block_name.lower()
                 blocks.append(block_name)
-                stated.setdefault(inside, match.group(2).strip())
+                rest = match.group(2).strip()
+                if inside not in stated or (not stated[inside] and rest):
+                    stated[inside] = rest
             continue
         if code[0] == "#":
             parsed_opt = parse_option_line(code)
             if parsed_opt is not None:
                 option = parsed_opt
             continue
+        if version_2 and inside in _MULTILINE_STATED_BLOCKS:
+            if not stated.get(inside):
+                stated[inside] = code
+                continue
+            if inside in _APPEND_STATED_BLOCKS:
+                stated[inside] = f"{stated[inside]} {code}"
+                continue
         # Parse numeric tokens (allow commas as separator for older exporters)
         try:
             numbers = [_to_float(tok) for tok in code.replace(",", " ").split()]
@@ -259,6 +299,27 @@ def parse_touchstone_stream(
                 truncated = True
                 break
 
+    raw_two_port = stated.get("two-port data order", "").strip()
+    two_port_data_order: str | None = None
+    if raw_two_port:
+        tok = raw_two_port.split()[0].upper()
+        two_port_data_order = tok if tok in ("12_21", "21_12") else raw_two_port
+
+    raw_mm = " ".join(stated.get("mixed-mode order", "").split())
+    mixed_mode_order: str | None = raw_mm or None
+
+    port_reference_ohms: list[float] | None = None
+    raw_ref = stated.get("reference", "").strip()
+    if raw_ref:
+        ref_vals: list[float] = []
+        for tok in raw_ref.replace(",", " ").split():
+            try:
+                ref_vals.append(_to_float(tok))
+            except ValueError:
+                continue
+        if ref_vals:
+            port_reference_ohms = ref_vals
+
     return {
         "version_2": version_2,
         "blocks": blocks,
@@ -270,6 +331,9 @@ def parse_touchstone_stream(
         "noise_rows": noise_rows,
         "truncated": truncated,
         "n_ports_hint": n_ports_hint,
+        "two_port_data_order": two_port_data_order,
+        "mixed_mode_order": mixed_mode_order,
+        "port_reference_ohms": port_reference_ohms,
     }
 
 
@@ -457,6 +521,9 @@ def iter_points_2x(
     freq_unit = str(option.get("freq_unit") or "").upper()
     multiplier = _FREQ_MULTIPLIER.get(freq_unit, 1.0)
     mat_fmt = stated.get("matrix format", "Full").strip() or "Full"
+    two_port_order = (
+        parsed.get("two_port_data_order") or stated.get("two-port data order") or "21_12"
+    ).strip() or "21_12"
     sparse = mat_fmt.lower().startswith("sparse")
     rows = parsed["network_rows"]
     meta: dict[str, Any] = {
@@ -467,6 +534,8 @@ def iter_points_2x(
         "multiplier": multiplier,
         "assembled": False,
     }
+    if parsed.get("two_port_data_order"):
+        meta["two_port_data_order"] = parsed["two_port_data_order"]
     if not ports or not rows or sparse:
         return iter(()), meta
 
@@ -494,7 +563,7 @@ def iter_points_2x(
         elif sum(len(r) for r in rows) < 1 + 2 * n_pairs:
             return iter(()), meta
 
-    order = matrix_order(ports, mat_fmt)
+    order = matrix_order(ports, mat_fmt, two_port_order=two_port_order)
     is_triangular = mat_fmt.lower().startswith(("lower", "upper"))
     names = [param_name(r, c, ports) for r, c in order]
     gen, _ = _rows_to_points(rows, ports, mat_fmt, filler_rows=filler)
@@ -519,6 +588,9 @@ def info_from_parsed(
     info.comment_lines = parsed["comment_lines"]
     info.truncated = parsed["truncated"]
     info.version_2 = parsed["version_2"]
+    info.two_port_data_order = parsed.get("two_port_data_order")
+    info.mixed_mode_order = parsed.get("mixed_mode_order")
+    info.port_reference_ohms = parsed.get("port_reference_ohms")
 
     option = parsed["option"]
     if option is not None:

@@ -38,6 +38,10 @@ _FREQ_UNIT_COL = re.compile(
 )
 _SP_BODY = r"(?:s\(\s*(\d+)\s*,\s*(\d+)\s*\)|s(\d+)_(\d+)|s(\d+))"
 _FMT_TOKEN = r"(re|im|real|imag|db|mag|lin|linmag|ang|ang_deg|angdeg|ang_rad|angrad|deg|rad|phase|ph|phasedeg|phaserad)"
+_EXT_FMT_TOKEN = (
+    r"(log[\s_]?mag|lin[\s_]?mag|dbmag|re|im|real|imag|db|mag|lin"
+    r"|ang|ang_deg|angdeg|ang_rad|angrad|deg|rad|phase|ph|phasedeg|phaserad)"
+)
 _RS_TRACE_COL = re.compile(
     rf"^{_FMT_TOKEN}\s*:\s*(?:[a-z0-9]+_)*{_SP_BODY}(?:\s*[\(\[]\s*[a-z°%]*\s*[\)\]])?$",
     re.IGNORECASE,
@@ -50,26 +54,60 @@ _BRACKET_FMT_COL = re.compile(
     rf"^{_SP_BODY}\s*\[\s*{_FMT_TOKEN}\s*\]$",
     re.IGNORECASE,
 )
+# Anritsu / FieldFox / NanoVNA spaced forms: "S11 Log Mag(dB)", "S11 Phase(deg)", "S11 Real", "S11 Imag"
+_SPACED_FMT_COL = re.compile(
+    rf"^(?:[a-z0-9]+_)*{_SP_BODY}\s+{_EXT_FMT_TOKEN}(?:\s*[\(\[]\s*(db|deg|rad|linear|lin|°)?\s*[\)\]])?$",
+    re.IGNORECASE,
+)
+# Channel-prefixed suffix forms: "CH1_S11_DB", "TRC1_S21_DEG" (requires channel prefix so plain "s11_db" stays excluded)
+_CH_SUFFIX_FMT_COL = re.compile(
+    rf"^(?:[a-z0-9]+_)+{_SP_BODY}_{_EXT_FMT_TOKEN}$",
+    re.IGNORECASE,
+)
 _BEGIN_MARKER = re.compile(r"^BEGIN(?:\s|$)", re.IGNORECASE)
 _MAX_ROWS = 1_000_000
 _MAX_PREAMBLE_LINES = 200
 _MAX_COMMENTS = 50
 
 
-def _normalize_col_kind(raw: str) -> str | None:
+def _open_vna_text(path: str | Path) -> TextIO:
+    """Open a VNA CSV file with BOM detection (UTF-8-SIG, UTF-16-LE/BE) and Latin-1 fallback."""
+    p = Path(path)
+    with open(p, "rb") as probe:
+        head = probe.read(4)
+    if (head.startswith(b"\xff\xfe") and not head.startswith(b"\xff\xfe\x00\x00")) or head.startswith(b"\xfe\xff"):
+        return open(p, encoding="utf-16", errors="replace", newline="")
+    try:
+        with open(p, encoding="utf-8-sig", newline="") as check:
+            check.read(65536)
+    except UnicodeDecodeError:
+        return open(p, encoding="latin-1", newline="")
+    return open(p, encoding="utf-8-sig", errors="replace", newline="")
+
+
+def _parse_vna_float(token: str, delimiter: str) -> float:
+    """Parse a VNA CSV float, accepting European decimal commas only when ``delimiter == ';'``."""
+    s = token.strip()
+    if delimiter == ";" and "," in s and "." not in s:
+        s = s.replace(",", ".")
+    return float(s)
+
+
+def _normalize_col_kind(raw: str, unit_hint: str | None = None) -> str | None:
     """Map VNA / openEMS format token to canonical ``re|im|db|mag|ang_deg|ang_rad``."""
-    tok = raw.strip().lower()
+    tok = re.sub(r"[\s_]+", "", raw.strip().lower())
+    unit = (unit_hint or "").strip().lower()
+    if tok in ("logmag", "dbmag", "db") or unit == "db":
+        return "db"
     if tok in ("re", "real"):
         return "re"
     if tok in ("im", "imag"):
         return "im"
-    if tok == "db":
-        return "db"
-    if tok in ("mag", "lin", "linmag"):
+    if tok in ("mag", "lin", "linmag") or unit in ("lin", "linear"):
         return "mag"
-    if tok in ("ang", "deg", "ang_deg", "angdeg", "phasedeg"):
+    if tok in ("ang", "deg", "angdeg", "phasedeg") or unit in ("deg", "°"):
         return "ang_deg"
-    if tok in ("phase", "ph", "rad", "ang_rad", "angrad", "phaserad"):
+    if tok in ("phase", "ph", "rad", "angrad", "phaserad") or unit == "rad":
         return "ang_rad"
     return None
 
@@ -304,7 +342,7 @@ def detect_vna_csv_dialect(
 ) -> VnaCsvDialect | None:
     """Detect delimiter, preamble comments, ``BEGIN`` marker, and header row for a VNA CSV."""
     if isinstance(source, str | Path):
-        with open(source, encoding="utf-8-sig", errors="replace", newline="") as handle:
+        with _open_vna_text(source) as handle:
             return detect_vna_csv_dialect_from_stream(handle, max_preamble_lines=max_preamble_lines)
     comments: list[str] = []
     has_begin_end = False
@@ -411,6 +449,22 @@ def parse_vna_column(
     if m_b:
         pair = _extract_sp_indices(m_b.groups()[:5], n_ports_hint=n_ports_hint, single_col=single_col)
         kind = _normalize_col_kind(m_b.group(6))
+        if kind is not None and pair is not None:
+            return kind, pair[0], pair[1]
+
+    # 5. Anritsu / FieldFox / NanoVNA spaced forms: S11 Log Mag(dB), S11 Phase(deg), S11 Real, S11 Imag
+    m_sp = _SPACED_FMT_COL.match(cleaned)
+    if m_sp:
+        pair = _extract_sp_indices(m_sp.groups()[:5], n_ports_hint=n_ports_hint, single_col=single_col)
+        kind = _normalize_col_kind(m_sp.group(6), unit_hint=m_sp.group(7))
+        if kind is not None and pair is not None:
+            return kind, pair[0], pair[1]
+
+    # 6. Channel-prefixed suffix forms: CH1_S11_DB, TRC1_S21_DEG
+    m_ch = _CH_SUFFIX_FMT_COL.match(cleaned)
+    if m_ch:
+        pair = _extract_sp_indices(m_ch.groups()[:5], n_ports_hint=n_ports_hint, single_col=single_col)
+        kind = _normalize_col_kind(m_ch.group(6))
         if kind is not None and pair is not None:
             return kind, pair[0], pair[1]
 
@@ -557,7 +611,7 @@ def read_sparams_csv(path: str | Path) -> SParamsCsvInfo | None:
     """Read header, dialect metadata, and frequency axis. None when this is not an S-parameter CSV."""
     ports: set[int] = set()
     kinds_seen: set[str] = set()
-    with open(path, encoding="utf-8-sig", errors="replace", newline="") as handle:
+    with _open_vna_text(path) as handle:
         dialect = detect_vna_csv_dialect_from_stream(handle)
         if dialect is None:
             return None
@@ -607,7 +661,7 @@ def read_sparams_csv(path: str | Path) -> SParamsCsvInfo | None:
             if not piece:
                 continue
             try:
-                frequency = float(piece) * freq_scale
+                frequency = _parse_vna_float(piece, delim) * freq_scale
             except ValueError:
                 bad += 1
                 continue
@@ -659,7 +713,7 @@ def summarize_sparams_csv(path: str | Path) -> dict[str, Any] | None:
     in partial-port CSVs, as well as Keysight / R&S VNA CSVs) with min/max dB and
     ``bw_10db`` span on diagonal terms.
     """
-    with open(path, encoding="utf-8-sig", errors="replace", newline="") as handle:
+    with _open_vna_text(path) as handle:
         dialect = detect_vna_csv_dialect_from_stream(handle)
         if dialect is None:
             return None
@@ -728,7 +782,7 @@ def summarize_sparams_csv(path: str | Path) -> dict[str, Any] | None:
             if len(cells) <= max_idx:
                 continue
             try:
-                freq = float(cells[freq_idx]) * freq_scale
+                freq = _parse_vna_float(cells[freq_idx], delim) * freq_scale
             except ValueError:
                 continue
             if not math.isfinite(freq):
@@ -737,18 +791,18 @@ def summarize_sparams_csv(path: str | Path) -> dict[str, Any] | None:
             for ij, (kind, idxs) in pairs.items():
                 try:
                     if kind == "ri":
-                        re_v = float(cells[idxs[0]])
-                        im_v = float(cells[idxs[1]])
+                        re_v = _parse_vna_float(cells[idxs[0]], delim)
+                        im_v = _parse_vna_float(cells[idxs[1]], delim)
                         if not (math.isfinite(re_v) and math.isfinite(im_v)):
                             continue
                         sq = re_v * re_v + im_v * im_v
                     elif kind == "db":
-                        db_v = float(cells[idxs[0]])
+                        db_v = _parse_vna_float(cells[idxs[0]], delim)
                         if not math.isfinite(db_v):
                             continue
                         sq = 10.0 ** (db_v / 10.0)
                     else:
-                        mag_v = float(cells[idxs[0]])
+                        mag_v = _parse_vna_float(cells[idxs[0]], delim)
                         if not math.isfinite(mag_v) or mag_v < 0.0:
                             continue
                         sq = mag_v * mag_v
@@ -797,7 +851,7 @@ def looks_like_sparams(path: str | Path) -> bool:
     if Path(path).name.lower() in ("sparams.csv", "sparameters.csv", "s_params.csv"):
         return True
     try:
-        with open(path, encoding="utf-8-sig", errors="replace", newline="") as handle:
+        with _open_vna_text(path) as handle:
             dialect = detect_vna_csv_dialect_from_stream(handle)
     except OSError:
         return False

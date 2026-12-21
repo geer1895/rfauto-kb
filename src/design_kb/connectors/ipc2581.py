@@ -193,6 +193,8 @@ def _parse_ipc2581(data: bytes) -> dict[str, Any]:
         ltype = attrs.get("type") or attrs.get("layerfunction") or layer_types.get(lname) or ""
         material = attrs.get("material") or layer_materials.get(lname) or ""
         thickness = _as_number_or_str(attrs.get("thickness"))
+        tol_plus = _as_number_or_str(attrs.get("tolplus"))
+        tol_minus = _as_number_or_str(attrs.get("tolminus"))
         er = _as_number_or_str(
             attrs.get("er") or attrs.get("dk") or attrs.get("dielectricconstant") or attrs.get("permittivity")
         )
@@ -223,6 +225,10 @@ def _parse_ipc2581(data: bytes) -> dict[str, Any]:
             layer_entry["material"] = material
         if thickness is not None:
             layer_entry["thickness"] = thickness
+        if tol_plus is not None:
+            layer_entry["tol_plus"] = tol_plus
+        if tol_minus is not None:
+            layer_entry["tol_minus"] = tol_minus
         if er is not None:
             layer_entry["er"] = er
         if tan_delta is not None:
@@ -318,7 +324,8 @@ class Ipc2581Connector:
                 head = handle.read(_PEEK_BYTES)
         except OSError:
             return False
-        return b"ipc-2581" in head.lower()
+        head_lower = head.lower()
+        return b"ipc-2581" in head_lower or b"webstds.ipc.org/2581" in head_lower
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file

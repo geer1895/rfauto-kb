@@ -36,17 +36,44 @@ MAX_NAMES = 300
 MAX_PARTS = 500
 
 _STEP_HEADER = re.compile(r"(FILE_DESCRIPTION|FILE_NAME|FILE_SCHEMA)\s*\((.*?)\)\s*;", re.DOTALL)
-_STEP_ENTITY = re.compile(r"#\d+\s*=\s*\(?\s*([A-Z][A-Z_0-9]*)\s*\(")  # a plain or a complex instance
-_STEP_PRODUCT = re.compile(r"PRODUCT\s*\(\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'", re.DOTALL)
+_STEP_ENTITY = re.compile(r"#\d+\s*=\s*\(?\s*([A-Z][A-Z_0-9]*)\s*\(", re.DOTALL)  # a plain or a complex instance
+_STEP_PRODUCT = re.compile(
+    r"PRODUCT\s*\(\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'", re.DOTALL
+)
 _STEP_USAGE = re.compile(
-    r"NEXT_ASSEMBLY_USAGE_OCCURRENCE\s*\(\s*'[^']*'\s*,\s*'((?:[^']|'')*)'\s*,\s*'[^']*'\s*,\s*(#\d+)\s*,\s*(#\d+)"
+    r"NEXT_ASSEMBLY_USAGE_OCCURRENCE\s*\(\s*'(?:[^']|'')*'\s*,\s*'((?:[^']|'')*)'\s*,\s*'(?:[^']|'')*'\s*,\s*(#\d+)\s*,\s*(#\d+)",
+    re.DOTALL,
 )
-_STEP_LENGTH = re.compile(r"SI_UNIT\s*\(\s*(\.[A-Z]+\.?)\s*,\s*\.METRE\.\s*\)")
+_STEP_LENGTH = re.compile(r"SI_UNIT\s*\(\s*(\$|\.[A-Z]+\.?)\s*,\s*\.METRE\.\s*\)", re.DOTALL)
+_STEP_CONV_UNIT = re.compile(r"CONVERSION_BASED_UNIT\s*\(\s*'((?:[^']|'')*)'", re.DOTALL)
 _STEP_POINT = re.compile(
-    r"CARTESIAN_POINT\s*\(\s*'(?:[^']|'')*'\s*,\s*\(\s*([-+0-9.Ee]+)\s*,\s*([-+0-9.Ee]+)\s*,\s*([-+0-9.Ee]+)\s*\)"
+    r"CARTESIAN_POINT\s*\(\s*'(?:[^']|'')*'\s*,\s*\(\s*([-+0-9.Ee]+)\s*,\s*([-+0-9.Ee]+)\s*,\s*([-+0-9.Ee]+)\s*\)",
+    re.DOTALL,
 )
+_STEP_X4 = re.compile(r"\\X4\\([0-9A-Fa-f]+)\\X0\\")
+_STEP_X2 = re.compile(r"\\X2\\([0-9A-Fa-f]+)\\X0\\")
+_STEP_X1 = re.compile(r"\\X\\([0-9A-Fa-f]{2})")
 _STEP_FIELDS = {"FILE_NAME": ("name", "time_stamp"), "FILE_SCHEMA": ("schema",), "FILE_DESCRIPTION": ("description",)}
-_STEP_PREFIX = {".MILLI.": "mm", ".CENTI.": "cm", ".KILO.": "km", ".MICRO.": "micron", ".": "m", "": "m"}
+_STEP_PREFIX = {
+    ".MILLI.": "mm",
+    ".CENTI.": "cm",
+    ".KILO.": "km",
+    ".MICRO.": "micron",
+    ".NANO.": "nm",
+    ".DECI.": "dm",
+    ".": "m",
+    "": "m",
+    "$": "m",
+}
+_STEP_CONV_MAP = {
+    "INCH": "inch",
+    "FOOT": "ft",
+    "MIL": "mil",
+    "MILLIMETRE": "mm",
+    "MILLIMETER": "mm",
+    "MICROMETRE": "micron",
+    "MICROMETER": "micron",
+}
 _IGES_UNITS = {1: "inch", 2: "mm", 4: "ft", 5: "mi", 6: "m", 7: "km", 8: "mil", 9: "micron", 10: "cm",
                11: "microinch"}
 _DXF_VERSIONS = {"AC1009": "R12", "AC1012": "R13", "AC1014": "R14", "AC1015": "R2000", "AC1018": "R2004",
@@ -98,6 +125,7 @@ class CadConnector:
         limit = int(ctx.settings.get("cad_max_mb", MAX_TEXT_MB))
         if rec.ext in _BINARY_NOTES or (rec.ext not in ("3mf", "fcstd") and rec.size > limit << 20):
             draft = catalog_draft(rec)
+            draft.fields["parse_depth"] = "catalog_only"
             draft.fields["note"] = _BINARY_NOTES.get(rec.ext, f"larger than {limit} MB: registered, not parsed")
             yield draft
             return
@@ -109,6 +137,7 @@ class CadConnector:
             fields, names, parts = reader(ctx)
         except _Unread as exc:
             draft = catalog_draft(rec)
+            draft.fields["parse_depth"] = "catalog_only"
             draft.fields["note"] = str(exc)
             yield draft
             return
@@ -120,7 +149,8 @@ class CadConnector:
         yield AssetDraft(
             kind="cad", title=(rec.name + shown)[:300], locator="root",
             # What was counted goes into the text in words: "2 facets" is then a search that can find it.
-            text="\n".join([rec.name, *names, *_counted(fields), *rec.siblings]), fields={**base, **fields},
+            text="\n".join([rec.name, *names, *_counted(fields), *rec.siblings]),
+            fields={**base, "parse_depth": "parsed", **fields},
             tags=["cad", str(fields.get("format", rec.ext)).lower().replace(" ", "_")], level=Level.PARSED,
             method="deterministic",
             evidence={key: fields[key] for key in ("format", "n_entities", "n_points") if key in fields},
@@ -139,6 +169,29 @@ class CadConnector:
 
 
 # ------------------------------------------------------------------------ STEP
+def _decode_step_string(raw: str) -> str:
+    """Decode ISO 10303-21 string escapes (\\X2\\, \\X4\\, \\X\\, and doubled quotes)."""
+    def _dec_x4(match: re.Match[str]) -> str:
+        hex_str = match.group(1)
+        if len(hex_str) % 8 != 0:
+            return match.group(0)
+        return bytes.fromhex(hex_str).decode("utf-32-be", errors="replace")
+
+    def _dec_x2(match: re.Match[str]) -> str:
+        hex_str = match.group(1)
+        if len(hex_str) % 4 != 0:
+            return match.group(0)
+        return bytes.fromhex(hex_str).decode("utf-16-be", errors="replace")
+
+    def _dec_x1(match: re.Match[str]) -> str:
+        return bytes.fromhex(match.group(1)).decode("latin-1")
+
+    decoded = _STEP_X4.sub(_dec_x4, raw)
+    decoded = _STEP_X2.sub(_dec_x2, decoded)
+    decoded = _STEP_X1.sub(_dec_x1, decoded)
+    return decoded.replace("''", "'")
+
+
 def _step(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
     text = ctx.read_bytes().decode("utf-8", "replace")
     # "DATA;" in most exports, "DATA(...)" with parameters in some.
@@ -152,24 +205,41 @@ def _step(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str
         values = re.findall(r"'((?:[^']|'')*)'", body)
         for name, value in zip(_STEP_FIELDS[kind], values, strict=False):
             if value.strip():
-                fields[name] = " ".join(value.replace("''", "'").split())[:300]
+                fields[name] = " ".join(_decode_step_string(value).split())[:300]
         if kind == "FILE_NAME" and len(values) > 3:
             fields["tags_dropped"] = ["author", "organisation"]
     entities = Counter(_STEP_ENTITY.findall(data))
-    unit = _STEP_LENGTH.search(data)
-    if unit:
-        fields["length_unit"] = _STEP_PREFIX.get(unit.group(1), unit.group(1).strip("."))
+    conv_length: str | None = None
+    for conv in _STEP_CONV_UNIT.finditer(data):
+        conv_name = _decode_step_string(conv.group(1)).strip().upper()
+        if conv_name in _STEP_CONV_MAP:
+            conv_length = _STEP_CONV_MAP[conv_name]
+            break
+    if conv_length is not None:
+        fields["length_unit"] = conv_length
+    else:
+        unit = _STEP_LENGTH.search(data)
+        if unit:
+            fields["length_unit"] = _STEP_PREFIX.get(unit.group(1), unit.group(1).strip("."))
     fields["n_entities"] = sum(entities.values())
     if entities:
         fields["entity_types"] = dict(entities.most_common(25))
     fields["n_solids"] = entities.get("MANIFOLD_SOLID_BREP", 0) + entities.get("BREP_WITH_VOIDS", 0)
     fields["n_faces"] = entities.get("ADVANCED_FACE", 0) + entities.get("FACE_SURFACE", 0)
-    parts = [{"name": name.replace("''", "'")[:200], "id": code[:80], "description": note.replace("''", "'")[:300]}
-             for name, code, note in _STEP_PRODUCT.findall(data)]
+    parts = [
+        {
+            "name": _decode_step_string(name)[:200],
+            "id": _decode_step_string(code)[:80],
+            "description": _decode_step_string(note)[:300],
+        }
+        for name, code, note in _STEP_PRODUCT.findall(data)
+    ]
     if parts:
         fields["products"] = [{"name": part["name"], "id": part["id"]} for part in parts[:MAX_NAMES]]
-    links = [{"name": name.replace("''", "'")[:120], "parent": parent, "child": child}
-             for name, parent, child in _STEP_USAGE.findall(data)]
+    links = [
+        {"name": _decode_step_string(name)[:120], "parent": parent, "child": child}
+        for name, parent, child in _STEP_USAGE.findall(data)
+    ]
     fields["n_assembly_links"] = len(links)
     if links:
         fields["assembly_links"] = links[:MAX_NAMES]

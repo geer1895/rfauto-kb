@@ -39,7 +39,7 @@ _DS_INDEP_RE = re.compile(r"\bIndep\b[\s:=]+([A-Za-z_][\w\[\],().-]*)", re.IGNOR
 _DS_DEP_RE = re.compile(r"\bDep\b[\s:=]+([A-Za-z_][\w\[\],().-]*)", re.IGNORECASE)
 _DS_FREQ_RE = re.compile(r"\bFreq(?:uency)?\b", re.IGNORECASE)
 _DS_TOKEN_RE = re.compile(r"\b(?:Indep|Dep|Freq|Frequency|ADS|DataSet|Dataset|BEGIN|END|S\s*[\[\(]\s*\d+\s*,\s*\d+\s*[\]\)])\b")
-_SUBST_FILE_RE = re.compile(r"[\w.\-/\\]+\.subst\b", re.IGNORECASE)
+_SUBST_FILE_RE = re.compile(r"[\w.\-/\\]{1,256}\.subst\b", re.IGNORECASE)
 
 # Text schematic parsers
 _DSN_COMP_RE = re.compile(r"^\s*Component\b\s+(.+)$", re.IGNORECASE)
@@ -120,14 +120,16 @@ def _parse_wrk_xml(data: bytes, fallback_name: str) -> dict[str, Any]:
                 _dedupe_append(comments, comment_seen, _clean_note(note), limit=100)
 
         for val in attrs.values():
-            for match in _SUBST_FILE_RE.findall(val):
-                _dedupe_append(substrates, subst_seen, match)
-        if elem_text:
+            if ".subst" in val.lower():
+                for match in _SUBST_FILE_RE.findall(val):
+                    _dedupe_append(substrates, subst_seen, match)
+        if elem_text and ".subst" in elem_text.lower():
             for match in _SUBST_FILE_RE.findall(elem_text):
                 _dedupe_append(substrates, subst_seen, match)
 
     return {
         "format": "ADS workspace (XML)",
+        "parse_depth": "full_text",
         "workspace_name": workspace_name or fallback_name,
         "libraries": libraries,
         "cells": cells,
@@ -164,11 +166,13 @@ def _parse_wrk_text(text: str, fallback_name: str) -> dict[str, Any]:
             _dedupe_append(cells, cell_seen, m.group(1).strip('"'))
         elif m := _WRK_SUBST_RE.match(line):
             _dedupe_append(substrates, subst_seen, m.group(1).strip('"'))
-        for match in _SUBST_FILE_RE.findall(line):
-            _dedupe_append(substrates, subst_seen, match)
+        if ".subst" in line.lower():
+            for match in _SUBST_FILE_RE.findall(line):
+                _dedupe_append(substrates, subst_seen, match)
 
     return {
         "format": "ADS workspace (text)",
+        "parse_depth": "full_text",
         "workspace_name": workspace_name or fallback_name,
         "libraries": libraries,
         "cells": cells,
@@ -211,6 +215,7 @@ def _parse_dsn_text(text: str) -> dict[str, Any] | None:
 
     return {
         "format": "ADS schematic (text)",
+        "parse_depth": "full_text",
         "components": components,
         "variables": variables,
         "ports": ports,
@@ -265,6 +270,7 @@ def _probe_ds_header(raw: bytes) -> dict[str, Any] | None:
 
     return {
         "format": "ADS dataset (header probe)",
+        "parse_depth": "header_probe",
         "ads_version": ads_version,
         "indep": indep,
         "dep": dep,
@@ -410,6 +416,7 @@ class AdsConnector:
             fields = _compact({
                 **catalog_fields(rec),
                 "format": "OLE compound schematic" if is_ole else "binary schematic",
+                "parse_depth": "catalog_runtime_required",
                 "binary": True,
                 "note": note,
             })
@@ -474,6 +481,7 @@ class AdsConnector:
             fields = _compact({
                 **catalog_fields(rec),
                 "format": "ADS dataset (binary)",
+                "parse_depth": "catalog_runtime_required",
                 "runtime_required": True,
                 "probe_bytes": len(data),
                 "note": "opaque ADS dataset; no readable ASCII header tokens in first 64 KB (ADS runtime required)",

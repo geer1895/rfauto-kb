@@ -135,6 +135,7 @@ def _parse_isf(raw: bytes) -> dict[str, Any]:
     return {
         "format": "Tektronix ISF (.isf)",
         "level": Level.PARSED,
+        "parse_depth": "header_parsed",
         "header": meta,
         "payload_bytes": payload_bytes,
     }
@@ -148,10 +149,10 @@ def _parse_lecroy_wavedesc(raw: bytes) -> dict[str, Any]:
     if len(raw) < pos + 188:
         raise ValueError("LeCroy WAVEDESC header is truncated")
 
-    # COMM_ORDER at offset 34 (2 bytes): 0 = HIFIRST (big-endian), 1 = LOFIRST (little-endian)
-    # Note: 0x0000 and 0x0100 vs 0x0001 both tell endianness cleanly
-    order_le = struct.unpack_from("<H", raw, pos + 34)[0]
-    endian = "<" if order_le == 1 else ">"
+    # COMM_ORDER at offset 34 (2 bytes): 0 = HIFIRST (big-endian), 1 = LOFIRST (little-endian).
+    # Accept both little-endian 1 (\x01\x00) and big-endian 1 (\x00\x01) as LOFIRST; 0 (\x00\x00) is HIFIRST.
+    order_bytes = raw[pos + 34:pos + 36]
+    endian = "<" if order_bytes in (b"\x01\x00", b"\x00\x01") else ">"
 
     header: dict[str, Any] = {
         "template_name": _clean_cstr(raw[pos:pos + 16]),
@@ -193,6 +194,7 @@ def _parse_lecroy_wavedesc(raw: bytes) -> dict[str, Any]:
     return {
         "format": "LeCroy WAVEDESC (.trc)",
         "level": Level.PARSED,
+        "parse_depth": "header_parsed",
         "header": header,
     }
 
@@ -299,6 +301,7 @@ def _parse_ascii_trace(text: str, format_name: str, require_sa_header: bool = Fa
     result: dict[str, Any] = {
         "format": format_name,
         "level": Level.PARSED,
+        "parse_depth": "header_parsed",
         "header": header,
         "n_points": len(rows),
     }
@@ -327,6 +330,7 @@ def _inspect_wfm(raw: bytes) -> dict[str, Any]:
         return {
             "format": f"Tektronix WFM ({sig})",
             "level": Level.CATALOG,
+            "parse_depth": "header_catalog",
             "header": {
                 "vendor": "Tektronix",
                 "signature": sig,
@@ -338,6 +342,7 @@ def _inspect_wfm(raw: bytes) -> dict[str, Any]:
         return {
             "format": "Tektronix WFM",
             "level": Level.CATALOG,
+            "parse_depth": "header_catalog",
             "header": {
                 "vendor": "Tektronix",
                 "signature": "TEK",
@@ -350,6 +355,7 @@ def _inspect_wfm(raw: bytes) -> dict[str, Any]:
         return {
             "format": "Rigol WFM",
             "level": Level.CATALOG,
+            "parse_depth": "header_catalog",
             "header": {
                 "vendor": "Rigol",
                 "signature": sig,
@@ -360,6 +366,7 @@ def _inspect_wfm(raw: bytes) -> dict[str, Any]:
     return {
         "format": "Unknown binary waveform (.wfm)",
         "level": Level.CATALOG,
+        "parse_depth": "header_catalog",
         "header": {
             "vendor": "unknown",
             "signature": "",
@@ -426,6 +433,8 @@ class InstrumentTraceConnector:
             "format": parsed["format"],
             "header": header,
         }
+        if "parse_depth" in parsed:
+            fields["parse_depth"] = parsed["parse_depth"]
         if "payload_bytes" in parsed:
             fields["payload_bytes"] = parsed["payload_bytes"]
         if "n_points" in parsed:

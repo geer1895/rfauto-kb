@@ -284,7 +284,13 @@ class GerberConnector:
             "comments_redacted": scan.redacted or None,
             "derived": derived,
         })
-        text = _text(rec.name, *function, *scan.components, *scan.nets, *scan.comments)
+        x2_meta = [
+            value
+            for key in ("Part", "CreationDate", "GenerationSoftware", "ProjectId")
+            for value in scan.attributes.get(key, [])
+            if value
+        ]
+        text = _text(rec.name, *function, *x2_meta, *scan.components, *scan.nets, *scan.comments)
         yield AssetDraft(
             kind="gerber", title=f"{rec.name} · {','.join(function)}"[:300] if function else rec.name,
             locator="root", text=text, fields=fields, tags=["gerber", rec.ext, *(["x2"] if scan.attributes else [])],
@@ -296,7 +302,7 @@ class GerberConnector:
 # ----------------------------------------------------------------------- Excellon
 _TOOL = re.compile(r"T(\d+)(.*)")
 _DIAMETER = re.compile(r"C(\d*\.?\d+)")
-_UNITS_LINE = re.compile(r"(METRIC|INCH|M71|M72)(?:,(LZ|TZ))?")
+_UNITS_LINE = re.compile(r"(METRIC|INCH|M71|M72)(?:,(LZ|TZ|0+\.0+))?(?:,(LZ|TZ|0+\.0+))?")
 _FORMAT_LINE = re.compile(r"FILE_?FORMAT\s*[=:]\s*(\d+)\s*[:.]\s*(\d+)", re.IGNORECASE)
 _TYPE_LINE = re.compile(r"^TYPE\s*=\s*([A-Z_]+)", re.IGNORECASE)
 _ATTRIBUTE_LINE = re.compile(r"^TF\.(\w+)[,\s]*(.*)")
@@ -359,8 +365,13 @@ def _excellon(body: str) -> dict[str, Any]:
             continue
         if match := _UNITS_LINE.match(line):
             out["units"] = match[1]
-            if match[2]:
-                out["zeros"] = match[2]
+            for token in (match[2], match[3]):
+                if not token:
+                    continue
+                if token in ("LZ", "TZ"):
+                    out["zeros"] = token
+                else:
+                    out["number_format"] = token
     if not tools and not holes:
         raise ValueError("Excellon file could not be read: no tool and no hole was found")
     numbered = sorted(number for number in holes if number is not None)

@@ -454,6 +454,12 @@ def _touchstone_two(text: str, np: Any) -> dict[str, Any] | None:
         fields["matrix_format"] = stated["matrix format"][:40]
     if stated.get("port order"):
         fields["port_order"] = stated["port order"][:200]
+    if parsed.get("two_port_data_order"):
+        fields["two_port_data_order"] = parsed["two_port_data_order"]
+    if parsed.get("mixed_mode_order"):
+        fields["mixed_mode_order"] = parsed["mixed_mode_order"][:300]
+    if parsed.get("port_reference_ohms"):
+        fields["port_reference_ohms"] = [round(value, 6) for value in parsed["port_reference_ohms"][:64]]
 
     if meta["assembled"] and not sparse:
         multiplier = meta["multiplier"]
