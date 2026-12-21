@@ -418,11 +418,16 @@ def test_binary_int8_recall_allowed_ids_and_corruption(tmp_path: Path) -> None:
     store.close()
 
 
-def test_auto_selects_int8_mmap_at_quant_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert AUTO_QUANT_MIN == 10_000
+def test_auto_selects_exact_flat_below_threshold_and_int8_above(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert AUTO_QUANT_MIN == 200_000
     store, _ids, _vecs = _make_library(tmp_path, 40, seed=707, dim=32)
-    monkeypatch.setattr(vi, "AUTO_QUANT_MIN", 20)
-    backend = open_backend("", encoder_name=ENCODER, dim=32, home=tmp_path, store=store)
-    assert isinstance(backend, Int8MmapBackend)
-    backend.close()
+    flat_be = open_backend("", encoder_name=ENCODER, dim=32, home=tmp_path, store=store)
+    assert isinstance(flat_be, vi.NumpyFlatBackend)
+    flat_be.close()
+
+    monkeypatch.setattr(vi, "AUTO_EXACT_MAX", 20)
+    monkeypatch.setattr(vi, "_AUTO_ORDER", ())
+    quant_be = open_backend("", encoder_name=ENCODER, dim=32, home=tmp_path, store=store)
+    assert isinstance(quant_be, Int8MmapBackend)
+    quant_be.close()
     store.close()

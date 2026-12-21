@@ -63,7 +63,7 @@ _DROP_FIELD_KEYS = frozenset({
 })
 
 _EXTRA_SCRUB_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
-    # Full UNC paths including nested subdirectories (\\server\share\dir\file).
+    # Full UNC paths including nested subdirectories (double-backslash host/share paths).
     (
         "windows_share_full",
         re.compile(r"\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_$.-]+(?:\\[^\s\"'<>|*?;,)]+)*"),

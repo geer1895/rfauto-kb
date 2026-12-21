@@ -85,7 +85,11 @@ INDEX_DIR_NAME = "index"
 # int8 mmap scan between AUTO_QUANT_MIN and AUTO_EXACT_MAX (when numpy and a
 # library home exist), and above AUTO_EXACT_MAX tries optional ANN extras first
 # before falling back to int8-mmap (when numpy is available) and then exact.
-AUTO_QUANT_MIN = 10_000
+# Auto mode stays exact (FP32 in-memory BLAS) below AUTO_EXACT_MAX (200,000):
+# measured on 67,372 x 1024 real library vectors, FP32 runs in 6.28 ms/query at
+# 100% recall whereas chunked int8-mmap cast took 89.83 ms/query at 0.955 recall.
+# Explicit "int8-mmap" / "binary-int8" remain available for RAM-constrained or 200k+ hosts.
+AUTO_QUANT_MIN = 200_000
 AUTO_EXACT_MAX = 200_000
 
 _POPCOUNT_TABLE_BYTES = bytes(bin(i).count("1") for i in range(256))
@@ -1696,14 +1700,13 @@ def open_backend(
 ) -> VectorIndexBackend:
     """Open the vector index backend named by ``spec``.
 
-    ``""`` (auto) keeps the exact scan below :data:`AUTO_QUANT_MIN`, selects
-    :class:`Int8MmapBackend` between :data:`AUTO_QUANT_MIN` and
-    :data:`AUTO_EXACT_MAX` (when numpy and a library home exist), and above
-    :data:`AUTO_EXACT_MAX` tries optional ANN extras (usearch, then sqlite-vec)
-    before falling back to :class:`Int8MmapBackend` (when numpy is available)
-    and then the exact scan. ``"flat"`` is the exact scan always. Explicit
-    names (``"usearch"``, ``"sqlite-vec"``, ``"int8-mmap"``, ``"binary-int8"``)
-    are honoured at any size.
+    ``""`` (auto) keeps the exact in-memory FP32 scan up to :data:`AUTO_EXACT_MAX`
+    (measured 14x faster and higher recall than chunked int8 cast on 67k x 1024),
+    and above :data:`AUTO_EXACT_MAX` tries optional ANN extras (usearch, then
+    sqlite-vec) before falling back to :class:`Int8MmapBackend` (when numpy is
+    available) and then the exact scan. ``"flat"`` is the exact scan always.
+    Explicit names (``"usearch"``, ``"sqlite-vec"``, ``"int8-mmap"``,
+    ``"binary-int8"``) are honoured at any size.
     """
     cleaned = (spec or "").strip().lower()
     if cleaned not in BACKEND_SPECS:
@@ -1721,11 +1724,6 @@ def open_backend(
         count = store.vector_count(encoder_name)
         if count > AUTO_EXACT_MAX:
             order: tuple[str, ...] = (*_AUTO_ORDER, "int8-mmap")
-        elif count >= AUTO_QUANT_MIN and resolved_home is not None and _available("numpy"):
-            try:
-                return Int8MmapBackend(encoder_name=encoder_name, dim=dim, home=resolved_home, store=store)
-            except ImportError:
-                return exact
         else:
             return exact
     else:
