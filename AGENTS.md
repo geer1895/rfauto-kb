@@ -17,7 +17,7 @@
 dkb --home /path/to/lib doctor
 dkb --home /path/to/lib compat
 dkb --home /path/to/lib models doctor
-dkb demo --dir /path/to/demo
+dkb demo --folder /path/to/demo
 
 # Scan / read single file (source root is never modified)
 dkb --home /path/to/lib scan
@@ -44,7 +44,7 @@ dkb --home /path/to/lib compare-parts RO4350B FR4 --json
 dkb --home /path/to/lib design-brief wilkinson_power_divider --band 2.3-2.5 --json
 dkb --home /path/to/lib manifest --json
 dkb --home /path/to/lib bench --iterations 3 --json
-dkb --home /path/to/lib eval FILE --json   # exits 1 if thresholds fail
+dkb --home /path/to/lib eval --set FILE --json   # exits 1 if thresholds fail
 
 # Modular features & plugins (30 built-in: 18 Default ON, 12 Default OFF)
 dkb --home /path/to/lib features list

@@ -92,9 +92,19 @@ def _max_sv_stdlib(matrix: list[list[complex]]) -> tuple[float, str]:
         return 0.0, "stdlib_exact"
     if n == 1:
         return abs(matrix[0][0]), "stdlib_exact"
+
+    backend_label = "stdlib_exact" if n == 2 else "stdlib_power_iter"
+    scale = max((abs(c) for row in matrix for c in row), default=0.0)
+    if scale == 0.0:
+        return 0.0, backend_label
+    if not math.isfinite(scale):
+        return math.nan, backend_label
+    inv_scale = 1.0 / scale
+    scaled = [[c * inv_scale for c in row] for row in matrix]
+
     if n == 2:
-        s00, s01 = matrix[0][0], matrix[0][1]
-        s10, s11 = matrix[1][0], matrix[1][1]
+        s00, s01 = scaled[0][0], scaled[0][1]
+        s10, s11 = scaled[1][0], scaled[1][1]
         # Exact eigenvalues of Hermitian A = S^H S = [[a, b], [conj(b), d]].
         a = (s00.real * s00.real + s00.imag * s00.imag) + (
             s10.real * s10.real + s10.imag * s10.imag
@@ -106,7 +116,7 @@ def _max_sv_stdlib(matrix: list[list[complex]]) -> tuple[float, str]:
         b_sq = b.real * b.real + b.imag * b.imag
         diff = a - d
         lam_max = 0.5 * (a + d + math.sqrt(diff * diff + 4.0 * b_sq))
-        return math.sqrt(max(0.0, lam_max)), "stdlib_exact"
+        return math.sqrt(max(0.0, lam_max)) * scale, "stdlib_exact"
 
     # Deterministic power iteration on A = S^H S using u = S v, w = S^H u.
     v = [complex(1.0 / (i + 1.0), 0.0) for i in range(n)]
@@ -116,7 +126,7 @@ def _max_sv_stdlib(matrix: list[list[complex]]) -> tuple[float, str]:
     sigma = 0.0
     for _ in range(_POWER_ITER_STEPS):
         u = [
-            sum(matrix[r][c] * v[c] for c in range(n))
+            sum(scaled[r][c] * v[c] for c in range(n))
             for r in range(n)
         ]
         u_sq = sum(c.real * c.real + c.imag * c.imag for c in u)
@@ -124,7 +134,7 @@ def _max_sv_stdlib(matrix: list[list[complex]]) -> tuple[float, str]:
             return (0.0 if u_sq <= 0.0 else math.nan), "stdlib_power_iter"
         sigma = math.sqrt(u_sq)
         w = [
-            sum(matrix[r][c].conjugate() * u[r] for r in range(n))
+            sum(scaled[r][c].conjugate() * u[r] for r in range(n))
             for c in range(n)
         ]
         w_sq = sum(c.real * c.real + c.imag * c.imag for c in w)
@@ -132,7 +142,7 @@ def _max_sv_stdlib(matrix: list[list[complex]]) -> tuple[float, str]:
             break
         inv_w = 1.0 / math.sqrt(w_sq)
         v = [c * inv_w for c in w]
-    return sigma, "stdlib_power_iter"
+    return sigma * scale, "stdlib_power_iter"
 
 
 def _max_sv(
@@ -429,19 +439,41 @@ def _compute_causality_telemetry(
         h_kk_list = _radix2_fft_stdlib(c_time_list, inverse=False)
         kk_im_pred = [h_kk_list[k].imag for k in range(m + 1)]
 
-    total_energy = sum(v * v for v in h_vals)
+    h_scale = max((abs(v) for v in h_vals), default=0.0)
     guard = max(4, n_fft // 32)
     acausal_end = max(m, n_fft - guard)
-    acausal_energy = sum(h_vals[idx] * h_vals[idx] for idx in range(m, acausal_end))
-    precursor_ratio = acausal_energy / max(total_energy, 1e-30)
+    if h_scale == 0.0:
+        precursor_ratio = 0.0
+    elif not math.isfinite(h_scale):
+        precursor_ratio = math.nan
+    else:
+        inv_h = 1.0 / h_scale
+        total_energy = sum((v * inv_h) ** 2 for v in h_vals)
+        acausal_energy = sum((h_vals[idx] * inv_h) ** 2 for idx in range(m, acausal_end))
+        precursor_ratio = acausal_energy / max(total_energy, 1e-30)
 
-    kk_num = sum((pos_spec[k].imag - kk_im_pred[k]) ** 2 for k in range(m + 1))
-    kk_den = sum(pos_spec[k].real ** 2 + pos_spec[k].imag ** 2 for k in range(m + 1))
-    kk_residual = math.sqrt(kk_num / max(kk_den, 1e-30))
+    kk_scale = max(
+        max((abs(pos_spec[k]) for k in range(m + 1)), default=0.0),
+        max((abs(kk_im_pred[k]) for k in range(m + 1)), default=0.0),
+    )
+    if kk_scale == 0.0:
+        kk_residual = 0.0
+    elif not math.isfinite(kk_scale):
+        kk_residual = math.nan
+    else:
+        inv_kk = 1.0 / kk_scale
+        kk_num = sum(((pos_spec[k].imag - kk_im_pred[k]) * inv_kk) ** 2 for k in range(m + 1))
+        kk_den = sum(
+            (pos_spec[k].real * inv_kk) ** 2 + (pos_spec[k].imag * inv_kk) ** 2
+            for k in range(m + 1)
+        )
+        kk_residual = math.sqrt(kk_num / max(kk_den, 1e-30))
 
-    precursor_ratio_r = round(precursor_ratio, 6)
-    kk_residual_r = round(kk_residual, 6)
-    non_causal_flag = bool(precursor_ratio > _PRECURSOR_RATIO_THRESHOLD)
+    precursor_ratio_r = round(precursor_ratio, 6) if math.isfinite(precursor_ratio) else None
+    kk_residual_r = round(kk_residual, 6) if math.isfinite(kk_residual) else None
+    non_causal_flag = bool(
+        math.isfinite(precursor_ratio) and precursor_ratio > _PRECURSOR_RATIO_THRESHOLD
+    )
 
     return {
         "checked": True,
@@ -634,11 +666,12 @@ class _SweepAccumulator:
                 sdd21_mag = abs(s_mm[1][0])
                 sdd21_db = _mag_to_db(sdd21_mag)
                 scc21_db = _mag_to_db(abs(s_mm[3][2]))
-                sdc21_db = _mag_to_db(abs(s_mm[1][2]))
+                sdc21_mag = abs(s_mm[1][2])
+                sdc21_db = _mag_to_db(sdc21_mag)
                 scd21_mag = abs(s_mm[3][0])
                 scd21_db = _mag_to_db(scd21_mag)
                 cmrr_raw = 20.0 * math.log10(
-                    max(sdd21_mag, _DB_FLOOR_MAG) / max(scd21_mag, _DB_FLOOR_MAG)
+                    max(sdd21_mag, _DB_FLOOR_MAG) / max(sdc21_mag, _DB_FLOOR_MAG)
                 )
                 cmrr_db = max(_CMRR_MIN_DB, min(_CMRR_MAX_DB, cmrr_raw))
 
@@ -962,7 +995,10 @@ def _inspect_sparams_csv(
                             cval = _complex(db_v, ang_deg, "DB")
                             by_ij[ij] = cval if cval is not None else complex(math.nan, math.nan)
                         elif math.isfinite(db_v):
-                            by_ij[ij] = complex(10.0 ** (db_v / 20.0), 0.0)
+                            try:
+                                by_ij[ij] = complex(10.0 ** (db_v / 20.0), 0.0)
+                            except OverflowError:
+                                by_ij[ij] = complex(math.nan, math.nan)
                         elif math.isinf(db_v) and db_v < 0:
                             by_ij[ij] = 0j
                         else:

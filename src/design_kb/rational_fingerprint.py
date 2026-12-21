@@ -188,9 +188,15 @@ def _refine_extremum(
     u_v = -b / (2.0 * a)
     if not math.isfinite(u_v) or u_v < u0 or u_v > u2:
         return freqs[idx], ys[idx]
+    max_step = 0.5 * min(abs(u0), abs(u2))
+    if abs(u_v) > max_step:
+        return freqs[idx], ys[idx]
 
     y_v = a * u_v * u_v + b * u_v + y1
     if not math.isfinite(y_v):
+        return freqs[idx], ys[idx]
+    max_y_delta = max(abs(y1 - y0), abs(y2 - y1))
+    if abs(y_v - y1) > max_y_delta:
         return freqs[idx], ys[idx]
     if is_max and y_v < y1:
         y_v = y1
@@ -328,19 +334,30 @@ def _extract_poles_s11(
     max_poles: int,
 ) -> list[dict[str, Any]]:
     neg_db = [-v for v in mag_db]
+    saddle_indices = _find_local_maxima(mag_db)
+    n = len(mag_db)
     poles: list[dict[str, Any]] = []
     for idx in _find_local_maxima(neg_db):
-        prom, left_neg_min, right_neg_min = _peak_prominence(neg_db, idx)
+        prom, _left_neg_min, _right_neg_min = _peak_prominence(neg_db, idx)
         if prom < min_prominence_db:
             continue
         f0_hz, dip_db = _refine_extremum(freqs, mag_db, idx, is_max=False)
-        # Convert prominence reference back to dB: local shoulder is max of surrounding peaks.
-        baseline_db = max(-left_neg_min, -right_neg_min)
+        # Clamp left/right scans at adjacent local maxima (saddle points) and use
+        # the lower adjacent shoulder as the local baseline so dual-resonance notches
+        # do not merge and halve loaded Q.
+        left_bound = max((m for m in saddle_indices if m < idx), default=0)
+        right_bound = min((m for m in saddle_indices if m > idx), default=n - 1)
+        left_peak_db = max(mag_db[left_bound : idx + 1])
+        right_peak_db = max(mag_db[idx : right_bound + 1])
+        baseline_db = min(left_peak_db, right_peak_db)
         p_base = 10.0 ** (baseline_db / 10.0)
         p_dip = 10.0 ** (dip_db / 10.0)
         target_db = 10.0 * math.log10(max(0.5 * (p_base + p_dip), _MAG_FLOOR * _MAG_FLOOR))
-        f_low = _interpolate_crossing_left(freqs, mag_db, idx, target_db, above_to_below=False)
-        f_high = _interpolate_crossing_right(freqs, mag_db, idx, target_db, above_to_below=False)
+        sub_freqs = freqs[left_bound : right_bound + 1]
+        sub_ys = mag_db[left_bound : right_bound + 1]
+        sub_idx = idx - left_bound
+        f_low = _interpolate_crossing_left(sub_freqs, sub_ys, sub_idx, target_db, above_to_below=False)
+        f_high = _interpolate_crossing_right(sub_freqs, sub_ys, sub_idx, target_db, above_to_below=False)
         if f_low is not None and f_high is not None and f_high > f_low:
             bw_hz: float | None = f_high - f_low
             q_loaded: float | None = f0_hz / bw_hz if bw_hz > 0.0 else None
@@ -485,7 +502,25 @@ def compare_rational_fingerprints(
 
     f_a = sum_a.get("dominant_f0_hz")
     f_b = sum_b.get("dominant_f0_hz")
-    if f_a is None or f_b is None or f_a <= 0.0 or f_b <= 0.0:
+    fa_f: float | None = None
+    fb_f: float | None = None
+    if f_a is not None and not isinstance(f_a, bool):
+        try:
+            fa_f = float(f_a)
+        except (TypeError, ValueError):
+            fa_f = None
+    if f_b is not None and not isinstance(f_b, bool):
+        try:
+            fb_f = float(f_b)
+        except (TypeError, ValueError):
+            fb_f = None
+    if (
+        fa_f is None
+        or fb_f is None
+        or not (math.isfinite(fa_f) and math.isfinite(fb_f))
+        or fa_f <= 0.0
+        or fb_f <= 0.0
+    ):
         return {
             "similarity": None,
             "skip_reason": "missing_dominant_mode",
@@ -500,7 +535,7 @@ def compare_rational_fingerprints(
             "is_health_verdict": False,
         }
 
-    freq_sim = _ratio_similarity(float(f_a), float(f_b))
+    freq_sim = _ratio_similarity(fa_f, fb_f)
     q_a = sum_a.get("dominant_q")
     q_b = sum_b.get("dominant_q")
     q_sim = (
@@ -509,8 +544,23 @@ def compare_rational_fingerprints(
         else None
     )
 
-    zeros_a = sorted(float(z["f_zero_hz"]) for z in (fp_a.get("zeros") or []) if z.get("f_zero_hz"))
-    zeros_b = sorted(float(z["f_zero_hz"]) for z in (fp_b.get("zeros") or []) if z.get("f_zero_hz"))
+    def _valid_zero_freqs(fp: dict[str, Any]) -> list[float]:
+        out: list[float] = []
+        for z in fp.get("zeros") or []:
+            raw_z = z.get("f_zero_hz") if isinstance(z, dict) else None
+            if raw_z is None or isinstance(raw_z, bool):
+                continue
+            try:
+                fz = float(raw_z)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(fz) and fz > 0.0:
+                out.append(fz)
+        out.sort()
+        return out
+
+    zeros_a = _valid_zero_freqs(fp_a)
+    zeros_b = _valid_zero_freqs(fp_b)
     nz_a, nz_b = len(zeros_a), len(zeros_b)
     if nz_a == 0 and nz_b == 0:
         zero_count_sim = 1.0
@@ -599,6 +649,8 @@ def extract_rational_from_touchstone(
         if not meta.get("assembled"):
             return _base_empty("touchstone_2x_not_assembled", mode=mode_norm)
     else:
+        if info.n_ports is None:
+            return _base_empty("unknown_port_count", mode=mode_norm)
         points_iter, _ = iter_points_1x(parsed, info)
         n_ports_hint = info.n_ports
 

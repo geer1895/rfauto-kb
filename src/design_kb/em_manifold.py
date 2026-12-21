@@ -396,7 +396,11 @@ def project_em_point(
 
     lambda_g_mm: float | None = None
     if f_center is not None and er is not None:
-        lambda_g_mm = _C_MM_GHZ / (f_center * math.sqrt(er))
+        denom = f_center * math.sqrt(er)
+        if denom > 0.0 and math.isfinite(denom):
+            cand_lg = _C_MM_GHZ / denom
+            if math.isfinite(cand_lg) and cand_lg > 0.0:
+                lambda_g_mm = cand_lg
 
     vec: dict[str, float] = {}
 
@@ -563,7 +567,11 @@ def _project_candidate_tuple(
 
     lambda_g_mm: float | None = None
     if f_center is not None and er is not None:
-        lambda_g_mm = _C_MM_GHZ / (f_center * _SQRT(er))
+        denom = f_center * _SQRT(er)
+        if denom > 0.0 and _ISFINITE(denom):
+            cand_lg = _C_MM_GHZ / denom
+            if _ISFINITE(cand_lg) and cand_lg > 0.0:
+                lambda_g_mm = cand_lg
 
     # 1. theta_elec_rad (lazy-parse params_json only when needed)
     theta: float | None = None
@@ -1123,10 +1131,17 @@ def search_em_manifold(
     limit = max(1, int(top_k))
 
     target_vector = project_em_point(target_features, target_features)
+    pos_dims = ("er", "q_loaded", "h_over_lambda_g", "n_ports")
+    nonneg_dims = ("theta_elec_rad", "fbw_10db_pct", "gd_ripple_norm")
     for dim in MANIFOLD_DIMS:
         raw_val = _finite_float(target_features.get(dim))
-        if raw_val is not None:
-            target_vector[dim] = round(raw_val, 6)
+        if raw_val is None:
+            continue
+        if dim in pos_dims and raw_val <= 0.0:
+            continue
+        if dim in nonneg_dims and raw_val < 0.0:
+            continue
+        target_vector[dim] = round(raw_val, 6)
 
     tables, cols = _schema_snapshot(store)
     if not target_vector or "design_facets" not in tables:
@@ -1157,7 +1172,7 @@ def search_em_manifold(
     has_asset_fields = has_assets and "fields_json" in asset_cols
     has_json1 = _has_json1(store.conn) if has_asset_fields else False
 
-    where_sql = "" if allow_fake else "WHERE lower(coalesce(df.fidelity_tier, '')) != 'fake' "
+    where_sql = "" if allow_fake else "WHERE lower(trim(coalesce(df.fidelity_tier, ''))) != 'fake' "
 
     # Fixed leading column order (indices 0..17) for fast tuple unpacking.
     select_parts = [

@@ -142,7 +142,10 @@ def _complex(first: float, second: float, data_format: str) -> complex | None:
             return 0j
         if not math.isfinite(first) or not math.isfinite(second):
             return complex(math.nan, math.nan)
-        mag = 10.0 ** (first / 20.0)
+        try:
+            mag = 10.0 ** (first / 20.0)
+        except OverflowError:
+            return None
         rad = math.radians(second)
         return mag * complex(math.cos(rad), math.sin(rad))
     return None

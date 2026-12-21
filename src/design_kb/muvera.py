@@ -430,7 +430,10 @@ def fde_rank(
         if normalize:
             qn = float(np.linalg.norm(q_arr))
             dns = np.linalg.norm(d_mat, axis=1)
-            scores_arr = np.where((qn > 0.0) & (dns > 0.0), dots / (qn * dns), 0.0)
+            denom = qn * dns
+            scores_arr = np.divide(
+                dots, denom, out=np.zeros_like(dots, dtype=np.float64), where=denom > 0.0
+            )
         else:
             scores_arr = dots
         scored = [(idx, float(scores_arr[idx])) for idx in range(len(doc_fdes))]

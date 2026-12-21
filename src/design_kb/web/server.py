@@ -7,6 +7,7 @@ import json
 import math
 import re
 import shutil
+import sqlite3
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -785,11 +786,17 @@ def build_app(
 
     def _encoder() -> Any:
         spec = config.models.vector_encoder
-        return encoder_cached(spec) if spec else None
+        if not spec:
+            return None
+        prov = config.models.onnx_provider
+        return encoder_cached(spec, provider=prov) if prov else encoder_cached(spec)
 
     def _reranker() -> Any:
         spec = config.models.reranker
-        return reranker_cached(spec) if spec else None
+        if not spec:
+            return None
+        prov = config.models.onnx_provider
+        return reranker_cached(spec, provider=prov) if prov else reranker_cached(spec)
 
     def _synonyms() -> tuple[tuple[str, ...], ...]:
         return load_library_synonyms(config) if config.search.query_expansion else ()
@@ -945,6 +952,35 @@ def build_app(
                                 reranker=rr,
                                 expand=use_expand,
                             )
+                            norm_hits: list[dict[str, Any]] = []
+                            for raw_hit in res.get("hits") or []:
+                                item = dict(raw_hit)
+                                norm_files: list[dict[str, Any]] = []
+                                for f_entry in item.get("files") or []:
+                                    if isinstance(f_entry, dict) and (
+                                        "root" in f_entry or "path" in f_entry or "rel_path" in f_entry
+                                    ):
+                                        p_val = (
+                                            f_entry.get("path")
+                                            if f_entry.get("path") is not None
+                                            else f_entry.get("rel_path")
+                                        )
+                                        rp_val = (
+                                            f_entry.get("rel_path")
+                                            if f_entry.get("rel_path") is not None
+                                            else f_entry.get("path")
+                                        )
+                                        norm_files.append({
+                                            "root": f_entry.get("root"),
+                                            "path": p_val,
+                                            "rel_path": rp_val,
+                                        })
+                                    else:
+                                        norm_files.append(f_entry)
+                                item["files"] = norm_files
+                                norm_hits.append(item)
+                            res = dict(res)
+                            res["hits"] = norm_hits
                         else:
                             res = search_assets(
                                 store,
@@ -967,6 +1003,70 @@ def build_app(
 
             if path.startswith("/api/asset/"):
                 aid = unquote(path[len("/api/asset/") :]).strip()
+                lib_alias = (qs.get("library") or [""])[0].strip()
+                if lib_alias and lib_alias != "primary":
+                    spec = next(
+                        (s for s in config.attached_libraries if s.name == lib_alias and s.enabled),
+                        None,
+                    )
+                    if spec is None:
+                        self._send_json(
+                            HTTPStatus.NOT_FOUND,
+                            {"error": f"unknown attached library: {lib_alias}"},
+                        )
+                        return
+                    from ..federation import (
+                        _open_readonly_store,
+                        _resolve_db_path,
+                        _validate_library_schema,
+                    )
+
+                    db_path = _resolve_db_path(spec.path)
+                    if not db_path.is_file():
+                        self._send_json(
+                            HTTPStatus.NOT_FOUND,
+                            {"error": f"attached library database not found: {lib_alias}"},
+                        )
+                        return
+                    att_store: Store | None = None
+                    try:
+                        att_store = _open_readonly_store(db_path)
+                        _validate_library_schema(att_store)
+                        asset = get_asset_or_note(att_store, aid)
+                        if asset is not None and not spec.allow_nda:
+                            nda_roots = {
+                                str(r[0])
+                                for r in att_store.conn.execute(
+                                    "SELECT name FROM roots WHERE nda != 0"
+                                ).fetchall()
+                            }
+                            if nda_roots and asset.get("kind") != "design_note":
+                                files = asset.get("files") or []
+                                non_nda = [
+                                    f for f in files if str(f.get("root") or "") not in nda_roots
+                                ]
+                                if not non_nda:
+                                    asset = None
+                                else:
+                                    asset = dict(asset)
+                                    asset["files"] = non_nda
+                    except (ValueError, OSError, sqlite3.Error) as exc:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": f"failed to read attached library {lib_alias}: {exc}"},
+                        )
+                        return
+                    finally:
+                        if att_store is not None:
+                            att_store.close()
+                    if asset is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"no such asset: {aid}"})
+                        return
+                    asset = dict(asset)
+                    asset.setdefault("library_alias", lib_alias)
+                    asset.setdefault("library_role", "attached")
+                    self._send_json(HTTPStatus.OK, asset)
+                    return
                 if _is_empty():
                     asset = demo_fallback.demo_get_asset(aid)
                 else:
@@ -2014,11 +2114,55 @@ def build_app(
                     code, payload = demo_fallback.demo_sparam_hygiene(asset_id)
                     self._send_json(code, payload)
                     return
-                from ..sparam_hygiene import inspect_sparam_asset
+                from ..sparam_hygiene import (
+                    _is_touchstone_ext,
+                    _telemetry_from_indexed_fields,
+                    inspect_sparam_file,
+                )
+                from ..store import STATUS_MISSING
 
                 try:
                     with lock:
-                        res = inspect_sparam_asset(store, asset_id, diff_port_map=port_map)
+                        asset = store.get_asset(asset_id)
+                        if asset is None:
+                            raise KeyError(f"asset not found: {asset_id}")
+                        file_rows = [
+                            (str(r["rel_path"] or ""), str(r["root_name"]), str(r["root_path"]))
+                            for r in store.conn.execute(
+                                "SELECT f.rel_path, r.name AS root_name, r.path AS root_path "
+                                "FROM file_assets fa "
+                                "JOIN files f ON f.file_id = fa.file_id "
+                                "JOIN roots r ON r.id = f.root_id "
+                                "WHERE fa.asset_id = ? AND f.status != ? "
+                                "ORDER BY f.rel_path",
+                                (asset_id, STATUS_MISSING),
+                            ).fetchall()
+                        ]
+                    # Heavy Touchstone/CSV parsing, SVD, and FFT run outside the SQLite lock.
+                    res = None
+                    first_rel_path: str | None = None
+                    for rel_path, root_name, root_path in file_rows:
+                        if first_rel_path is None and rel_path:
+                            first_rel_path = rel_path
+                        if "\x00" in rel_path:
+                            raise ValueError("invalid path containing null byte")
+                        root_resolved = Path(root_path).resolve()
+                        resolved = (root_resolved / rel_path).resolve()
+                        if not resolved.is_relative_to(root_resolved):
+                            raise ValueError(
+                                f"path traversal rejected for asset {asset_id}: {rel_path!r}"
+                            )
+                        ext = resolved.suffix.lstrip(".").lower()
+                        if resolved.is_file() and (_is_touchstone_ext(ext) or ext in ("ts", "csv")):
+                            report = inspect_sparam_file(resolved, diff_port_map=port_map)
+                            report["source"] = "file"
+                            report["asset_id"] = asset_id
+                            report["rel_path"] = rel_path
+                            report["root"] = root_name
+                            res = report
+                            break
+                    if res is None:
+                        res = _telemetry_from_indexed_fields(asset, first_rel_path)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
@@ -2058,6 +2202,12 @@ def build_app(
                 for chunk in qs.get("metrics", []):
                     raw_metrics.extend(part.strip() for part in chunk.split(",") if part.strip())
                 metrics_arg = raw_metrics or None
+                if _is_empty():
+                    self._send_json(
+                        HTTPStatus.OK,
+                        demo_fallback.demo_compare_parts(raw_names, metrics=metrics_arg),
+                    )
+                    return
                 try:
                     from ..datasheet_compare import compare_parts
 
@@ -2083,6 +2233,12 @@ def build_app(
                     limit = max(1, min(int((qs.get("limit") or ["100"])[0]), 500))
                 except ValueError:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
+                    return
+                if _is_empty():
+                    self._send_json(
+                        HTTPStatus.OK,
+                        demo_fallback.demo_convergence(solver=solver),
+                    )
                     return
                 try:
                     from ..solver_convergence import analyze_library_convergence
@@ -2306,6 +2462,43 @@ def build_app(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
+                if results:
+                    aids = list(dict.fromkeys(str(r.get("asset_id") or "") for r in results if r.get("asset_id")))
+                    titles: dict[str, str] = {}
+                    wf_meta: dict[str, tuple[float | None, float | None]] = {}
+                    if aids:
+                        marks = ",".join("?" for _ in aids)
+                        for row in store.conn.execute(
+                            f"SELECT asset_id, title FROM assets WHERE asset_id IN ({marks})",
+                            aids,
+                        ).fetchall():
+                            if row[1] is not None:
+                                titles[str(row[0])] = str(row[1])
+                        try:
+                            for row in store.conn.execute(
+                                f"SELECT asset_id, f_res_ghz, s11_min_db "
+                                f"FROM waveform_features WHERE asset_id IN ({marks})",
+                                aids,
+                            ).fetchall():
+                                wf_meta[str(row[0])] = (row[1], row[2])
+                        except sqlite3.OperationalError:
+                            pass
+                    enriched: list[dict[str, Any]] = []
+                    for raw_item in results:
+                        item = dict(raw_item)
+                        aid = str(item.get("asset_id") or "")
+                        if not item.get("title") and aid in titles:
+                            item["title"] = titles[aid]
+                        if aid in wf_meta:
+                            f_res, s11_min = wf_meta[aid]
+                            if item.get("f_res_ghz") is None and f_res is not None:
+                                item["f_res_ghz"] = f_res
+                            if item.get("s11_min_db") is None and s11_min is not None:
+                                item["s11_min_db"] = s11_min
+                        if item.get("score") is None and item.get("coverage_ratio") is not None:
+                            item["score"] = item["coverage_ratio"]
+                        enriched.append(item)
+                    results = enriched
             self._send_json(
                 HTTPStatus.OK,
                 {

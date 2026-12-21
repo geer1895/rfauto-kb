@@ -203,7 +203,11 @@ class SparseInvertedIndex:
 
     def add(self, doc_id: str, weights: Mapping[str, float]) -> None:
         """Insert or replace a document's sparse token weights."""
-        cleaned = {str(tok): float(w) for tok, w in weights.items() if float(w) != 0.0}
+        cleaned: dict[str, float] = {}
+        for tok, w in weights.items():
+            fv = float(w)
+            if fv != 0.0 and math.isfinite(fv):
+                cleaned[str(tok)] = fv
         self._docs[str(doc_id)] = cleaned
         self._dirty = True
 
@@ -295,7 +299,11 @@ class SparseInvertedIndex:
             }
             return []
 
-        q_clean = {str(tok): float(w) for tok, w in q_weights.items() if float(w) != 0.0}
+        q_clean: dict[str, float] = {}
+        for tok, w in q_weights.items():
+            fv = float(w)
+            if fv != 0.0 and math.isfinite(fv):
+                q_clean[str(tok)] = fv
         if not q_clean:
             self.last_stats = {
                 "docs_total": docs_total,
@@ -649,6 +657,8 @@ def muvera_encode_passages(
             "available": False,
             "reason": "encoder_missing_colbert_head",
             "fdes": [],
+            "derived": True,
+            "not_a_solver_result": True,
         }
     if not passages:
         from . import muvera
@@ -660,6 +670,7 @@ def muvera_encode_passages(
             "fdes": [],
             "dim": dim,
             "derived": True,
+            "not_a_solver_result": True,
         }
 
     out = encoder.encode_multi_head(
@@ -674,6 +685,8 @@ def muvera_encode_passages(
             "available": False,
             "reason": "colbert_output_mismatch",
             "fdes": [],
+            "derived": True,
+            "not_a_solver_result": True,
         }
 
     from . import muvera
@@ -681,7 +694,7 @@ def muvera_encode_passages(
     if config is None:
         inferred_dim = 0
         for mat in colbert_rows:
-            if mat and len(mat[0]) > 0:
+            if len(mat) > 0 and len(mat[0]) > 0:
                 inferred_dim = len(mat[0])
                 break
         if inferred_dim <= 0:
@@ -689,6 +702,8 @@ def muvera_encode_passages(
                 "available": False,
                 "reason": "empty_colbert_embeddings",
                 "fdes": [],
+                "derived": True,
+                "not_a_solver_result": True,
             }
         cfg = muvera.MUVERAConfig(d=inferred_dim)
     else:
@@ -702,4 +717,5 @@ def muvera_encode_passages(
         "fdes": fdes,
         "dim": fde_encoder.dim,
         "derived": True,
+        "not_a_solver_result": True,
     }

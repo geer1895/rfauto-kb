@@ -149,7 +149,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         browse_document_tree,
         compare_curves,
         compare_design_assets,
-        compare_library_parts,
         compat_scan_report,
         consolidate_library,
         consolidate_template,
@@ -166,9 +165,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         failure_radar_report,
         fidelity_bias_profile,
         find_designs_by_spec,
-        get_design_brief,
-        get_orchestrator_manifest,
-        get_solver_convergence,
         group_stats,
         hypergraph_impact,
         knowledge_gap_report,
@@ -1273,7 +1269,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             with lock:
                 try:
                     res = antenna_patterns(store, asset_id=asset_id, limit=limit)
-                    return {"ok": True, **res}
+                    return {"ok": bool(res.get("found", True)), **res}
                 except (ValueError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc), "asset_id": asset_id}
 
@@ -1603,18 +1599,29 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         @server.tool()
         def dkb_compat(folder: str, max_files: int = 50_000) -> dict[str, Any]:
             """Inspect a folder read-only and report connector compatibility and extra hints."""
-            try:
-                return compat_scan_report(folder, max_files=max_files)
-            except (ValueError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc), "folder": folder}
+            with lock:
+                try:
+                    allowed = _allowed_roots()
+                    if not allowed:
+                        raise ValueError("no registered roots available for compat scan")
+                    resolved = _assert_under_roots(Path(folder), allowed)
+                    return compat_scan_report(resolved, max_files=max_files)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "folder": folder}
 
         @server.tool()
         def dkb_manifest(include_tools: bool = True) -> dict[str, Any]:
             """Return the orchestrator capability manifest (features, MCP tools, connectors, library)."""
-            try:
-                return get_orchestrator_manifest(config.home, include_tools=include_tools)
-            except (ValueError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc)}
+            from .orchestrator import build_orchestrator_manifest
+
+            with lock:
+                try:
+                    report = build_orchestrator_manifest(
+                        store, config=config, include_tools=include_tools
+                    )
+                    return {"ok": True, **report}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
 
         @server.tool()
         def dkb_discover_tools(
@@ -1639,23 +1646,30 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             template: str,
             band: str = "",
             substrate: str = "",
+            target_features: dict[str, float] | None = None,
+            candidate_params: dict[str, Any] | None = None,
             parts: list[str] | None = None,
             top_k: int = 5,
             max_tokens: int | None = None,
         ) -> dict[str, Any]:
             """Compose a one-shot pre-simulation design brief with warnings and citations."""
-            try:
-                res = get_design_brief(
-                    config.home,
-                    template=template,
-                    band=band,
-                    substrate=substrate,
-                    part_names=parts or (),
-                    top_k=top_k,
-                )
-                return _apply_budget(res, max_tokens)
-            except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc), "template": template}
+            from .orchestrator import build_design_brief
+
+            with lock:
+                try:
+                    res = build_design_brief(
+                        store,
+                        template=template,
+                        band=band,
+                        substrate=substrate,
+                        target_features=target_features,
+                        candidate_params=candidate_params,
+                        part_names=parts or (),
+                        top_k=top_k,
+                    )
+                    return _apply_budget({"ok": True, **res}, max_tokens)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "template": template}
 
         @server.tool()
         def dkb_convergence(
@@ -1664,11 +1678,14 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             max_tokens: int | None = None,
         ) -> dict[str, Any]:
             """Summarize recorded HFSS adaptive-pass and openEMS energy-decay convergence telemetry."""
-            try:
-                res = get_solver_convergence(config.home, limit=limit, solver=solver)
-                return _apply_budget(res, max_tokens)
-            except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc)}
+            from .solver_convergence import analyze_library_convergence
+
+            with lock:
+                try:
+                    res = analyze_library_convergence(store, limit=limit, solver=solver)
+                    return _apply_budget({"ok": True, **res}, max_tokens)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
 
         @server.tool()
         def dkb_compare_parts(
@@ -1678,16 +1695,19 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             max_tokens: int | None = None,
         ) -> dict[str, Any]:
             """Build a citation-locked side-by-side datasheet/laminate comparison matrix."""
-            try:
-                res = compare_library_parts(
-                    config.home,
-                    names,
-                    metrics=metrics,
-                    limit_per_part=limit_per_part,
-                )
-                return _apply_budget(res, max_tokens)
-            except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc), "parts": names}
+            from .datasheet_compare import compare_parts
+
+            with lock:
+                try:
+                    res = compare_parts(
+                        store,
+                        names,
+                        metrics=metrics,
+                        limit_per_part=limit_per_part,
+                    )
+                    return _apply_budget({"ok": True, **res}, max_tokens)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "parts": names}
 
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
     register(server, store, lock=lock, profile=profile)

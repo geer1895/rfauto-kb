@@ -15,7 +15,12 @@ export const api = {
   status: () => requestJson('/api/status'),
   demoStatus: () => requestJson('/api/demo-status'),
   search: (params) => requestJson('/api/search?' + new URLSearchParams(params).toString()),
-  asset: (id) => requestJson('/api/asset/' + encodeURIComponent(id)),
+  asset: (id, library) => {
+    const qs = library && library !== 'primary'
+      ? '?' + new URLSearchParams({ library }).toString()
+      : '';
+    return requestJson('/api/asset/' + encodeURIComponent(id) + qs);
+  },
   context: (q) => requestJson('/api/context?' + new URLSearchParams({ q }).toString()),
   prior: (params) => requestJson('/api/prior?' + new URLSearchParams(params).toString()),
   priorSpec: (params) => requestJson('/api/prior-spec?' + new URLSearchParams(params).toString()),

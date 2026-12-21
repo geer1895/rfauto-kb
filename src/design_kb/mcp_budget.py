@@ -17,7 +17,7 @@ from typing import Any
 
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
-_TRIM_TEXT_FIELDS = ("text", "snippet", "preview", "body")
+_TRIM_TEXT_FIELDS = ("text", "snippet", "preview", "body", "markdown", "latex_tables", "svg_summary")
 
 _PAGEABLE_LIST_FIELDS = (
     "hits",
@@ -28,6 +28,9 @@ _PAGEABLE_LIST_FIELDS = (
     "archetypes",
     "entries",
     "neighbors",
+    "records",
+    "designs",
+    "conflicts",
 )
 
 _AUX_LIST_FIELDS = ("warnings", "resource_links")
@@ -92,11 +95,23 @@ def _shrink_list_to_budget(
     min_keep: int,
 ) -> None:
     """Drop items from the tail of ``data[key]`` until payload fits ``budget``."""
-    items = data.get(key)
+    _shrink_nested_list_to_budget(data, data, key, budget, min_keep=min_keep)
+
+
+def _shrink_nested_list_to_budget(
+    root: dict[str, Any],
+    container: dict[str, Any],
+    key: str,
+    budget: int,
+    *,
+    min_keep: int,
+) -> int:
+    """Drop tail items from ``container[key]`` until ``root`` fits ``budget``."""
+    items = container.get(key)
     if not isinstance(items, list) or len(items) <= min_keep:
-        return
-    if estimate_tokens(data) <= budget:
-        return
+        return 0
+    if estimate_tokens(root) <= budget:
+        return 0
 
     full = list(items)
     lo = min_keep
@@ -104,19 +119,20 @@ def _shrink_list_to_budget(
     best = min_keep
 
     # Fast check at lower bound so we don't binary-search pointlessly when unreachable.
-    data[key] = full[:min_keep]
-    if estimate_tokens(data) > budget:
-        return
+    container[key] = full[:min_keep]
+    if estimate_tokens(root) > budget:
+        return len(full) - min_keep
 
     while lo <= hi:
         mid = (lo + hi) // 2
-        data[key] = full[:mid]
-        if estimate_tokens(data) <= budget:
+        container[key] = full[:mid]
+        if estimate_tokens(root) <= budget:
             best = mid
             lo = mid + 1
         else:
             hi = mid - 1
-    data[key] = full[:best]
+    container[key] = full[:best]
+    return len(full) - best
 
 
 def apply_token_budget(
@@ -170,18 +186,22 @@ def apply_token_budget(
     budget_meta: dict[str, Any] = {
         "max_tokens": budget,
         "estimated_tokens": budget,
-        "truncated": True,
+        "truncated": False,
         "cursor": start,
         "next_cursor": None,
         "omitted_items": 0,
     }
     data["_budget"] = budget_meta
 
+    text_trimmed = False
+    nested_omitted = 0
+
     # Stage 1: Trim long prose fields inside list items to <= 240 chars.
     for key in _PRIMARY_LIST_FIELDS:
         val = data.get(key)
         if isinstance(val, list):
-            _trim_list_items_text(val, max_chars=_DEFAULT_TEXT_MAX_CHARS)
+            if _trim_list_items_text(val, max_chars=_DEFAULT_TEXT_MAX_CHARS):
+                text_trimmed = True
 
     # Apply starting cursor to the primary pageable list before tail trimming.
     if primary_key is not None and start > 0:
@@ -209,6 +229,68 @@ def apply_token_budget(
                 min_keep = 1 if len(data[key]) > 0 else 0
                 _shrink_list_to_budget(data, key, budget, min_keep=min_keep)
 
+    # Stage 3: Bounded nested compaction for xray.candidates, sections, and matrix.
+    if estimate_tokens(data) > budget and isinstance(data.get("xray"), dict):
+        xray = data["xray"]
+        cands = xray.get("candidates")
+        if isinstance(cands, list):
+            if _trim_list_items_text(cands, max_chars=_DEFAULT_TEXT_MAX_CHARS):
+                text_trimmed = True
+            if estimate_tokens(data) > budget and cands:
+                nested_omitted += _shrink_nested_list_to_budget(
+                    data, xray, "candidates", budget, min_keep=1
+                )
+
+    if estimate_tokens(data) > budget and isinstance(data.get("sections"), dict):
+        sections = data["sections"]
+        for sec in sections.values():
+            if not isinstance(sec, dict):
+                continue
+            for field_name in _TRIM_TEXT_FIELDS:
+                sval = sec.get(field_name)
+                if isinstance(sval, str):
+                    trimmed, did_trim = _trim_text(sval, max_chars=_DEFAULT_TEXT_MAX_CHARS)
+                    if did_trim:
+                        sec[field_name] = trimmed
+                        text_trimmed = True
+            for skey, sval in list(sec.items()):
+                if isinstance(sval, list):
+                    if _trim_list_items_text(sval, max_chars=_DEFAULT_TEXT_MAX_CHARS):
+                        text_trimmed = True
+                    if estimate_tokens(data) > budget and len(sval) > 1:
+                        nested_omitted += _shrink_nested_list_to_budget(
+                            data, sec, skey, budget, min_keep=1
+                        )
+
+    if estimate_tokens(data) > budget and isinstance(data.get("matrix"), dict):
+        matrix = data["matrix"]
+        for metric_row in matrix.values():
+            if not isinstance(metric_row, dict):
+                continue
+            for cell in metric_row.values():
+                if not isinstance(cell, dict):
+                    continue
+                for field_name in _TRIM_TEXT_FIELDS:
+                    cval = cell.get(field_name)
+                    if isinstance(cval, str):
+                        trimmed, did_trim = _trim_text(cval, max_chars=80)
+                        if did_trim:
+                            cell[field_name] = trimmed
+                            text_trimmed = True
+                if isinstance(cell.get("all_values"), list):
+                    if _trim_list_items_text(cell["all_values"], max_chars=80):
+                        text_trimmed = True
+                    if estimate_tokens(data) > budget and len(cell["all_values"]) > 1:
+                        nested_omitted += _shrink_nested_list_to_budget(
+                            data, cell, "all_values", budget, min_keep=1
+                        )
+        if estimate_tokens(data) > budget and len(matrix) > 1:
+            keys = list(matrix.keys())
+            while len(keys) > 1 and estimate_tokens(data) > budget:
+                dropped_key = keys.pop()
+                del matrix[dropped_key]
+                nested_omitted += 1
+
     if estimate_tokens(data) > budget:
         # Last resort: trim long top-level prose fields (never touching schema/provenance keys).
         for field_name in _TRIM_TEXT_FIELDS:
@@ -217,8 +299,9 @@ def apply_token_budget(
                 trimmed, did_trim = _trim_text(val, max_chars=_DEFAULT_TEXT_MAX_CHARS)
                 if did_trim:
                     data[field_name] = trimmed
+                    text_trimmed = True
 
-    omitted_items = 0
+    omitted_items = nested_omitted
     for key, orig_len in original_lengths.items():
         current_len = len(data.get(key, []))
         omitted_items += max(0, orig_len - current_len)
@@ -232,6 +315,6 @@ def apply_token_budget(
 
     budget_meta["next_cursor"] = next_cursor
     budget_meta["omitted_items"] = omitted_items
-    budget_meta["estimated_tokens"] = estimate_tokens(data)
+    budget_meta["truncated"] = bool(omitted_items > 0 or text_trimmed)
     budget_meta["estimated_tokens"] = estimate_tokens(data)
     return data

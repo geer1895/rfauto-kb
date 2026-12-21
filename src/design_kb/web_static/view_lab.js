@@ -241,7 +241,7 @@ function renderSketchResults(container, data, mask, openAsset) {
     const tdA = makeEl('td');
     tdA.appendChild(makeCiteButton(r.asset_id, r.title || r.asset_id, openAsset));
     tr.appendChild(tdA);
-    tr.appendChild(makeEl('td', 'mono', fmtNum(r.score ?? r.similarity, 3)));
+    tr.appendChild(makeEl('td', 'mono', fmtNum(r.score ?? r.coverage_ratio ?? r.similarity, 3)));
     tr.appendChild(makeEl('td', 'mono', fmtNum(r.f_res_ghz, 3)));
     tr.appendChild(makeEl('td', 'mono', fmtNum(r.s11_min_db, 2)));
     tr.appendChild(makeEl('td', 'mono', fmtNum(r.rmse_db, 2)));

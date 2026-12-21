@@ -77,12 +77,26 @@ def _template_matches(candidate: str, requested: str) -> bool:
     return cand == req or cand.startswith(req) or req.startswith(cand)
 
 
+def _table_exists(store: Store, name: str) -> bool:
+    row = store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
 def _matching_raw_templates(store: Store, requested: str) -> list[str]:
+    if not _table_exists(store, "design_facets"):
+        return []
+    if requested.strip() and not _norm_template_family(requested):
+        return []
     rows = store.conn.execute("SELECT DISTINCT template FROM design_facets").fetchall()
     return [str(r[0]) for r in rows if _template_matches(str(r[0] or ""), requested)]
 
 
 def _count_facets(store: Store) -> int:
+    if not _table_exists(store, "design_facets"):
+        return 0
     row = store.conn.execute("SELECT COUNT(*) FROM design_facets").fetchone()
     return int(row[0]) if row else 0
 
@@ -175,6 +189,17 @@ def _sqlite_facet_analytics(
     template: str | None = None,
     fallback_reason: str | None = None,
 ) -> dict[str, Any]:
+    if not _table_exists(store, "design_facets"):
+        return {
+            "backend": "sqlite_fallback",
+            "fallback_reason": fallback_reason,
+            "template_filter": template,
+            "total_facets": 0,
+            "templates": [],
+            "fidelity_tiers": {},
+            "derived": True,
+            "not_a_solver_result": True,
+        }
     params: list[Any] = []
     where_sql = ""
     if template is not None:
@@ -379,6 +404,10 @@ def facet_analytics_summary(
     smaller than ``min_rows_for_duckdb`` route directly to SQLite to avoid
     DuckDB attach/extension overhead.
     """
+    if not _table_exists(store, "design_facets"):
+        return _sqlite_facet_analytics(
+            store, template=template, fallback_reason="missing design_facets table"
+        )
     if not use_duckdb:
         return _sqlite_facet_analytics(
             store, template=template, fallback_reason="use_duckdb is False"
@@ -394,7 +423,7 @@ def facet_analytics_summary(
             template=template,
             fallback_reason="in-memory or unavailable database path",
         )
-    if (auto_route or min_rows_for_duckdb > 0) and min_rows_for_duckdb > 0:
+    if min_rows_for_duckdb > 0:
         row_count = _count_facets(store)
         if row_count < min_rows_for_duckdb:
             return _sqlite_facet_analytics(
@@ -440,6 +469,17 @@ def _sqlite_knowledge_gap_agg(
     allow_fake: bool,
     fallback_reason: str | None = None,
 ) -> dict[str, Any]:
+    if not _table_exists(store, "design_facets"):
+        return {
+            "rows": [],
+            "n_real_facets": 0,
+            "n_excluded_fake": 0,
+            "backend": "sqlite_fallback",
+            "fallback_reason": fallback_reason,
+            "template_filter": tpl_filter or None,
+            "derived": True,
+            "not_a_solver_result": True,
+        }
     scope_clauses, scope_params, active_clauses, active_params = _gap_filter_clauses(
         matched_tpls, allow_fake=allow_fake
     )
@@ -587,6 +627,14 @@ def duckdb_knowledge_gap_agg(
     back transparently to pure SQLite with identical row schema.
     """
     tpl_filter = (template or "").strip()
+    if not _table_exists(store, "design_facets"):
+        return _sqlite_knowledge_gap_agg(
+            store,
+            tpl_filter=tpl_filter,
+            matched_tpls=None,
+            allow_fake=allow_fake,
+            fallback_reason="missing design_facets table",
+        )
     matched_tpls: list[str] | None = None
     if tpl_filter:
         matched_tpls = _matching_raw_templates(store, tpl_filter)
@@ -684,10 +732,13 @@ def _sqlite_csv_cross_query(
     limit: int,
     fallback_reason: str | None,
 ) -> dict[str, Any]:
-    rows_sql = store.conn.execute(
-        f"SELECT {join_key}, feasible, s11_min_db FROM design_facets "
-        f"WHERE {join_key} IS NOT NULL"
-    ).fetchall()
+    if _table_exists(store, "design_facets"):
+        rows_sql = store.conn.execute(
+            f"SELECT {join_key}, feasible, s11_min_db FROM design_facets "
+            f"WHERE {join_key} IS NOT NULL"
+        ).fetchall()
+    else:
+        rows_sql = []
 
     facet_agg: dict[str, dict[str, Any]] = {}
     for key_raw, feas, s11 in rows_sql:

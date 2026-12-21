@@ -351,6 +351,8 @@ def test_muvera_encode_passages_bridge_available_and_unavailable() -> None:
         "available": False,
         "reason": "encoder_missing_colbert_head",
         "fdes": [],
+        "derived": True,
+        "not_a_solver_result": True,
     }
 
 

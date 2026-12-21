@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -1184,6 +1185,15 @@ def register(app: typer.Typer) -> None:
 
         session: Session = ctx.obj
         candidate = Path(target)
+        looks_like_path = (
+            "/" in target
+            or "\\" in target
+            or re.search(r"\.(?:s(?:[1-9]|[1-9][0-9])p|ts|csv)$", target.lower()) is not None
+        )
+        if not candidate.is_file() and looks_like_path:
+            session.close()
+            typer.secho(f"S-parameter file not found: {target}", err=True)
+            raise typer.Exit(code=2)
         try:
             if candidate.is_file():
                 session.close()

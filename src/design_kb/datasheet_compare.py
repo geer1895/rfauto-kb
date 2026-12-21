@@ -244,13 +244,14 @@ def _escape_like(term: str) -> str:
 def _compile_part_regex(name: str) -> re.Pattern[str]:
     """Compile a case-insensitive matcher for a part name.
 
-    Uses alphanumeric word boundaries when the name starts/ends with an
-    alphanumeric character so ``FR4`` does not match ``XFR40``, while keeping
-    literal substring matching for punctuation-only inputs like ``%``.
+    Uses alphanumeric/hyphen/underscore boundaries when the name starts/ends
+    with an alphanumeric character so ``FR4`` does not match ``XFR40`` or
+    ``FR4-TG170``, while keeping literal substring matching for punctuation-only
+    inputs like ``%``.
     """
     escaped = re.escape(name)
-    prefix = r"(?<![A-Za-z0-9])" if name[0].isalnum() else ""
-    suffix = r"(?![A-Za-z0-9])" if name[-1].isalnum() else ""
+    prefix = r"(?<![A-Za-z0-9_-])" if name[0].isalnum() else ""
+    suffix = r"(?![A-Za-z0-9_-])" if name[-1].isalnum() else ""
     return re.compile(f"{prefix}{escaped}{suffix}", re.IGNORECASE)
 
 
@@ -326,6 +327,14 @@ def _extract_identity_strings(fields: dict[str, Any], facet_substrate: str) -> l
     return found
 
 
+def _table_exists(store: Store, name: str) -> bool:
+    row = store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
 def _asset_fields_belong_to_part(
     part_pat: re.Pattern[str],
     all_part_pats: list[tuple[str, re.Pattern[str]]],
@@ -335,9 +344,19 @@ def _asset_fields_belong_to_part(
     facet_substrate: str,
 ) -> bool:
     """Guard against attributing one part's ``fields_json`` to another part mentioned in prose."""
+    part_low = part_name.casefold()
+
+    def _subsumed_in(text: str) -> bool:
+        return any(
+            len(other_name) > len(part_name)
+            and part_low in other_name.casefold()
+            and other_pat.search(text)
+            for other_name, other_pat in all_part_pats
+        )
+
     id_strings = _extract_identity_strings(fields, facet_substrate)
     if id_strings:
-        return any(part_pat.search(s) for s in id_strings)
+        return any(part_pat.search(s) and not _subsumed_in(s) for s in id_strings)
     if part_pat.search(title):
         other_in_title = any(
             other_name != part_name and other_pat.search(title)
@@ -380,22 +399,23 @@ def _nearest_anchor_for_span(
     part_name: str,
 ) -> bool:
     """Return True only when ``part_name`` is the closest queried anchor on ``line``."""
-    anchors: list[tuple[int, str]] = []
+    anchors: list[tuple[int, int, str]] = []
     for other_name, other_pat in all_part_pats:
         for m in other_pat.finditer(line):
-            anchors.append((m.start(), other_name))
+            anchors.append((m.start(), m.end(), other_name))
     if not anchors:
         return False
     # If only the target part appears on this line, every match on the line is anchored to it.
-    distinct_parts = {name for _, name in anchors}
+    distinct_parts = {name for _, _, name in anchors}
     if distinct_parts == {part_name}:
         return True
-    # Multiple queried parts on one line: anchor to the closest preceding part mention.
-    preceding = [(pos, name) for pos, name in anchors if pos <= match_start]
+    # Multiple queried parts on one line: anchor to the closest preceding part mention,
+    # preferring the longest match when two anchors share the same start position.
+    preceding = [(start, end, name) for start, end, name in anchors if start <= match_start]
     if not preceding:
         return False
-    preceding.sort(key=lambda item: item[0])
-    return preceding[-1][1] == part_name
+    preceding.sort(key=lambda item: (item[0], item[1]))
+    return preceding[-1][2] == part_name
 
 
 def _extract_from_text_lines(
@@ -437,15 +457,14 @@ def _query_candidate_assets(
     limit: int,
 ) -> list[dict[str, Any]]:
     """Fetch matching assets for ``name`` using escaped parameterized SQL LIKE."""
+    if not _table_exists(store, "assets"):
+        return []
+    has_facets = _table_exists(store, "design_facets")
+    has_files = _table_exists(store, "file_assets") and _table_exists(store, "files")
     like_arg = f"%{_escape_like(name)}%"
-    sql = """
-        SELECT
-            a.asset_id,
-            a.title,
-            a.text,
-            a.fields_json,
-            COALESCE(df.substrate, '') AS facet_substrate,
-            COALESCE(
+    fetch_limit = max(limit * 4, 50)
+    if has_files:
+        rel_path_sql = """COALESCE(
                 (
                     SELECT f.rel_path
                     FROM file_assets fa
@@ -455,21 +474,49 @@ def _query_candidate_assets(
                     LIMIT 1
                 ),
                 ''
-            ) AS rel_path
-        FROM assets a
-        LEFT JOIN design_facets df ON df.asset_id = a.asset_id
-        WHERE a.title LIKE ? ESCAPE '\\'
-           OR a.text LIKE ? ESCAPE '\\'
-           OR a.fields_json LIKE ? ESCAPE '\\'
-           OR COALESCE(df.substrate, '') LIKE ? ESCAPE '\\'
-        ORDER BY a.asset_id ASC
-        LIMIT ?
-    """
-    fetch_limit = max(limit * 4, 50)
-    rows = store.conn.execute(
-        sql,
-        (STATUS_MISSING, like_arg, like_arg, like_arg, like_arg, fetch_limit),
-    ).fetchall()
+            ) AS rel_path"""
+        params: tuple[Any, ...] = (STATUS_MISSING,)
+    else:
+        rel_path_sql = "'' AS rel_path"
+        params = ()
+
+    if has_facets:
+        sql = f"""
+            SELECT
+                a.asset_id,
+                a.title,
+                a.text,
+                a.fields_json,
+                COALESCE(df.substrate, '') AS facet_substrate,
+                {rel_path_sql}
+            FROM assets a
+            LEFT JOIN design_facets df ON df.asset_id = a.asset_id
+            WHERE a.title LIKE ? ESCAPE '\\'
+               OR a.text LIKE ? ESCAPE '\\'
+               OR a.fields_json LIKE ? ESCAPE '\\'
+               OR COALESCE(df.substrate, '') LIKE ? ESCAPE '\\'
+            ORDER BY a.asset_id ASC
+            LIMIT ?
+        """
+        params = (*params, like_arg, like_arg, like_arg, like_arg, fetch_limit)
+    else:
+        sql = f"""
+            SELECT
+                a.asset_id,
+                a.title,
+                a.text,
+                a.fields_json,
+                '' AS facet_substrate,
+                {rel_path_sql}
+            FROM assets a
+            WHERE a.title LIKE ? ESCAPE '\\'
+               OR a.text LIKE ? ESCAPE '\\'
+               OR a.fields_json LIKE ? ESCAPE '\\'
+            ORDER BY a.asset_id ASC
+            LIMIT ?
+        """
+        params = (*params, like_arg, like_arg, like_arg, fetch_limit)
+    rows = store.conn.execute(sql, params).fetchall()
 
     matched: list[dict[str, Any]] = []
     for row in rows:
@@ -534,8 +581,14 @@ def _relative_spread(values: Sequence[float]) -> float:
         return 0.0
     vmin = min(values)
     vmax = max(values)
+    if not (math.isfinite(vmin) and math.isfinite(vmax)):
+        return 0.0
     denom = max(max(abs(v) for v in values), 1e-12)
-    return (vmax - vmin) / denom
+    if not math.isfinite(denom):
+        return 0.0
+    # Half-scale before subtracting to prevent overflow on extreme finite values.
+    spread = (0.5 * vmax - 0.5 * vmin) / (0.5 * denom)
+    return spread if math.isfinite(spread) else 0.0
 
 
 def compare_parts(

@@ -1445,3 +1445,268 @@ def test_v62_manifest_compare_parts_convergence_port_map_and_duckdb(
         server.shutdown()
         server.server_close()
         srv_store.close()
+
+
+def test_wave37c_web_parity_hardening(
+    tmp_path: Path, home: Path, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from design_kb.config import AttachedLibraryConfig, ModelSettings
+    from design_kb.waveform_features import upsert_waveform_features
+
+    # ---- Part A: Empty-library demo_fallback for compare-parts, convergence, sparam-hygiene ----
+    empty_home = tmp_path / "empty_lib"
+    empty_home.mkdir()
+    e_store, _ = make_ingestor(empty_home)
+    e_store.commit()
+    e_store.close()
+    LibraryConfig(home=empty_home, roots=[]).save()
+
+    e_server, e_srv_store = build_app(empty_home, host="127.0.0.1", port=0)
+    e_port = e_server.server_address[1]
+    e_thread = threading.Thread(target=e_server.serve_forever, daemon=True)
+    e_thread.start()
+    try:
+        ebase = f"http://127.0.0.1:{e_port}"
+
+        # 400 validation MUST still fire on empty library
+        code, _, _ = _get(f"{ebase}/api/compare-parts")
+        assert code == 400
+        code, _, _ = _get(f"{ebase}/api/compare-parts?names=,,,")
+        assert code == 400
+        code, _, _ = _get(f"{ebase}/api/convergence?solver=cst")
+        assert code == 400
+        code, _, _ = _get(f"{ebase}/api/convergence?limit=abc")
+        assert code == 400
+
+        # demo_compare_parts: known part populated, unknown part strictly None
+        code, hdrs, raw = _get(f"{ebase}/api/compare-parts?names=RO4350B,UNKNOWN_X&metrics=dk,df,nf_db")
+        _assert_security_headers(hdrs)
+        dcmp = json.loads(raw)
+        assert code == 200
+        assert dcmp["demo_fallback"] is True and dcmp["derived"] is True and dcmp["not_a_solver_result"] is True
+        assert dcmp["parts"] == ["RO4350B", "UNKNOWN_X"]
+        assert dcmp["matrix"]["dk"]["RO4350B"]["value"] == pytest.approx(3.48)
+        assert dcmp["matrix"]["dk"]["UNKNOWN_X"] is None
+        assert dcmp["matrix"]["df"]["UNKNOWN_X"] is None
+        assert dcmp["matrix"]["nf_db"]["RO4350B"] is None
+        assert dcmp["coverage"]["UNKNOWN_X"]["matched_assets"] == 0
+        assert dcmp["coverage"]["UNKNOWN_X"]["populated_metrics"] == 0
+
+        # demo_convergence: auto + solver filtering
+        code, hdrs, raw = _get(f"{ebase}/api/convergence?solver=auto")
+        _assert_security_headers(hdrs)
+        dconv = json.loads(raw)
+        assert code == 200
+        assert dconv["demo_fallback"] is True and dconv["derived"] is True and dconv["not_a_solver_result"] is True
+        assert dconv["total_parsed"] >= 2
+        assert dconv["converged_count"] >= 1
+        assert dconv["energy_trapped_count"] >= 1
+        assert {r["solver_detected"] for r in dconv["records"]} >= {"hfss", "openems"}
+
+        code, _, raw = _get(f"{ebase}/api/convergence?solver=hfss")
+        dconv_hfss = json.loads(raw)
+        assert code == 200 and dconv_hfss["records"]
+        assert all(r["solver_detected"] == "hfss" for r in dconv_hfss["records"])
+
+        code, _, raw = _get(f"{ebase}/api/convergence?solver=openems")
+        dconv_oe = json.loads(raw)
+        assert code == 200 and dconv_oe["records"]
+        assert all(r["solver_detected"] == "openems" for r in dconv_oe["records"])
+
+        # demo_sparam_hygiene consistency with demo_curve_payload (.s2p, n_ports=2, port_pair="S21")
+        code, hdrs, raw = _get(f"{ebase}/api/sparam-hygiene?asset_id=demo-curve-wpd-24")
+        _assert_security_headers(hdrs)
+        dhyg = json.loads(raw)
+        assert code == 200
+        assert dhyg["n_ports"] == 2
+        assert dhyg["rel_path"].endswith(".s2p")
+        assert dhyg["causality"]["port_pair"] == "S21"
+    finally:
+        e_server.shutdown()
+        e_server.server_close()
+        e_srv_store.close()
+
+    # ---- Part B: Federated files[].path, /api/asset?library=, sketch enrichment, lock release, onnx_provider ----
+    data.mkdir(exist_ok=True)
+    s2p_path = data / "sketch_dut.s2p"
+    s2p_path.write_text(
+        "# GHz S DB R 50\n"
+        "2.0 -6.0 0 -1.2 -30 -1.2 -30 -6.0 0\n"
+        "2.4 -24.0 0 -0.4 -60 -0.4 -60 -24.0 0\n"
+        "2.8 -6.5 0 -1.1 -90 -1.1 -90 -6.5 0\n",
+        encoding="utf-8",
+    )
+    store, ingestor = make_ingestor(home)
+    ingestor.scan(RootConfig(name="docs", path=data))
+    _seed(
+        store,
+        data,
+        "notes/primary_wilk.md",
+        [
+            AssetDraft(
+                kind="section",
+                title="Primary Wilkinson Study",
+                text="wilkinson power divider impedance matching 2.4 GHz primary library",
+            )
+        ],
+    )
+    sparam_row = store.conn.execute("SELECT asset_id FROM assets WHERE kind = 's_param'").fetchone()
+    sparam_id = str(sparam_row[0])
+    sig = extract_waveform_signature(
+        [2.0e9, 2.3e9, 2.4e9, 2.5e9, 2.8e9],
+        s11_db=[-6.0, -18.0, -24.0, -19.0, -6.5],
+        s21_db=[-1.2, -0.5, -0.4, -0.5, -1.1],
+    )
+    assert sig is not None
+    store_signature(store, sparam_id, sig)
+    upsert_waveform_features(
+        store,
+        sparam_id,
+        {"f_res_ghz": 2.41, "s11_min_db": -24.0},
+    )
+    store.commit()
+    store.close()
+
+    # Attached library with one public root and one NDA root
+    att_home = tmp_path / "w37c_att_lib"
+    att_pub = tmp_path / "w37c_att_pub"
+    att_nda = tmp_path / "w37c_att_nda"
+    att_home.mkdir()
+    att_pub.mkdir()
+    att_nda.mkdir()
+    (att_pub / "ext_wilk.md").write_text(
+        "# External Wilkinson Note\nwilkinson federated antenna matching study\n",
+        encoding="utf-8",
+    )
+    (att_nda / "secret_wilk.md").write_text(
+        "# Secret NDA Wilkinson\nwilkinson confidential proprietary study\n",
+        encoding="utf-8",
+    )
+    att_store, att_ing = make_ingestor(att_home)
+    att_ing.scan(RootConfig(name="extpub", path=att_pub, nda=False))
+    att_ing.scan(RootConfig(name="extnda", path=att_nda, nda=True))
+    att_nda_id = str(
+        att_store.conn.execute(
+            "SELECT asset_id FROM assets WHERE title LIKE '%Secret NDA%'"
+        ).fetchone()[0]
+    )
+    att_store.commit()
+    att_store.close()
+
+    # Track onnx_provider passthrough in _encoder / _reranker
+    seen_calls: list[tuple[str, str, str]] = []
+
+    def _fake_encoder_cached(spec: str, provider: str = ""):
+        seen_calls.append(("encoder", spec, provider))
+        return None
+
+    def _fake_reranker_cached(spec: str, provider: str = ""):
+        seen_calls.append(("reranker", spec, provider))
+        return None
+
+    monkeypatch.setattr("design_kb.web.server.encoder_cached", _fake_encoder_cached)
+    monkeypatch.setattr("design_kb.web.server.reranker_cached", _fake_reranker_cached)
+
+    LibraryConfig(
+        home=home,
+        roots=[RootConfig(name="docs", path=data)],
+        models=ModelSettings(
+            vector_encoder="fake-enc-dir",
+            reranker="fake-rr-dir",
+            onnx_provider="dml",
+        ),
+        features={"multi_lib_federation": True},
+        attached_libraries=[
+            AttachedLibraryConfig(name="extlib", path=att_home, allow_nda=False, enabled=True)
+        ],
+    ).save()
+
+    server, srv_store = build_app(home, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+
+        # 1) Federated search normalized files[].path + onnx_provider passthrough
+        code, hdrs, raw = _get(f"{base}/api/search?q=wilkinson&mode=auto&federated=1")
+        _assert_security_headers(hdrs)
+        fed = json.loads(raw)
+        assert code == 200, f"unexpected error: {fed}"
+        assert fed["federated"] is True
+        assert ("encoder", "fake-enc-dir", "dml") in seen_calls
+        assert ("reranker", "fake-rr-dir", "dml") in seen_calls
+        ext_hits = [h for h in fed["hits"] if h.get("library_alias") == "extlib"]
+        assert ext_hits, "expected at least one hit from attached library extlib"
+        for hit in fed["hits"]:
+            assert hit.get("library_alias") in ("primary", "extlib")
+            assert hit.get("library_role") in ("primary", "attached")
+            for f_entry in hit.get("files") or []:
+                assert f_entry.get("root")
+                assert f_entry.get("path")
+                assert f_entry.get("rel_path") == f_entry.get("path")
+
+        # 2) /api/asset/<aid>?library=<alias>: 200 for attached, 404 for unknown alias, 404 for NDA when allow_nda=False
+        ext_aid = ext_hits[0]["asset_id"]
+        code, hdrs, raw = _get(f"{base}/api/asset/{ext_aid}?library=extlib")
+        _assert_security_headers(hdrs)
+        att_asset = json.loads(raw)
+        assert code == 200
+        assert att_asset["asset_id"] == ext_aid
+        assert att_asset["library_alias"] == "extlib"
+        assert att_asset["library_role"] == "attached"
+
+        code, _, _ = _get(f"{base}/api/asset/{ext_aid}?library=no_such_lib")
+        assert code == 404
+
+        code, _, _ = _get(f"{base}/api/asset/{att_nda_id}?library=extlib")
+        assert code == 404
+
+        # 3) Real-library sketch-search enrichment (curve mode + mask mode)
+        code, hdrs, raw = _post(
+            f"{base}/api/waveforms/sketch-search",
+            {"points": [[2.0, -6.0], [2.4, -24.0], [2.8, -6.5]], "limit": 5},
+        )
+        _assert_security_headers(hdrs)
+        sk_curve = json.loads(raw)
+        assert code == 200 and sk_curve["results"]
+        hit_c = next(r for r in sk_curve["results"] if r["asset_id"] == sparam_id)
+        assert hit_c.get("title")
+        assert hit_c["f_res_ghz"] == pytest.approx(2.41)
+        assert hit_c["s11_min_db"] == pytest.approx(-24.0)
+        assert hit_c["score"] is not None
+
+        code, hdrs, raw = _post(
+            f"{base}/api/waveforms/sketch-search",
+            {"masks": [{"f_min": 2.3, "f_max": 2.5, "s11_max": -10.0}], "limit": 5},
+        )
+        _assert_security_headers(hdrs)
+        sk_mask = json.loads(raw)
+        assert code == 200 and sk_mask["results"]
+        hit_m = next(r for r in sk_mask["results"] if r["asset_id"] == sparam_id)
+        assert hit_m.get("title")
+        assert hit_m["f_res_ghz"] == pytest.approx(2.41)
+        assert hit_m["s11_min_db"] == pytest.approx(-24.0)
+        assert hit_m["score"] == pytest.approx(hit_m["coverage_ratio"])
+
+        # 4) /api/sparam-hygiene runs inspect_sparam_file outside SQLite lock
+        import design_kb.sparam_hygiene as hyg_mod
+
+        orig_inspect = hyg_mod.inspect_sparam_file
+        status_during_hygiene: list[int] = []
+
+        def _wrapped_inspect(path_arg: Path, **kwargs):
+            s_code, _, _ = _get(f"{base}/api/status")
+            status_during_hygiene.append(s_code)
+            return orig_inspect(path_arg, **kwargs)
+
+        monkeypatch.setattr(hyg_mod, "inspect_sparam_file", _wrapped_inspect)
+        code, hdrs, raw = _get(f"{base}/api/sparam-hygiene?asset_id={sparam_id}")
+        _assert_security_headers(hdrs)
+        hyg_res = json.loads(raw)
+        assert code == 200 and hyg_res["source"] == "file" and hyg_res["n_ports"] == 2
+        assert status_during_hygiene == [200]
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_store.close()

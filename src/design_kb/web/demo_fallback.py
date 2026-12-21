@@ -2595,6 +2595,212 @@ def demo_robustness(
     }
 
 
+def demo_compare_parts(
+    names: list[str],
+    metrics: list[str] | None = None,
+) -> dict[str, Any]:
+    """Synthetic datasheet part comparison matrix for empty-library preview.
+
+    Unknown parts always return ``None`` cells with zero fabricated metrics.
+    """
+    catalog: dict[str, tuple[str, str, str, dict[str, tuple[float, str]]]] = {
+        "ro4350b": (
+            "demo-ds-ro4350b",
+            "RO4350B laminate datasheet (demo)",
+            "datasheets/RO4350B_demo.pdf",
+            {
+                "dk": (3.48, ""),
+                "df": (0.0037, ""),
+                "thickness_mm": (0.508, "mm"),
+                "tg_c": (280.0, "C"),
+                "cte": (10.0, "ppm/C"),
+            },
+        ),
+        "fr4": (
+            "demo-ds-fr4",
+            "FR4 laminate datasheet (demo)",
+            "datasheets/FR4_demo.pdf",
+            {
+                "dk": (4.4, ""),
+                "df": (0.02, ""),
+                "thickness_mm": (1.6, "mm"),
+                "tg_c": (135.0, "C"),
+                "cte": (14.0, "ppm/C"),
+            },
+        ),
+        "ro4003c": (
+            "demo-ds-ro4003c",
+            "RO4003C laminate datasheet (demo)",
+            "datasheets/RO4003C_demo.pdf",
+            {
+                "dk": (3.38, ""),
+                "df": (0.0027, ""),
+                "thickness_mm": (0.508, "mm"),
+                "tg_c": (280.0, "C"),
+                "cte": (11.0, "ppm/C"),
+            },
+        ),
+    }
+    cleaned_names: list[str] = []
+    seen_low: set[str] = set()
+    for raw in names:
+        label = str(raw).strip()
+        if not label:
+            continue
+        low = label.lower()
+        if low in seen_low:
+            continue
+        seen_low.add(low)
+        cleaned_names.append(label)
+
+    if metrics is not None:
+        out_metrics: list[str] = []
+        seen_m: set[str] = set()
+        for raw_m in metrics:
+            m_clean = str(raw_m).strip()
+            if m_clean and m_clean.lower() not in seen_m:
+                seen_m.add(m_clean.lower())
+                out_metrics.append(m_clean)
+    else:
+        ordered_keys = ["dk", "df", "thickness_mm", "tg_c", "cte"]
+        present = {
+            mk
+            for part_name in cleaned_names
+            if part_name.lower() in catalog
+            for mk in catalog[part_name.lower()][3]
+        }
+        out_metrics = [mk for mk in ordered_keys if mk in present]
+
+    matrix: dict[str, dict[str, dict[str, Any] | None]] = {}
+    for m_key in out_metrics:
+        m_low = m_key.lower()
+        row: dict[str, dict[str, Any] | None] = {}
+        for part_name in cleaned_names:
+            entry = catalog.get(part_name.lower())
+            if entry is None or m_low not in entry[3]:
+                row[part_name] = None
+                continue
+            aid, title, rel_path, spec_map = entry
+            val, unit = spec_map[m_low]
+            row[part_name] = {
+                "value": val,
+                "unit": unit,
+                "asset_id": aid,
+                "title": title,
+                "rel_path": rel_path,
+                "snippet": f"{part_name}: {m_key}={val}{(' ' + unit) if unit else ''}",
+                "source": "demo_fallback",
+            }
+        matrix[m_key] = row
+
+    coverage: dict[str, dict[str, Any]] = {}
+    for part_name in cleaned_names:
+        is_known = part_name.lower() in catalog
+        missing = [m_key for m_key in out_metrics if matrix[m_key][part_name] is None]
+        coverage[part_name] = {
+            "matched_assets": 1 if is_known else 0,
+            "populated_metrics": len(out_metrics) - len(missing),
+            "missing_metrics": missing,
+        }
+
+    return {
+        "parts": cleaned_names,
+        "metrics": out_metrics,
+        "matrix": matrix,
+        "coverage": coverage,
+        "conflicts": [],
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_convergence(solver: str = "auto") -> dict[str, Any]:
+    """Synthetic HFSS and openEMS convergence telemetry matching live schema."""
+    norm_solver = (solver or "auto").strip().lower()
+    all_records: list[dict[str, Any]] = [
+        {
+            "asset_id": "demo-conv-hfss-01",
+            "title": "wilkinson_24ghz_hfss_adaptive.log (demo)",
+            "rel_path": "logs/wilkinson_24ghz_hfss_adaptive.log",
+            "solver_detected": "hfss",
+            "converged": True,
+            "final_delta_s": 0.0114,
+            "final_energy_db": None,
+            "flags": [],
+            "is_health_verdict": False,
+            "derived": True,
+            "not_a_solver_result": True,
+        },
+        {
+            "asset_id": "demo-conv-openems-01",
+            "title": "patch_24ghz_openems_fdtd.log (demo)",
+            "rel_path": "logs/patch_24ghz_openems_fdtd.log",
+            "solver_detected": "openems",
+            "converged": True,
+            "final_delta_s": None,
+            "final_energy_db": -52.4,
+            "flags": [],
+            "is_health_verdict": False,
+            "derived": True,
+            "not_a_solver_result": True,
+        },
+        {
+            "asset_id": "demo-conv-openems-02",
+            "title": "cavity_filter_openems_trapped.log (demo)",
+            "rel_path": "logs/cavity_filter_openems_trapped.log",
+            "solver_detected": "openems",
+            "converged": False,
+            "final_delta_s": None,
+            "final_energy_db": -18.2,
+            "flags": ["fdtd_energy_trapped"],
+            "is_health_verdict": False,
+            "derived": True,
+            "not_a_solver_result": True,
+        },
+    ]
+    if norm_solver in ("hfss", "openems"):
+        records = [r for r in all_records if r["solver_detected"] == norm_solver]
+    else:
+        records = all_records
+
+    flag_counts: dict[str, int] = {}
+    converged_count = 0
+    non_converged_count = 0
+    unknown_count = 0
+    energy_trapped_count = 0
+    diverged_count = 0
+    for rec in records:
+        if rec["converged"] is True:
+            converged_count += 1
+        elif rec["converged"] is False:
+            non_converged_count += 1
+        else:
+            unknown_count += 1
+        for flag in rec["flags"]:
+            flag_counts[flag] = flag_counts.get(flag, 0) + 1
+        if "fdtd_energy_trapped" in rec["flags"]:
+            energy_trapped_count += 1
+        if "fdtd_diverged" in rec["flags"] or "hfss_diverged" in rec["flags"]:
+            diverged_count += 1
+
+    return {
+        "total_candidates_scanned": len(records),
+        "total_parsed": len(records),
+        "converged_count": converged_count,
+        "non_converged_count": non_converged_count,
+        "unknown_convergence_count": unknown_count,
+        "energy_trapped_count": energy_trapped_count,
+        "diverged_count": diverged_count,
+        "flag_counts": dict(sorted(flag_counts.items())),
+        "records": records,
+        "is_health_verdict": False,
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
 def demo_sparam_hygiene(asset_id: str) -> tuple[int, dict[str, Any]]:
     """Synthetic factual S-parameter physical-consistency telemetry payload."""
     if asset_id not in ("demo-curve-wpd-24", "demo-curve-wpd-24-meas"):
@@ -2603,9 +2809,9 @@ def demo_sparam_hygiene(asset_id: str) -> tuple[int, dict[str, Any]]:
     return 200, {
         "source": "demo_fallback",
         "asset_id": asset_id,
-        "rel_path": f"sparams/{asset_id}.s3p",
+        "rel_path": f"sparams/{asset_id}.s2p",
         "parameter": "S",
-        "n_ports": 3,
+        "n_ports": 2,
         "n_points": 201,
         "f_min_hz": 1.8e9,
         "f_max_hz": 3.0e9,
@@ -2626,7 +2832,7 @@ def demo_sparam_hygiene(asset_id: str) -> tuple[int, dict[str, Any]]:
         "causality": {
             "checked": True,
             "skip_reason": None,
-            "port_pair": "21",
+            "port_pair": "S21",
             "backend": "stdlib_dft",
             "dc_extrapolated": True,
             "n_fft": 512,

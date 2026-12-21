@@ -492,7 +492,8 @@ def _derive_symptoms(
     n_ports_raw = facet.get("n_ports")
     if n_ports_raw is None:
         n_ports_raw = wf_map.get("n_ports")
-    n_ports = int(n_ports_raw) if isinstance(n_ports_raw, (int, float)) and not isinstance(n_ports_raw, bool) else None
+    n_ports_f = _finite_float(n_ports_raw)
+    n_ports = int(n_ports_f) if n_ports_f is not None else None
     s21_min = _finite_float(facet.get("s21_min_db"))
     if s21_min is None:
         s21_min = _finite_float(wf_map.get("s21_min_db"))
@@ -849,7 +850,7 @@ def build_failure_radar(
         "(df.feasible = 0 OR lower(coalesce(df.status, '')) IN ('failed', 'fail', 'error', 'diverged', 'crash', 'timeout') OR df.contract_verified = 0)"
     ]
     if not allow_fake:
-        where_clauses.append("lower(coalesce(df.fidelity_tier, '')) != 'fake'")
+        where_clauses.append("lower(trim(coalesce(df.fidelity_tier, ''))) != 'fake'")
 
     select_parts = [
         "df.asset_id",
@@ -969,8 +970,6 @@ def build_failure_radar(
             if sib is None and rid:
                 tpl_key = resolved_tpl.strip().lower()
                 sib = sibling_wf_by_run.get((rid, tpl_key))
-                if sib is None and not tpl_key:
-                    sib = sibling_wf_by_run.get((rid, ""))
             if sib is not None:
                 wf_map = {
                     "f_res_ghz": sib.get("f_res_ghz"),

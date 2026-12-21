@@ -2,7 +2,29 @@
 
 import { api } from './api.js';
 import { t } from './i18n.js';
-import { clearEl, makeEl, renderEmpty } from './state.js';
+import { clearEl, makeEl, renderEmpty, state } from './state.js';
+
+async function openAttachedAsset(id, libraryAlias) {
+  state.activeAssetId = id;
+  const { ok, status, data } = await api.asset(id, libraryAlias);
+  const dlg = document.getElementById('dlg');
+  if (!ok || !data || data.error) {
+    const msg = (data && data.error) || `HTTP ${status}`;
+    document.getElementById('dlgTitle').textContent = t('common.error', { msg });
+    document.getElementById('dlgSrc').textContent = `library=${libraryAlias}  id=${id}`;
+    document.getElementById('dlgText').textContent = msg;
+    document.getElementById('dlgFields').textContent = '{}';
+    dlg.showModal();
+    return;
+  }
+  document.getElementById('dlgTitle').textContent = `[${data.kind}] ${data.title}`;
+  const files = (data.files || []).map((f) => `${f.root}:${f.rel_path || f.path || ''}`).join(' | ');
+  const loc = data.locator ? ` (${data.locator})` : '';
+  document.getElementById('dlgSrc').textContent = `[${libraryAlias}] ${files}${loc}  id=${data.asset_id}`;
+  document.getElementById('dlgText').textContent = data.text || '(empty)';
+  document.getElementById('dlgFields').textContent = JSON.stringify(data.fields || {}, null, 2);
+  dlg.showModal();
+}
 
 function fmtScores(h) {
   const parts = [];
@@ -58,10 +80,17 @@ export function initSearchView({ openAsset }) {
       head.appendChild(left);
       head.appendChild(makeEl('span', 'scores', fmtScores(h)));
       card.appendChild(head);
-      const src = (h.files || []).map((f) => `${f.root}:${f.path}`).join(' | ');
+      const src = (h.files || []).map((f) => `${f.root}:${f.path || f.rel_path || ''}`).join(' | ');
       card.appendChild(makeEl('div', 'src', `${src}  ${h.locator || ''}  id=${h.asset_id}`));
       card.appendChild(makeEl('div', 'snip', h.snippet || ''));
-      card.addEventListener('click', () => openAsset(h.asset_id));
+      const libAlias = h.library_alias && h.library_alias !== 'primary' ? h.library_alias : '';
+      card.addEventListener('click', () => {
+        if (libAlias) {
+          openAttachedAsset(h.asset_id, libAlias);
+        } else {
+          openAsset(h.asset_id);
+        }
+      });
       resEl.appendChild(card);
     }
   }

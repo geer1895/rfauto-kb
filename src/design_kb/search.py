@@ -1313,7 +1313,7 @@ def _run_search(
                     (*stage1_sql.params_for(ranked=True), stage1_limit),
                 ).fetchall()
                 s1_total = int(s1_rows[0]["_total_rows"]) if (count_total and s1_rows) else len(s1_rows)
-            need_rows = min(max(int(query.limit) + int(query.offset), 20), 60)
+            need_rows = max(int(query.limit) + int(query.offset), 20)
             narrow_set = set(narrow_terms)
             has_specific_dropped = any(
                 0 < df_by_term.get(t, 0) <= 0.05 * total_assets
@@ -1708,7 +1708,8 @@ def _batch_parent_context(
         f"JOIN file_assets fa_s ON fa_s.file_id = fa_c.file_id AND fa_s.asset_id != fa_c.asset_id "
         f"JOIN assets a_s ON a_s.asset_id = fa_s.asset_id "
         f"WHERE fa_c.asset_id IN ({marks}) "
-        f"  AND (a_s.kind = 'document' OR a_s.locator IN ('root', 's1', 's2', 'p1', 'slide-1'))",
+        f"  AND (a_s.kind = 'document' OR a_s.locator IN ('root', 's1', 's2', 'p1', 'slide-1')) "
+        f"ORDER BY a_s.asset_id",
         short_ids,
     ).fetchall()
     best: dict[str, tuple[int, str, str]] = {}
@@ -2617,11 +2618,18 @@ def _hybrid_search_impl(
         ]
         rr_scores = _rerank_with_cache(store, effective_reranker, query.text, passages)
         reranked: dict[str, float] = {aid: float(rr) for aid, rr in zip(rerank_ids, rr_scores, strict=True)}
+        drilled_set = set(drilled_ids)
         # Nothing in the pool that the reranker finds relevant (or flat score spread): the pool
         # was too narrow, not the library too poor. Read the next candidates in fused order, capped
-        # at _DEEPEN_ROUNDS so latency stays bounded.
+        # at _DEEPEN_ROUNDS so latency stays bounded. Exclude low-score drilled siblings that will
+        # be dropped from final ranking so they do not mask the deepening threshold.
         for _round in range(_DEEPEN_ROUNDS):
-            if not _should_deepen(reranked):
+            effective_reranked = {
+                aid: rr
+                for aid, rr in reranked.items()
+                if not (aid in drilled_set and float(rr) < _DRILLDOWN_MIN_RERANK)
+            }
+            if not _should_deepen(effective_reranked):
                 break
             more: list[str] = []
             for aid, _score in fused:
@@ -2691,7 +2699,12 @@ def _hybrid_search_impl(
         # answer out of the page). At a best of 0.5 and above the old weight stands
         # unchanged; an exact hit on every word of the question keeps its absolute
         # anchor either way.
-        confidence = min(2.0 * max(reranked.values(), default=0.0), 1.0)
+        effective_reranked = {
+            aid: rr
+            for aid, rr in reranked.items()
+            if not (aid in drilled_set and float(rr) < _DRILLDOWN_MIN_RERANK)
+        }
+        confidence = min(2.0 * max(effective_reranked.values(), default=0.0), 1.0)
         tiers: dict[str, str] = {}
         for start in range(0, len(reranked), 400):
             chunk = list(reranked)[start : start + 400]
@@ -2703,7 +2716,6 @@ def _hybrid_search_impl(
                 chunk,
             ):
                 tiers[str(row["asset_id"])] = row["tier"] or ""
-        drilled_set = set(drilled_ids)
         is_nat_q = _is_natural_question(query.text)
         weak_penalty_amt = 0.07 if is_nat_q else 0.04
         rescored: list[tuple[str, float, float]] = []
@@ -2743,12 +2755,11 @@ def _hybrid_search_impl(
                     "weak_penalty": round(weak_penalty, 6),
                 }
         rescored.sort(key=lambda item: -item[1])
-        reranked_ids = {aid for aid, _s, _r in rescored}
         final_order = list(rescored)
         min_rescored = min((s for _a, s, _r in rescored), default=0.0)
         base_rrf = fused[0][1] if fused else 1.0
         for aid, rrf_score in fused:
-            if aid not in reranked_ids:
+            if aid not in reranked:
                 ratio = rrf_score / base_rrf if base_rrf else 0.0
                 if min_rescored > 0.0:
                     tail_s = (min_rescored * 0.5) * ratio

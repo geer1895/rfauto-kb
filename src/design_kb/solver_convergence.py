@@ -132,6 +132,18 @@ _OPENEMS_ENERGY_LIN_RE = re.compile(
     rf"\benergy\s*[:=]\s*~?\s*({_FLOAT_STR})(?!\s*dB\b)",
     re.I,
 )
+_OPENEMS_ENERGY_NEG_INF_PAIR_RE = re.compile(
+    rf"\benergy\s*[:=]\s*~?\s*({_FLOAT_STR})\s*\(\s*-\s*inf\s*dB\s*\)",
+    re.I,
+)
+_OPENEMS_ENERGY_NEG_INF_DB_RE = re.compile(
+    r"\benergy\s*[:=]\s*~?\s*-\s*inf\s*dB\b",
+    re.I,
+)
+_OPENEMS_UNDERFLOW_DB_RE = re.compile(
+    r"\(\s*-\s*inf\s*dB\s*\)|(?<=\s)-\s*inf\s*dB\b",
+    re.I,
+)
 _OPENEMS_ENERGY_NONFINITE_RE = re.compile(
     r"\benergy\s*[:=]\s*~?\s*(?:[+-]?(?:nan|inf)|\(\s*[+-]?(?:nan|inf)\s*dB\s*\))",
     re.I,
@@ -166,7 +178,7 @@ _OPENEMS_UNSTABLE_RE = re.compile(
 _OPENEMS_NONFINITE_TOKEN_RE = re.compile(r"\b(?:nan|inf)\b", re.I)
 
 _CANDIDATE_KINDS = ("log", "report", "document", "design_run", "chunk")
-_CANDIDATE_EXTS = (".log", ".conv", ".txt", ".out")
+_CANDIDATE_EXTS = ("log", "conv", "txt", "out")
 _CANDIDATE_TERMS = (
     ".log",
     ".conv",
@@ -436,7 +448,7 @@ def parse_hfss_adaptive_passes(text: str) -> dict[str, Any]:
     if len(delta_series) >= 3:
         d1, d2, d3 = delta_series[-3], delta_series[-2], delta_series[-1]
         above_target = True if target_delta_s is None else (d3 > target_delta_s)
-        if above_target and converged is not True:
+        if above_target and converged is not True and d3 > 0.0:
             total_flat_or_rising = d1 > 0.0 and (d3 >= d1 * 0.90)
             two_step_stall = (d2 >= d1 * 0.95) and (d3 >= d2 * 0.95)
             stalled = bool(total_flat_or_rising or two_step_stall)
@@ -523,7 +535,9 @@ def parse_openems_energy_decay(text: str) -> dict[str, Any]:
             # Only set explicit_unstable when paired with openEMS/FDTD/energy context.
             if re.search(r"\b(?:unstable|diverg(?:ed|ence|ing))\b", line, re.I):
                 explicit_unstable = True
-            elif _OPENEMS_NONFINITE_TOKEN_RE.search(line) and re.search(
+            elif _OPENEMS_NONFINITE_TOKEN_RE.search(
+                _OPENEMS_UNDERFLOW_DB_RE.sub("", line)
+            ) and re.search(
                 r"energy|timestep|fdtd|openems|field|voltage|current|simulation",
                 line,
                 re.I,
@@ -556,6 +570,36 @@ def parse_openems_energy_decay(text: str) -> dict[str, Any]:
                 tv = _finite_float(m_it_t.group(1))
                 if tv is not None:
                     time_s = round(_time_to_seconds(tv, m_it_t.group(2)), 4)
+
+        m_neg_inf_pair = _OPENEMS_ENERGY_NEG_INF_PAIR_RE.search(line)
+        if m_neg_inf_pair:
+            lin_val = _finite_float(m_neg_inf_pair.group(1))
+            if lin_val is None or lin_val < 0.0:
+                has_non_finite_energy = True
+                samples.append({
+                    "timestep": timestep,
+                    "time_s": time_s,
+                    "energy_db": None,
+                    "energy_linear": None,
+                })
+            else:
+                # Zero-energy 10*log10(0) = -inf dB underflow (e.g. timestep 0).
+                samples.append({
+                    "timestep": timestep,
+                    "time_s": time_s,
+                    "energy_db": None,
+                    "energy_linear": lin_val,
+                })
+            continue
+
+        if _OPENEMS_ENERGY_NEG_INF_DB_RE.search(line):
+            samples.append({
+                "timestep": timestep,
+                "time_s": time_s,
+                "energy_db": None,
+                "energy_linear": None,
+            })
+            continue
 
         if _OPENEMS_ENERGY_NONFINITE_RE.search(line):
             has_non_finite_energy = True
@@ -614,9 +658,10 @@ def parse_openems_energy_decay(text: str) -> dict[str, Any]:
         first_s = stepped_samples[0]
         last_s = stepped_samples[-1]
         dt_steps = int(last_s["timestep"]) - int(first_s["timestep"])
-        if dt_steps != 0:
+        if dt_steps > 0:
             slope = (float(last_s["energy_db"]) - float(first_s["energy_db"])) / (dt_steps / 1000.0)
-            decay_rate_db_per_1k_steps = round(slope, 4)
+            if math.isfinite(slope):
+                decay_rate_db_per_1k_steps = round(slope, 4)
 
     energy_surge = False
     if min_energy_db is not None and final_energy_db is not None:
@@ -769,6 +814,9 @@ def analyze_library_convergence(
     solver: str = "auto",
 ) -> dict[str, Any]:
     """Scan candidate assets in a Store and summarize parsed convergence telemetry."""
+    req_solver = (solver or "auto").strip().lower()
+    if req_solver not in ("auto", "hfss", "openems"):
+        raise ValueError(f"Unsupported solver mode: {solver!r}")
     max_rows = max(1, int(limit))
     empty_result: dict[str, Any] = {
         "total_candidates_scanned": 0,
@@ -808,8 +856,9 @@ def analyze_library_convergence(
             "LEFT JOIN file_assets fa ON fa.asset_id = a.asset_id "
             "LEFT JOIN files f ON f.file_id = fa.file_id "
             "WHERE trim(coalesce(a.text, '')) != '' "
+            "  AND coalesce(f.status, '') != 'missing' "
             f"  AND (lower(coalesce(a.kind, '')) IN ({kind_placeholders}) "
-            f"       OR lower(coalesce(f.ext, '')) IN ({ext_placeholders}) "
+            f"       OR ltrim(lower(coalesce(f.ext, '')), '.') IN ({ext_placeholders}) "
             f"       OR {' OR '.join(term_clauses)}) "
             "GROUP BY a.asset_id "
             "ORDER BY a.asset_id "
@@ -846,7 +895,7 @@ def analyze_library_convergence(
         text = str(row[2] or "")
         rel_path = str(row[3] or "")
 
-        parsed = parse_solver_convergence(text, solver=solver)
+        parsed = parse_solver_convergence(text, solver=req_solver)
         if not parsed["has_convergence_data"]:
             continue
 

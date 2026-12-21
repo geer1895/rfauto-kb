@@ -11,6 +11,7 @@ explicitly configured via ``payload["dkb_home"]`` or the ``DKB_HOME`` environmen
 from __future__ import annotations
 
 import os
+import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,13 @@ def _resolve_library_home(payload: Mapping[str, Any] | None = None) -> Path | No
     if not (home / "dkb.sqlite3").is_file():
         return None
     return home
+
+
+def _open_readonly_store(db_path: Path) -> Store:
+    """Open an existing SQLite library strictly read-only without WAL pragma or migration."""
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, isolation_level="DEFERRED", timeout=30)
+    return Store(conn)
 
 
 def _record_outcome_receipt(store: Store, receipt: Mapping[str, Any]) -> dict[str, Any]:
@@ -96,7 +104,7 @@ class RfAutoKbHook:
         band = str(payload.get("band") or "").strip()
         substrate = str(payload.get("substrate") or "").strip()
         limit = int(payload.get("limit") or 10)
-        store = Store.open(home / "dkb.sqlite3")
+        store = _open_readonly_store(home / "dkb.sqlite3")
         try:
             facets = store.query_facets(
                 template=template or None,
@@ -109,7 +117,7 @@ class RfAutoKbHook:
             notes = store.list_notes(
                 status="approved",
                 scope_template=template or None,
-                limit=min(limit, 20),
+                limit=max(1, min(limit, 20)),
             )
             return {
                 "event": event,
@@ -190,7 +198,8 @@ class RfAutoKbGate:
             audit = data.get("contract_audit")
             if isinstance(audit, Mapping):
                 contract_flag = audit.get("physics_verified")
-        if isinstance(contract_flag, bool) and contract_flag is False:
+        is_bool_like = isinstance(contract_flag, bool) or type(contract_flag).__name__ == "bool_"
+        if is_bool_like and not bool(contract_flag):
             return {
                 "rfauto_kb_applicable": True,
                 "rfauto_kb_physics_verified": False,
@@ -200,7 +209,7 @@ class RfAutoKbGate:
         if not template:
             return {"rfauto_kb_applicable": True}
 
-        store = Store.open(home / "dkb.sqlite3")
+        store = _open_readonly_store(home / "dkb.sqlite3")
         try:
             known_good = store.query_facets(
                 template=template,

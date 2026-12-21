@@ -68,9 +68,8 @@ _EXPLICIT_TOOL_CATEGORIES: dict[str, str] = {
     "dkb_bench_diagnose": "rf_brain",
     "dkb_auto_dossier": "rf_brain",
     "dkb_antenna_patterns": "rf_brain",
-    "dkb_solver_convergence": "rf_brain",
-    "dkb_datasheet_compare": "rf_brain",
-    "dkb_rational_fingerprint": "rf_brain",
+    "dkb_convergence": "rf_brain",
+    "dkb_compare_parts": "rf_brain",
     # waveform & curves
     "dkb_wave_search": "waveform",
     "dkb_waveform_features": "waveform",
@@ -84,10 +83,9 @@ _EXPLICIT_TOOL_CATEGORIES: dict[str, str] = {
     "dkb_design_lineage": "memory",
     "dkb_consolidate_summary": "memory",
     # orchestration & benchmarking
-    "dkb_orchestrator_manifest": "orchestration",
+    "dkb_manifest": "orchestration",
     "dkb_discover_tools": "orchestration",
     "dkb_design_brief": "orchestration",
-    "dkb_bench": "orchestration",
 }
 
 _CATEGORY_TAGS: dict[str, tuple[str, ...]] = {
@@ -412,15 +410,26 @@ def _collect_asset_ids(value: Any, sink: list[str], seen: set[str]) -> None:
     elif isinstance(value, Mapping):
         if "asset_id" in value and isinstance(value["asset_id"], str):
             _collect_asset_ids(value["asset_id"], sink, seen)
-        if "asset_ids" in value and isinstance(value["asset_ids"], Sequence) and not isinstance(value["asset_ids"], (str, bytes)):
+        if (
+            "asset_ids" in value
+            and isinstance(value["asset_ids"], Sequence)
+            and not isinstance(value["asset_ids"], (str, bytes))
+        ):
             for item in value["asset_ids"]:
-                _collect_asset_ids(item, sink, seen)
-        if "representative_asset_ids" in value and isinstance(value["representative_asset_ids"], Sequence):
+                if isinstance(item, str):
+                    _collect_asset_ids(item, sink, seen)
+        if (
+            "representative_asset_ids" in value
+            and isinstance(value["representative_asset_ids"], Sequence)
+            and not isinstance(value["representative_asset_ids"], (str, bytes))
+        ):
             for item in value["representative_asset_ids"]:
-                _collect_asset_ids(item, sink, seen)
+                if isinstance(item, str):
+                    _collect_asset_ids(item, sink, seen)
     elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         for item in value:
-            _collect_asset_ids(item, sink, seen)
+            if isinstance(item, Mapping):
+                _collect_asset_ids(item, sink, seen)
 
 
 def _derive_band_features(band: str) -> dict[str, float]:
@@ -499,13 +508,24 @@ def build_design_brief(
             "n_archetypes": radar.get("n_archetypes", 0),
             "archetypes": radar.get("archetypes", []),
         }
-        _collect_asset_ids(radar.get("archetypes", []), citations, seen_citations)
+        radar_archetypes = radar.get("archetypes", [])
+        _collect_asset_ids(radar_archetypes, citations, seen_citations)
+        for arch in radar_archetypes:
+            if isinstance(arch, Mapping):
+                _collect_asset_ids(arch.get("citations", []), citations, seen_citations)
+                _collect_asset_ids(arch.get("linked_rules", []), citations, seen_citations)
 
         num_params = _coerce_numeric_params(candidate_params)
         if num_params:
             risk = check_candidate_risk(store, template=tpl, params=num_params)
             sec["candidate_risk"] = risk
-            _collect_asset_ids(risk.get("warnings", []), citations, seen_citations)
+            risk_warnings = risk.get("warnings", [])
+            if isinstance(risk_warnings, Sequence) and not isinstance(risk_warnings, (str, bytes)):
+                for warning in risk_warnings:
+                    if not isinstance(warning, Mapping):
+                        continue
+                    _collect_asset_ids(warning.get("citations", []), citations, seen_citations)
+                    _collect_asset_ids(warning.get("linked_rules", []), citations, seen_citations)
             overall = risk.get("overall_risk", "none")
             if overall in ("low", "moderate", "high"):
                 warnings.append(
@@ -643,10 +663,35 @@ def build_design_brief(
                 ds_res = compare_fn(store, cleaned_parts)
             except TypeError:
                 ds_res = compare_fn(store, part_names=cleaned_parts)
-            _collect_asset_ids(ds_res, citations, seen_citations)
             if isinstance(ds_res, Mapping):
-                for entry in ds_res.values():
-                    _collect_asset_ids(entry, citations, seen_citations)
+                matrix = ds_res.get("matrix")
+                if isinstance(matrix, Mapping):
+                    for metric_row in matrix.values():
+                        if not isinstance(metric_row, Mapping):
+                            continue
+                        for cell in metric_row.values():
+                            if not isinstance(cell, Mapping):
+                                continue
+                            _collect_asset_ids(cell.get("asset_id"), citations, seen_citations)
+                            all_vals = cell.get("all_values")
+                            if isinstance(all_vals, Sequence) and not isinstance(all_vals, (str, bytes)):
+                                for val_entry in all_vals:
+                                    if isinstance(val_entry, Mapping):
+                                        _collect_asset_ids(
+                                            val_entry.get("asset_id"), citations, seen_citations
+                                        )
+                ds_conflicts = ds_res.get("conflicts")
+                if isinstance(ds_conflicts, Sequence) and not isinstance(ds_conflicts, (str, bytes)):
+                    for conflict in ds_conflicts:
+                        if not isinstance(conflict, Mapping):
+                            continue
+                        conflict_aids = conflict.get("asset_ids")
+                        if isinstance(conflict_aids, Sequence) and not isinstance(
+                            conflict_aids, (str, bytes)
+                        ):
+                            for aid in conflict_aids:
+                                if isinstance(aid, str):
+                                    _collect_asset_ids(aid, citations, seen_citations)
             sections["datasheet_compare"] = {
                 "status": "ok",
                 "part_names": cleaned_parts,

@@ -59,7 +59,19 @@ def _template_matches(candidate: str, requested: str) -> bool:
     return cand == req or cand.startswith(req) or req.startswith(cand)
 
 
+def _table_exists(store: Store, name: str) -> bool:
+    row = store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
 def _matching_raw_templates(store: Store, requested: str) -> list[str]:
+    if not _table_exists(store, "design_facets"):
+        return []
+    if requested.strip() and not _norm_template_family(requested):
+        return []
     rows = store.conn.execute("SELECT DISTINCT template FROM design_facets").fetchall()
     return [str(r[0]) for r in rows if _template_matches(str(r[0] or ""), requested)]
 
@@ -149,20 +161,24 @@ def _find_parameter_voids(
             continue
         lo = unique_vals[0]
         hi = unique_vals[-1]
-        span = hi - lo
-        if span <= 0.0:
+        half_lo = 0.5 * lo
+        half_hi = 0.5 * hi
+        half_span = half_hi - half_lo
+        if not math.isfinite(half_span) or half_span <= 0.0:
             continue
-        best_gap = -1.0
+        best_half_gap = -1.0
         best_pair = (lo, lo)
         for idx in range(len(unique_vals) - 1):
             a = unique_vals[idx]
             b = unique_vals[idx + 1]
-            diff = b - a
-            if diff > best_gap:
-                best_gap = diff
+            half_diff = 0.5 * b - 0.5 * a
+            if math.isfinite(half_diff) and half_diff > best_half_gap:
+                best_half_gap = half_diff
                 best_pair = (a, b)
-        gap_ratio = best_gap / span
-        if gap_ratio < gap_ratio_threshold:
+        if not math.isfinite(best_half_gap) or best_half_gap < 0.0:
+            continue
+        gap_ratio = best_half_gap / half_span
+        if not math.isfinite(gap_ratio) or gap_ratio < gap_ratio_threshold:
             continue
         void_lo, void_hi = best_pair
         cite_ids: list[str] = []
@@ -173,6 +189,10 @@ def _find_parameter_voids(
         top_band = obs_bands[(tpl_label, pname)].most_common(1)[0][0]
         top_sub = obs_subs[(tpl_label, pname)].most_common(1)[0][0]
         score = round(40.0 + 45.0 * min(gap_ratio, 1.0) + min(15.0, 4.0 * math.log1p(total_count)), 2)
+        if not math.isfinite(score):
+            continue
+        void_center_raw = 0.5 * void_lo + 0.5 * void_hi
+        void_center = round(void_center_raw, 6) if math.isfinite(void_center_raw) else None
         voids.append({
             "gap_type": "parameter_void",
             "template": tpl_label,
@@ -185,7 +205,7 @@ def _find_parameter_voids(
             "n_unique": len(unique_vals),
             "void_low": void_lo,
             "void_high": void_hi,
-            "void_center": round(0.5 * (void_lo + void_hi), 6),
+            "void_center": void_center,
             "gap_ratio": round(gap_ratio, 4),
             "info_value_score": score,
             "supporting_counts": {
@@ -226,6 +246,24 @@ def analyze_knowledge_gaps(
     unavailable).
     """
     tpl_filter = (template or "").strip()
+    threshold = max(1, int(sparse_threshold))
+    if not _table_exists(store, "design_facets"):
+        empty_missing: dict[str, Any] = {
+            "coverage_matrix": [],
+            "bands": [],
+            "substrates": [],
+            "gaps": [],
+            "recommended_anchors": [],
+            "n_real_facets": 0,
+            "n_excluded_fake": 0,
+            "sparse_threshold": threshold,
+            "derived": True,
+            "not_a_solver_result": True,
+        }
+        if use_duckdb:
+            empty_missing["analytics_backend"] = "sqlite_fallback"
+        return empty_missing
+
     scope_clauses: list[str] = []
     scope_params: list[Any] = []
     if tpl_filter:
@@ -239,7 +277,7 @@ def analyze_knowledge_gaps(
                 "recommended_anchors": [],
                 "n_real_facets": 0,
                 "n_excluded_fake": 0,
-                "sparse_threshold": int(sparse_threshold),
+                "sparse_threshold": threshold,
                 "derived": True,
                 "not_a_solver_result": True,
             }
@@ -300,7 +338,6 @@ def analyze_knowledge_gaps(
         """
         cell_rows = store.conn.execute(matrix_sql, active_params).fetchall()
 
-    threshold = max(1, int(sparse_threshold))
     coverage_matrix: list[dict[str, Any]] = []
     bands_set: set[str] = set()
     subs_set: set[str] = set()
