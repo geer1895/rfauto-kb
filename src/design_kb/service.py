@@ -176,11 +176,11 @@ def library_coverage(store: Store, root: str | None = None) -> dict[str, Any]:
 _POINT_KEYS = (
     "template_family", "params", "cost", "trial_number", "sample_number", "point_kind", "study",
     "campaign", "channel", "fidelity_tier", "source_file", "run_id", "design_id", "verdict",
-    "band_ghz", "substrate", "objectives",
+    "band_ghz", "substrate", "objectives", "contract_audit",
 )
 _RUN_KEYS = (
     "run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "bounds", "campaign",
-    "study", "objectives", "channel", "fidelity_tier", "integrity", "commit",
+    "study", "objectives", "channel", "fidelity_tier", "integrity", "commit", "contract_audit",
 )
 
 
@@ -235,6 +235,7 @@ def prior_pack(
     top_k: int = 5,
     allow_fake: bool = False,
     fidelity: str | None = None,
+    include_unverified: bool = False,
 ) -> dict[str, Any]:
     """Historical design points for one template family, ranked and with provenance.
 
@@ -263,7 +264,12 @@ def prior_pack(
     excluded = {"other_fidelity": 0, "fake_channel": 0, "no_params": 0, "no_cost": 0, "duplicates": 0}
     candidates: list[dict[str, Any]] = []
 
+    from .contract_bridge import is_contract_verified
+
     def consider(record: dict[str, Any], run: dict[str, Any] | None) -> None:
+        if not include_unverified and is_contract_verified(record) is False:
+            excluded["contract_unverified"] = excluded.get("contract_unverified", 0) + 1
+            return
         params = record.get("params")
         channel, tier = record.get("channel"), record.get("fidelity_tier")
         if run is not None:
@@ -403,8 +409,8 @@ def prior_pack(
         "recorded_bounds": bounds or None,
         "recorded_substrates": substrates,
         "fidelity_tiers": dict(sorted(
-            (tier, sum(1 for item in ranked if item["tier"] == tier))
-            for tier in {item["tier"] for item in ranked}
+            (str(tier or "unknown"), sum(1 for item in ranked if (item["tier"] or "unknown") == tier))
+            for tier in {(item["tier"] or "unknown") for item in ranked}
         )),
         "reference_designs": [
             {"verdict": item["record"].get("verdict"), "params": item["params"],
@@ -652,4 +658,165 @@ def find_designs_by_spec(
         allow_fake=allow_fake,
         kinds=kinds,
         limit=limit,
+    )
+
+
+def get_asset_or_note(store: Store, asset_id: str) -> dict[str, Any] | None:
+    """Unified getter for both regular assets and ``note:<id>`` design notes."""
+    from pathlib import Path
+
+    if asset_id.startswith("note:"):
+        note = store.get_note(asset_id[len("note:"):])
+        if note is None:
+            return None
+        return {"asset_id": asset_id, "kind": "design_note", **note}
+    asset = store.get_asset(asset_id)
+    if asset is None:
+        return None
+    for item in asset.get("files", []):
+        record = store.get_root(item["root"])
+        if record is not None:
+            item["absolute_path"] = str(Path(record["path"]) / item["rel_path"])
+    return asset
+
+
+def worked_case(
+    store: Store,
+    template: str,
+    *,
+    band: str | None = None,
+    substrate: str | None = None,
+    real_solver_only: bool = False,
+    max_examples: int = 5,
+    max_anti_patterns: int = 4,
+    max_chars: int = 12_000,
+) -> dict[str, Any]:
+    """Build a token-budgeted, cited Worked-Case Card for ``template``."""
+    from .worked_case import build_worked_case
+
+    return build_worked_case(
+        store,
+        template,
+        band=band,
+        substrate=substrate,
+        real_solver_only=real_solver_only,
+        max_examples=max_examples,
+        max_anti_patterns=max_anti_patterns,
+        max_chars=max_chars,
+    )
+
+
+def acceleration_plan(
+    store: Store,
+    template: str,
+    *,
+    band: str | None = None,
+    substrate: str | None = None,
+    real_solver_only: bool = False,
+    max_points: int = 5000,
+    max_basins: int = 5,
+) -> dict[str, Any]:
+    """Build an empirical optimization acceleration plan for ``template``."""
+    from .acceleration import build_acceleration_plan
+
+    return build_acceleration_plan(
+        store,
+        template,
+        band=band,
+        substrate=substrate,
+        real_solver_only=real_solver_only,
+        max_points=max_points,
+        max_basins=max_basins,
+    )
+
+
+def nearest_eval(
+    store: Store,
+    template: str,
+    params: dict[str, float],
+    *,
+    band: str | None = None,
+    substrate: str | None = None,
+    k: int = 5,
+    max_points: int = 5000,
+) -> dict[str, Any]:
+    """Normalized Euclidean k-NN lookup over historical evaluations."""
+    from .acceleration import nearest_eval_lookup
+
+    return nearest_eval_lookup(
+        store,
+        template,
+        params,
+        band=band,
+        substrate=substrate,
+        k=k,
+        max_points=max_points,
+    )
+
+
+def waveform_search(
+    store: Store,
+    *,
+    f_min_ghz: float | None = None,
+    f_max_ghz: float | None = None,
+    s11_max_db: float | None = None,
+    s21_min_db: float | None = None,
+    s21_max_db: float | None = None,
+    query_freqs_hz: list[float] | None = None,
+    s11_db: list[float] | None = None,
+    s21_db: list[float] | None = None,
+    kind: str = "similar",
+    n_ports: int | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Search indexed S-parameter waveform signatures by mask or curve similarity."""
+    from .waveforms import search_by_curve, search_by_mask
+
+    if query_freqs_hz:
+        hits = search_by_curve(
+            store,
+            query_freqs_hz,
+            s11_db=s11_db,
+            s21_db=s21_db,
+            kind=kind,
+            n_ports=n_ports,
+            limit=limit,
+        )
+        return {"mode": "curve", "kind": kind, "total": len(hits), "hits": hits}
+    if f_min_ghz is None or f_max_ghz is None:
+        raise ValueError("waveform_search requires f_min_ghz and f_max_ghz (or query_freqs_hz)")
+    hits = search_by_mask(
+        store,
+        f_min_ghz=f_min_ghz,
+        f_max_ghz=f_max_ghz,
+        s11_max_db=s11_max_db,
+        s21_min_db=s21_min_db,
+        s21_max_db=s21_max_db,
+        n_ports=n_ports,
+        limit=limit,
+    )
+    return {"mode": "mask", "total": len(hits), "hits": hits}
+
+
+def read_single_file(
+    store: Store,
+    config: Any,
+    root_name: str,
+    rel_path: str,
+    *,
+    force: bool = False,
+    allow_aedt: bool = False,
+    guard: bool = True,
+) -> dict[str, Any]:
+    """On-demand single-file ingestion wrapper."""
+    from .on_demand import read_file
+
+    return read_file(
+        store,
+        config,
+        root_name,
+        rel_path,
+        force=force,
+        allow_aedt=allow_aedt,
+        guard=guard,
     )

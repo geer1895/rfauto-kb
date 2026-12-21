@@ -1,0 +1,374 @@
+"""Deterministic, token-budgeted Worked-Case Card builder for RF design kickoffs.
+
+Assembles verified precedents, active tuning sensitivities, optimization
+trajectories, anti-patterns, rules and approved design notes directly from the
+indexed ``design_facets`` table and ``asset_edges`` graph. Every numeric claim
+carries its source ``asset_id``; nothing is fabricated.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from typing import Any
+
+from .store import Store
+
+
+def _parse_json(raw: str | None, default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return default
+
+
+def _top_sensitivities(store: Store, template: str, limit: int = 8) -> list[dict[str, Any]]:
+    rows = store.conn.execute(
+        "SELECT asset_id, title, fields_json FROM assets WHERE kind = 'sensitivity_ranking' "
+        "ORDER BY created_at DESC LIMIT 200"
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    seen_params: set[str] = set()
+    tpl_low = template.strip().lower()
+    for row in rows:
+        fields = _parse_json(row["fields_json"], {})
+        ftpl = str(fields.get("template") or fields.get("template_family") or "").strip().lower()
+        if tpl_low and ftpl and ftpl != tpl_low:
+            continue
+        if tpl_low and not ftpl:
+            continue
+        ranking = fields.get("ranking")
+        if not isinstance(ranking, list):
+            continue
+        method = str(fields.get("method") or "")
+        target = str(fields.get("target_quantity") or "")
+        for item in ranking:
+            if not isinstance(item, MappingLike):
+                continue
+            pname = str(item.get("param") or item.get("name") or "").strip()
+            if not pname or pname in seen_params:
+                continue
+            score = item.get("elasticity")
+            if score is None:
+                score = item.get("sensitivity")
+            if score is None:
+                score = item.get("score")
+            if score is None:
+                score = item.get("value")
+            if isinstance(score, bool) or not isinstance(score, (int, float)):
+                continue
+            seen_params.add(pname)
+            out.append({
+                "param": pname,
+                "score": float(score),
+                "abs_score": abs(float(score)),
+                "method": method,
+                "target": target,
+                "asset_id": row["asset_id"],
+                "title": row["title"],
+            })
+        if len(out) >= limit * 2:
+            break
+    out.sort(key=lambda item: item["abs_score"], reverse=True)
+    return out[:limit]
+
+
+MappingLike = dict
+
+
+def _matching_rules(store: Store, template: str, limit: int = 8) -> list[dict[str, Any]]:
+    rows = store.conn.execute(
+        "SELECT asset_id, title, fields_json FROM assets WHERE kind = 'rule' LIMIT 200"
+    ).fetchall()
+    tpl_low = template.strip().lower()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        fields = _parse_json(row["fields_json"], {})
+        applicable = fields.get("applicable_models") or []
+        app_low = [str(m).strip().lower() for m in applicable if m] if isinstance(applicable, list) else []
+        title_low = str(row["title"] or "").lower()
+        desc_low = str(fields.get("description") or "").lower()
+        match = False
+        if not tpl_low:
+            match = True
+        elif any(tpl_low in m or m in tpl_low for m in app_low):
+            match = True
+        elif tpl_low.replace("_", " ") in title_low or tpl_low.replace("_", " ") in desc_low:
+            match = True
+        elif not app_low and any(tok for tok in tpl_low.split("_") if len(tok) >= 4 and tok in title_low):
+            match = True
+        if not match:
+            continue
+        out.append({
+            "asset_id": row["asset_id"],
+            "rule_id": str(fields.get("id") or ""),
+            "category": str(fields.get("category") or ""),
+            "title": row["title"],
+            "formula": str(fields.get("formula") or ""),
+            "description": str(fields.get("description") or ""),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _tuning_trajectories(
+    store: Store,
+    run_ids: Sequence[str],
+    *,
+    max_runs: int = 3,
+) -> list[dict[str, Any]]:
+    trajectories: list[dict[str, Any]] = []
+    for run_id in run_ids:
+        if not run_id:
+            continue
+        rows = store.conn.execute(
+            "SELECT asset_id, cost, s11_max_db, s21_min_db, params_json "
+            "FROM design_facets WHERE kind = 'eval_point' AND run_id = ? AND cost IS NOT NULL "
+            "AND (contract_verified IS NULL OR contract_verified != 0) "
+            "ORDER BY rowid ASC LIMIT 200",
+            (run_id,),
+        ).fetchall()
+        if len(rows) < 2:
+            continue
+        start = rows[0]
+        best = min(rows, key=lambda r: float(r["cost"]))
+        if start["asset_id"] == best["asset_id"]:
+            continue
+        p_start = _parse_json(start["params_json"], {})
+        p_best = _parse_json(best["params_json"], {})
+        deltas: dict[str, dict[str, float]] = {}
+        for key in sorted(set(p_start) & set(p_best)):
+            v0, v1 = p_start[key], p_best[key]
+            if isinstance(v0, bool) or isinstance(v1, bool):
+                continue
+            if isinstance(v0, (int, float)) and isinstance(v1, (int, float)):
+                if abs(float(v1) - float(v0)) > 1e-12:
+                    deltas[key] = {"from": float(v0), "to": float(v1), "delta": float(v1) - float(v0)}
+        trajectories.append({
+            "run_id": run_id,
+            "n_points_sampled": len(rows),
+            "start_asset_id": start["asset_id"],
+            "best_asset_id": best["asset_id"],
+            "cost_from": float(start["cost"]),
+            "cost_to": float(best["cost"]),
+            "cost_improvement": float(start["cost"]) - float(best["cost"]),
+            "s11_max_db_to": best["s11_max_db"],
+            "s21_min_db_to": best["s21_min_db"],
+            "param_deltas": deltas,
+            "derived": True,
+            "derived_method": "first_to_best_eval_point_delta",
+        })
+        if len(trajectories) >= max_runs:
+            break
+    return trajectories
+
+
+def _trim_to_budget(card: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    if max_chars <= 0:
+        return card
+    encoded = json.dumps(card, ensure_ascii=False)
+    if len(encoded) <= max_chars:
+        card["budget"] = {"max_chars": max_chars, "used_chars": len(encoded), "trimmed": False}
+        return card
+    trimmed = False
+    for section in ("tuning_trajectories", "anti_patterns", "rules", "sensitivities", "notes", "best_examples"):
+        while len(json.dumps(card, ensure_ascii=False)) > max_chars and card.get(section):
+            card[section].pop()
+            trimmed = True
+    # Recompute citations to only match retained items.
+    kept_ids: set[str] = set()
+    for section in ("best_examples", "anti_patterns", "rules", "sensitivities"):
+        for item in card.get(section, ()):
+            if item.get("asset_id"):
+                kept_ids.add(str(item["asset_id"]))
+    for traj in card.get("tuning_trajectories", ()):
+        for k in ("start_asset_id", "best_asset_id"):
+            if traj.get(k):
+                kept_ids.add(str(traj[k]))
+    card["citations"] = [c for c in card.get("citations", ()) if c.get("asset_id") in kept_ids]
+    used = len(json.dumps(card, ensure_ascii=False))
+    card["budget"] = {"max_chars": max_chars, "used_chars": used, "trimmed": trimmed}
+    return card
+
+
+def build_worked_case(
+    store: Store,
+    template: str,
+    *,
+    band: str | None = None,
+    substrate: str | None = None,
+    real_solver_only: bool = False,
+    max_examples: int = 5,
+    max_anti_patterns: int = 4,
+    max_chars: int = 12_000,
+) -> dict[str, Any]:
+    """Build a cited, token-budgeted Worked-Case Card for ``template``."""
+    tpl = template.strip()
+    if not tpl:
+        raise ValueError("template must not be empty")
+
+    # Fetch passing / best-cost precedents (promotions prioritized, unverified contract audits excluded).
+    good_facets = store.query_facets(
+        template=tpl,
+        band=band or None,
+        substrate=substrate or None,
+        feasible=True,
+        exclude_unverified=True,
+        real_solver_only=real_solver_only,
+        limit=max(20, max_examples * 4),
+    )
+    if not good_facets:
+        # Broaden to any non-failed recorded evaluations with cost/metrics, keeping contract filter.
+        good_facets = store.query_facets(
+            kinds=("verified_design", "design_run", "eval_point", "design_point"),
+            template=tpl,
+            band=band or None,
+            substrate=substrate or None,
+            exclude_unverified=True,
+            real_solver_only=real_solver_only,
+            limit=max(20, max_examples * 4),
+        )
+        good_facets = [f for f in good_facets if f.get("feasible") != 0]
+
+    promoted = store.promotions()
+    good_facets.sort(
+        key=lambda f: (
+            0 if f["asset_id"] in promoted else 1,
+            0 if f.get("real_solver") == 1 else 1,
+            0 if f.get("feasible") == 1 else 1,
+            0 if f.get("cost") is not None else 1,
+            float(f["cost"]) if f.get("cost") is not None else float("inf"),
+            f["asset_id"],
+        )
+    )
+    best_raw = good_facets[:max_examples]
+    best_examples = [
+        {
+            "asset_id": f["asset_id"],
+            "kind": f["kind"],
+            "run_id": f["run_id"],
+            "band": f["band"],
+            "substrate": f["substrate"],
+            "fidelity_tier": f["fidelity_tier"],
+            "real_solver": bool(f["real_solver"]) if f["real_solver"] is not None else None,
+            "verdict": f["status"],
+            "promoted": f["asset_id"] in promoted,
+            "cost": f["cost"],
+            "s11_max_db": f["s11_max_db"],
+            "s21_min_db": f["s21_min_db"],
+            "params": f["params"],
+        }
+        for f in best_raw
+    ]
+
+    # Fetch anti-patterns (explicitly failed/infeasible runs/points).
+    bad_raw = store.query_facets(
+        template=tpl,
+        band=band or None,
+        substrate=substrate or None,
+        feasible=False,
+        exclude_unverified=True,
+        real_solver_only=real_solver_only,
+        limit=max_anti_patterns,
+    )
+    anti_patterns = [
+        {
+            "asset_id": f["asset_id"],
+            "kind": f["kind"],
+            "run_id": f["run_id"],
+            "band": f["band"],
+            "substrate": f["substrate"],
+            "verdict": f["status"],
+            "cost": f["cost"],
+            "s11_max_db": f["s11_max_db"],
+            "s21_min_db": f["s21_min_db"],
+            "params": f["params"],
+        }
+        for f in bad_raw
+    ]
+
+    rules = _matching_rules(store, tpl, limit=8)
+    sensitivities = _top_sensitivities(store, tpl, limit=8)
+    notes_raw = store.list_notes(status="approved", scope_template=tpl, limit=10)
+    notes = [
+        {
+            "note_id": n["note_id"],
+            "scope_band": n["scope_band"],
+            "claim": n["claim"],
+            "evidence_count": len(n.get("evidence", ())),
+            "evidence_missing": n.get("evidence_missing", []),
+        }
+        for n in notes_raw
+    ]
+
+    # Pull tuning trajectories from top run_ids.
+    run_ids: list[str] = []
+    for f in best_raw:
+        rid = str(f.get("run_id") or "")
+        if rid and rid not in run_ids:
+            run_ids.append(rid)
+    if len(run_ids) < 3:
+        extra_runs = store.query_facets(
+            kinds=("design_run",),
+            template=tpl,
+            band=band or None,
+            substrate=substrate or None,
+            exclude_unverified=True,
+            limit=5,
+        )
+        for f in extra_runs:
+            rid = str(f.get("run_id") or "")
+            if rid and rid not in run_ids:
+                run_ids.append(rid)
+    trajectories = _tuning_trajectories(store, run_ids, max_runs=3)
+
+    # Deduplicated citations.
+    citations: list[dict[str, str]] = []
+    seen_cite: set[str] = set()
+
+    def cite(asset_id: str, role: str, kind: str = "", label: str = "") -> None:
+        if not asset_id or asset_id in seen_cite:
+            return
+        seen_cite.add(asset_id)
+        citations.append({"asset_id": asset_id, "role": role, "kind": kind, "label": label})
+
+    for item in best_examples:
+        cite(item["asset_id"], "best_example", item["kind"], item["run_id"] or item["asset_id"])
+    for item in anti_patterns:
+        cite(item["asset_id"], "anti_pattern", item["kind"], item["run_id"] or item["asset_id"])
+    for item in rules:
+        cite(item["asset_id"], "rule", "rule", item["rule_id"] or item["title"])
+    for item in sensitivities:
+        cite(item["asset_id"], "sensitivity", "sensitivity_ranking", item["param"])
+    for traj in trajectories:
+        cite(traj["start_asset_id"], "trajectory_start", "eval_point", traj["run_id"])
+        cite(traj["best_asset_id"], "trajectory_best", "eval_point", traj["run_id"])
+
+    observed_s11 = [f["s11_max_db"] for f in best_examples if f["s11_max_db"] is not None]
+    observed_s21 = [f["s21_min_db"] for f in best_examples if f["s21_min_db"] is not None]
+    card: dict[str, Any] = {
+        "schema": "dkb.worked_case.v1",
+        "spec": {
+            "template": tpl,
+            "band": band or "",
+            "substrate": substrate or "",
+            "real_solver_only": real_solver_only,
+            "best_observed_s11_max_db": min(observed_s11) if observed_s11 else None,
+            "best_observed_s21_min_db": max(observed_s21) if observed_s21 else None,
+            "n_best_examples": len(best_examples),
+            "n_anti_patterns": len(anti_patterns),
+        },
+        "best_examples": best_examples,
+        "anti_patterns": anti_patterns,
+        "rules": rules,
+        "sensitivities": sensitivities,
+        "tuning_trajectories": trajectories,
+        "notes": notes,
+        "citations": citations,
+        "derived": True,
+        "not_a_solver_result": True,
+    }
+    return _trim_to_budget(card, max_chars)
