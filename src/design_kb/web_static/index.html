@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>design-kb · Loop Bench v3.1</title>
+  <link rel="stylesheet" href="/static/tokens.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <div class="brand-mark" aria-hidden="true">
+        <svg class="logo" viewBox="0 0 24 24">
+          <path d="M2 15c2.5 0 2.5-7 5-7s2.5 7 5 7 2.5-7 5-7 2.5 7 5 7" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"></path>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1 class="brand-title">design-kb <span class="brand-ver">v3.1</span></h1>
+        <span class="pill status-pill" id="stats" data-i18n="status.loading">加载中...</span>
+      </div>
+      <span class="pill demo-badge hidden" id="demoBadge" data-i18n="demo.badge">示例演示模式</span>
+    </div>
+
+    <div class="head-controls">
+      <span class="pill models-pill" id="models"></span>
+      <button type="button" class="icon-btn cmd-trigger" id="btnCmdPalette" title="Ctrl+K">
+        <span data-i18n="nav.command">快速检索</span>
+        <kbd>Ctrl+K</kbd>
+      </button>
+      <button type="button" class="icon-btn" id="btnGuide" data-i18n="nav.guide">导览</button>
+      <button type="button" class="icon-btn" id="btnGloss" data-i18n="nav.glossary">术语表</button>
+      <div class="seg-group" role="group" aria-label="Language">
+        <button type="button" class="seg-btn active" data-set-lang="zh">ZH</button>
+        <button type="button" class="seg-btn" data-set-lang="en">EN</button>
+      </div>
+      <div class="seg-group" role="group" aria-label="Theme">
+        <button type="button" class="seg-btn active" data-set-theme="dark" data-i18n="theme.dark">Bench Dark</button>
+        <button type="button" class="seg-btn" data-set-theme="light" data-i18n="theme.light">Lab Paper</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="demo-banner hidden" id="demoBanner" role="status">
+    <strong data-i18n="demo.bannerTitle">示例演示模式 (Demo Fallback)</strong>
+    <span data-i18n="demo.bannerBody">当前资产库为空，已自动载入只读合成 Wilkinson 功分器示例数据。登记目录并扫描后将自动切换为真实库数据。</span>
+  </div>
+
+  <nav class="main-nav" aria-label="Workbench Views">
+    <button type="button" class="nav-tab active" data-tab="search">
+      <span class="tab-key">0</span>
+      <span data-i18n="tab.search">检索 / Context</span>
+    </button>
+    <button type="button" class="nav-tab" data-tab="case">
+      <span class="tab-key">1</span>
+      <span data-i18n="tab.case">案例与加速 (Case)</span>
+    </button>
+    <button type="button" class="nav-tab" data-tab="design">
+      <span class="tab-key">2</span>
+      <span data-i18n="tab.design">设计工作台 (Design)</span>
+    </button>
+    <button type="button" class="nav-tab" data-tab="charts">
+      <span class="tab-key">3</span>
+      <span data-i18n="tab.charts">S参数与权衡 (Charts)</span>
+    </button>
+    <button type="button" class="nav-tab" data-tab="verify">
+      <span class="tab-key">4</span>
+      <span data-i18n="tab.verify">引文核验 (Verify)</span>
+    </button>
+  </nav>
+
+  <main class="workspace">
+    <!-- 0: Search / Context -->
+    <section class="pane active" id="pane-search">
+      <div class="concept-bar">
+        <span class="c-badge">i</span>
+        <div class="c-text">
+          <strong data-i18n="search.conceptTitle">检索与上下文：</strong>
+          <span data-i18n="search.conceptBody">用自然语言查询文档、规则、运行记录与敏感度报告，每条命中保留完整出处与 asset_id。</span>
+        </div>
+      </div>
+
+      <div class="rf-card toolbar-card">
+        <div class="bar">
+          <input id="q" class="grow" type="search" data-i18n-placeholder="search.placeholder" placeholder="输入工程问题、参数或报错（支持中英文跨语言检索）...">
+          <select id="mode" aria-label="Search mode">
+            <option value="auto" data-i18n="search.modeAuto">auto (hybrid)</option>
+            <option value="hybrid">hybrid</option>
+            <option value="vector">vector</option>
+            <option value="word">word</option>
+          </select>
+          <input id="kind" class="w-sm" type="text" data-i18n-placeholder="search.kindPlaceholder" placeholder="kind (可选)">
+          <input id="root" class="w-sm" type="text" data-i18n-placeholder="search.rootPlaceholder" placeholder="root (可选)">
+          <button type="button" class="btn-primary" id="btnSearch" data-i18n="search.btnSearch">检索</button>
+          <button type="button" class="btn-sec" id="btnCtx" data-i18n="search.btnContext">Context Pack</button>
+        </div>
+        <div class="chips" id="kindChips">
+          <button type="button" class="chip active" data-kind="" data-i18n="search.kindAll">全部</button>
+          <button type="button" class="chip" data-kind="design_run">design_run</button>
+          <button type="button" class="chip" data-kind="eval_point">eval_point</button>
+          <button type="button" class="chip" data-kind="rule">rule</button>
+          <button type="button" class="chip" data-kind="sensitivity_ranking">sensitivity_ranking</button>
+          <button type="button" class="chip" data-kind="verified_design">verified_design</button>
+          <button type="button" class="chip" data-kind="s_param">s_param</button>
+          <button type="button" class="chip" data-kind="section">section</button>
+        </div>
+      </div>
+
+      <div class="meta-row">
+        <div class="meta" id="meta" data-i18n="search.metaIdle">输入关键词回车开始检索，或点击上方筛选标签。</div>
+        <div class="score-key">
+          <span data-i18n="search.keyCov">cov 词覆盖</span>
+          <span data-i18n="search.keySim">sim 语义相似</span>
+          <span data-i18n="search.keyRr">rr 重排分</span>
+          <span data-i18n="search.keyHint">点击命中查看原文与字段</span>
+        </div>
+      </div>
+      <div id="results"></div>
+    </section>
+
+    <!-- 1: Worked-Case Card & Acceleration Plan -->
+    <section class="pane" id="pane-case">
+      <div class="concept-bar">
+        <span class="c-badge accent">★</span>
+        <div class="c-text">
+          <strong data-i18n="case.conceptTitle">Worked-Case Card &amp; 加速计划：</strong>
+          <span data-i18n="case.conceptBody">汇总同模板族的最佳先例、灵敏度排行、调参轨迹、反面模式、多模态盆地、维度冻结建议与历史 k-NN 检索。所有派生数值均标注出处，不代表求解器结果。</span>
+        </div>
+      </div>
+
+      <div class="rf-card toolbar-card">
+        <div class="bar">
+          <select id="caseTpl" class="w-lg" aria-label="Template family">
+            <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
+          </select>
+          <input id="caseBand" class="w-sm" type="text" data-i18n-placeholder="case.bandPlaceholder" placeholder="频段 (可选)">
+          <input id="caseSub" class="w-sm" type="text" data-i18n-placeholder="case.subPlaceholder" placeholder="基板 (可选)">
+          <label class="chk-pill">
+            <input type="checkbox" id="caseRealOnly">
+            <span data-i18n="case.realOnly">仅真实求解器</span>
+          </label>
+          <button type="button" class="btn-primary" id="btnLoadCase" data-i18n="case.btnLoad">生成案例卡与加速计划</button>
+          <button type="button" class="btn-sec hidden" id="btnCaseVerify" data-i18n="case.btnVerify">核验案例引文</button>
+        </div>
+      </div>
+
+      <div class="meta" id="caseMeta" data-i18n="case.metaIdle">选择模板族以加载 Worked-Case Card 与优化加速计划。</div>
+      <div id="caseBody"></div>
+    </section>
+
+    <!-- 2: Design Workbench (Prior / Diagnose / Find & Compare) -->
+    <section class="pane" id="pane-design">
+      <div class="sub-tabs" role="tablist">
+        <button type="button" class="sub-tab active" data-subtab="prior" data-i18n="tab.prior">先验范围 (Prior Pack)</button>
+        <button type="button" class="sub-tab" data-subtab="diagnose" data-i18n="tab.diagnose">调参诊断 (Diagnose)</button>
+        <button type="button" class="sub-tab" data-subtab="find" data-i18n="tab.find">按指标找设计 (Find / Compare)</button>
+      </div>
+
+      <div class="sub-pane active" id="subpane-prior">
+        <div class="rf-card toolbar-card">
+          <div class="bar">
+            <select id="pTpl" class="w-lg" aria-label="Prior template">
+              <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
+            </select>
+            <input id="pF0" class="w-md" type="text" data-i18n-placeholder="prior.f0Placeholder" placeholder="中心频率 f0 GHz (可选)">
+            <input id="pSub" class="w-md" type="text" data-i18n-placeholder="prior.subPlaceholder" placeholder="基板 substrate (可选)">
+            <select id="pMethod" aria-label="Bounds method">
+              <option value="iqr" data-i18n="prior.methodIqr">IQR 分位数界定 (iqr)</option>
+              <option value="minmax" data-i18n="prior.methodMinmax">极值包络 (minmax)</option>
+            </select>
+            <label class="chk-pill">
+              <input type="checkbox" id="pFake">
+              <span>allow_fake</span>
+            </label>
+            <button type="button" class="btn-primary" id="btnPrior" data-i18n="prior.btnLoad">获取先验包</button>
+            <button type="button" class="btn-sec" id="btnPriorSpec" data-i18n="prior.btnSpec">导出 Prior Spec</button>
+          </div>
+        </div>
+        <div class="meta" id="pMeta" data-i18n="prior.metaIdle">选择模板并查询历史最优点与推荐搜索范围。</div>
+        <div id="pBody"></div>
+      </div>
+
+      <div class="sub-pane" id="subpane-diagnose">
+        <div class="rf-card toolbar-card">
+          <div class="bar">
+            <input id="dq" class="grow" type="text" data-i18n-placeholder="diag.placeholder" placeholder="描述现象或需求，例如: 2.4GHz 功分器 S11 谐振偏高...">
+            <input id="dTpl" class="w-md" type="text" data-i18n-placeholder="diag.tplPlaceholder" placeholder="template (可选)">
+            <button type="button" class="btn-primary" id="btnDiag" data-i18n="diag.btnRun">生成调参诊断</button>
+            <button type="button" class="btn-sec hidden" id="btnDiagVerify" data-i18n="diag.btnVerify">一键核验全部引文</button>
+          </div>
+        </div>
+        <div class="meta" id="dMeta" data-i18n="diag.metaIdle">串联规则 (rule)、敏感度排序与先验推荐范围。</div>
+        <div id="dBody"></div>
+      </div>
+
+      <div class="sub-pane" id="subpane-find">
+        <div class="rf-card toolbar-card">
+          <div class="bar">
+            <input id="fBand" class="w-md" type="text" data-i18n-placeholder="find.bandPlaceholder" placeholder="频带 LOW,HIGH GHz (如 2.3,2.5)">
+            <input id="fS11" class="w-sm" type="text" data-i18n-placeholder="find.s11Placeholder" placeholder="S11上限 dB">
+            <input id="fS21" class="w-sm" type="text" data-i18n-placeholder="find.s21Placeholder" placeholder="S21下限 dB">
+            <input id="fSub" class="w-sm" type="text" data-i18n-placeholder="find.subPlaceholder" placeholder="基板">
+            <input id="fTpl" class="w-md" type="text" data-i18n-placeholder="find.tplPlaceholder" placeholder="模板 (可选)">
+            <button type="button" class="btn-primary" id="btnFind" data-i18n="find.btnSearch">按指标检索</button>
+            <button type="button" class="btn-sec hidden" id="btnDoCmp" data-i18n="find.btnCompare">对比选中项</button>
+          </div>
+        </div>
+        <div class="meta" id="fMeta" data-i18n="find.metaIdle">输入电气指标反查满足条件的历史设计，勾选 2–10 项可横向对比。</div>
+        <div id="fBody"></div>
+      </div>
+    </section>
+
+    <!-- 3: Charts (S-Params & Smith / Waveform Mask / Pareto) -->
+    <section class="pane" id="pane-charts">
+      <div class="sub-tabs" role="tablist">
+        <button type="button" class="sub-tab active" data-charttab="curves" data-i18n="tab.curves">S参数曲线 (Curves / Smith)</button>
+        <button type="button" class="sub-tab" data-charttab="wave" data-i18n="tab.wave">波形 Mask 搜索</button>
+        <button type="button" class="sub-tab" data-charttab="pareto" data-i18n="tab.pareto">权衡 (Pareto)</button>
+      </div>
+
+      <div class="sub-pane active" id="subpane-curves">
+        <div class="rf-card toolbar-card">
+          <div class="bar">
+            <button type="button" class="btn-sec" id="btnCurveList" data-i18n="curves.btnList">列出曲线资产</button>
+            <input id="cBandLow" class="w-md" type="text" data-i18n-placeholder="curves.bandLowPlaceholder" placeholder="频带下限 GHz (可选)">
+            <input id="cBandHigh" class="w-md" type="text" data-i18n-placeholder="curves.bandHighPlaceholder" placeholder="频带上限 GHz (可选)">
+            <button type="button" class="btn-primary hidden" id="btnDrawCurves" data-i18n="curves.btnDraw">绘制选中曲线</button>
+          </div>
+        </div>
+        <div class="meta" id="cMeta" data-i18n="curves.metaIdle">列出库中 S 参数曲线，最多勾选 8 条绘制 dB 幅频响应与复数 Γ=S11 史密斯圆图。</div>
+        <div id="cList"></div>
+        <div id="cBody"></div>
+      </div>
+
+      <div class="sub-pane" id="subpane-wave">
+        <div class="rf-card toolbar-card">
+          <div class="bar">
+            <input id="wFmin" class="w-sm" type="text" value="2.3" data-i18n-placeholder="wave.fminPlaceholder" placeholder="f_min GHz">
+            <input id="wFmax" class="w-sm" type="text" value="2.5" data-i18n-placeholder="wave.fmaxPlaceholder" placeholder="f_max GHz">
+            <input id="wS11" class="w-sm" type="text" value="-15" data-i18n-placeholder="wave.s11Placeholder" placeholder="S11 上限 dB">
+            <input id="wS21" class="w-sm" type="text" data-i18n-placeholder="wave.s21Placeholder" placeholder="S21 下限 dB">
+            <input id="wPorts" class="w-xs" type="text" data-i18n-placeholder="wave.portsPlaceholder" placeholder="端口">
+            <button type="button" class="btn-primary" id="btnWaveSearch" data-i18n="wave.btnSearch">按 Mask 搜索</button>
+          </div>
+        </div>
+        <div class="meta" id="wMeta" data-i18n="wave.metaIdle">按频带内 S11/S21 指标包络检索匹配的波形签名。</div>
+        <div id="wBody"></div>
+      </div>
+
+      <div class="sub-pane" id="subpane-pareto">
+        <div class="rf-card toolbar-card">
+          <div class="bar">
+            <select id="paTpl" class="w-lg" aria-label="Pareto template">
+              <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
+            </select>
+            <span class="pill" data-i18n="pareto.obj1">目标 1</span>
+            <select id="paM1" class="pa-metric"><option value="">...</option></select>
+            <select id="paD1" class="w-xs">
+              <option value="min">min</option>
+              <option value="max">max</option>
+            </select>
+            <span class="pill" data-i18n="pareto.obj2">目标 2</span>
+            <select id="paM2" class="pa-metric"><option value="">...</option></select>
+            <select id="paD2" class="w-xs">
+              <option value="min">min</option>
+              <option value="max">max</option>
+            </select>
+            <span class="pill" data-i18n="pareto.obj3">目标 3</span>
+            <select id="paM3" class="pa-metric"><option value="">-</option></select>
+            <select id="paD3" class="w-xs">
+              <option value="min">min</option>
+              <option value="max">max</option>
+            </select>
+            <button type="button" class="btn-primary" id="btnPareto" data-i18n="pareto.btnCompute">计算权衡前沿</button>
+          </div>
+        </div>
+        <div class="meta" id="paMeta" data-i18n="pareto.metaIdle">选择模板与至少两个目标，可选第 3 目标进行渐变色映射。</div>
+        <div id="paBody"></div>
+      </div>
+    </section>
+
+    <!-- 4: Citation Verification -->
+    <section class="pane" id="pane-verify">
+      <div class="concept-bar">
+        <span class="c-badge pass">✓</span>
+        <div class="c-text">
+          <strong data-i18n="verify.conceptTitle">引文核验：</strong>
+          <span data-i18n="verify.conceptBody">把引用片段逐字回原文核对；只有 VERIFIED 的引用才具备可追溯出处。</span>
+        </div>
+      </div>
+
+      <div class="rf-card toolbar-card">
+        <div class="bar">
+          <input id="vId" class="w-lg" type="text" data-i18n-placeholder="verify.idPlaceholder" placeholder="快速校验: asset_id">
+          <input id="vQuote" class="grow" type="text" data-i18n-placeholder="verify.quotePlaceholder" placeholder="原文 quote 片段">
+          <button type="button" class="btn-sec" id="btnVerifySingle" data-i18n="verify.btnSingle">单条校验</button>
+          <button type="button" class="btn-primary" id="btnVerify" data-i18n="verify.btnBatch">批量校验 JSON</button>
+        </div>
+        <textarea id="vJson" rows="6" data-i18n-placeholder="verify.jsonPlaceholder" placeholder='[{"claim": "S11 rule", "asset_id": "<id>", "quote": "..."}]'></textarea>
+      </div>
+      <div class="meta" id="vMeta" data-i18n="verify.metaIdle">粘贴引用列表 JSON，点击批量校验以核对真实出处。</div>
+      <div id="vBody"></div>
+    </section>
+  </main>
+
+  <!-- Asset Inspector Dialog -->
+  <dialog id="dlg" class="modal">
+    <div class="modal-head">
+      <strong id="dlgTitle"></strong>
+      <button type="button" class="btn-sec" id="dlgClose" data-i18n="common.close">关闭</button>
+    </div>
+    <div class="src" id="dlgSrc"></div>
+    <h4 data-i18n="modal.text">原文 (Text)</h4>
+    <pre id="dlgText"></pre>
+    <h4 data-i18n="modal.fields">结构化字段 (Fields)</h4>
+    <pre id="dlgFields"></pre>
+  </dialog>
+
+  <!-- Quick Command Palette (Ctrl+K) -->
+  <dialog id="cmdDlg" class="modal cmd-modal">
+    <div class="cmd-head">
+      <input id="cmdInput" type="search" data-i18n-placeholder="cmd.placeholder" placeholder="输入命令、模板或资产关键词... (↑↓ 选择，Enter 打开，Esc 关闭)">
+      <button type="button" class="btn-sec" id="cmdClose" data-i18n="common.close">关闭</button>
+    </div>
+    <div class="cmd-list" id="cmdList"></div>
+  </dialog>
+
+  <!-- Interactive 3-Step Guide Dialog -->
+  <dialog id="guideDlg" class="modal guide-modal">
+    <div class="modal-head">
+      <strong data-i18n="guide.title">Loop Bench v3.1 快速导览</strong>
+      <button type="button" class="btn-sec" id="guideClose" data-i18n="common.close">关闭</button>
+    </div>
+    <div class="guide-steps" id="guideSteps"></div>
+    <div class="guide-body" id="guideBody"></div>
+    <div class="guide-foot">
+      <button type="button" class="btn-sec" id="guidePrev" data-i18n="guide.prev">上一步</button>
+      <div class="guide-progress" id="guideProgress"></div>
+      <button type="button" class="btn-primary" id="guideNext" data-i18n="guide.next">下一步</button>
+    </div>
+  </dialog>
+
+  <!-- Glossary Dialog -->
+  <dialog id="gloss" class="modal gloss-modal">
+    <div class="modal-head">
+      <strong data-i18n="gloss.title">术语表 · Glossary</strong>
+      <button type="button" class="btn-sec" id="glossClose" data-i18n="common.close">关闭</button>
+    </div>
+    <div id="glossBody"></div>
+  </dialog>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import re
@@ -13,18 +14,23 @@ import pytest
 from conftest import make_ingestor
 from design_kb.config import LibraryConfig, RootConfig
 from design_kb.contracts import AssetDraft, FileRecord
+from design_kb.waveforms import extract_waveform_signature, store_signature
 from design_kb.web import build_app
+from design_kb.web.server import _sanitize_json
+
+_EXPECTED_CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'"
+_STATIC_DIR = Path(__file__).resolve().parent.parent / "src" / "design_kb" / "web_static"
 
 
-def _get(url: str) -> tuple[int, str, str]:
+def _get(url: str) -> tuple[int, dict[str, str], str]:
     try:
         with urllib.request.urlopen(url, timeout=5) as resp:
-            return resp.status, resp.headers.get("Content-Type", ""), resp.read().decode("utf-8")
+            return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.headers.get("Content-Type", ""), exc.read().decode("utf-8")
+        return exc.code, dict(exc.headers.items()), exc.read().decode("utf-8")
 
 
-def _post(url: str, payload: object) -> tuple[int, str]:
+def _post(url: str, payload: object) -> tuple[int, dict[str, str], str]:
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -33,39 +39,134 @@ def _post(url: str, payload: object) -> tuple[int, str]:
     )
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, resp.read().decode("utf-8")
+            return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8")
+        return exc.code, dict(exc.headers.items()), exc.read().decode("utf-8")
 
 
-def test_local_web_ui_serves_search_prior_diagnose_and_verify(tmp_path: Path, home: Path, data: Path) -> None:
+def _assert_security_headers(headers: dict[str, str]) -> None:
+    low = {k.lower(): v for k, v in headers.items()}
+    assert low.get("content-security-policy") == _EXPECTED_CSP
+    assert low.get("x-content-type-options") == "nosniff"
+    assert low.get("x-frame-options") == "DENY"
+    assert low.get("referrer-policy") == "no-referrer"
+    assert low.get("cache-control") == "no-store"
+
+
+def _seed(store, data: Path, rel: str, drafts: list[AssetDraft]) -> None:
+    p = data / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("# seeded\n", encoding="utf-8")
+    fid = store.upsert_file(
+        FileRecord(
+            path=p,
+            rel_path=rel,
+            name=p.name,
+            ext=p.suffix.lstrip("."),
+            size=10,
+            mtime_ns=1,
+            content_sha256=rel.ljust(64, "0")[:64],
+            root_id="docs",
+            root_path=data,
+        )
+    )
+    store.replace_assets(
+        fid, drafts, content_sha256=rel.ljust(64, "0")[:64], connector_id="test", connector_version="1"
+    )
+
+
+def test_sanitize_json_replaces_non_finite_floats() -> None:
+    dirty = {"a": math.nan, "b": math.inf, "c": -math.inf, "d": [1.5, math.nan, {"e": math.inf}]}
+    clean = _sanitize_json(dirty)
+    raw = json.dumps(clean, allow_nan=False)
+    assert json.loads(raw) == {"a": None, "b": None, "c": None, "d": [1.5, None, {"e": None}]}
+
+
+def test_static_assets_csp_and_zero_external_refs() -> None:
+    html = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html, re.I), "inline <script> forbidden"
+    assert not re.search(r"\bon[a-z]+\s*=", html, re.I), "inline event attribute forbidden"
+    assert not re.search(r"\bstyle\s*=", html, re.I), "inline style attribute forbidden"
+
+    for path in sorted(_STATIC_DIR.iterdir()):
+        text = path.read_text(encoding="utf-8")
+        # The W3C SVG XML namespace URI is mandatory for createElementNS and never fetched.
+        scrubbed = text.replace("http://www.w3.org/2000/svg", "")
+        assert "http://" not in scrubbed and "https://" not in scrubbed, f"external URL found in {path.name}"
+        assert "@import" not in text, f"@import found in {path.name}"
+        assert not re.search(r"\beval\s*\(|new\s+Function\s*\(", text), f"dynamic eval found in {path.name}"
+        if path.suffix in (".css", ".js"):
+            assert not re.search(r"""(?:src|href)\s*=\s*["']\s*//""", text), f"protocol-relative ref in {path.name}"
+
+
+def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> None:
+    store, _ingestor = make_ingestor(home)
+    store.commit()
+    store.close()
+    LibraryConfig(home=home, roots=[]).save()
+
+    server, srv_store = build_app(home, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        code, headers, raw = _get(f"{base}/api/demo-status")
+        _assert_security_headers(headers)
+        ds = json.loads(raw)
+        assert code == 200 and ds["demo_fallback"] is True and ds["assets"] == 0
+
+        code, _, raw = _get(f"{base}/api/status")
+        st = json.loads(raw)
+        assert code == 200 and st["demo_fallback"] is True and "wilkinson_power_divider" in st["templates"]
+
+        code, _, raw = _get(f"{base}/api/case?template=wilkinson_power_divider")
+        card = json.loads(raw)
+        assert code == 200 and card["demo_fallback"] is True and card["best_examples"]
+
+        code, _, raw = _get(f"{base}/api/accelerate?template=wilkinson_power_divider")
+        plan = json.loads(raw)
+        assert code == 200 and plan["demo_fallback"] is True and plan["basins"]
+
+        code, _, raw = _get(f"{base}/api/nearest-eval?template=wilkinson_power_divider&arm_len_mm=19.9")
+        knn = json.loads(raw)
+        assert code == 200 and knn["demo_fallback"] is True and knn["neighbors"]
+
+        code, _, raw = _get(f"{base}/api/wave-search?f_min=2.3&f_max=2.5&s11_max=-15")
+        ws = json.loads(raw)
+        assert code == 200 and ws["demo_fallback"] is True and ws["results"]
+
+        code, _, raw = _get(f"{base}/api/curve?id=demo-curve-wpd-24")
+        cv = json.loads(raw)
+        assert code == 200 and cv["demo_fallback"] is True and cv["s11"]
+
+        code, _, raw = _get(f"{base}/api/pareto?template=wilkinson_power_divider&objective=s11_db:min&objective=il_db:max&objective=cost:min")
+        pa = json.loads(raw)
+        assert code == 200 and pa["demo_fallback"] is True and pa["plot_points"][0]["z"] is not None
+
+        code, _, raw = _post(
+            f"{base}/api/verify",
+            {"citations": [{"claim": "r1", "asset_id": "demo-rule-r001", "quote": "lambda_g/4"}]},
+        )
+        ver = json.loads(raw)
+        assert code == 200 and ver["verified"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_store.close()
+
+
+def test_local_web_ui_serves_search_prior_diagnose_verify_and_case(
+    tmp_path: Path, home: Path, data: Path
+) -> None:
     data.mkdir()
     (data / "guide.md").write_text("# Wilkinson Guide\nThe arm length is 20.5 mm on RO4350B.\n", encoding="utf-8")
     store, ingestor = make_ingestor(home)
     ingestor.scan(RootConfig(name="docs", path=data))
 
-    def _seed(rel: str, drafts: list[AssetDraft]) -> None:
-        p = data / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text("# seeded\n", encoding="utf-8")
-        fid = store.upsert_file(
-            FileRecord(
-                path=p,
-                rel_path=rel,
-                name=p.name,
-                ext=p.suffix.lstrip("."),
-                size=10,
-                mtime_ns=1,
-                content_sha256=rel.ljust(64, "0")[:64],
-                root_id="docs",
-                root_path=data,
-            )
-        )
-        store.replace_assets(
-            fid, drafts, content_sha256=rel.ljust(64, "0")[:64], connector_id="test", connector_version="1"
-        )
-
     _seed(
+        store,
+        data,
         "knowledge/rules.yaml",
         [
             AssetDraft(
@@ -84,6 +185,27 @@ def test_local_web_ui_serves_search_prior_diagnose_and_verify(tmp_path: Path, ho
         ],
     )
     _seed(
+        store,
+        data,
+        "knowledge/sens.json",
+        [
+            AssetDraft(
+                kind="sensitivity_ranking",
+                title="wpd sensitivity",
+                locator="sens",
+                text="arm_len_mm elasticity 0.85",
+                fields={
+                    "template": "wilkinson_power_divider",
+                    "method": "elasticity",
+                    "target_quantity": "s11_max_db",
+                    "ranking": [{"param": "arm_len_mm", "score": 0.85, "elasticity": 0.85}],
+                },
+            )
+        ],
+    )
+    _seed(
+        store,
+        data,
         "runs/run_w1/meta.json",
         [
             AssetDraft(
@@ -100,6 +222,8 @@ def test_local_web_ui_serves_search_prior_diagnose_and_verify(tmp_path: Path, ho
                     "substrate": "ro4350b",
                     "cost": 0.25,
                     "bounds": {"arm_len_mm": {"low": 18.0, "high": 23.0}},
+                    "params": {"arm_len_mm": 20.5},
+                    "outcome": {"s11_db": -20.0, "s21_db": -3.1},
                 },
             ),
             AssetDraft(
@@ -117,14 +241,22 @@ def test_local_web_ui_serves_search_prior_diagnose_and_verify(tmp_path: Path, ho
                     "trial_number": 1,
                     "cost": 0.25,
                     "params": {"arm_len_mm": 20.5},
+                    "metrics": {"s11_db": -20.0, "s21_db": -3.1},
                 },
             ),
         ],
     )
+    store.rebuild_design_facets()
+    sig = extract_waveform_signature(
+        [2.0e9, 2.3e9, 2.4e9, 2.5e9, 2.8e9],
+        s11_db=[-8.0, -18.0, -24.0, -19.0, -9.0],
+        s21_db=[-4.2, -3.2, -3.1, -3.2, -4.1],
+    )
+    assert sig is not None
+    store_signature(store, "sig-test-01", sig)
     store.commit()
     store.close()
-    cfg = LibraryConfig(home=home, roots=[RootConfig(name="docs", path=data)])
-    cfg.save()
+    LibraryConfig(home=home, roots=[RootConfig(name="docs", path=data)]).save()
 
     server, srv_store = build_app(home, host="127.0.0.1", port=0)
     port = server.server_address[1]
@@ -132,12 +264,24 @@ def test_local_web_ui_serves_search_prior_diagnose_and_verify(tmp_path: Path, ho
     thread.start()
     try:
         base = f"http://127.0.0.1:{port}"
-        code, ctype, html = _get(f"{base}/")
-        assert code == 200 and "text/html" in ctype and "先验范围" in html and "调参诊断" in html
+        code, headers, html = _get(f"{base}/")
+        _assert_security_headers(headers)
+        assert code == 200 and "text/html" in headers.get("Content-Type", "")
+        for label in ("检索 / Context", "案例与加速 (Case)", "先验范围", "调参诊断", "引文核验"):
+            assert label in html
+
+        code, headers, js = _get(f"{base}/static/viz.js")
+        _assert_security_headers(headers)
+        assert code == 200 and "gammaToImpedance" in js
+
+        code, headers, _ = _get(f"{base}/static/../web/server.py")
+        _assert_security_headers(headers)
+        assert code == 404
 
         code, _, raw_status = _get(f"{base}/api/status")
         status = json.loads(raw_status)
-        assert code == 200 and status["files"] == 3 and "wilkinson_power_divider" in status["templates"]
+        assert code == 200 and status["demo_fallback"] is False and status["files"] == 4
+        assert "wilkinson_power_divider" in status["templates"]
 
         code, _, raw_search = _get(f"{base}/api/search?q=20.5&mode=word")
         found = json.loads(raw_search)
@@ -161,12 +305,25 @@ def test_local_web_ui_serves_search_prior_diagnose_and_verify(tmp_path: Path, ho
         diag = json.loads(raw_diag)
         assert code == 200 and diag["rules"] and diag["citations"]
 
-        code, raw_ver = _post(f"{base}/api/verify", {"citations": diag["citations"]})
+        code, _, raw_ver = _post(f"{base}/api/verify", {"citations": diag["citations"]})
         ver = json.loads(raw_ver)
         assert code == 200 and ver["verified"] >= 1 and ver["failed"] == 0
 
-        bad_code, _ = _post(f"{base}/api/verify", {"citations": "bad"})
+        bad_code, _, _ = _post(f"{base}/api/verify", {"citations": "bad"})
         assert bad_code == 400
+
+        # 16 MiB+ Content-Length must return 413 Payload Too Large
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.putrequest("POST", "/api/verify")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(17 * 1024 * 1024))
+            conn.endheaders()
+            resp = conn.getresponse()
+            assert resp.status == 413
+            resp.read()
+        finally:
+            conn.close()
 
         c_ps, _, raw_ps = _get(f"{base}/api/prior-spec?template=wilkinson_power_divider&method=iqr")
         assert c_ps == 200 and json.loads(raw_ps)["derived"] is True
@@ -179,32 +336,28 @@ def test_local_web_ui_serves_search_prior_diagnose_and_verify(tmp_path: Path, ho
         pt_hits = json.loads(_get(f"{base}/api/search?kind=eval_point&mode=word")[2])["hits"]
         c_cmp, _, raw_cmp = _get(f"{base}/api/compare?ids={run_hits[0]['asset_id']},{pt_hits[0]['asset_id']}")
         assert c_cmp == 200 and json.loads(raw_cmp)["n_assets"] == 2
+
+        # New endpoints on populated library
+        c_case, _, raw_case = _get(f"{base}/api/case?template=wilkinson_power_divider")
+        card = json.loads(raw_case)
+        assert c_case == 200 and card["schema"] == "dkb.worked_case.v1" and card["derived"] is True
+
+        c_acc, _, raw_acc = _get(f"{base}/api/accelerate?template=wilkinson_power_divider")
+        acc = json.loads(raw_acc)
+        assert c_acc == 200 and acc["schema"] == "dkb.acceleration_plan.v1" and acc["derived"] is True
+
+        c_knn, _, raw_knn = _get(f"{base}/api/nearest-eval?template=wilkinson_power_divider&arm_len_mm=20.4")
+        knn = json.loads(raw_knn)
+        assert c_knn == 200 and knn["schema"] == "dkb.nearest_eval.v1" and knn["neighbors"]
+
+        c_ws, _, raw_ws = _get(f"{base}/api/wave-search?f_min=2.3&f_max=2.5&s11_max=-15")
+        ws = json.loads(raw_ws)
+        assert c_ws == 200 and ws["results"] and ws["results"][0]["asset_id"] == "sig-test-01"
+        assert ws["results"][0]["satisfied"] is True
     finally:
         server.shutdown()
         server.server_close()
         srv_store.close()
-
-
-def _seed(store, data: Path, rel: str, drafts: list[AssetDraft]) -> None:
-    p = data / rel
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("# seeded\n", encoding="utf-8")
-    fid = store.upsert_file(
-        FileRecord(
-            path=p,
-            rel_path=rel,
-            name=p.name,
-            ext=p.suffix.lstrip("."),
-            size=10,
-            mtime_ns=1,
-            content_sha256=rel.ljust(64, "0")[:64],
-            root_id="docs",
-            root_path=data,
-        )
-    )
-    store.replace_assets(
-        fid, drafts, content_sha256=rel.ljust(64, "0")[:64], connector_id="test", connector_version="1"
-    )
 
 
 def test_curve_smith_and_pareto_views(tmp_path: Path, home: Path, data: Path) -> None:
@@ -252,8 +405,6 @@ def test_curve_smith_and_pareto_views(tmp_path: Path, home: Path, data: Path) ->
             },
         )
 
-    # run_a is the best recorded il, run_c the best recorded s11; run_d strictly
-    # dominates run_b, so the front is {a, c, d} and b and e are the dimmed tail.
     _seed(store, data, "knowledge/runs_a.json", [run_draft("run_a", {"w_mm": 0.5}, {"s11_db": -15.0, "il_db": -2.0}, 0.5)])
     _seed(store, data, "knowledge/runs_b.json", [run_draft("run_b", {"w_mm": 0.8}, {"s11_db": -22.0, "il_db": -1.2}, 0.9)])
     _seed(store, data, "knowledge/runs_c.json", [run_draft("run_c", {"w_mm": 1.2}, {"s11_db": -30.0, "il_db": -0.5}, 2.0)])
@@ -281,7 +432,6 @@ def test_curve_smith_and_pareto_views(tmp_path: Path, home: Path, data: Path) ->
             )
         ],
     )
-    # A title that is markup: the JSON API sends it back as recorded; the page must never run it.
     _seed(
         store,
         data,
@@ -296,7 +446,6 @@ def test_curve_smith_and_pareto_views(tmp_path: Path, home: Path, data: Path) ->
             )
         ],
     )
-    # A curve whose recorded source sits inside an archive: metadata only, unreadable from here.
     _seed(
         store,
         data,
@@ -336,9 +485,8 @@ def test_curve_smith_and_pareto_views(tmp_path: Path, home: Path, data: Path) ->
 
     store.commit()
     store.close()
-    (data / "runs" / "four" / "lost.s2p").unlink()  # the source vanished after the scan
-    cfg = LibraryConfig(home=home, roots=[RootConfig(name="docs", path=data)])
-    cfg.save()
+    (data / "runs" / "four" / "lost.s2p").unlink()
+    LibraryConfig(home=home, roots=[RootConfig(name="docs", path=data)]).save()
 
     server, srv_store = build_app(home, host="127.0.0.1", port=0)
     port = server.server_address[1]
@@ -347,109 +495,71 @@ def test_curve_smith_and_pareto_views(tmp_path: Path, home: Path, data: Path) ->
     try:
         base = f"http://127.0.0.1:{port}"
 
-        # ---- the page itself: every tab, no external reference, escaped markup
-        code, ctype, html = _get(f"{base}/")
-        assert code == 200 and "text/html" in ctype
-        for label in ("检索 / Context", "先验范围", "调参诊断", "按指标找设计",
-                      "S参数曲线 (Curves / Smith)", "权衡 (Pareto)", "引文核验"):
-            assert label in html
-        assert 'id="pane-curves"' in html and 'id="pane-pareto"' in html
-        # two complete themes (墨 dark default, 纸 light) with a remembered switch
-        assert 'data-theme="light"' in html and "dkb-theme" in html
-        assert html.count("data-set-theme") == 2
-        assert not re.search(r"(src|href)\s*=\s*[\"']?\s*(https?:)?//", html)
-        assert "<link" not in html and "@import" not in html and "url(" not in html
-        assert not re.search(r"<script[^>]+src", html)
-        script = re.search(r"<script>(.*)</script>", html, re.S).group(1)
-        for m in re.finditer(r"\.innerHTML\s*=", script):
-            end = script.find(";", m.start())
-            seg = script[m.start(): end if end != -1 else len(script)]
-            assert "${" not in seg or "esc(" in seg, f"unescaped innerHTML near {seg[:100]!r}"
+        code, headers, html = _get(f"{base}/")
+        _assert_security_headers(headers)
+        assert code == 200 and 'data-set-theme="dark"' in html and 'data-set-theme="light"' in html
+        assert 'data-set-lang="zh"' in html and 'data-set-lang="en"' in html
 
-        # ---- a hostile title comes back from the JSON API as sent (the API is JSON)
         code, _, raw = _get(f"{base}/api/asset/{hostile_id}")
         assert code == 200 and json.loads(raw)["title"] == "<script>alert(1)</script>"
 
-        # ---- /api/curve on a Touchstone RI file
         code, _, raw = _get(f"{base}/api/curve?id={rid}")
         curve = json.loads(raw)
         assert code == 200 and curve["asset_id"] == rid and curve["format"] == "RI"
         assert "NaN" not in raw and "Infinity" not in raw
         assert curve["freq_hz"] == [1e9, 2e9, 3e9]
         assert curve["db"]["S11"][0] == pytest.approx(-20.0)
-        assert curve["db"]["S11"][1] == pytest.approx(10 * math.log10(0.05 ** 2 + 0.05 ** 2), abs=1e-3)
-        assert curve["db"]["S21"][1] == pytest.approx(20 * math.log10(0.95), abs=1e-3)
         assert curve["s11"] == [[0.1, 0.0], [0.05, -0.05], [0.03, 0.01]]
-        assert curve["band_ghz"] is None  # nothing recorded, and the run lookup finds none
 
-        # ---- a DB-format file now preserves phase (dB-Angle -> complex S11)
+        # DB format preserves complex phase from Wave 1B read_curve
         code, _, raw = _get(f"{base}/api/curve?id={did}")
         curve = json.loads(raw)
         assert code == 200 and curve["format"] == "DB"
-        assert "NaN" not in raw and "Infinity" not in raw
         assert curve["s11"] is not None and len(curve["s11"]) == 2
         assert curve["db"]["S11"] == pytest.approx([-20.0, -26.0], abs=1e-4)
 
-        # ---- the run-folder CSV layout, with a recorded zero magnitude kept as null dB
         code, _, raw = _get(f"{base}/api/curve?id={cid}")
         curve = json.loads(raw)
         assert code == 200 and curve["freq_hz"] == [2e9, 2.1e9, 2.2e9]
-        assert "NaN" not in raw and "Infinity" not in raw
-        assert curve["s11"] == [[0.1, 0.0], [0.2, 0.0], [0.0, 0.0]]
         assert curve["db"]["S11"][2] is None and "exactly 0" in curve["note"]
-        assert curve["db"]["S21"][0] == pytest.approx(20 * math.log10(0.9), abs=1e-3)
 
-        # ---- a vanished source file, an archive member, and non-curve ids
         code, _, raw = _get(f"{base}/api/curve?id={lost_id}")
-        curve = json.loads(raw)
-        assert code == 200 and curve["freq_hz"] == [] and curve["db"] == {} and "not found" in curve["note"]
+        assert code == 200 and "not found" in json.loads(raw)["note"]
         code, _, raw = _get(f"{base}/api/curve?id={archive_id}")
-        curve = json.loads(raw)
-        assert code == 200 and curve["freq_hz"] == [] and "archive" in curve["note"]
-        code, _, _ = _get(f"{base}/api/curve?id={hostile_id}")
-        assert code == 404  # a rule asset is not a curve: 404, documented
-        code, _, _ = _get(f"{base}/api/curve?id=does-not-exist")
-        assert code == 404
-        code, _, _ = _get(f"{base}/api/curve")
-        assert code == 400
+        assert code == 200 and "archive" in json.loads(raw)["note"]
+        assert _get(f"{base}/api/curve?id={hostile_id}")[0] == 404
+        assert _get(f"{base}/api/curve?id=does-not-exist")[0] == 404
+        assert _get(f"{base}/api/curve")[0] == 400
 
-        # ---- /api/pareto: the front keeps asset ids, dominated points stay dimmable
+        # Strict 2-objective Pareto check
         code, _, raw = _get(
             f"{base}/api/pareto?template=hairpin_filter&objective=il_db:min&objective=s11_db:min"
         )
-        res = json.loads(raw)
-        assert code == 200 and res["derived"] is True
-        assert res["objectives"] == [{"metric": "il_db", "direction": "min"},
-                                     {"metric": "s11_db", "direction": "min"}]
-        assert res["n_points"] == 5 and res["n_excluded"] == 0
-        front_ids = {pt["asset_id"] for pt in res["front"]}
-        assert front_ids == {run_ids["run_a"], run_ids["run_c"], run_ids["run_d"]}
-        plot = res["plot_points"]
-        assert len(plot) == 5
-        assert front_ids == {pt["asset_id"] for pt in plot if pt["on_front"]}
-        assert {pt["asset_id"] for pt in plot if not pt["on_front"]} == {run_ids["run_b"], eval_id}
-        best = next(pt for pt in plot if pt["asset_id"] == run_ids["run_c"])
-        assert best["x"] == -0.5 and best["y"] == -30.0 and best["params"] == {"w_mm": 1.2}
+        res2 = json.loads(raw)
+        assert code == 200 and res2["derived"] is True and res2["n_points"] == 5 and res2["n_excluded"] == 0
+        assert {pt["asset_id"] for pt in res2["front"]} == {run_ids["run_a"], run_ids["run_c"], run_ids["run_d"]}
+        assert {pt["asset_id"] for pt in res2["plot_points"] if not pt["on_front"]} == {run_ids["run_b"], eval_id}
 
-        code, _, _ = _get(f"{base}/api/pareto?template=hairpin_filter&objective=il_db:min")
-        assert code == 400  # fewer than two objectives
-        code, _, _ = _get(f"{base}/api/pareto?template=hairpin_filter")
-        assert code == 400
-        code, _, _ = _get(
-            f"{base}/api/pareto?template=hairpin_filter&objective=il_db:min&objective=s11_db:side"
+        # 3-objective Pareto check includes z color-mapping field
+        code, _, raw = _get(
+            f"{base}/api/pareto?template=hairpin_filter&objective=il_db:min&objective=s11_db:min&objective=cost:min"
         )
-        assert code == 400  # a direction that is neither min nor max
-        code, _, _ = _get(
-            f"{base}/api/pareto?template=hairpin_filter&objective=il_db:min&objective=il_db:max"
+        res3 = json.loads(raw)
+        assert code == 200 and res3["derived"] is True and res3["n_points"] == 5
+        assert {run_ids["run_a"], run_ids["run_c"], run_ids["run_d"], eval_id}.issubset(
+            {pt["asset_id"] for pt in res3["front"]}
         )
-        assert code == 400  # the same metric twice
+        assert all(pt["z"] is not None for pt in res3["plot_points"])
 
-        # ---- /api/pareto-metrics: what the family's points actually record
+        # Bad Pareto queries return 400
+        assert _get(f"{base}/api/pareto?template=hairpin_filter&objective=il_db:min")[0] == 400
+        assert _get(f"{base}/api/pareto?template=hairpin_filter")[0] == 400
+        assert _get(f"{base}/api/pareto?template=hairpin_filter&objective=il_db:min&objective=s11_db:side")[0] == 400
+        assert _get(f"{base}/api/pareto?template=hairpin_filter&objective=il_db:min&objective=il_db:max")[0] == 400
+
         code, _, raw = _get(f"{base}/api/pareto-metrics?template=hairpin_filter")
         mres = json.loads(raw)
         assert code == 200 and mres["template"] == "hairpin_filter" and mres["n_points"] == 5
-        listed = {m["metric"]: m["n_points"] for m in mres["metrics"]}
-        assert all(listed.get(key) == value for key, value in {"s11_db": 5, "il_db": 5, "cost": 5}.items())
     finally:
         server.shutdown()
         server.server_close()

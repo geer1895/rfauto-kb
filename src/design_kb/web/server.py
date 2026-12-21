@@ -1,0 +1,1094 @@
+"""Read-only local loopback HTTP server for the Loop Bench v3.1 web workbench."""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+from ..acceleration import build_acceleration_plan, nearest_eval_lookup
+from ..config import LibraryConfig
+from ..connectors.sparam_file import read_curve
+from ..context import context_pack
+from ..pareto import _drop_unrecorded_cost, _gather_points, compute_pareto_front
+from ..prior_export import parse_bound_flag
+from ..service import (
+    compare_design_assets,
+    diagnose_design_issue,
+    export_prior_spec,
+    find_designs_by_spec,
+    prior_bounds,
+    search_assets,
+    verify_answer_citations,
+)
+from ..store import Store
+from ..synonyms import load_library_synonyms
+from ..vectors import encoder_cached, reranker_cached
+from ..waveforms import search_by_mask
+from ..worked_case import build_worked_case
+from . import demo_fallback
+
+MAX_POST_BYTES = 16 * 1024 * 1024  # 16 MiB hard cap on POST bodies
+_MAX_CURVE_POINTS = 500
+_STATIC_DIR = (Path(__file__).resolve().parent.parent / "web_static").resolve()
+
+_CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'"
+
+_STATIC_MIME: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json; charset=utf-8",
+}
+
+_STATIC_ALLOWLIST: frozenset[str] = frozenset({
+    "index.html",
+    "tokens.css",
+    "app.css",
+    "state.js",
+    "api.js",
+    "i18n.js",
+    "guide.js",
+    "viz.js",
+    "view_search.js",
+    "view_case.js",
+    "view_design.js",
+    "view_charts.js",
+    "view_verify.js",
+    "app.js",
+})
+
+
+def _sanitize_json(value: Any) -> Any:
+    """Recursively replace non-finite floats (NaN/Inf/-Inf) with None for strict JSON."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json(item) for item in value]
+    return value
+
+
+def _known_templates(store: Store) -> list[str]:
+    names: set[str] = set()
+    for row in store.conn.execute(
+        "SELECT fields_json FROM assets WHERE kind IN ('design_run', 'sensitivity_ranking')"
+    ):
+        fields = json.loads(row["fields_json"] or "{}")
+        for key in ("template_family", "template"):
+            val = fields.get(key)
+            if isinstance(val, str) and val.strip():
+                names.add(val.strip())
+    return sorted(names)
+
+
+def _parse_float(raw: str | None) -> float | None:
+    if raw is None or not raw.strip():
+        return None
+    val = float(raw.strip())
+    if not math.isfinite(val):
+        raise ValueError(f"expected finite number, got {raw!r}")
+    return val
+
+
+def _parse_bool(raw: str | None) -> bool:
+    return bool(raw and raw.strip().lower() in ("1", "true", "yes", "on"))
+
+
+def _band_of(fields: dict[str, Any]) -> list[float] | None:
+    for key in ("band_ghz", "freq_range_ghz"):
+        value = fields.get(key)
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            try:
+                low, high = float(value[0]), float(value[1])
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(low) and math.isfinite(high):
+                return [min(low, high), max(low, high)]
+    return None
+
+
+def _locate_curve_file(config: LibraryConfig, asset: dict[str, Any]) -> tuple[Path | None, str, str]:
+    fields = asset.get("fields") or {}
+    rel_file = str(fields.get("file") or "").strip()
+    named = Path(rel_file) if rel_file else None
+    if named is not None and (named.is_absolute() or ".." in named.parts):
+        named = None
+    first_label = ""
+    archive = False
+    for entry in asset.get("files") or []:
+        root_name = str(entry.get("root") or "")
+        rel_path = str(entry.get("rel_path") or "")
+        if not first_label:
+            first_label = f"{root_name}:{rel_path}"
+        root = config.root(root_name)
+        if root is None or not rel_path:
+            continue
+        if "#" in rel_path:
+            archive = True
+            continue
+        base = Path(root.path) / rel_path
+        candidates = []
+        if named is not None:
+            candidates.append(base.parent / named)
+            if base.name == named.name:
+                candidates.append(base)
+        else:
+            candidates.append(base)
+        for candidate in candidates:
+            if candidate.is_file():
+                shown = candidate.relative_to(Path(root.path)).as_posix()
+                return candidate, f"{root_name}:{shown}", ""
+    if archive:
+        return None, first_label, "the source file is a member of an archive and cannot be read from the web page"
+    return None, first_label, "the source file was not found on disk under the recorded root"
+
+
+def _curve_payload(
+    store: Store,
+    lock: threading.RLock,
+    config: LibraryConfig,
+    asset_id: str,
+) -> tuple[int, dict[str, Any]]:
+    """Build ``/api/curve`` response, keeping disk reads strictly outside SQLite lock."""
+    with lock:
+        asset = store.get_asset(asset_id)
+        if asset is None:
+            return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {asset_id}"}
+        if asset.get("kind") != "s_param":
+            return HTTPStatus.NOT_FOUND, {
+                "error": f"asset {asset_id} is a {asset.get('kind')!r} record, not an S-parameter curve"
+            }
+        fields = asset.get("fields") or {}
+        band = _band_of(fields)
+        if band is None and fields.get("run_id"):
+            row = store.conn.execute(
+                "SELECT fields_json FROM assets WHERE kind = 'design_run' "
+                "AND json_extract(fields_json, '$.run_id') = ? LIMIT 1",
+                (str(fields["run_id"]),),
+            ).fetchone()
+            if row is not None:
+                band = _band_of(json.loads(row[0] or "{}"))
+
+    # File location and Touchstone/CSV parsing happen outside the DB lock.
+    path, file_label, why = _locate_curve_file(config, asset)
+    out: dict[str, Any] = {
+        "asset_id": asset_id,
+        "title": asset.get("title"),
+        "file": file_label,
+        "format": None,
+        "freq_hz": [],
+        "db": {},
+        "s11": None,
+        "band_ghz": band,
+        "note": why,
+    }
+    if path is None:
+        return HTTPStatus.OK, out
+    try:
+        curve = read_curve(path, max_points=_MAX_CURVE_POINTS)
+    except (OSError, ValueError) as exc:
+        out["note"] = f"the curve file could not be read as S-parameters: {exc}"
+        return HTTPStatus.OK, out
+
+    data_format = curve["format"]
+    names = sorted(curve["s"])
+    axis = curve["freq_hz"]
+    points: list[tuple[float, dict[str, float | None], list[float] | None]] = []
+    skipped = 0
+    for index, frequency in enumerate(axis):
+        frequency = float(frequency)
+        if not math.isfinite(frequency):
+            skipped += 1
+            continue
+        row_db: dict[str, float | None] = {}
+        s11_pair: list[float] | None = None
+        usable = True
+        for name in names:
+            pair = curve["s"][name][index]
+            try:
+                re_part, im_part = float(pair[0]), float(pair[1])
+            except (TypeError, ValueError):
+                usable = False
+                break
+            if not (math.isfinite(re_part) and math.isfinite(im_part)):
+                usable = False
+                break
+            square = re_part * re_part + im_part * im_part
+            row_db[name] = 10.0 * math.log10(square) if square > 0.0 else None
+            if name == "11":
+                s11_pair = [re_part, im_part]
+        if not usable:
+            skipped += 1
+            continue
+        points.append((frequency, row_db, s11_pair))
+
+    notes: list[str] = []
+    if why:
+        notes.append(why)
+    read_total = int(curve.get("n_points_file") or 0)
+    if points and read_total > len(points):
+        notes.append(
+            f"the sweep holds {read_total} points; {len(points)} are drawn, evenly spaced with the ends kept"
+        )
+    if skipped:
+        notes.append(f"{skipped} point(s) were skipped: a non-finite frequency or pair")
+    if any(triple[1][name] is None for triple in points for name in names):
+        notes.append(
+            "a magnitude recorded as exactly 0 has no finite dB: it is drawn as null, not a clamped number"
+        )
+    # Wave 1B read_curve returns complex [re, im] for RI, MA, and DB (dB-angle).
+    has_phase = data_format in ("RI", "MA", "DB")
+    if not any(triple[2] is not None for triple in points):
+        notes.append("no S11 pair is recorded in this file, so there is nothing to draw on a Smith chart")
+    out.update({
+        "format": data_format,
+        "freq_hz": [triple[0] for triple in points],
+        "db": {f"S{name}": [triple[1][name] for triple in points] for name in names},
+        "s11": (
+            [triple[2] for triple in points]
+            if has_phase and any(triple[2] is not None for triple in points)
+            else None
+        ),
+        "note": "; ".join(notes),
+    })
+    return HTTPStatus.OK, out
+
+
+def _parse_objective(raw: str) -> tuple[str, str]:
+    name, separator, direction = raw.strip().rpartition(":")
+    if not separator:
+        name, direction = raw.strip(), "min"
+    else:
+        name, direction = name.strip(), direction.strip().lower()
+    if not name:
+        raise ValueError(f"an objective needs a metric name, got {raw!r}")
+    if direction not in ("min", "max"):
+        raise ValueError(f"the objective direction must be min or max, got {direction!r}")
+    return name, direction
+
+
+def _recorded_metric(record: dict[str, Any], name: str) -> float | None:
+    for container in (record.get("metrics"), record.get("outcome")):
+        if isinstance(container, dict):
+            value = container.get(name)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                return float(value)
+    if name == "cost":
+        value = record.get("cost")
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            return float(value)
+    return None
+
+
+def _pareto_plot_points(
+    store: Store,
+    ranked: list[dict[str, Any]],
+    objectives: list[tuple[str, str]],
+) -> list[dict[str, Any]]:
+    ids = [pt["asset_id"] for pt in ranked if pt.get("asset_id")]
+    recorded: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(ids), 400):
+        chunk = ids[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        for row in store.conn.execute(
+            "SELECT asset_id, "
+            "json_extract(fields_json, '$.params'), json_extract(fields_json, '$.metrics'), "
+            "json_extract(fields_json, '$.outcome'), json_extract(fields_json, '$.cost') "
+            f"FROM assets WHERE asset_id IN ({marks})",
+            chunk,
+        ):
+            recorded[row[0]] = {
+                "params": json.loads(row[1]) if row[1] else None,
+                "metrics": json.loads(row[2]) if row[2] else None,
+                "outcome": json.loads(row[3]) if row[3] else None,
+                "cost": row[4],
+            }
+    third_metric = objectives[2][0] if len(objectives) >= 3 else None
+    plot: list[dict[str, Any]] = []
+    for pt in ranked:
+        record = recorded.get(pt.get("asset_id"))
+        if record is None:
+            continue
+        metrics = record["metrics"] if isinstance(record["metrics"], dict) else record["outcome"]
+        plot.append({
+            "asset_id": pt.get("asset_id"),
+            "run_id": pt.get("run_id"),
+            "rank": pt.get("rank"),
+            "on_front": pt.get("on_front"),
+            "params": record["params"],
+            "metrics": metrics,
+            "cost": record["cost"],
+            "x": _recorded_metric(record, objectives[0][0]),
+            "y": _recorded_metric(record, objectives[1][0]),
+            "z": _recorded_metric(record, third_metric) if third_metric else None,
+        })
+    return plot
+
+
+def _pareto_metrics(store: Store, template: str, *, allow_fake: bool) -> dict[str, Any]:
+    points, _fake_excluded = _gather_points(store, template, real_only=not allow_fake, limit=None)
+    _drop_unrecorded_cost(store, points)
+    counts: dict[str, int] = {}
+    for pt in points:
+        names: set[str] = set()
+        metrics = pt.get("metrics")
+        if isinstance(metrics, dict):
+            names.update(str(key) for key, value in metrics.items() if isinstance(value, (int, float)))
+        if isinstance(pt.get("cost"), (int, float)) and not isinstance(pt.get("cost"), bool):
+            names.add("cost")
+        for name in names:
+            counts[name] = counts.get(name, 0) + 1
+    return {
+        "template": template,
+        "n_points": len(points),
+        "metrics": [
+            {"metric": name, "n_points": counts[name]}
+            for name in sorted(counts, key=lambda item: (-counts[item], item))
+        ],
+    }
+
+
+def _resolve_static(name: str) -> tuple[Path | None, str]:
+    """Validate and resolve a static filename strictly under ``_STATIC_DIR``."""
+    if not name or "/" in name or "\\" in name or "\x00" in name or ".." in name:
+        return None, ""
+    if name not in _STATIC_ALLOWLIST:
+        return None, ""
+    candidate = (_STATIC_DIR / name).resolve()
+    try:
+        candidate.relative_to(_STATIC_DIR)
+    except ValueError:
+        return None, ""
+    if not candidate.is_file():
+        return None, ""
+    mime = _STATIC_MIME.get(candidate.suffix.lower(), "application/octet-stream")
+    return candidate, mime
+
+
+def _parse_nearest_params(qs: dict[str, list[str]]) -> dict[str, float]:
+    params: dict[str, float] = {}
+    raw_json = (qs.get("params") or [""])[0].strip()
+    if raw_json:
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, dict):
+            raise ValueError("params JSON must be an object mapping parameter names to numbers")
+        for k, v in parsed.items():
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                raise ValueError(f"parameter {k!r} must be a finite number")
+            params[str(k)] = float(v)
+    reserved = {"template", "band", "substrate", "k", "params", "limit"}
+    for key, vals in qs.items():
+        if key in reserved or not vals:
+            continue
+        if key.startswith("param."):
+            pname = key[len("param.") :].strip()
+            if pname:
+                val = _parse_float(vals[0])
+                if val is not None:
+                    params[pname] = val
+        elif key.strip():
+            val = _parse_float(vals[0])
+            if val is not None:
+                params[key.strip()] = val
+    return params
+
+
+def build_app(
+    home: str | Path | None = None,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8780,
+) -> tuple[ThreadingHTTPServer, Store]:
+    """Create the local HTTP web UI server and return ``(server, store)``."""
+    config = LibraryConfig.load(home)
+    store = Store.open(config.home / "dkb.sqlite3", threaded=True)
+    lock = threading.RLock()
+
+    def _encoder() -> Any:
+        spec = config.models.vector_encoder
+        return encoder_cached(spec) if spec else None
+
+    def _reranker() -> Any:
+        spec = config.models.reranker
+        return reranker_cached(spec) if spec else None
+
+    def _synonyms() -> tuple[tuple[str, ...], ...]:
+        return load_library_synonyms(config) if config.search.query_expansion else ()
+
+    def _is_empty() -> bool:
+        with lock:
+            row = store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()
+            return int(row[0]) == 0 if row else True
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _security_headers(self) -> None:
+            self.send_header("Content-Security-Policy", _CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+
+        def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self._security_headers()
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_json(self, status: int, payload: Any) -> None:
+            clean = _sanitize_json(payload)
+            body = json.dumps(clean, allow_nan=False, ensure_ascii=False, default=str).encode("utf-8")
+            self._send_bytes(status, "application/json; charset=utf-8", body)
+
+        def _serve_static(self, name: str) -> None:
+            target, mime = _resolve_static(name)
+            if target is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"static file not found: {name}"})
+                return
+            try:
+                body = target.read_bytes()
+            except OSError:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"static file unreadable: {name}"})
+                return
+            self._send_bytes(HTTPStatus.OK, mime, body)
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            if path in ("/", "/index.html"):
+                self._serve_static("index.html")
+                return
+
+            if path.startswith("/static/"):
+                name = unquote(path[len("/static/") :])
+                self._serve_static(name)
+                return
+
+            if path == "/api/demo-status":
+                with lock:
+                    row = store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()
+                    n_assets = int(row[0]) if row else 0
+                    tpls = _known_templates(store)
+                is_demo = n_assets == 0
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "demo_fallback": is_demo,
+                        "assets": n_assets,
+                        "templates": [demo_fallback.DEMO_TEMPLATE] if is_demo else tpls,
+                        "note": demo_fallback.DEMO_NOTE if is_demo else "",
+                    },
+                )
+                return
+
+            if path == "/api/status":
+                with lock:
+                    data = store.status()
+                    data["templates"] = _known_templates(store)
+                is_demo = int(data.get("assets") or 0) == 0
+                data["demo_fallback"] = is_demo
+                data["models"] = {
+                    "vector_encoder": config.models.vector_encoder,
+                    "reranker": config.models.reranker,
+                }
+                data["search"] = {
+                    "query_expansion": config.search.query_expansion,
+                    "synonyms_file": bool(config.search.synonyms_file),
+                }
+                if is_demo:
+                    data = demo_fallback.demo_status(data)
+                self._send_json(HTTPStatus.OK, data)
+                return
+
+            if path == "/api/search":
+                q = (qs.get("q") or [""])[0].strip() or None
+                mode = (qs.get("mode") or ["auto"])[0]
+                kinds = [v.strip() for v in qs.get("kind", []) if v.strip()]
+                roots = [v.strip() for v in qs.get("root", []) if v.strip()]
+                expand_param = (qs.get("expand") or [""])[0].strip().lower()
+                use_expand = (
+                    expand_param in ("1", "true", "yes")
+                    if expand_param
+                    else config.search.query_expansion
+                )
+                try:
+                    limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
+                    offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit and offset must be integers"})
+                    return
+                if _is_empty():
+                    self._send_json(
+                        HTTPStatus.OK,
+                        demo_fallback.demo_search(q=q, kinds=kinds or None, limit=limit, offset=offset),
+                    )
+                    return
+                # Initialize ONNX encoder/reranker and load synonyms OUTSIDE the SQLite lock.
+                try:
+                    enc = _encoder() if mode != "word" else None
+                    rr = _reranker() if mode not in ("word", "vector") else None
+                    extra = _synonyms() if use_expand else ()
+                except (ValueError, RuntimeError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "total": 0, "hits": []})
+                    return
+                with lock:
+                    try:
+                        res = search_assets(
+                            store,
+                            text=q,
+                            kinds=kinds or None,
+                            roots=roots or None,
+                            limit=limit,
+                            offset=offset,
+                            encoder=enc,
+                            reranker=rr,
+                            mode=mode,
+                            expand=use_expand,
+                            extra_synonyms=extra,
+                        )
+                    except (ValueError, RuntimeError, OSError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "total": 0, "hits": []})
+                        return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path.startswith("/api/asset/"):
+                aid = unquote(path[len("/api/asset/") :]).strip()
+                if _is_empty():
+                    asset = demo_fallback.demo_get_asset(aid)
+                else:
+                    with lock:
+                        asset = store.get_asset(aid)
+                if asset is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"no such asset: {aid}"})
+                    return
+                self._send_json(HTTPStatus.OK, asset)
+                return
+
+            if path == "/api/context":
+                q = (qs.get("q") or [""])[0].strip()
+                if not q:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "query parameter q is required"})
+                    return
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                try:
+                    budget = max(200, min(int((qs.get("budget") or ["6000"])[0]), 50000))
+                except ValueError:
+                    budget = 6000
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_context(q))
+                    return
+                enc = _encoder()
+                rr = _reranker()
+                with lock:
+                    pack = context_pack(
+                        store,
+                        q,
+                        budget_chars=budget,
+                        allow_fake=allow_fake,
+                        encoder=enc,
+                        reranker=rr,
+                    )
+                self._send_json(HTTPStatus.OK, pack)
+                return
+
+            if path == "/api/prior":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                method = (qs.get("method") or ["iqr"])[0].strip() or "iqr"
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                fidelity = (qs.get("fidelity") or [""])[0].strip() or None
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_prior(template, method=method))
+                    return
+                try:
+                    f0 = _parse_float((qs.get("f0") or [""])[0])
+                    top = max(1, min(int((qs.get("top") or ["5"])[0]), 50))
+                    raw_band = (qs.get("band") or [""])[0].strip()
+                    band = [float(x) for x in raw_band.split(",") if x.strip()] if raw_band else None
+                    with lock:
+                        res = prior_bounds(
+                            store,
+                            template,
+                            band_ghz=band,
+                            f0_ghz=f0,
+                            substrate=substrate,
+                            top_k=top,
+                            fidelity=fidelity,
+                            allow_fake=allow_fake,
+                            method=method,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/diagnose":
+                q = (qs.get("q") or [""])[0].strip()
+                template = (qs.get("template") or [""])[0].strip() or None
+                symptom = (qs.get("symptom") or [""])[0].strip()
+                if not (q or template or symptom):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "provide q, template, or symptom"})
+                    return
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                method = (qs.get("method") or ["iqr"])[0].strip() or "iqr"
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_diagnose(q, template))
+                    return
+                try:
+                    f0 = _parse_float((qs.get("f0") or [""])[0])
+                    top = max(1, min(int((qs.get("top") or ["5"])[0]), 25))
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                # ONNX init and synonym loading outside SQLite lock.
+                enc = _encoder()
+                rr = _reranker()
+                extra = _synonyms()
+                with lock:
+                    try:
+                        res = diagnose_design_issue(
+                            store,
+                            query=q,
+                            template_family=template,
+                            symptom=symptom,
+                            f0_ghz=f0,
+                            substrate=substrate,
+                            top_k=top,
+                            allow_fake=allow_fake,
+                            bounds_method=method,
+                            encoder=enc,
+                            reranker=rr,
+                            expand=config.search.query_expansion,
+                            extra_synonyms=extra,
+                        )
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                        return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/prior-spec":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                method = (qs.get("method") or ["iqr"])[0].strip() or "iqr"
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                fidelity = (qs.get("fidelity") or [""])[0].strip() or None
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_prior_spec(template, method=method))
+                    return
+                try:
+                    f0 = _parse_float((qs.get("f0") or [""])[0])
+                    seeds = max(0, min(int((qs.get("seeds") or ["3"])[0]), 20))
+                    raw_band = (qs.get("band") or [""])[0].strip()
+                    band = [float(x) for x in raw_band.split(",") if x.strip()] if raw_band else None
+                    t_bounds = dict(parse_bound_flag(item) for item in qs.get("target_bound", []) if item.strip())
+                    with lock:
+                        res = export_prior_spec(
+                            store,
+                            template,
+                            target_bounds=t_bounds or None,
+                            band_ghz=band,
+                            f0_ghz=f0,
+                            substrate=substrate,
+                            fidelity=fidelity,
+                            allow_fake=allow_fake,
+                            method=method,
+                            n_diverse_seeds=seeds,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/compare":
+                raw_ids = list(qs.get("id", []))
+                for csv_ids in qs.get("ids", []):
+                    raw_ids.extend(part.strip() for part in csv_ids.split(",") if part.strip())
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_compare(raw_ids))
+                    return
+                try:
+                    with lock:
+                        res = compare_design_assets(store, raw_ids)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/find":
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                template = (qs.get("template") or [""])[0].strip() or None
+                fidelity = (qs.get("fidelity") or [""])[0].strip() or None
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_find())
+                    return
+                try:
+                    f0 = _parse_float((qs.get("f0") or [""])[0])
+                    s11_max = _parse_float((qs.get("s11_max") or [""])[0])
+                    s21_min = _parse_float((qs.get("s21_min") or [""])[0])
+                    ports_raw = (qs.get("ports") or [""])[0].strip()
+                    ports = int(ports_raw) if ports_raw else None
+                    limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
+                    raw_band = (qs.get("band") or [""])[0].strip()
+                    band = [float(x) for x in raw_band.split(",") if x.strip()] if raw_band else None
+                    with lock:
+                        res = find_designs_by_spec(
+                            store,
+                            f0_ghz=f0,
+                            band_ghz=band,
+                            s11_max_db=s11_max,
+                            s21_min_db=s21_min,
+                            n_ports=ports,
+                            substrate=substrate,
+                            template_family=template,
+                            fidelity=fidelity,
+                            allow_fake=allow_fake,
+                            limit=limit,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/curve":
+                asset_id = (qs.get("id") or [""])[0].strip()
+                if not asset_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "id parameter is required"})
+                    return
+                if _is_empty():
+                    status, payload = demo_fallback.demo_curve_payload(asset_id)
+                    self._send_json(status, payload)
+                    return
+                try:
+                    status, payload = _curve_payload(store, lock, config, asset_id)
+                except Exception as exc:  # noqa: BLE001 a drawing aid must answer, never 500
+                    status = HTTPStatus.OK
+                    payload = {
+                        "asset_id": asset_id,
+                        "title": None,
+                        "file": None,
+                        "format": None,
+                        "freq_hz": [],
+                        "db": {},
+                        "s11": None,
+                        "band_ghz": None,
+                        "note": f"the curve could not be prepared: {exc}",
+                    }
+                self._send_json(status, payload)
+                return
+
+            if path == "/api/pareto":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                try:
+                    objectives = [_parse_objective(raw) for raw in qs.get("objective", []) if raw.strip()]
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if len(objectives) < 2:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "error": "at least two objectives are needed, each given as objective=metric:min "
+                            "or objective=metric:max",
+                        },
+                    )
+                    return
+                if len({name for name, _direction in objectives}) != len(objectives):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "the same metric was given twice"})
+                    return
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_pareto(template, objectives))
+                    return
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                raw_limit = (qs.get("limit") or [""])[0].strip()
+                try:
+                    limit = max(1, min(int(raw_limit), 20000)) if raw_limit else None
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
+                    return
+                parsed_obj = [{"metric": name, "direction": direction} for name, direction in objectives]
+                with lock:
+                    try:
+                        res = compute_pareto_front(
+                            store, template, parsed_obj, real_only=not allow_fake, limit=limit
+                        )
+                        res["plot_points"] = _pareto_plot_points(store, res["ranks"], objectives)
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                        return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/pareto-metrics":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_pareto_metrics(template))
+                    return
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                with lock:
+                    res = _pareto_metrics(store, template, allow_fake=allow_fake)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/case":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                band = (qs.get("band") or [""])[0].strip() or None
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                real_only = _parse_bool((qs.get("real_only") or [""])[0])
+                try:
+                    max_chars = max(500, min(int((qs.get("max_chars") or ["12000"])[0]), 60000))
+                except ValueError:
+                    max_chars = 12000
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_worked_case(template))
+                    return
+                try:
+                    with lock:
+                        card = build_worked_case(
+                            store,
+                            template,
+                            band=band,
+                            substrate=substrate,
+                            real_solver_only=real_only,
+                            max_chars=max_chars,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, card)
+                return
+
+            if path == "/api/accelerate":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                band = (qs.get("band") or [""])[0].strip() or None
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                real_only = _parse_bool((qs.get("real_only") or [""])[0])
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_acceleration_plan(template))
+                    return
+                try:
+                    with lock:
+                        plan = build_acceleration_plan(
+                            store,
+                            template,
+                            band=band,
+                            substrate=substrate,
+                            real_solver_only=real_only,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, plan)
+                return
+
+            if path == "/api/nearest-eval":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                band = (qs.get("band") or [""])[0].strip() or None
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                try:
+                    k = max(1, min(int((qs.get("k") or ["5"])[0]), 50))
+                    params = _parse_nearest_params(qs)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if not params:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "provide at least one numeric parameter via params={...} or query flags"},
+                    )
+                    return
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_nearest_eval(template, params, k=k))
+                    return
+                try:
+                    with lock:
+                        res = nearest_eval_lookup(
+                            store,
+                            template,
+                            params,
+                            band=band,
+                            substrate=substrate,
+                            k=k,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/wave-search":
+                try:
+                    f_min = _parse_float((qs.get("f_min") or [""])[0])
+                    f_max = _parse_float((qs.get("f_max") or [""])[0])
+                    s11_max = _parse_float((qs.get("s11_max") or [""])[0])
+                    s21_min = _parse_float((qs.get("s21_min") or [""])[0])
+                    s21_max = _parse_float((qs.get("s21_max") or [""])[0])
+                    ports_raw = (qs.get("ports") or [""])[0].strip()
+                    n_ports = int(ports_raw) if ports_raw else None
+                    limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if f_min is None or f_max is None:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "f_min and f_max (in GHz) are required"},
+                    )
+                    return
+                if f_max < f_min:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "f_max must be >= f_min"})
+                    return
+                if _is_empty():
+                    self._send_json(
+                        HTTPStatus.OK,
+                        demo_fallback.demo_wave_search(
+                            f_min_ghz=f_min,
+                            f_max_ghz=f_max,
+                            s11_max_db=s11_max,
+                            s21_min_db=s21_min,
+                        ),
+                    )
+                    return
+                with lock:
+                    rows = search_by_mask(
+                        store,
+                        f_min_ghz=f_min,
+                        f_max_ghz=f_max,
+                        s11_max_db=s11_max,
+                        s21_min_db=s21_min,
+                        s21_max_db=s21_max,
+                        n_ports=n_ports,
+                        limit=limit,
+                    )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "results": rows,
+                        "query": {
+                            "f_min_ghz": f_min,
+                            "f_max_ghz": f_max,
+                            "s11_max_db": s11_max,
+                            "s21_min_db": s21_min,
+                            "s21_max_db": s21_max,
+                            "n_ports": n_ports,
+                        },
+                        "derived": True,
+                    },
+                )
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {path}"})
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path != "/api/verify":
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {parsed.path}"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+                return
+            if length > MAX_POST_BYTES:
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {"error": f"request body exceeds limit ({MAX_POST_BYTES} bytes)"},
+                )
+                return
+            if length <= 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"request body must be 1..{MAX_POST_BYTES} bytes"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"invalid JSON: {exc}"})
+                return
+            claims = (
+                payload
+                if isinstance(payload, list)
+                else payload.get("citations")
+                if isinstance(payload, dict)
+                else None
+            )
+            if not isinstance(claims, list):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "expected a JSON list or {'citations': [...]}"},
+                )
+                return
+            if _is_empty():
+                self._send_json(HTTPStatus.OK, demo_fallback.demo_verify(claims))
+                return
+            with lock:
+                report = verify_answer_citations(store, claims)
+            self._send_json(HTTPStatus.OK, report)
+
+    server = ThreadingHTTPServer((host, int(port)), Handler)
+    return server, store
+
+
+def serve_http(
+    home: str | Path | None = None,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8780,
+) -> None:
+    """Serve the read-only local web UI until interrupted."""
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            "warning: binding to a non-loopback address exposes every indexed file to the network.",
+            flush=True,
+        )
+    server, store = build_app(home, host=host, port=port)
+    actual_port = server.server_address[1]
+    print(f"design-kb web UI listening on http://{host}:{actual_port}/", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        store.close()

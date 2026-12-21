@@ -1,0 +1,270 @@
+// Loop Bench v3.1 Workbench Bootstrap: theme, i18n, shortcuts, Ctrl+K palette, views.
+
+import { api } from './api.js';
+import { initGuide, renderGlossary, renderGuide } from './guide.js';
+import { applyDomTranslations, getLang, setLang, t } from './i18n.js';
+import { clearEl, loadPref, makeEl, savePref, state } from './state.js';
+import { initCaseView } from './view_case.js';
+import { initChartsView } from './view_charts.js';
+import { initDesignView } from './view_design.js';
+import { initSearchView } from './view_search.js';
+import { initVerifyView } from './view_verify.js';
+
+const TAB_ORDER = ['search', 'case', 'design', 'charts', 'verify'];
+
+let chartsCtrl = null;
+let caseCtrl = null;
+let verifyCtrl = null;
+
+function switchTab(name) {
+  state.activeTab = name;
+  document.querySelectorAll('.nav-tab').forEach((b) => {
+    b.classList.toggle('active', b.getAttribute('data-tab') === name);
+  });
+  document.querySelectorAll('.pane').forEach((p) => {
+    p.classList.toggle('active', p.id === `pane-${name}`);
+  });
+}
+
+function applyTheme(theme) {
+  const next = theme === 'light' ? 'light' : 'dark';
+  state.theme = next;
+  document.documentElement.dataset.theme = next;
+  savePref('dkb-theme', next);
+  document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+    btn.classList.toggle('active', btn.getAttribute('data-set-theme') === next);
+  });
+  if (chartsCtrl) chartsCtrl.redrawChartsForTheme();
+}
+
+function updateStatusText() {
+  const d = state.status;
+  if (!d) return;
+  const statsEl = document.getElementById('stats');
+  const roots = (d.roots || []).map((r) => r.name).join(', ') || '-';
+  statsEl.textContent = t('status.summary', {
+    files: Number(d.files || 0).toLocaleString(),
+    assets: Number(d.assets || 0).toLocaleString(),
+    roots,
+  });
+  const enc = (d.models && d.models.vector_encoder) || 'off';
+  const rr = (d.models && d.models.reranker) || 'off';
+  const exp = d.search && d.search.query_expansion ? 'on' : 'off';
+  document.getElementById('models').textContent = `enc:${enc} | rr:${rr} | exp:${exp}`;
+}
+
+function applyLanguage(lang) {
+  const next = setLang(lang);
+  state.lang = next;
+  document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN';
+  savePref('dkb-lang', next);
+  document.querySelectorAll('[data-set-lang]').forEach((btn) => {
+    btn.classList.toggle('active', btn.getAttribute('data-set-lang') === next);
+  });
+  applyDomTranslations(document);
+  updateStatusText();
+  renderGlossary();
+  if (document.getElementById('guideDlg')?.open) renderGuide();
+  if (caseCtrl) caseCtrl.rerender();
+  if (chartsCtrl) chartsCtrl.redrawChartsForTheme();
+}
+
+async function openAsset(id) {
+  const { ok, data } = await api.asset(id);
+  if (!ok || !data) return;
+  document.getElementById('dlgTitle').textContent = `[${data.kind}] ${data.title}`;
+  const files = (data.files || []).map((f) => `${f.root}:${f.rel_path || f.path || ''}`).join(' | ');
+  document.getElementById('dlgSrc').textContent = `${files}${data.locator ? ` (${data.locator})` : ''}  id=${data.asset_id}`;
+  document.getElementById('dlgText').textContent = data.text || '(empty)';
+  document.getElementById('dlgFields').textContent = JSON.stringify(data.fields || {}, null, 2);
+  document.getElementById('dlg').showModal();
+}
+
+function verifyCitations(citations) {
+  switchTab('verify');
+  if (verifyCtrl) verifyCtrl.loadAndVerify(citations);
+}
+
+// ---- Command Palette (Ctrl+K)
+function initCommandPalette() {
+  const dlg = document.getElementById('cmdDlg');
+  const input = document.getElementById('cmdInput');
+  const listEl = document.getElementById('cmdList');
+  let items = [];
+  let activeIdx = 0;
+  let timer = null;
+
+  function renderList() {
+    clearEl(listEl);
+    items.forEach((it, i) => {
+      const btn = makeEl('button', 'cmd-item' + (i === activeIdx ? ' selected' : ''));
+      btn.type = 'button';
+      btn.appendChild(makeEl('span', '', it.label));
+      btn.appendChild(makeEl('span', 'cmd-item-sub', it.sub));
+      btn.addEventListener('click', () => {
+        dlg.close();
+        it.action();
+      });
+      listEl.appendChild(btn);
+    });
+  }
+
+  async function refresh(query) {
+    const q = query.trim().toLowerCase();
+    const viewItems = TAB_ORDER.map((tab, idx) => ({
+      label: t(`tab.${tab}`),
+      sub: `${t('cmd.viewsGroup')} · ${idx}`,
+      action: () => switchTab(tab),
+    })).filter((it) => !q || it.label.toLowerCase().includes(q));
+
+    const tplItems = state.templates
+      .filter((tpl) => !q || tpl.toLowerCase().includes(q))
+      .slice(0, 8)
+      .map((tpl) => ({
+        label: tpl,
+        sub: t('cmd.tplGroup'),
+        action: () => {
+          switchTab('case');
+          if (caseCtrl) caseCtrl.loadCase(tpl);
+        },
+      }));
+
+    items = viewItems.concat(tplItems);
+    activeIdx = 0;
+    renderList();
+
+    if (q.length >= 2) {
+      const { data } = await api.search({ q: query.trim(), mode: 'word', limit: '6' });
+      const assetItems = (data.hits || []).map((h) => ({
+        label: `[${h.kind}] ${h.title}`,
+        sub: t('cmd.assetGroup'),
+        action: () => openAsset(h.asset_id),
+      }));
+      if (dlg.open && input.value.trim().toLowerCase() === q) {
+        items = viewItems.concat(tplItems, assetItems);
+        activeIdx = 0;
+        renderList();
+      }
+    }
+  }
+
+  function openPalette() {
+    input.value = '';
+    dlg.showModal();
+    refresh('');
+    input.focus();
+  }
+
+  document.getElementById('btnCmdPalette').addEventListener('click', openPalette);
+  document.getElementById('cmdClose').addEventListener('click', () => dlg.close());
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => refresh(input.value), 120);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (items.length) activeIdx = (activeIdx + 1) % items.length;
+      renderList();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (items.length) activeIdx = (activeIdx - 1 + items.length) % items.length;
+      renderList();
+    } else if (e.key === 'Enter' && items[activeIdx]) {
+      e.preventDefault();
+      const chosen = items[activeIdx];
+      dlg.close();
+      chosen.action();
+    }
+  });
+
+  return { openPalette };
+}
+
+function populateTemplateSelects(templates) {
+  for (const id of ['caseTpl', 'pTpl', 'paTpl']) {
+    const sel = document.getElementById(id);
+    if (!sel) continue;
+    while (sel.options.length > 1) sel.remove(1);
+    for (const tpl of templates) {
+      const opt = makeEl('option', '', tpl);
+      opt.value = tpl;
+      sel.appendChild(opt);
+    }
+  }
+}
+
+async function loadInitialStatus() {
+  const { ok, data } = await api.status();
+  if (!ok || !data) return;
+  state.status = data;
+  state.demoFallback = Boolean(data.demo_fallback);
+  state.templates = Array.isArray(data.templates) ? data.templates : [];
+
+  document.getElementById('demoBadge').classList.toggle('hidden', !state.demoFallback);
+  document.getElementById('demoBanner').classList.toggle('hidden', !state.demoFallback);
+
+  populateTemplateSelects(state.templates);
+  updateStatusText();
+
+  if (state.templates.length) {
+    document.getElementById('caseTpl').value = state.templates[0];
+    document.getElementById('pTpl').value = state.templates[0];
+    document.getElementById('paTpl').value = state.templates[0];
+    if (chartsCtrl) chartsCtrl.loadPaMetrics();
+  }
+}
+
+function bootstrap() {
+  const savedTheme = loadPref('dkb-theme', 'dark');
+  const savedLang = loadPref('dkb-lang', getLang());
+
+  initSearchView({ openAsset });
+  caseCtrl = initCaseView({ openAsset, verifyCitations });
+  initDesignView({ openAsset, verifyCitations });
+  chartsCtrl = initChartsView({ openAsset });
+  verifyCtrl = initVerifyView({ openAsset });
+  initGuide();
+  const palette = initCommandPalette();
+
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+  });
+  document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => applyTheme(btn.getAttribute('data-set-theme')));
+  });
+  document.querySelectorAll('[data-set-lang]').forEach((btn) => {
+    btn.addEventListener('click', () => applyLanguage(btn.getAttribute('data-set-lang')));
+  });
+
+  document.getElementById('dlgClose').addEventListener('click', () => document.getElementById('dlg').close());
+  document.getElementById('btnGloss').addEventListener('click', () => {
+    renderGlossary();
+    document.getElementById('gloss').showModal();
+  });
+  document.getElementById('glossClose').addEventListener('click', () => document.getElementById('gloss').close());
+
+  // Global keyboard shortcuts: 0-4 switch views, t toggles theme, Ctrl+K opens palette
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      palette.openPalette();
+      return;
+    }
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key >= '0' && e.key <= '4') {
+      const idx = Number(e.key);
+      if (TAB_ORDER[idx]) switchTab(TAB_ORDER[idx]);
+    } else if (e.key.toLowerCase() === 't') {
+      applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+    }
+  });
+
+  applyTheme(savedTheme);
+  applyLanguage(savedLang);
+  loadInitialStatus();
+}
+
+bootstrap();

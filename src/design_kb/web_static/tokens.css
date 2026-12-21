@@ -1,0 +1,103 @@
+/* RFAuto Family UI System v2.0.0 — Loop Bench v3.1 Design Tokens */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #0B0F16;
+  --surface: #121924;
+  --raised: #1A2331;
+  --overlay: #222D3E;
+  --plot: #070A10;
+  --bezel: #2B384B;
+  --bezel-soft: #1D2736;
+
+  --copper: #F0A868;
+  --copper-soft: rgba(240, 168, 104, 0.14);
+  --accent: #2DD4BF;
+  --accent-soft: rgba(45, 212, 191, 0.14);
+  --int: #4D9DFF;
+  --int-hi: #73B3FF;
+  --int-ink: #041326;
+  --int-soft: rgba(77, 157, 255, 0.14);
+
+  --pass: #3DD68C;
+  --pass-soft: rgba(61, 214, 140, 0.14);
+  --fail: #FF6B7A;
+  --fail-soft: rgba(255, 107, 122, 0.14);
+  --partial: #F5B942;
+  --partial-soft: rgba(245, 185, 66, 0.14);
+  --undec: #A99CFA;
+  --undec-soft: rgba(169, 156, 250, 0.14);
+
+  --ink: #E6EDF6;
+  --muted: #93A4BA;
+  --faint: #64768E;
+
+  --grid: #213044;
+  --grid-soft: #141E2D;
+  --smith-ring: #384A63;
+  --smith-vswr: #F5B942;
+  --dot-stroke: #070A10;
+
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 6px 18px rgba(0, 0, 0, 0.25);
+  --shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.58);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #F1F3F6;
+  --surface: #FFFFFF;
+  --raised: #F5F7FA;
+  --overlay: #FFFFFF;
+  --plot: #FFFFFF;
+  --bezel: #D4DCE6;
+  --bezel-soft: #E5EBF2;
+
+  --copper: #9A5019;
+  --copper-soft: rgba(154, 80, 25, 0.10);
+  --accent: #0D9488;
+  --accent-soft: rgba(13, 148, 136, 0.10);
+  --int: #1565D8;
+  --int-hi: #2B7AE8;
+  --int-ink: #FFFFFF;
+  --int-soft: rgba(21, 101, 216, 0.10);
+
+  --pass: #0B6E46;
+  --pass-soft: rgba(11, 110, 70, 0.10);
+  --fail: #C62839;
+  --fail-soft: rgba(198, 40, 57, 0.10);
+  --partial: #8A5A00;
+  --partial-soft: rgba(138, 90, 0, 0.10);
+  --undec: #5F47C4;
+  --undec-soft: rgba(95, 71, 196, 0.10);
+
+  --ink: #16202E;
+  --muted: #526277;
+  --faint: #7E8EA3;
+
+  --grid: #DDE4EE;
+  --grid-soft: #EDF1F6;
+  --smith-ring: #B4C1D1;
+  --smith-vswr: #B47400;
+  --dot-stroke: #FFFFFF;
+
+  --shadow: 0 1px 2px rgba(22, 32, 46, 0.05), 0 4px 14px rgba(22, 32, 46, 0.07);
+  --shadow-lg: 0 16px 48px rgba(22, 32, 46, 0.16);
+}
+
+/* Windows dark-mode <select><option> contrast fix */
+select option {
+  background: var(--raised);
+  color: var(--ink);
+}
+
+/* Global tabular numerals for instrument readouts */
+.num,
+.scores,
+.kpi-val,
+td,
+kbd,
+.readout,
+.bar-val {
+  font-variant-numeric: tabular-nums;
+}

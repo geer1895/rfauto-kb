@@ -1,0 +1,759 @@
+// Pure RF/Smith chart math helpers + CSP-safe inline SVG visualizations.
+// Safe to import in Node.js (no top-level DOM/document access).
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const DASH_PATTERNS = ['', '6 4', '2 3', '10 4 2 4'];
+
+const DARK_TRACE_PALETTE = ['#2DD4BF', '#4D9DFF', '#F0A868', '#3DD68C', '#A99CFA', '#FF6B7A', '#F5B942', '#73B3FF'];
+const LIGHT_TRACE_PALETTE = ['#0D9488', '#1565D8', '#9A5019', '#0B6E46', '#5F47C4', '#C62839', '#8A5A00', '#2B7AE8'];
+
+// ---------------------------------------------------------------- pure math exports
+
+export function clampGamma(re, im, maxR = 1.0) {
+  const r = Number(re);
+  const i = Number(im);
+  if (!Number.isFinite(r) || !Number.isFinite(i)) {
+    return { re: 0, im: 0, mag: 0, clamped: true };
+  }
+  const mag = Math.hypot(r, i);
+  if (mag > maxR && mag > 0) {
+    const scale = maxR / mag;
+    return { re: r * scale, im: i * scale, mag: maxR, clamped: true };
+  }
+  return { re: r, im: i, mag, clamped: false };
+}
+
+export function gammaToImpedance(re, im, z0 = 50) {
+  const gr = Number(re);
+  const gi = Number(im);
+  if (!Number.isFinite(gr) || !Number.isFinite(gi)) {
+    return { r: NaN, x: NaN, zReal: NaN, zImag: NaN, open: false, short: false };
+  }
+  const denom = (1 - gr) * (1 - gr) + gi * gi;
+  if (denom < 1e-12) {
+    return { r: Infinity, x: 0, zReal: Infinity, zImag: 0, open: true, short: false };
+  }
+  if (Math.hypot(gr + 1, gi) < 1e-12) {
+    return { r: 0, x: 0, zReal: 0, zImag: 0, open: false, short: true };
+  }
+  const normR = (1 - gr * gr - gi * gi) / denom;
+  const normX = (2 * gi) / denom;
+  // Clean floating point -0
+  const r = Math.abs(normR) < 1e-12 ? 0 : normR;
+  const x = Math.abs(normX) < 1e-12 ? 0 : normX;
+  return {
+    r,
+    x,
+    zReal: r * z0,
+    zImag: x * z0,
+    open: false,
+    short: false,
+  };
+}
+
+export function gammaToVswr(re, im) {
+  const mag = Math.hypot(Number(re), Number(im));
+  if (!Number.isFinite(mag)) return Infinity;
+  if (mag >= 1 - 1e-12) return Infinity;
+  return (1 + mag) / (1 - mag);
+}
+
+export function s11Db(re, im) {
+  const mag = Math.hypot(Number(re), Number(im));
+  if (!Number.isFinite(mag) || mag <= 0) return null;
+  return 20 * Math.log10(mag);
+}
+
+export function s11PhaseDeg(re, im) {
+  return (Math.atan2(Number(im), Number(re)) * 180) / Math.PI;
+}
+
+export function smithToScreen(re, im, cx, cy, radius) {
+  return {
+    x: cx + re * radius,
+    y: cy - im * radius,
+  };
+}
+
+export function buildPairedTrace(xs, ys) {
+  const outX = [];
+  const outY = [];
+  const n = Math.min(Array.isArray(xs) ? xs.length : 0, Array.isArray(ys) ? ys.length : 0);
+  for (let i = 0; i < n; i += 1) {
+    const xv = xs[i];
+    const yv = ys[i];
+    if (xv === null || xv === undefined || yv === null || yv === undefined || !Number.isFinite(Number(xv)) || !Number.isFinite(Number(yv))) {
+      outX.push(null);
+      outY.push(null);
+    } else {
+      outX.push(Number(xv));
+      outY.push(Number(yv));
+    }
+  }
+  return { xs: outX, ys: outY };
+}
+
+export function niceTicks(lo, hi, count = 6) {
+  const span = hi - lo || 1;
+  const rawStep = span / Math.max(1, count);
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const err = rawStep / mag;
+  const mult = err >= 7.5 ? 10 : err >= 3.5 ? 5 : err >= 1.5 ? 2 : 1;
+  const step = stepClean(stepVal(mag, mult));
+  const out = [];
+  const start = Math.ceil(lo / step) * step;
+  for (let v = start; v <= hi + step * 1e-9; v += step) {
+    out.push(Number(v.toPrecision(10)));
+  }
+  return out;
+}
+
+function stepVal(mag, mult) {
+  return mag * mult;
+}
+
+function stepClean(v) {
+  return v > 0 && Number.isFinite(v) ? v : 1;
+}
+
+export function downsamplePoints(pts, maxCount = 1200) {
+  if (!Array.isArray(pts) || pts.length <= maxCount) return pts || [];
+  const front = [];
+  const rest = [];
+  for (const pt of pts) {
+    if (pt && pt.on_front) front.push(pt);
+    else rest.push(pt);
+  }
+  const budget = Math.max(0, maxCount - front.length);
+  if (budget === 0 || rest.length <= budget) return front.concat(rest.slice(0, budget));
+  const stride = rest.length / budget;
+  const sampled = [];
+  for (let i = 0; i < budget; i += 1) {
+    sampled.push(rest[Math.floor(i * stride)]);
+  }
+  return sampled.concat(front);
+}
+
+// ---------------------------------------------------------------- DOM helpers
+
+function isLightTheme() {
+  return typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light';
+}
+
+function cssVar(name, fallback) {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return fallback;
+  const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return val || fallback;
+}
+
+function palette() {
+  return isLightTheme() ? LIGHT_TRACE_PALETTE : DARK_TRACE_PALETTE;
+}
+
+function colors() {
+  return {
+    plot: cssVar('--plot', '#070A10'),
+    grid: cssVar('--grid', '#213044'),
+    gridSoft: cssVar('--grid-soft', '#141E2D'),
+    ink: cssVar('--muted', '#93A4BA'),
+    ring: cssVar('--smith-ring', '#384A63'),
+    vswr: cssVar('--smith-vswr', '#F5B942'),
+    accent: cssVar('--accent', '#2DD4BF'),
+    copper: cssVar('--copper', '#F0A868'),
+    fail: cssVar('--fail', '#FF6B7A'),
+    int: cssVar('--int', '#4D9DFF'),
+    dotStroke: cssVar('--dot-stroke', '#070A10'),
+    traces: palette(),
+  };
+}
+
+function svgEl(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      el.setAttribute(k, String(v));
+    }
+  }
+  return el;
+}
+
+function svgText(parent, x, y, text, attrs) {
+  const el = svgEl('text', Object.assign({ x, y, fill: colors().ink, 'font-size': '10.5' }, attrs || {}));
+  el.textContent = String(text);
+  parent.appendChild(el);
+  return el;
+}
+
+function colorRamp(tNorm) {
+  const t = Math.max(0, Math.min(1, Number(tNorm) || 0));
+  const stops = [
+    [0.0, [77, 157, 255]],
+    [0.35, [45, 212, 191]],
+    [0.7, [245, 185, 66]],
+    [1.0, [255, 107, 122]],
+  ];
+  for (let i = 0; i < stops.length - 1; i += 1) {
+    const [p0, c0] = stops[i];
+    const [p1, c1] = stops[i + 1];
+    if (t >= p0 && t <= p1) {
+      const f = (t - p0) / (p1 - p0 || 1);
+      const r = Math.round(c0[0] + (c1[0] - c0[0]) * f);
+      const g = Math.round(c0[1] + (c1[1] - c0[1]) * f);
+      const b = Math.round(c0[2] + (c1[2] - c0[2]) * f);
+      return `rgb(${r},${g},${b})`;
+    }
+  }
+  return '#2DD4BF';
+}
+
+function formatZ(z) {
+  if (z.open) return '∞ Ω';
+  if (z.short) return '0 Ω';
+  const sign = z.zImag >= 0 ? '+' : '-';
+  return `${z.zReal.toFixed(1)}${sign}j${Math.abs(z.zImag).toFixed(1)} Ω`;
+}
+
+// ---------------------------------------------------------------- S-Parameter Magnitude Chart
+
+export function renderSParamChart(container, curves, band, opts = {}) {
+  const cc = colors();
+  const W = 720;
+  const H = 360;
+  const L = 52;
+  const R = 18;
+  const T = 18;
+  const B = 38;
+
+  const allFreqs = [];
+  const allVals = [];
+  for (const c of curves) {
+    const fGhz = (c.freq_hz || []).map((f) => f / 1e9);
+    for (const f of fGhz) if (Number.isFinite(f)) allFreqs.push(f);
+    for (const vals of Object.values(c.db || {})) {
+      for (const v of vals) {
+        if (v !== null && v !== undefined && Number.isFinite(Number(v))) allVals.push(Number(v));
+      }
+    }
+  }
+  if (!allFreqs.length || !allVals.length) {
+    container.textContent = opts.emptyText || 'No S-parameter points';
+    return;
+  }
+
+  const fLo = Math.min(...allFreqs);
+  const fHi = Math.max(...allFreqs);
+  let yLo = Math.min(-25, Math.floor(Math.min(...allVals) / 5) * 5);
+  let yHi = Math.max(0, Math.ceil(Math.max(...allVals) / 5) * 5);
+  if (yHi - yLo < 10) {
+    yLo -= 5;
+    yHi += 5;
+  }
+
+  const sx = (f) => L + ((f - fLo) / (fHi - fLo || 1)) * (W - L - R);
+  const sy = (v) => T + ((yHi - v) / (yHi - yLo || 1)) * (H - T - B);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'plot-wrap';
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img' });
+
+  // Target band highlight
+  if (Array.isArray(band) && band.length === 2) {
+    const bx0 = Math.max(L, sx(Math.min(band[0], band[1])));
+    const bx1 = Math.min(W - R, sx(Math.max(band[0], band[1])));
+    if (bx1 > bx0) {
+      svg.appendChild(svgEl('rect', {
+        x: bx0.toFixed(1),
+        y: T,
+        width: (bx1 - bx0).toFixed(1),
+        height: H - T - B,
+        fill: cc.int,
+        opacity: '0.10',
+      }));
+    }
+  }
+
+  for (const tick of niceTicks(yLo, yHi, 7)) {
+    const py = sy(tick);
+    svg.appendChild(svgEl('line', { x1: L, y1: py, x2: W - R, y2: py, stroke: cc.grid, 'stroke-width': '1' }));
+    svgText(svg, L - 8, py + 4, String(tick), { 'text-anchor': 'end' });
+  }
+  for (const tick of niceTicks(fLo, fHi, 7)) {
+    const px = sx(tick);
+    svg.appendChild(svgEl('line', { x1: px, y1: T, x2: px, y2: H - B, stroke: cc.gridSoft, 'stroke-width': '1' }));
+    svgText(svg, px, H - B + 16, (+tick.toPrecision(4)).toString(), { 'text-anchor': 'middle' });
+  }
+
+  // -10 dB dashed reference
+  if (-10 >= yLo && -10 <= yHi) {
+    const ry = sy(-10);
+    svg.appendChild(svgEl('line', {
+      x1: L, y1: ry, x2: W - R, y2: ry,
+      stroke: cc.fail, 'stroke-width': '1.2', 'stroke-dasharray': '5 4', opacity: '0.85',
+    }));
+    svgText(svg, W - R - 4, ry - 4, '-10 dB', { fill: cc.fail, 'text-anchor': 'end', 'font-size': '10' });
+  }
+
+  svg.appendChild(svgEl('rect', { x: L, y: T, width: W - L - R, height: H - T - B, fill: 'none', stroke: cc.grid }));
+  svgText(svg, (L + W - R) / 2, H - 6, 'Frequency (GHz)', { 'text-anchor': 'middle' });
+  svgText(svg, 15, (T + H - B) / 2, 'dB', { 'text-anchor': 'middle', transform: `rotate(-90 15 ${(T + H - B) / 2})` });
+
+  const legend = document.createElement('div');
+  legend.className = 'legend';
+  const traceMeta = [];
+
+  curves.forEach((curve, ci) => {
+    const col = cc.traces[ci % cc.traces.length];
+    const freqs = (curve.freq_hz || []).map((f) => f / 1e9);
+    const paramNames = Object.keys(curve.db || {}).sort();
+    paramNames.forEach((pname, pi) => {
+      const paired = buildPairedTrace(freqs, curve.db[pname]);
+      let d = '';
+      let pen = false;
+      for (let i = 0; i < paired.xs.length; i += 1) {
+        if (paired.xs[i] === null || paired.ys[i] === null) {
+          pen = false;
+          continue;
+        }
+        d += (pen ? 'L' : 'M') + sx(paired.xs[i]).toFixed(2) + ' ' + sy(paired.ys[i]).toFixed(2);
+        pen = true;
+      }
+      if (d) {
+        const dash = DASH_PATTERNS[pi % DASH_PATTERNS.length];
+        svg.appendChild(svgEl('path', {
+          d,
+          fill: 'none',
+          stroke: col,
+          'stroke-width': pi === 0 ? '2' : '1.6',
+          'stroke-dasharray': dash || 'none',
+        }));
+      }
+      traceMeta.push({ label: `${curve.title || curve.asset_id} · ${pname}`, xs: paired.xs, ys: paired.ys, color: col });
+
+      const item = document.createElement('span');
+      item.className = 'legend-item';
+      const sw = document.createElement('i');
+      sw.className = 'legend-swatch';
+      sw.style.background = col;
+      item.appendChild(sw);
+      item.appendChild(document.createTextNode(`${curve.title || curve.asset_id} ${pname}`));
+      legend.appendChild(item);
+    });
+  });
+
+  // Crosshair line + readout
+  const cross = svgEl('line', {
+    x1: L, y1: T, x2: L, y2: H - B,
+    stroke: cc.accent, 'stroke-width': '1', 'stroke-dasharray': '3 3', opacity: '0',
+  });
+  svg.appendChild(cross);
+
+  const readout = document.createElement('div');
+  readout.className = 'readout';
+  readout.textContent = opts.hoverHint || 'f: — GHz';
+
+  svg.addEventListener('mousemove', (ev) => {
+    const rect = svg.getBoundingClientRect();
+    const xSvg = ((ev.clientX - rect.left) / rect.width) * W;
+    if (xSvg < L || xSvg > W - R) {
+      cross.setAttribute('opacity', '0');
+      return;
+    }
+    const fTarget = fLo + ((xSvg - L) / (W - L - R)) * (fHi - fLo);
+    cross.setAttribute('x1', xSvg.toFixed(1));
+    cross.setAttribute('x2', xSvg.toFixed(1));
+    cross.setAttribute('opacity', '0.7');
+    const parts = [`f=${fTarget.toFixed(3)} GHz`];
+    for (const tm of traceMeta.slice(0, 6)) {
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < tm.xs.length; i += 1) {
+        if (tm.xs[i] === null || tm.ys[i] === null) continue;
+        const d = Math.abs(tm.xs[i] - fTarget);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        parts.push(`${tm.label.split(' · ')[1]}: ${tm.ys[bestIdx].toFixed(2)} dB`);
+      }
+    }
+    readout.textContent = parts.join('  |  ');
+  });
+  svg.addEventListener('mouseleave', () => {
+    cross.setAttribute('opacity', '0');
+  });
+
+  wrap.appendChild(svg);
+  wrap.appendChild(readout);
+  wrap.appendChild(legend);
+  container.appendChild(wrap);
+}
+
+// ---------------------------------------------------------------- Smith Chart (direct Gamma = S11)
+
+export function renderSmithChart(container, curves, opts = {}) {
+  const cc = colors();
+  const size = 380;
+  const cx = size / 2;
+  const cy = size / 2;
+  const R = 152;
+  const clipId = 'smith-clip-' + Math.random().toString(36).slice(2, 8);
+
+  const smithCurves = curves.filter((c) => Array.isArray(c.s11) && c.s11.length);
+  if (!smithCurves.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = opts.emptyText || 'No complex S11 data';
+    container.appendChild(empty);
+    return;
+  }
+
+  const wrap = document.createElement('div');
+  wrap.className = 'plot-wrap';
+  const svg = svgEl('svg', { viewBox: `0 0 ${size} ${size}`, role: 'img' });
+
+  const defs = svgEl('defs');
+  const clip = svgEl('clipPath', { id: clipId });
+  clip.appendChild(svgEl('circle', { cx, cy, r: R }));
+  defs.appendChild(clip);
+  svg.appendChild(defs);
+
+  // Unit circle background
+  svg.appendChild(svgEl('circle', { cx, cy, r: R, fill: cc.plot, stroke: cc.ring, 'stroke-width': '1.6' }));
+
+  const gridG = svgEl('g', { 'clip-path': `url(#${clipId})` });
+  // Real axis
+  gridG.appendChild(svgEl('line', { x1: cx - R, y1: cy, x2: cx + R, y2: cy, stroke: cc.ring, 'stroke-width': '1' }));
+
+  // Constant resistance circles: r = 0.2, 0.5, 1, 2, 5
+  for (const rVal of [0.2, 0.5, 1, 2, 5]) {
+    const cr = R / (rVal + 1);
+    const gx = cx + (rVal / (rVal + 1)) * R;
+    gridG.appendChild(svgEl('circle', {
+      cx: gx.toFixed(2), cy, r: cr.toFixed(2),
+      fill: 'none', stroke: rVal === 1 ? cc.ring : cc.grid, 'stroke-width': rVal === 1 ? '1.2' : '0.9',
+    }));
+    svgText(gridG, gx - cr + 3, cy - 3, String(rVal), { 'font-size': '9.5', fill: cc.ink });
+  }
+
+  // Constant reactance arcs: +/- 0.2, 0.5, 1, 2, 5
+  for (const xAbs of [0.2, 0.5, 1, 2, 5]) {
+    const cr = R / xAbs;
+    for (const sign of [1, -1]) {
+      const gx = cx + R;
+      const gy = cy - sign * (R / xAbs);
+      gridG.appendChild(svgEl('circle', {
+        cx: gx.toFixed(2), cy: gy.toFixed(2), r: cr.toFixed(2),
+        fill: 'none', stroke: cc.grid, 'stroke-width': '0.9',
+      }));
+    }
+  }
+
+  // VSWR reference circles: 1.5, 2, 3
+  for (const vswr of [1.5, 2, 3]) {
+    const rho = (vswr - 1) / (vswr + 1);
+    gridG.appendChild(svgEl('circle', {
+      cx, cy, r: (rho * R).toFixed(2),
+      fill: 'none', stroke: cc.vswr, 'stroke-width': '1',
+      'stroke-dasharray': vswr === 2 ? '5 3' : '3 3', opacity: '0.65',
+    }));
+    svgText(gridG, cx + 2, cy - rho * R - 3, `VSWR ${vswr}`, {
+      'font-size': '9', fill: cc.vswr, opacity: '0.9',
+    });
+  }
+  svg.appendChild(gridG);
+
+  // Outer unit circle stroke on top for crispness
+  svg.appendChild(svgEl('circle', { cx, cy, r: R, fill: 'none', stroke: cc.ring, 'stroke-width': '1.6' }));
+
+  // Origin 50 Ohm match marker
+  svg.appendChild(svgEl('circle', { cx, cy, r: '3', fill: cc.accent, opacity: '0.8' }));
+  svgText(svg, cx + 5, cy + 12, '50Ω', { 'font-size': '9.5', fill: cc.accent });
+
+  const hoverMarker = svgEl('circle', {
+    cx, cy, r: '5', fill: 'none', stroke: cc.copper, 'stroke-width': '2', opacity: '0',
+  });
+
+  const readout = document.createElement('div');
+  readout.className = 'readout';
+  readout.textContent = opts.hoverHint || 'f / |S11| / phase / Z / VSWR';
+
+  const legend = document.createElement('div');
+  legend.className = 'legend';
+  const hitPoints = [];
+
+  smithCurves.forEach((curve, ci) => {
+    const col = cc.traces[ci % cc.traces.length];
+    const freqs = curve.freq_hz || [];
+    const s11 = curve.s11 || [];
+    // Keep xs and ys strictly synchronized on null / non-finite entries!
+    const rawRe = s11.map((p) => (Array.isArray(p) ? p[0] : null));
+    const rawIm = s11.map((p) => (Array.isArray(p) ? p[1] : null));
+    const paired = buildPairedTrace(rawRe, rawIm);
+
+    let d = '';
+    let pen = false;
+    for (let i = 0; i < paired.xs.length; i += 1) {
+      if (paired.xs[i] === null || paired.ys[i] === null) {
+        pen = false;
+        continue;
+      }
+      const g = clampGamma(paired.xs[i], paired.ys[i], 1.0);
+      const pt = smithToScreen(g.re, g.im, cx, cy, R);
+      d += (pen ? 'L' : 'M') + pt.x.toFixed(2) + ' ' + pt.y.toFixed(2);
+      pen = true;
+      hitPoints.push({
+        x: pt.x,
+        y: pt.y,
+        re: g.re,
+        im: g.im,
+        clamped: g.clamped,
+        fGhz: freqs[i] ? freqs[i] / 1e9 : NaN,
+        title: curve.title || curve.asset_id,
+      });
+    }
+    if (d) {
+      svg.appendChild(svgEl('path', { d, fill: 'none', stroke: col, 'stroke-width': '2' }));
+    }
+
+    const item = document.createElement('span');
+    item.className = 'legend-item';
+    const dot = document.createElement('i');
+    dot.className = 'legend-dot';
+    dot.style.background = col;
+    item.appendChild(dot);
+    item.appendChild(document.createTextNode(curve.title || curve.asset_id));
+    legend.appendChild(item);
+  });
+
+  svg.appendChild(hoverMarker);
+
+  svg.addEventListener('mousemove', (ev) => {
+    const rect = svg.getBoundingClientRect();
+    const mx = ((ev.clientX - rect.left) / rect.width) * size;
+    const my = ((ev.clientY - rect.top) / rect.height) * size;
+    let best = null;
+    let bestD = 22;
+    for (const hp of hitPoints) {
+      const dist = Math.hypot(hp.x - mx, hp.y - my);
+      if (dist < bestD) {
+        bestD = dist;
+        best = hp;
+      }
+    }
+    if (!best) {
+      hoverMarker.setAttribute('opacity', '0');
+      return;
+    }
+    hoverMarker.setAttribute('cx', best.x.toFixed(1));
+    hoverMarker.setAttribute('cy', best.y.toFixed(1));
+    hoverMarker.setAttribute('opacity', '1');
+    const db = s11Db(best.re, best.im);
+    const ph = s11PhaseDeg(best.re, best.im);
+    const z = gammaToImpedance(best.re, best.im, 50);
+    const vswr = gammaToVswr(best.re, best.im);
+    const fStr = Number.isFinite(best.fGhz) ? `${best.fGhz.toFixed(3)} GHz` : '—';
+    const dbStr = db === null ? '-∞ dB' : `${db.toFixed(2)} dB`;
+    const vswrStr = Number.isFinite(vswr) ? vswr.toFixed(2) : '∞';
+    readout.textContent = `${fStr} | |S11| ${dbStr} | ∠${ph.toFixed(1)}° | Z=${formatZ(z)} | VSWR=${vswrStr}${best.clamped ? ' (clamped)' : ''}`;
+  });
+  svg.addEventListener('mouseleave', () => {
+    hoverMarker.setAttribute('opacity', '0');
+  });
+
+  wrap.appendChild(svg);
+  wrap.appendChild(readout);
+  wrap.appendChild(legend);
+  container.appendChild(wrap);
+}
+
+// ---------------------------------------------------------------- Pareto Front Chart (supports 3rd objective color ramp)
+
+export function renderParetoChart(container, data, onOpenAsset, opts = {}) {
+  const cc = colors();
+  const rawPts = (data.plot_points || []).filter(
+    (p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)),
+  );
+  if (!rawPts.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = opts.emptyText || 'No Pareto points';
+    container.appendChild(empty);
+    return;
+  }
+
+  const pts = downsamplePoints(rawPts, 1200);
+  const objX = (data.objectives && data.objectives[0]) || { metric: 'x', direction: 'min' };
+  const objY = (data.objectives && data.objectives[1]) || { metric: 'y', direction: 'min' };
+  const objZ = (data.objectives && data.objectives[2]) || null;
+  const zVals = objZ ? pts.map((p) => Number(p.z)).filter(Number.isFinite) : [];
+  const hasZ = Boolean(objZ && zVals.length >= 1);
+  const zLo = hasZ ? Math.min(...zVals) : 0;
+  const zHi = hasZ ? Math.max(...zVals) : 1;
+
+  const W = 740;
+  const H = 390;
+  const L = 58;
+  const R = 20;
+  const T = 18;
+  const B = 42;
+  const xs = pts.map((p) => Number(p.x));
+  const ys = pts.map((p) => Number(p.y));
+  const xLo = Math.min(...xs);
+  const xHi = Math.max(...xs);
+  const yLo = Math.min(...ys);
+  const yHi = Math.max(...ys);
+  const padX = (xHi - xLo) * 0.07 || 1;
+  const padY = (yHi - yLo) * 0.07 || 1;
+  const dX = [xLo - padX, xHi + padX];
+  const dY = [yLo - padY, yHi + padY];
+  const sx = (v) => L + ((v - dX[0]) / (dX[1] - dX[0])) * (W - L - R);
+  const sy = (v) => T + ((dY[1] - v) / (dY[1] - dY[0])) * (H - T - B);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'plot-wrap';
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img' });
+
+  for (const t of niceTicks(dY[0], dY[1], 7)) {
+    const py = sy(t);
+    svg.appendChild(svgEl('line', { x1: L, y1: py, x2: W - R, y2: py, stroke: cc.grid }));
+    svgText(svg, L - 8, py + 4, (+t.toPrecision(5)).toString(), { 'text-anchor': 'end' });
+  }
+  for (const t of niceTicks(dX[0], dX[1], 7)) {
+    const px = sx(t);
+    svg.appendChild(svgEl('line', { x1: px, y1: T, x2: px, y2: H - B, stroke: cc.gridSoft }));
+    svgText(svg, px, H - B + 16, (+t.toPrecision(5)).toString(), { 'text-anchor': 'middle' });
+  }
+
+  svg.appendChild(svgEl('rect', { x: L, y: T, width: W - L - R, height: H - T - B, fill: 'none', stroke: cc.grid }));
+  svgText(svg, (L + W - R) / 2, H - 7, `${objX.metric} (${objX.direction})`, { 'text-anchor': 'middle' });
+  const yMid = (T + H - B) / 2;
+  svgText(svg, 15, yMid, `${objY.metric} (${objY.direction})`, {
+    'text-anchor': 'middle', transform: `rotate(-90 15 ${yMid})`,
+  });
+
+  // Connect sorted front points with a subtle line
+  const frontSorted = pts.filter((p) => p.on_front).sort((a, b) => Number(a.x) - Number(b.x));
+  if (frontSorted.length >= 2) {
+    let fd = '';
+    frontSorted.forEach((p, i) => {
+      fd += (i === 0 ? 'M' : 'L') + sx(Number(p.x)).toFixed(2) + ' ' + sy(Number(p.y)).toFixed(2);
+    });
+    svg.appendChild(svgEl('path', {
+      d: fd, fill: 'none', stroke: cc.accent, 'stroke-width': '1.4', 'stroke-dasharray': '4 3', opacity: '0.7',
+    }));
+  }
+
+  const readout = document.createElement('div');
+  readout.className = 'readout';
+  readout.textContent = opts.sampledNote || `${pts.length} points`;
+
+  for (const pt of pts) {
+    let fill = pt.on_front ? cc.accent : cc.ink;
+    if (hasZ && Number.isFinite(Number(pt.z))) {
+      const zn = zHi > zLo ? (Number(pt.z) - zLo) / (zHi - zLo) : 0.5;
+      fill = colorRamp(zn);
+    }
+    const dot = svgEl('circle', {
+      cx: sx(Number(pt.x)).toFixed(2),
+      cy: sy(Number(pt.y)).toFixed(2),
+      r: pt.on_front ? '6' : '4',
+      fill,
+      opacity: pt.on_front ? '0.96' : '0.42',
+      stroke: pt.on_front ? cc.dotStroke : 'none',
+      'stroke-width': '1.4',
+    });
+    dot.style.cursor = 'pointer';
+    dot.addEventListener('mouseenter', () => {
+      const zTxt = hasZ && Number.isFinite(Number(pt.z)) ? ` | ${objZ.metric}=${Number(pt.z).toFixed(3)}` : '';
+      readout.textContent = `${pt.asset_id} | rank ${pt.rank}${pt.on_front ? ' ★' : ''} | ${objX.metric}=${Number(pt.x).toFixed(3)} | ${objY.metric}=${Number(pt.y).toFixed(3)}${zTxt}`;
+    });
+    dot.addEventListener('click', () => {
+      if (typeof onOpenAsset === 'function') onOpenAsset(pt.asset_id);
+    });
+    svg.appendChild(dot);
+  }
+
+  wrap.appendChild(svg);
+  wrap.appendChild(readout);
+
+  if (hasZ) {
+    const bar = document.createElement('div');
+    bar.className = 'colorbar';
+    const lo = document.createElement('span');
+    lo.textContent = `${objZ.metric}: ${zLo.toFixed(3)}`;
+    const grad = document.createElement('span');
+    grad.className = 'colorbar-grad';
+    const hi = document.createElement('span');
+    hi.textContent = zHi.toFixed(3);
+    bar.appendChild(lo);
+    bar.appendChild(grad);
+    bar.appendChild(hi);
+    wrap.appendChild(bar);
+  }
+
+  const legend = document.createElement('div');
+  legend.className = 'legend';
+  const lf = document.createElement('span');
+  lf.className = 'legend-item';
+  const df = document.createElement('i');
+  df.className = 'legend-dot';
+  df.style.background = cc.accent;
+  lf.appendChild(df);
+  lf.appendChild(document.createTextNode(opts.frontLegend || 'Front'));
+  const ld = document.createElement('span');
+  ld.className = 'legend-item';
+  const dd = document.createElement('i');
+  dd.className = 'legend-dot';
+  dd.style.background = cc.ink;
+  dd.style.opacity = '0.45';
+  ld.appendChild(dd);
+  ld.appendChild(document.createTextNode(opts.domLegend || 'Dominated'));
+  legend.appendChild(lf);
+  legend.appendChild(ld);
+  wrap.appendChild(legend);
+
+  container.appendChild(wrap);
+}
+
+// ---------------------------------------------------------------- Sensitivity Horizontal Bar Chart
+
+export function renderSensitivityChart(container, items, onOpenAsset) {
+  if (!Array.isArray(items) || !items.length) {
+    const none = document.createElement('div');
+    none.className = 'src';
+    none.textContent = '-';
+    container.appendChild(none);
+    return;
+  }
+  const maxAbs = Math.max(...items.map((x) => Math.abs(Number(x.abs_score ?? x.score) || 0)), 1e-12);
+  const list = document.createElement('div');
+  list.className = 'sens-list';
+  for (const item of items) {
+    const raw = Number(item.score ?? item.abs_score) || 0;
+    const pct = Math.max(4, Math.min(100, (Math.abs(raw) / maxAbs) * 100));
+    const row = document.createElement('div');
+    row.className = 'sens-row';
+    const name = document.createElement('span');
+    name.className = 'sens-name';
+    name.textContent = item.param || '-';
+    const track = document.createElement('div');
+    track.className = 'sens-track';
+    const fill = document.createElement('div');
+    fill.className = 'sens-fill ' + (raw >= 0 ? 'pos' : 'neg');
+    fill.style.width = `${pct.toFixed(1)}%`;
+    track.appendChild(fill);
+    const val = document.createElement('span');
+    val.className = 'bar-val';
+    val.textContent = (raw >= 0 ? '+' : '') + raw.toFixed(3);
+    row.appendChild(name);
+    row.appendChild(track);
+    row.appendChild(val);
+    if (item.asset_id && typeof onOpenAsset === 'function') {
+      row.addEventListener('click', () => onOpenAsset(item.asset_id));
+    }
+    list.appendChild(row);
+  }
+  container.appendChild(list);
+}
