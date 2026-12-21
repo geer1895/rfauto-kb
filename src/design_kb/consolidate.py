@@ -222,15 +222,64 @@ def _parameter_drift_alert(facets: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _try_empirical_jacobian(store: Store, template: str) -> Any:
+def _try_empirical_jacobian(
+    store: Store, template: str, *, allow_fake: bool = False
+) -> Any:
     try:
         from .jacobian import build_empirical_jacobian  # type: ignore[import-not-found]
     except Exception:
         return None
     try:
-        return build_empirical_jacobian(store, template)
+        return build_empirical_jacobian(store, template, allow_fake=allow_fake)
     except Exception:
         return None
+
+
+def _template_where(template: str, template_match: str) -> tuple[str, list[Any]]:
+    if template_match == "family":
+        norm = _normalize_tpl(template)
+        if norm:
+            col = "LOWER(REPLACE(REPLACE(REPLACE(template, '_', ''), '-', ''), ' ', ''))"
+            return (
+                f"({col} = ? OR (LENGTH({col}) >= 3 AND LENGTH(?) >= 3 "
+                f"AND (SUBSTR({col}, 1, LENGTH(?)) = ? OR SUBSTR(?, 1, LENGTH({col})) = {col})))",
+                [norm, norm, norm, norm, norm],
+            )
+    return "template = ?", [template]
+
+
+def _facet_kind_counts(
+    store: Store,
+    template: str,
+    *,
+    template_match: str,
+    allow_fake: bool,
+) -> tuple[dict[str, int], int]:
+    """Return exact ``(counts_by_kind, excluded_fake_count)`` via SQL GROUP BY."""
+    where_sql, params = _template_where(template, template_match)
+    if allow_fake:
+        rows = store.conn.execute(
+            f"SELECT kind, COUNT(*) FROM design_facets WHERE {where_sql} GROUP BY kind",
+            params,
+        ).fetchall()
+        return {str(r[0]): int(r[1]) for r in rows}, 0
+    rows = store.conn.execute(
+        f"SELECT kind, COUNT(*) FROM design_facets "
+        f"WHERE {where_sql} AND LOWER(COALESCE(fidelity_tier, '')) != 'fake' GROUP BY kind",
+        params,
+    ).fetchall()
+    excluded_fake = int(
+        store.conn.execute(
+            f"SELECT COUNT(*) FROM design_facets "
+            f"WHERE {where_sql} AND LOWER(COALESCE(fidelity_tier, '')) = 'fake'",
+            params,
+        ).fetchone()[0]
+    )
+    return {str(r[0]): int(r[1]) for r in rows}, excluded_fake
+
+
+def _is_fake_facet(facet: dict[str, Any]) -> bool:
+    return str(facet.get("fidelity_tier") or "").strip().lower() == "fake"
 
 
 def consolidate_template(
@@ -238,17 +287,48 @@ def consolidate_template(
     template: str,
     *,
     max_points: int = 5000,
+    allow_fake: bool = False,
 ) -> dict[str, Any]:
     """Deterministically summarize recorded runs, curves, failures, notes, and drift."""
-    facets = store.query_facets(template=template, template_match="family", limit=max_points)
-    if not facets:
-        facets = store.query_facets(template=template, template_match="exact", limit=max_points)
+    match_mode = "family"
+    counts, excluded_fake = _facet_kind_counts(
+        store, template, template_match=match_mode, allow_fake=allow_fake
+    )
+    if not counts and excluded_fake == 0:
+        match_mode = "exact"
+        counts, excluded_fake = _facet_kind_counts(
+            store, template, template_match=match_mode, allow_fake=allow_fake
+        )
 
-    n_runs = sum(1 for f in facets if f.get("kind") == "design_run")
-    n_eval_points = sum(1 for f in facets if f.get("kind") == "eval_point")
-    n_s_params = sum(1 for f in facets if f.get("kind") == "s_param")
-    asset_ids = {str(f["asset_id"]) for f in facets if f.get("asset_id")}
-    run_ids = {str(f["run_id"]) for f in facets if f.get("run_id")}
+    run_facets = store.query_facets(
+        kinds=("design_run",), template=template, template_match=match_mode, limit=max_points
+    )
+    if not allow_fake:
+        run_facets = [f for f in run_facets if not _is_fake_facet(f)]
+
+    # Fetch general facets with a generous cap when filtering fake rows so real s_params aren't starved.
+    raw_general_limit = max_points if allow_fake else max(max_points, excluded_fake + max_points)
+    facets = store.query_facets(
+        template=template, template_match=match_mode, limit=raw_general_limit
+    )
+    if not allow_fake:
+        facets = [f for f in facets if not _is_fake_facet(f)]
+    if len(facets) > max_points:
+        facets = facets[:max_points]
+
+    # Exact counts come from SQL GROUP BY so large eval_point tables never truncate s_param counts.
+    n_runs = counts.get("design_run", 0)
+    n_eval_points = counts.get("eval_point", 0)
+    n_s_params = counts.get("s_param", 0)
+    n_facets = sum(counts.values())
+
+    timeline_pool = run_facets if run_facets else facets
+    asset_ids = {str(f["asset_id"]) for f in facets if f.get("asset_id")} | {
+        str(f["asset_id"]) for f in run_facets if f.get("asset_id")
+    }
+    run_ids = {str(f["run_id"]) for f in facets if f.get("run_id")} | {
+        str(f["run_id"]) for f in run_facets if f.get("run_id")
+    }
 
     notes_summary, note_node_ids = _notes_summary(store, template)
     receipts_summary = _outcome_receipts_summary(store, asset_ids, note_node_ids, run_ids)
@@ -259,16 +339,18 @@ def consolidate_template(
         "not_a_solver_result": True,
         "derived_method": DERIVED_METHOD,
         "template": template,
-        "n_facets": len(facets),
+        "allow_fake": bool(allow_fake),
+        "excluded_fake": excluded_fake,
+        "n_facets": n_facets,
         "n_runs": n_runs,
         "n_eval_points": n_eval_points,
         "n_s_params": n_s_params,
-        "best_cost_timeline": _best_cost_timeline(facets),
+        "best_cost_timeline": _best_cost_timeline(timeline_pool),
         "top_failure_clusters": _failure_clusters(store, facets),
         "notes_summary": notes_summary,
         "outcome_receipts_summary": receipts_summary,
-        "empirical_jacobian": _try_empirical_jacobian(store, template),
-        "parameter_drift_alert": _parameter_drift_alert(facets),
+        "empirical_jacobian": _try_empirical_jacobian(store, template, allow_fake=allow_fake),
+        "parameter_drift_alert": _parameter_drift_alert(run_facets),
     }
 
 
@@ -276,19 +358,22 @@ def consolidate_library(
     store: Store,
     *,
     limit_templates: int = 20,
+    allow_fake: bool = False,
 ) -> dict[str, Any]:
     """Consolidate top templates in the library sorted by total facet count descending."""
+    fake_clause = "" if allow_fake else " AND LOWER(COALESCE(fidelity_tier, '')) != 'fake'"
     rows = store.conn.execute(
-        "SELECT template, COUNT(*) AS n FROM design_facets "
-        "WHERE template != '' GROUP BY template ORDER BY n DESC, template ASC LIMIT ?",
+        f"SELECT template, COUNT(*) AS n FROM design_facets "
+        f"WHERE template != ''{fake_clause} GROUP BY template ORDER BY n DESC, template ASC LIMIT ?",
         (max(1, int(limit_templates)),),
     ).fetchall()
-    summaries = [consolidate_template(store, str(row[0])) for row in rows]
+    summaries = [consolidate_template(store, str(row[0]), allow_fake=allow_fake) for row in rows]
     return {
         "schema": SCHEMA,
         "derived": True,
         "not_a_solver_result": True,
         "derived_method": DERIVED_METHOD,
+        "allow_fake": bool(allow_fake),
         "n_templates": len(summaries),
         "templates": summaries,
     }

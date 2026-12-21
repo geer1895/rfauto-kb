@@ -20,6 +20,7 @@ from design_kb.priors import outcome_points_pack
 from design_kb.search import (
     SearchQuery,
     _classify_query_weights,
+    _fold_keys,
     _query_centered_window,
     _should_deepen,
     _sibling_context_boosts,
@@ -221,9 +222,42 @@ def test_query_routing_and_deepening_distribution_check() -> None:
     assert w_concept[1] > w_default[1] and w_concept[0] < w_default[0]
 
     assert _should_deepen({"a": 0.08, "b": 0.05, "c": 0.02, "d": 0.01}) is True  # top < 0.12
-    assert _should_deepen({"a": 0.31, "b": 0.30, "c": 0.29, "d": 0.29}) is True  # flat spread
+    assert _should_deepen({"a": 0.31, "b": 0.30, "c": 0.29, "d": 0.29}) is True  # low-conf flat spread
+    assert _should_deepen({"a": 0.96, "b": 0.95, "c": 0.94, "d": 0.94}) is False  # high-conf flat spread
     assert _should_deepen({"a": 0.85, "b": 0.20, "c": 0.12, "d": 0.10}) is False  # peaked
     assert _should_deepen({}) is False
+
+    # Prose frequencies like "2.4 GHz" must not trigger exact-ID routing.
+    w_freq_prose = _classify_query_weights("What are the nominal dimensions of the 2.4 GHz branchline coupler")
+    assert w_freq_prose == w_default
+
+
+def test_expand_terms_round_robin_and_fold_keys() -> None:
+    # Multi-concept query must get aliases from later matched groups without starvation.
+    exp = expand_terms(
+        "What are the nominal series and shunt arm widths of the 2.4 GHz branchline coupler",
+        max_added=8,
+    )
+    assert any(t in exp.added_terms for t in ("分支线耦合器", "branch-line"))
+    assert "名义参数" in exp.added_terms
+    assert any(t in exp.added_terms for t in ("series_w_mm", "shunt_w_mm", "arm_len_mm"))
+
+    long_body = "Unique prefix text for a real RF design document section describing impedance matching. " * 4
+    texts_map = {
+        "doc_id": ("document", "Doc", long_body, "a.log"),
+        "sec_id": ("section", "Sec 1", long_body, "a.log"),
+        "tpl_marked": ("template", "Tpl A", long_body, "a/meta.yaml"),
+        "tpl_unmarked": ("template", "Tpl B", long_body + " extra snapshot details", "b/meta.yaml"),
+    }
+    doc_keys = set(_fold_keys("doc_id", texts_map, {}))
+    sec_keys = set(_fold_keys("sec_id", texts_map, {}))
+    assert doc_keys & sec_keys  # document + verbatim section s1 share prose bucket key
+
+    clusters = {"tpl_marked": "canon_id"}
+    marked_keys = set(_fold_keys("tpl_marked", texts_map, clusters))
+    unmarked_keys = set(_fold_keys("tpl_unmarked", texts_map, clusters))
+    assert ("copy of", "canon_id") in marked_keys
+    assert marked_keys & unmarked_keys  # MinHash member still shares prefix key with unmarked clone
 
 
 def test_persistent_inference_cache_hits_with_zero_model_calls(tmp_path: Path) -> None:

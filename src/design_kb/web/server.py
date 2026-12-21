@@ -1254,14 +1254,19 @@ def build_app(
 
             if path == "/api/consolidate":
                 template = (qs.get("template") or [""])[0].strip() or None
+                allow_fake = (qs.get("allow_fake") or ["false"])[0].strip().lower() in (
+                    "1", "true", "yes", "on"
+                )
                 if _is_empty():
                     self._send_json(HTTPStatus.OK, demo_fallback.demo_consolidate(template))
                     return
                 with lock:
                     if template:
-                        res = consolidate_mod.consolidate_template(store, template)
+                        res = consolidate_mod.consolidate_template(
+                            store, template, allow_fake=allow_fake
+                        )
                     else:
-                        res = consolidate_mod.consolidate_library(store)
+                        res = consolidate_mod.consolidate_library(store, allow_fake=allow_fake)
                 self._send_json(HTTPStatus.OK, res)
                 return
 

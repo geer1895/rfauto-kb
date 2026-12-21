@@ -358,7 +358,9 @@ def test_service_wave13a_wrappers(tmp_path: Path) -> None:
         assert "ood" in ood
 
         ct = service.consolidate_template(store, meta["template"])
-        assert ct["schema"] == "dkb.consolidate.v1" and ct["n_runs"] == 2
+        assert ct["schema"] == "dkb.consolidate.v1" and ct["n_runs"] == 1 and ct["excluded_fake"] == 2
+        ct_all = service.consolidate_template(store, meta["template"], allow_fake=True)
+        assert ct_all["n_runs"] == 2 and ct_all["excluded_fake"] == 0
         cl = service.consolidate_library(store, limit_templates=5)
         assert cl["schema"] == "dkb.consolidate.v1" and cl["n_templates"] >= 1
 

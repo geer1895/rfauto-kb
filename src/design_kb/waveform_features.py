@@ -26,7 +26,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from .readers.sparams_csv import _infer_port_hint
+from .readers.sparams_csv import _infer_port_hint, _infer_single_col
 from .readers.touchstone import (
     _FREQ_MULTIPLIER,
     _MAX_BYTES,
@@ -1023,7 +1023,9 @@ def _load_multiport_csv(file_path: Path) -> dict[str, Any]:
             if freq_idx < 0:
                 raise ValueError(f"no frequency column found in {file_path.name}")
 
-            hint = _infer_port_hint([c for i, c in enumerate(headers) if i != freq_idx])
+            non_freq = [c for i, c in enumerate(headers) if i != freq_idx]
+            hint = _infer_port_hint(non_freq)
+            single_col = _infer_single_col(non_freq)
             cols_by_kind: dict[str, dict[tuple[int, int], int]] = {
                 "re": {},
                 "im": {},
@@ -1037,7 +1039,7 @@ def _load_multiport_csv(file_path: Path) -> dict[str, Any]:
             for idx, col in enumerate(headers):
                 if idx == freq_idx:
                     continue
-                parsed = _classify_csv_port_col(col, n_ports_hint=hint)
+                parsed = _classify_csv_port_col(col, n_ports_hint=hint, single_col=single_col)
                 if parsed is None:
                     continue
                 kind, i, j = parsed

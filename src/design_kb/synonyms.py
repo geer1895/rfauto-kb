@@ -46,7 +46,7 @@ DEFAULT_SYNONYM_GROUPS: tuple[SynonymGroup, ...] = (
     ("贴片天线", "微带天线", "patch antenna", "patch"),
     ("微带线", "microstrip", "mline"),
     ("共面波导", "coplanar waveguide", "cpw"),
-    ("名义", "标称", "nominal", "名义参数", "名义值", "nominal parameters"),
+    ("名义参数", "nominal", "名义值", "标称", "nominal parameters"),
     ("series and shunt", "series_w_mm", "shunt_w_mm", "arm_len_mm"),
     ("串联支臂", "串联臂", "横臂", "series arm", "series_w_mm"),
     ("并联支臂", "并联臂", "竖臂", "shunt arm", "shunt_w_mm"),
@@ -170,6 +170,7 @@ def expand_terms(
     seen_added: set[str] = set()
     matched_labels: list[str] = []
     covered_spans: list[tuple[int, int]] = []
+    group_candidates: list[list[str]] = []
 
     for group in groups:
         matches: list[tuple[str, list[tuple[int, int]]]] = []
@@ -184,16 +185,34 @@ def expand_terms(
             continue
         covered_spans.extend(fresh_spans)
         matched_labels.append(matches[0][0])
+        cands: list[str] = []
         for candidate in group:
             low = candidate.lower()
             if _contains_term(lowered, candidate) or low in seen_added:
                 continue
+            cands.append(candidate)
+        if cands:
+            group_candidates.append(cands)
+
+    # Fair round-robin fill across matched groups so early groups cannot starve later concepts.
+    round_idx = 0
+    while len(added) < max_added and group_candidates:
+        progressed = False
+        for cands in group_candidates:
+            if round_idx >= len(cands):
+                continue
+            candidate = cands[round_idx]
+            low = candidate.lower()
+            if low in seen_added:
+                continue
             seen_added.add(low)
             added.append(candidate)
+            progressed = True
             if len(added) >= max_added:
                 break
-        if len(added) >= max_added:
+        if not progressed:
             break
+        round_idx += 1
 
     expanded = f"{raw} {' '.join(added)}".strip() if added else raw
     return ExpandedQuery(

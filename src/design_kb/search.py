@@ -29,9 +29,9 @@ from .textutil import make_snippet, match_terms, tokenize
 if TYPE_CHECKING:
     from .vectors import Encoder, Reranker
 
-# Column weights for bm25: asset_id is UNINDEXED (weight 0), title counts most (3.0),
-# then tags (2.0), then body (1.0).
-_RANK = "bm25(assets_fts, 0.0, 3.0, 1.0, 2.0)"
+# Column weights for bm25: asset_id is UNINDEXED (weight 0), title counts most (5.0),
+# then tags (3.0), then body (1.0).
+_RANK = "bm25(assets_fts, 0.0, 5.0, 1.0, 3.0)"
 _RANKED = f"ranked AS MATERIALIZED (SELECT asset_id, {_RANK} AS rank FROM assets_fts WHERE assets_fts MATCH ?)"
 _COVERED = "JOIN coverage cov ON cov.asset_id = a.asset_id"
 
@@ -45,14 +45,16 @@ _GRAPH_SEEDS = 8
 _GRAPH_WEIGHT = 0.3  # relative to the best hit's score
 _NOTE_PREFIX = "note:"
 _COPIES_SHOWN = 10  # how many copies of a hit are listed on it; ``copy_count`` says how many there are
-# When the best reranker score of a pool is below this OR top-1 vs median spread is flat,
-# the next candidates in the fused order are read too — at most this many pools more.
+# When the best reranker score of a pool is below _DEEPEN_ABOVE, OR below _DEEPEN_FLAT_BELOW
+# with a flat top-1 vs median spread, read the next candidates in fused order (bounded rounds).
 _DEEPEN_ABOVE = 0.12
+_DEEPEN_FLAT_BELOW = 0.35
 _DEEPEN_MIN_SPREAD = 0.05
 _DEEPEN_ROUNDS = 2
 _RERANK_WINDOW_CHARS = 900
 _SIBLING_MAX_CHARS = 500
 _SIBLING_TOP_CANDIDATES = 30
+_PROSE_KINDS = frozenset({"document", "section", "chunk"})
 
 _CJK_CHAR = re.compile(r"[\u4e00-\u9fff]")
 _EXACT_ID_PATTERNS = re.compile(
@@ -61,7 +63,6 @@ _EXACT_ID_PATTERNS = re.compile(
     r"|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b"
     r"|\b0x[0-9a-fA-F]+\b"
     r"|\b(?:err(?:or)?[_-]?\d+|code\s*\d+|[A-Z]{2,}-\d+)\b"
-    r"|\b\d+(?:\.\d+)?\s*(?:ghz|mhz|khz|db|mm|ohm|mil)\b"
     r")",
     re.IGNORECASE,
 )
@@ -88,21 +89,21 @@ def _classify_query_weights(query_text: str) -> tuple[float, float, float, float
     has_cjk = bool(_CJK_CHAR.search(text))
     has_concept = bool(_CONCEPTUAL_CUE.search(text))
     if exact_hits >= 1 and not (has_cjk and has_concept and exact_hits == 1):
-        return (1.9, 0.75, 0.9, 0.35)
+        return (1.6, 0.85, 0.9, 0.45)
     if has_cjk and (has_concept or len(_CJK_CHAR.findall(text)) >= 4) and exact_hits == 0:
-        return (1.1, 1.45, 0.85, 0.75)
+        return (1.25, 1.2, 0.9, 0.65)
     return (1.4, 1.0, 0.9, 0.5)
 
 
 def _should_deepen(reranked: dict[str, float]) -> bool:
-    """Trigger pool deepening when top score is weak OR score distribution is flat."""
+    """Trigger pool deepening when top score is weak OR low-confidence score spread is flat."""
     if not reranked:
         return False
     vals = sorted(reranked.values())
     top = vals[-1]
     if top < _DEEPEN_ABOVE:
         return True
-    if len(vals) >= 4:
+    if top < _DEEPEN_FLAT_BELOW and len(vals) >= 4:
         med = statistics.median(vals)
         if (top - med) < _DEEPEN_MIN_SPREAD:
             return True
@@ -504,22 +505,27 @@ def build_query(store: Store, query: SearchQuery) -> _Sql:
     return sql
 
 
-def run_search(store: Store, query: SearchQuery) -> tuple[list[dict[str, Any]], int]:
-    """Run a query. Returns (hits, total count). The hits come best first and each says how much of the query it covers."""
+def _run_search(
+    store: Store, query: SearchQuery, *, count_total: bool = True
+) -> tuple[list[dict[str, Any]], int]:
+    """Internal search runner with optional skip of ``COUNT(*) OVER()`` for discarded totals."""
     sql = build_query(store, query)
     covered = _COVERED if sql.has_text else ""
     conn = store.conn
+    total_col = ", COUNT(*) OVER() AS _total_rows " if count_total else " "
     rows = conn.execute(
         f"{sql.with_clause(ranked=True)}SELECT a.asset_id, a.kind, a.title, a.level, a.method, a.locator, a.text, "
         "a.fields_json, a.tags_json, a.evidence_json, "
         f"{'r.rank' if sql.has_text else '0.0'} AS score, "
-        f"{'cov.covered' if sql.has_text else '0'} AS covered, "
-        "COUNT(*) OVER() AS _total_rows "
+        f"{'cov.covered' if sql.has_text else '0'} AS covered"
+        f"{total_col}"
         f"FROM assets a {covered}{' JOIN ranked r ON r.asset_id = a.asset_id' if sql.has_text else ''} "
         f"WHERE {sql.where} ORDER BY {sql.order} LIMIT ? OFFSET ?",
         (*sql.params_for(ranked=True), int(query.limit), int(query.offset)),
     ).fetchall()
-    if rows:
+    if not count_total:
+        total = len(rows)
+    elif rows:
         total = int(rows[0]["_total_rows"])
     elif query.offset > 0 or query.limit <= 0:
         total = int(
@@ -536,6 +542,11 @@ def run_search(store: Store, query: SearchQuery) -> tuple[list[dict[str, Any]], 
             if hit["asset_id"] == asset_id:
                 hit["files"] = files
     return hits, total
+
+
+def run_search(store: Store, query: SearchQuery) -> tuple[list[dict[str, Any]], int]:
+    """Run a query. Returns (hits, total count). The hits come best first and each says how much of the query it covers."""
+    return _run_search(store, query, count_total=True)
 
 
 def _safe_json_load(value: Any) -> Any:
@@ -716,7 +727,8 @@ def _dedupe_key(kind: str, text: str) -> tuple[str, str] | None:
     norm = " ".join((text or "").split())
     if len(norm) < 80:
         return None
-    return (kind, norm[:300])
+    bucket = "prose" if kind in _PROSE_KINDS else kind
+    return (bucket, norm[:300])
 
 
 def copy_clusters(store: Store, asset_ids: Sequence[str]) -> dict[str, str]:
@@ -732,15 +744,31 @@ def copy_clusters(store: Store, asset_ids: Sequence[str]) -> dict[str, str]:
     return {**copies, **{standing: standing for standing in copies.values()}}
 
 
-def _fold_key(asset_id: str, texts_map: dict[str, tuple[str, str, str, str]], clusters: dict[str, str]
-              ) -> tuple[str, str] | None:
-    """What makes two candidates the same thing: the cluster the near-duplicate pass put them in,
-    else the head of a long passage. None when nothing says it is a copy of another candidate."""
+def _fold_keys(
+    asset_id: str,
+    texts_map: dict[str, tuple[str, str, str, str]],
+    clusters: dict[str, str],
+) -> tuple[tuple[str, str], ...]:
+    """All dedupe keys for ``asset_id``: its copy-cluster standing id and its long-prefix key."""
+    keys: list[tuple[str, str]] = []
     standing = clusters.get(asset_id)
     if standing:
-        return ("copy of", standing)
+        keys.append(("copy of", standing))
     kind, _title, text, _rel = texts_map.get(asset_id, ("", "", "", ""))
-    return _dedupe_key(kind, text)
+    prefix_key = _dedupe_key(kind, text)
+    if prefix_key is not None:
+        keys.append(prefix_key)
+    return tuple(keys)
+
+
+def _fold_key(
+    asset_id: str,
+    texts_map: dict[str, tuple[str, str, str, str]],
+    clusters: dict[str, str],
+) -> tuple[str, str] | None:
+    """Primary dedupe key for ``asset_id`` (copy cluster first, else long-passage head)."""
+    keys = _fold_keys(asset_id, texts_map, clusters)
+    return keys[0] if keys else None
 
 
 def _mark_copies(store: Store, hits: list[dict[str, Any]], clusters: dict[str, str]) -> list[dict[str, Any]]:
@@ -832,11 +860,11 @@ def _dedupe_items(
     seen: set[tuple[str, str]] = set()
     clusters = clusters or {}
     for item in items:
-        key = _fold_key(get_id(item), texts_map, clusters)
-        if key is not None:
-            if key in seen:
+        keys = _fold_keys(get_id(item), texts_map, clusters)
+        if keys:
+            if any(k in seen for k in keys):
                 continue
-            seen.add(key)
+            seen.update(keys)
         out.append(item)
     return out
 
@@ -943,7 +971,9 @@ def hybrid_search(
     alias_vec: list[tuple[str, float]] = []
     if alias_text:
         alias_pool = max(pool // 2, 30)
-        alias_hits, _ = run_search(store, replace(query, text=alias_text, limit=alias_pool, offset=0))
+        alias_hits, _ = _run_search(
+            store, replace(query, text=alias_text, limit=alias_pool, offset=0), count_total=False
+        )
         alias_vec = vector_rank(store, encoder, alias_text, k=alias_pool, allowed_ids=allowed)
     if not vec_ranked and not alias_vec and reranker is None:
         return fold_copies(store, word_hits)[query.offset : query.offset + query.limit], word_total
@@ -1002,7 +1032,7 @@ def hybrid_search(
         pool_rerank = max(need, 24 if alias_text else 16)
         top_cov = max((cov_by_id.get(h["asset_id"], 0.0) for h in wh_dedup[:3]), default=0.0)
         if alias_text and top_cov < 0.75:
-            w_take, v_take, aw_take, av_take = 4, 8, 8, 4
+            w_take, v_take, aw_take, av_take = 4, 8, 6, 6
         else:
             w_take, v_take, aw_take, av_take = 8, 8, 4, 4
         rerank_ids: list[str] = []
@@ -1018,16 +1048,16 @@ def hybrid_search(
             nonlocal record_seen
             if aid in seen_pool:
                 return
-            key = _fold_key(aid, texts_map, clusters)
-            if key is not None and key in seen_pool:
+            keys = _fold_keys(aid, texts_map, clusters)
+            if keys and any(k in seen_pool for k in keys):
                 return
             if not allow_overflow_record and kind_of(aid) == "record" and record_seen >= record_cap:
                 if aid not in skipped_records:
                     skipped_records.append(aid)
                 return
             seen_pool.add(aid)
-            if key is not None:
-                seen_pool.add(key)
+            if keys:
+                seen_pool.update(keys)
             if kind_of(aid) == "record":
                 record_seen += 1
             rerank_ids.append(aid)

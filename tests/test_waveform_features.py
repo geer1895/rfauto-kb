@@ -308,6 +308,25 @@ def test_load_multiport_curves_touchstone_and_csv(tmp_path: Path) -> None:
     assert feats["phase_diff_deg"] == pytest.approx(0.0, abs=1e-3)
     assert feats["isolation_min_db"] == pytest.approx(-22.0, abs=1e-3)
 
+
+def test_single_col_phased_array_csv_infers_150_ports(tmp_path: Path) -> None:
+    from design_kb.waveforms import load_csv_sparams_curves
+
+    cols = ["freq_hz"]
+    for i in range(1, 151):
+        cols.extend([f"re_S{i}1", f"im_S{i}1"])
+    row1 = ["2.4e9"] + ["0.1", "0.0"] * 150
+    row2 = ["2.5e9"] + ["0.2", "0.0"] * 150
+    csv_path = tmp_path / "array_150.csv"
+    csv_path.write_text(
+        ",".join(cols) + "\n" + ",".join(row1) + "\n" + ",".join(row2) + "\n",
+        encoding="utf-8",
+    )
+    curves = load_csv_sparams_curves(csv_path)
+    assert curves["n_ports"] == 150
+    mp = load_multiport_curves(csv_path)
+    assert mp["n_ports"] == 150
+
     # Magnitude-only CSV should NOT fabricate phase / group delay / TDR
     csv_mag = tmp_path / "mag_only.csv"
     csv_mag.write_text(

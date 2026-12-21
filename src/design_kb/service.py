@@ -371,9 +371,25 @@ def prior_pack(
             template_match="family",
             limit=1_000_000,
         )
-        ep_ids = [str(r["asset_id"]) for r in facet_rows if r.get("kind") == "eval_point"]
-        run_aids = [str(r["asset_id"]) for r in facet_rows if r.get("kind") == "design_run"]
-        vd_ids = [str(r["asset_id"]) for r in facet_rows if r.get("kind") == "verified_design"]
+        # Skip hydrating clearly fake rows when allow_fake=False (counts stay exact for exact-template matches).
+        ep_ids: list[str] = []
+        run_aids: list[str] = []
+        vd_ids: list[str] = []
+        for r in facet_rows:
+            tier_low = str(r.get("fidelity_tier") or "").lower()
+            tpl_exact = str(r.get("template") or "") == template_family
+            if not allow_fake and fidelity is None and tier_low == "fake":
+                if tpl_exact:
+                    excluded["fake_channel"] += 1
+                continue
+            k = r.get("kind")
+            aid = str(r["asset_id"])
+            if k == "eval_point":
+                ep_ids.append(aid)
+            elif k == "design_run":
+                run_aids.append(aid)
+            elif k == "verified_design":
+                vd_ids.append(aid)
 
         ep_records = _hydrate_assets(store, ep_ids, _POINT_KEYS)
         needed_run_ids = sorted({
@@ -789,6 +805,8 @@ def worked_case(
     band: str | None = None,
     substrate: str | None = None,
     real_solver_only: bool = False,
+    allow_fake: bool = False,
+    include_unverified: bool = False,
     max_examples: int = 5,
     max_anti_patterns: int = 4,
     max_chars: int = 12_000,
@@ -802,6 +820,8 @@ def worked_case(
         band=band,
         substrate=substrate,
         real_solver_only=real_solver_only,
+        allow_fake=allow_fake,
+        include_unverified=include_unverified,
         max_examples=max_examples,
         max_anti_patterns=max_anti_patterns,
         max_chars=max_chars,
@@ -815,6 +835,8 @@ def acceleration_plan(
     band: str | None = None,
     substrate: str | None = None,
     real_solver_only: bool = False,
+    allow_fake: bool = False,
+    include_unverified: bool = False,
     max_points: int = 5000,
     max_basins: int = 5,
 ) -> dict[str, Any]:
@@ -827,6 +849,8 @@ def acceleration_plan(
         band=band,
         substrate=substrate,
         real_solver_only=real_solver_only,
+        allow_fake=allow_fake,
+        include_unverified=include_unverified,
         max_points=max_points,
         max_basins=max_basins,
     )
@@ -841,6 +865,9 @@ def nearest_eval(
     substrate: str | None = None,
     k: int = 5,
     max_points: int = 5000,
+    real_solver_only: bool = False,
+    allow_fake: bool = False,
+    include_unverified: bool = False,
 ) -> dict[str, Any]:
     """Normalized Euclidean k-NN lookup over historical evaluations."""
     from .acceleration import nearest_eval_lookup
@@ -853,6 +880,9 @@ def nearest_eval(
         substrate=substrate,
         k=k,
         max_points=max_points,
+        real_solver_only=real_solver_only,
+        allow_fake=allow_fake,
+        include_unverified=include_unverified,
     )
 
 

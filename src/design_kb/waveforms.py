@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .readers.sparams_csv import _infer_port_hint, parse_port_column
+from .readers.sparams_csv import _infer_port_hint, _infer_single_col, parse_port_column
 from .readers.touchstone import (
     _FREQ_MULTIPLIER,
     _MAX_BYTES,
@@ -772,6 +772,7 @@ def _classify_csv_port_col(
     name: str,
     *,
     n_ports_hint: int | None = None,
+    single_col: int | None = None,
 ) -> tuple[str, int, int] | None:
     """Parse any supported S-parameter CSV column name via ``readers.sparams_csv`` plus suffix/array forms.
 
@@ -783,7 +784,7 @@ def _classify_csv_port_col(
         return None
 
     # 1. Canonical openEMS prefix forms via readers.sparams_csv (re_S11, im_S10_1, db_S21, ...)
-    parsed = parse_port_column(cleaned, n_ports_hint=n_ports_hint)
+    parsed = parse_port_column(cleaned, n_ports_hint=n_ports_hint, single_col=single_col)
     if parsed is not None:
         prefix, i, j = parsed
         if prefix in ("re", "im", "db", "mag"):
@@ -879,7 +880,9 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
             if freq_idx < 0:
                 raise ValueError(f"no frequency column found in {file_path.name}")
 
-            hint = _infer_port_hint([c for i, c in enumerate(headers) if i != freq_idx])
+            non_freq = [c for i, c in enumerate(headers) if i != freq_idx]
+            hint = _infer_port_hint(non_freq)
+            single_col = _infer_single_col(non_freq)
             cols_by_kind: dict[str, dict[tuple[int, int], int]] = {
                 "re": {},
                 "im": {},
@@ -892,7 +895,7 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
             for idx, col in enumerate(headers):
                 if idx == freq_idx:
                     continue
-                parsed = _classify_csv_port_col(col, n_ports_hint=hint)
+                parsed = _classify_csv_port_col(col, n_ports_hint=hint, single_col=single_col)
                 if parsed is None:
                     continue
                 kind, i, j = parsed

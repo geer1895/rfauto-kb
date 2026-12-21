@@ -1062,6 +1062,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             template: str | None = None,
             limit_templates: int = 20,
             max_points: int = 5000,
+            allow_fake: bool = False,
         ) -> dict[str, Any]:
             """Deterministic offline consolidation over facets, design notes, and receipts.
 
@@ -1071,9 +1072,13 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             with lock:
                 try:
                     res = (
-                        consolidate_template(store, template, max_points=max_points)
+                        consolidate_template(
+                            store, template, max_points=max_points, allow_fake=allow_fake
+                        )
                         if template
-                        else consolidate_library(store, limit_templates=limit_templates)
+                        else consolidate_library(
+                            store, limit_templates=limit_templates, allow_fake=allow_fake
+                        )
                     )
                     return {"ok": True, **res}
                 except (ValueError, RuntimeError, OSError) as exc:

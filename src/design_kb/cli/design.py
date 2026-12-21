@@ -600,6 +600,9 @@ def register(app: typer.Typer) -> None:
         limit_templates: Annotated[
             int, typer.Option("--limit-templates", help="Maximum templates to summarize when omitted.")
         ] = 20,
+        allow_fake: Annotated[
+            bool, typer.Option("--allow-fake", help="Include stand-in/fake fidelity records.")
+        ] = False,
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the summary as JSON.")] = True,
     ) -> None:
         """Run deterministic offline consolidation over facets, notes, and outcome receipts."""
@@ -609,9 +612,9 @@ def register(app: typer.Typer) -> None:
         try:
             store = session.store()
             report = (
-                consolidate_template(store, template)
+                consolidate_template(store, template, allow_fake=allow_fake)
                 if template
-                else consolidate_library(store, limit_templates=limit_templates)
+                else consolidate_library(store, limit_templates=limit_templates, allow_fake=allow_fake)
             )
         except (ValueError, RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)

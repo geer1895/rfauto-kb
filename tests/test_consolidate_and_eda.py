@@ -207,6 +207,38 @@ def test_consolidate_template_and_library(tmp_path: Path) -> None:
     assert lib_report["derived"] is True and lib_report["not_a_solver_result"] is True
     assert lib_report["n_templates"] == 2
     assert lib_report["templates"][0]["template"] == "wilkinson_power_divider"
+
+    # Fake-tier exclusion + exact SQL GROUP BY counts even when max_points is tiny.
+    fake_drafts = [
+        AssetDraft(
+            kind="eval_point",
+            title=f"fake {i}",
+            locator=f"fake:{i}",
+            text=f"fake eval {i}",
+            fields={
+                "run_id": "rfake",
+                "template_family": "wilkinson_power_divider",
+                "fidelity_tier": "fake",
+                "cost": 0.1,
+            },
+        )
+        for i in range(6)
+    ]
+    store.replace_assets("f_fake", fake_drafts, content_sha256="shafake", connector_id="test", connector_version="1")
+    store.commit()
+
+    real_only = consolidate_template(store, "wilkinson", max_points=2)
+    assert real_only["allow_fake"] is False
+    assert real_only["excluded_fake"] == 6
+    assert real_only["n_runs"] == 4
+    assert real_only["n_eval_points"] == 1
+    assert real_only["n_s_params"] == 1
+
+    with_fake = consolidate_template(store, "wilkinson", max_points=2, allow_fake=True)
+    assert with_fake["allow_fake"] is True
+    assert with_fake["excluded_fake"] == 0
+    assert with_fake["n_eval_points"] == 7
+    assert with_fake["n_s_params"] == 1
     store.close()
 
 
