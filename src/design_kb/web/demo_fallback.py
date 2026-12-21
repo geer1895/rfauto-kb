@@ -1758,8 +1758,748 @@ def demo_perf_stats(base: dict[str, Any] | None = None) -> dict[str, Any]:
         },
         "vector_index": str(out.get("vector_index") or "auto"),
         "schema_version": int(out.get("schema_version") or 10),
-        "ui_version": "5.0",
+        "ui_version": "6.0",
         "demo_fallback": True,
         "not_a_solver_result": True,
     })
     return out
+
+
+# ---- Loop Bench v6.0 Demo Fallback Payloads ----
+
+
+def demo_search_explain(q: str) -> dict[str, Any]:
+    """Synthetic Retrieval X-Ray payload for empty libraries."""
+    query = (q or "wilkinson isolation resistor").strip()
+    search_res = demo_search(q=query, limit=6)
+    candidates: list[dict[str, Any]] = []
+    for idx, hit in enumerate(search_res["hits"], start=1):
+        base = max(0.25, 1.0 - (idx - 1) * 0.14)
+        word_bonus = round(0.42 * base, 4)
+        alias_bonus = round(0.11 * base, 4) if idx <= 3 else 0.0
+        vec_sim = round(0.84 - (idx - 1) * 0.09, 4)
+        rr_raw = round(0.91 - (idx - 1) * 0.12, 4)
+        sib_bonus = round(0.06 * base, 4) if idx <= 2 else 0.0
+        weak_penalty = round(-0.04, 4) if idx >= 5 else 0.0
+        final_score = round(
+            max(0.01, word_bonus + 0.28 * vec_sim + alias_bonus + 0.15 * rr_raw + sib_bonus + weak_penalty),
+            6,
+        )
+        candidates.append({
+            "asset_id": hit["asset_id"],
+            "title": hit["title"],
+            "kind": hit["kind"],
+            "rank": idx,
+            "word_rank": idx,
+            "word_cov": round(max(0.35, 1.0 - (idx - 1) * 0.12), 4),
+            "vec_rank": max(1, idx + (1 if idx == 2 else 0)),
+            "vec_sim": vec_sim,
+            "alias_word_rank": idx if idx <= 3 else None,
+            "alias_vec_rank": idx if idx <= 2 else None,
+            "sparse_score": round(0.68 * base, 4),
+            "colbert_score": None,
+            "rrf_score": round(0.016 + 0.012 * base, 6),
+            "rerank_raw": rr_raw,
+            "word_bonus": word_bonus,
+            "alias_bonus": alias_bonus,
+            "sib_bonus": sib_bonus,
+            "sib_gated": idx == 3,
+            "weak_penalty": weak_penalty,
+            "final_score": final_score,
+        })
+    return {
+        "hits": search_res["hits"],
+        "total": search_res["total"],
+        "xray": {
+            "query": query,
+            "mode": "hybrid",
+            "weights": {
+                "word": 1.0,
+                "vec": 1.0,
+                "alias_word": 0.4,
+                "alias_vec": 0.4,
+                "sparse": 0.0,
+            },
+            "expanded_aliases": ["wilkinson_power_divider", "r_iso_ohm", "return_loss"],
+            "pruned_aliases": [],
+            "stages_ms": {
+                "expand_ms": 0.42,
+                "word_ms": 1.15,
+                "vec_ms": 2.38,
+                "rrf_ms": 0.21,
+                "rerank_ms": 4.05,
+                "sibling_ms": 0.18,
+                "total_ms": 8.39,
+            },
+            "candidates": candidates,
+        },
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_tree(q: str = "", *, max_depth: int = 3) -> dict[str, Any]:
+    """Synthetic PageIndex TOC skeleton payload for empty libraries."""
+    depth = max(1, min(int(max_depth), 6))
+    skeleton = [
+        {
+            "file_id": "demo-file-wpd-report",
+            "root_name": "demo",
+            "rel_path": "wilkinson/demo_wpd_01/design_report.md",
+            "n_assets": 5,
+            "tree": [
+                {
+                    "node_id": "n-wpd-1",
+                    "title": "1. Specification & Stackup",
+                    "level": 0,
+                    "kind": "section",
+                    "locator": "sec:1",
+                    "char_count": 420,
+                    "child_count": 1,
+                    "key_metrics": {"f0_ghz": 2.4, "er": 3.66},
+                    "summary": "2.4 GHz Wilkinson divider on RO4350B targeting S11 < -20 dB.",
+                    "children": (
+                        [
+                            {
+                                "node_id": "n-wpd-1-1",
+                                "title": "1.1 Substrate RO4350B",
+                                "level": 1,
+                                "kind": "section",
+                                "locator": "sec:1.1",
+                                "char_count": 190,
+                                "child_count": 0,
+                                "key_metrics": {"h_mm": 0.508},
+                                "summary": "Rogers RO4350B laminate parameters.",
+                                "children": [],
+                            }
+                        ]
+                        if depth >= 2
+                        else []
+                    ),
+                },
+                {
+                    "node_id": "n-wpd-2",
+                    "title": "2. Optimization Summary & Verification",
+                    "level": 0,
+                    "kind": "section",
+                    "locator": "sec:2",
+                    "char_count": 640,
+                    "child_count": 0,
+                    "key_metrics": {"s11_max_db": -24.6, "il_db": -3.12},
+                    "summary": "Best arm_len_mm=19.8 mm achieved S11=-24.6 dB and isolation=-26.4 dB.",
+                    "children": [],
+                },
+            ],
+        },
+        {
+            "file_id": "demo-file-rules-yaml",
+            "root_name": "demo",
+            "rel_path": "knowledge/rules_demo.yaml",
+            "n_assets": 2,
+            "tree": [
+                {
+                    "node_id": "n-rules-1",
+                    "title": "Diagnostic Rules",
+                    "level": 0,
+                    "kind": "rule",
+                    "locator": "rules.DEMO-R001",
+                    "char_count": 310,
+                    "child_count": 0,
+                    "key_metrics": {},
+                    "summary": "DEMO-R001 (resonance shift) and DEMO-R002 (isolation resistor).",
+                    "children": [],
+                }
+            ],
+        },
+    ]
+    ql = (q or "").strip().lower()
+    if ql:
+        filtered = [
+            f
+            for f in skeleton
+            if ql in f["rel_path"].lower()
+            or any(ql in n["title"].lower() or ql in n["summary"].lower() for n in f["tree"])
+        ]
+        skeleton = filtered or skeleton
+    return {
+        "files": skeleton,
+        "count": len(skeleton),
+        "max_depth": depth,
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_sketch_search(
+    points: list[list[float]] | None = None,
+    masks: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Match a sketched target S11 curve or mask list against synthetic demo curves."""
+    pts = points or []
+    msk = masks or []
+    f_vals = [float(p[0]) for p in pts if len(p) >= 2]
+    s_vals = [float(p[1]) for p in pts if len(p) >= 2]
+    target_f0 = (sum(f_vals) / len(f_vals)) if f_vals else 2.4
+    if msk:
+        first = msk[0]
+        target_f0 = 0.5 * (float(first.get("f_min", 2.3)) + float(first.get("f_max", 2.5)))
+        target_s11 = float(first.get("s11_max", -15.0))
+    else:
+        target_s11 = min(s_vals) if s_vals else -20.0
+
+    def _score(cand_f0: float, cand_s11: float) -> float:
+        df = abs(cand_f0 - target_f0) / max(0.5, target_f0 * 0.25)
+        ds = abs(cand_s11 - target_s11) / 20.0
+        return round(max(0.12, min(0.99, math.exp(-(0.8 * df + 0.5 * ds)))), 4)
+
+    results = [
+        {
+            "asset_id": _DEMO_CURVE_ID,
+            "title": "wilkinson_24ghz_demo.s2p",
+            "template_family": DEMO_TEMPLATE,
+            "score": _score(2.40, -24.6),
+            "similarity": _score(2.40, -24.6),
+            "rmse_db": round(abs(-24.6 - target_s11) * 0.42 + abs(2.40 - target_f0) * 3.1, 3),
+            "f_res_ghz": 2.40,
+            "s11_min_db": -24.6,
+            "band_ghz": [2.3, 2.5],
+            "coverage_ratio": 1.0,
+            "pass_mask": True,
+            "file": "demo:wilkinson/demo_wpd_01/wilkinson_24ghz_demo.s2p",
+        },
+        {
+            "asset_id": _DEMO_CURVE_ID_B,
+            "title": "wilkinson_24ghz_meas_demo.s2p",
+            "template_family": DEMO_TEMPLATE,
+            "score": _score(2.46, -22.5),
+            "similarity": _score(2.46, -22.5),
+            "rmse_db": round(abs(-22.5 - target_s11) * 0.45 + abs(2.46 - target_f0) * 3.1, 3),
+            "f_res_ghz": 2.46,
+            "s11_min_db": -22.5,
+            "band_ghz": [2.3, 2.5],
+            "coverage_ratio": 0.94,
+            "pass_mask": target_s11 >= -22.5,
+            "file": "demo:wilkinson/demo_wpd_02/wilkinson_24ghz_meas_demo.s2p",
+        },
+    ]
+    results.sort(key=lambda item: -item["score"])
+    return {
+        "results": results,
+        "points_received": len(pts),
+        "masks_received": len(msk),
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_failure_radar(template: str | None = None) -> dict[str, Any]:
+    """Synthetic Failure Archetype Radar payload for empty libraries."""
+    tpl = (template or DEMO_TEMPLATE).strip() or DEMO_TEMPLATE
+    archetypes = [
+        {
+            "archetype_id": "arch-freq-shift-low",
+            "symptom_signature": ["freq_shift_low", "poor_return_loss"],
+            "label": "Frequency Shift Low + Poor Return Loss",
+            "count": 4,
+            "templates": [tpl],
+            "solvers": ["openems"],
+            "param_ranges": {
+                "arm_len_mm": {"min": 22.4, "median": 23.2, "max": 24.0},
+                "w_arm_mm": {"min": 0.72, "median": 0.78, "max": 0.85},
+            },
+            "representative_asset_ids": ["demo-pt-wpd-04"],
+            "citations": [
+                {
+                    "asset_id": "demo-pt-wpd-04",
+                    "rel_path": "wilkinson/demo_wpd_01/trials.csv",
+                    "kind": "eval_point",
+                    "title": "wilkinson_power_divider anti-pattern (demo)",
+                }
+            ],
+            "linked_rules": [
+                {
+                    "asset_id": "demo-rule-r001",
+                    "rule_id": "DEMO-R001",
+                    "title": "rule DEMO-R001 · Quarter-wave arm resonance shift",
+                }
+            ],
+        },
+        {
+            "archetype_id": "arch-isolation-drop",
+            "symptom_signature": ["excessive_insertion_loss"],
+            "label": "Excessive Insertion Loss",
+            "count": 2,
+            "templates": [tpl],
+            "solvers": ["openems", "hfss"],
+            "param_ranges": {
+                "r_iso_ohm": {"min": 118.0, "median": 124.0, "max": 132.0},
+                "gap_mm": {"min": 0.60, "median": 0.68, "max": 0.75},
+            },
+            "representative_asset_ids": ["demo-pt-wpd-04"],
+            "citations": [
+                {
+                    "asset_id": "demo-pt-wpd-04",
+                    "rel_path": "wilkinson/demo_wpd_01/trials.csv",
+                    "kind": "eval_point",
+                    "title": "wilkinson_power_divider anti-pattern (demo)",
+                }
+            ],
+            "linked_rules": [
+                {
+                    "asset_id": "demo-rule-r002",
+                    "rule_id": "DEMO-R002",
+                    "title": "rule DEMO-R002 · Isolation resistor tuning",
+                }
+            ],
+        },
+    ]
+    return {
+        "archetypes": archetypes,
+        "n_failures_scanned": 6,
+        "n_archetypes": len(archetypes),
+        "allow_fake": False,
+        "template": tpl,
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_em_manifold(
+    *,
+    target_features: dict[str, float] | None = None,
+    exclude_template: str | None = None,
+) -> dict[str, Any]:
+    """Synthetic Cross-Topology EM Manifold analog search payload."""
+    tgt = dict(target_features or {"fbw_10db_pct": 12.0, "q_loaded": 8.3, "er": 3.55})
+    excl = (exclude_template or "").strip()
+    analogs = [
+        {
+            "asset_id": "demo-run-wpd-01",
+            "template": DEMO_TEMPLATE,
+            "band": "2.3-2.5",
+            "substrate": "ro4350b",
+            "solver": "openems",
+            "distance": 0.24,
+            "similarity": 0.806,
+            "shared_dims": sorted(tgt.keys()),
+            "vector": {"fbw_10db_pct": 11.4, "q_loaded": 8.8, "er": 3.66, "s11_min_db": -24.6},
+            "rel_path": "wilkinson/demo_wpd_01/meta.json",
+            "title": "wilkinson_power_divider openems (demo)",
+            "linked_rules": [{"asset_id": "demo-rule-r001", "rule_id": "DEMO-R001"}],
+        },
+        {
+            "asset_id": "demo-pt-wpd-03",
+            "template": "coupled_line_bp_filter_demo",
+            "band": "2.3-2.5",
+            "substrate": "ro4350b",
+            "solver": "hfss",
+            "distance": 0.41,
+            "similarity": 0.709,
+            "shared_dims": sorted(tgt.keys()),
+            "vector": {"fbw_10db_pct": 10.2, "q_loaded": 9.8, "er": 3.66, "s11_min_db": -28.1},
+            "rel_path": "wilkinson/demo_wpd_02/trials.csv",
+            "title": "Cross-topology resonator analog (demo)",
+            "linked_rules": [{"asset_id": "demo-rule-r002", "rule_id": "DEMO-R002"}],
+        },
+    ]
+    if excl:
+        analogs = [a for a in analogs if a["template"].lower() != excl.lower()]
+    return {
+        "analogs": analogs,
+        "n_candidates_scanned": 6,
+        "target_vector": tgt,
+        "exclude_template": excl,
+        "min_shared_dims": 2,
+        "allow_fake": False,
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_knowledge_gap(template: str | None = None) -> dict[str, Any]:
+    """Synthetic Knowledge-Gap heatmap and recommended anchor payload."""
+    tpl = (template or DEMO_TEMPLATE).strip() or DEMO_TEMPLATE
+    bands = ["2.3-2.5", "3.4-3.6", "5.7-5.9"]
+    substrates = ["ro4350b", "fr4", "ro4003c"]
+    matrix = [
+        {
+            "template": tpl,
+            "band": "2.3-2.5",
+            "substrate": "ro4350b",
+            "total_real": 14,
+            "openems_count": 10,
+            "high_fidelity_count": 4,
+            "measured_count": 2,
+            "feasible_count": 11,
+            "coverage_status": "covered",
+        },
+        {
+            "template": tpl,
+            "band": "2.3-2.5",
+            "substrate": "fr4",
+            "total_real": 6,
+            "openems_count": 6,
+            "high_fidelity_count": 0,
+            "measured_count": 0,
+            "feasible_count": 4,
+            "coverage_status": "uncalibrated_low_fidelity",
+        },
+        {
+            "template": tpl,
+            "band": "3.4-3.6",
+            "substrate": "ro4350b",
+            "total_real": 2,
+            "openems_count": 2,
+            "high_fidelity_count": 0,
+            "measured_count": 0,
+            "feasible_count": 1,
+            "coverage_status": "sparse",
+        },
+        {
+            "template": tpl,
+            "band": "5.7-5.9",
+            "substrate": "ro4003c",
+            "total_real": 0,
+            "openems_count": 0,
+            "high_fidelity_count": 0,
+            "measured_count": 0,
+            "feasible_count": 0,
+            "coverage_status": "empty",
+        },
+        {
+            "template": tpl,
+            "band": "3.4-3.6",
+            "substrate": "ro4003c",
+            "total_real": 5,
+            "openems_count": 3,
+            "high_fidelity_count": 2,
+            "measured_count": 0,
+            "feasible_count": 4,
+            "coverage_status": "no_measured",
+        },
+    ]
+    anchors = [
+        {
+            "rank": 1,
+            "gap_type": "cross_fidelity_gap",
+            "template": tpl,
+            "target_band": "2.3-2.5",
+            "target_substrate": "fr4",
+            "target_param": "",
+            "target_value": None,
+            "info_value_score": 93.35,
+            "rationale": f"{tpl} (2.3-2.5, fr4) has 6 openEMS/FDTD facets and 0 high-fidelity/measured anchors.",
+            "supporting_counts": {"total_real": 6, "openems_count": 6, "high_fidelity_count": 0, "measured_count": 0, "feasible_count": 4},
+            "asset_ids": ["demo-pt-wpd-04"],
+        },
+        {
+            "rank": 2,
+            "gap_type": "sparse_cell",
+            "template": tpl,
+            "target_band": "3.4-3.6",
+            "target_substrate": "ro4350b",
+            "target_param": "",
+            "target_value": None,
+            "info_value_score": 51.0,
+            "rationale": f"{tpl} (3.4-3.6, ro4350b) has only 2 real facets (below sparse_threshold=5).",
+            "supporting_counts": {"total_real": 2, "openems_count": 2, "high_fidelity_count": 0, "measured_count": 0, "feasible_count": 1},
+            "asset_ids": ["demo-pt-wpd-02"],
+        },
+        {
+            "rank": 3,
+            "gap_type": "parameter_void",
+            "template": tpl,
+            "target_band": "2.3-2.5",
+            "target_substrate": "ro4350b",
+            "target_param": "arm_len_mm",
+            "target_value": 21.8,
+            "info_value_score": 44.5,
+            "rationale": "arm_len_mm has a wide interior sampling gap between 20.4 mm and 23.2 mm.",
+            "supporting_counts": {"total_real": 14},
+            "asset_ids": ["demo-run-wpd-01", "demo-pt-wpd-04"],
+        },
+    ]
+    return {
+        "coverage_matrix": matrix,
+        "bands": bands,
+        "substrates": substrates,
+        "gaps": anchors,
+        "recommended_anchors": anchors,
+        "n_real_facets": 27,
+        "n_excluded_fake": 0,
+        "sparse_threshold": 5,
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_lineage(
+    template: str | None = None,
+    *,
+    delta_key: str | None = None,
+    delta_val: float | None = None,
+) -> dict[str, Any]:
+    """Synthetic Design Lineage timeline + optional What-If Jacobian preview."""
+    tpl = (template or DEMO_TEMPLATE).strip() or DEMO_TEMPLATE
+    milestones = [
+        {
+            "timestamp": "2026-10-02T09:15:00Z",
+            "stage": "coarse_sim",
+            "asset_id": "demo-pt-wpd-04",
+            "kind": "eval_point",
+            "title": "Initial openEMS sweep (detuned)",
+            "template": tpl,
+            "run_id": "demo_wpd_01",
+            "band": "2.3-2.5",
+            "substrate": "ro4350b",
+            "solver": "openems",
+            "fidelity_tier": "openems",
+            "feasible": 0,
+            "status": "fail",
+            "s11_max_db": -7.8,
+            "s21_min_db": -4.15,
+            "cost": 1.48,
+            "params": {"arm_len_mm": 23.2, "w_arm_mm": 0.78, "r_iso_ohm": 124.0},
+            "delta_s11_db": None,
+            "delta_s21_db": None,
+            "delta_cost": None,
+        },
+        {
+            "timestamp": "2026-10-05T14:30:00Z",
+            "stage": "coarse_sim",
+            "asset_id": "demo-pt-wpd-02",
+            "kind": "eval_point",
+            "title": "Trimmed quarter-wave arm",
+            "template": tpl,
+            "run_id": "demo_wpd_01",
+            "band": "2.3-2.5",
+            "substrate": "ro4350b",
+            "solver": "openems",
+            "fidelity_tier": "openems",
+            "feasible": 1,
+            "status": "pass",
+            "s11_max_db": -19.8,
+            "s21_min_db": -3.25,
+            "cost": 0.22,
+            "params": {"arm_len_mm": 20.4, "w_arm_mm": 1.08, "r_iso_ohm": 102.0},
+            "delta_s11_db": -12.0,
+            "delta_s21_db": 0.90,
+            "delta_cost": -1.26,
+        },
+        {
+            "timestamp": "2026-10-08T11:05:00Z",
+            "stage": "verified",
+            "asset_id": "demo-run-wpd-01",
+            "kind": "design_run",
+            "title": "Promoted Wilkinson openEMS run",
+            "template": tpl,
+            "run_id": "demo_wpd_01",
+            "band": "2.3-2.5",
+            "substrate": "ro4350b",
+            "solver": "openems",
+            "fidelity_tier": "openems",
+            "feasible": 1,
+            "status": "pass",
+            "s11_max_db": -24.6,
+            "s21_min_db": -3.12,
+            "cost": 0.14,
+            "params": {"arm_len_mm": 19.8, "w_arm_mm": 1.18, "r_iso_ohm": 100.0},
+            "delta_s11_db": -4.8,
+            "delta_s21_db": 0.13,
+            "delta_cost": -0.08,
+        },
+        {
+            "timestamp": "2026-10-12T16:45:00Z",
+            "stage": "fine_sim",
+            "asset_id": "demo-pt-wpd-03",
+            "kind": "eval_point",
+            "title": "HFSS verification sweep",
+            "template": tpl,
+            "run_id": "demo_wpd_02",
+            "band": "2.3-2.5",
+            "substrate": "ro4350b",
+            "solver": "hfss",
+            "fidelity_tier": "hfss",
+            "feasible": 1,
+            "status": "pass",
+            "s11_max_db": -28.1,
+            "s21_min_db": -3.38,
+            "cost": 0.31,
+            "params": {"arm_len_mm": 19.55, "w_arm_mm": 1.24, "r_iso_ohm": 99.0},
+            "delta_s11_db": -3.5,
+            "delta_s21_db": -0.26,
+            "delta_cost": 0.17,
+        },
+        {
+            "timestamp": "2026-10-15T10:20:00Z",
+            "stage": "note",
+            "asset_id": "demo-note-1",
+            "kind": "note",
+            "title": "Keep arm_len_mm close to 19.8 mm before sweeping resistor parasitics.",
+            "template": tpl,
+            "run_id": "demo_wpd_01",
+            "band": "2.3-2.5",
+            "substrate": "ro4350b",
+            "solver": "",
+            "fidelity_tier": "",
+            "feasible": None,
+            "status": "approved",
+            "s11_max_db": None,
+            "s21_min_db": None,
+            "cost": None,
+            "params": {},
+            "delta_s11_db": None,
+            "delta_s21_db": None,
+            "delta_cost": None,
+        },
+    ]
+    out: dict[str, Any] = {
+        "template": tpl,
+        "run_id": None,
+        "milestones": milestones,
+        "n_total": len(milestones),
+        "truncated": False,
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+    if delta_key and delta_val is not None:
+        key = str(delta_key).strip()
+        dv = float(delta_val)
+        slopes = {
+            "arm_len_mm": {"s11_max_db": 4.9, "s21_min_db": -0.25, "cost": 0.32},
+            "w_arm_mm": {"s11_max_db": -6.2, "s21_min_db": 0.45, "cost": -0.21},
+            "r_iso_ohm": {"s11_max_db": 0.35, "s21_min_db": -0.02, "cost": 0.04},
+        }
+        base_params = {"arm_len_mm": 19.8, "w_arm_mm": 1.18, "r_iso_ohm": 100.0}
+        baseline = {"s11_max_db": -24.6, "s21_min_db": -3.12, "cost": 0.14}
+        s_map = slopes.get(key, {"s11_max_db": 0.5, "cost": 0.05})
+        pred_deltas = {m: round(slope * dv, 4) for m, slope in s_map.items()}
+        projected = {m: round(baseline.get(m, 0.0) + pred_deltas[m], 4) for m in pred_deltas}
+        target_params = dict(base_params)
+        target_params[key] = round(base_params.get(key, 0.0) + dv, 4)
+        out["what_if"] = {
+            "template": tpl,
+            "base_params": base_params,
+            "deltas": {key: dv},
+            "target_params": target_params,
+            "predicted_metric_deltas": pred_deltas,
+            "projected_metrics": projected,
+            "baseline_metrics": baseline,
+            "jacobian_entries_used": [{"param": key, "metric": m, "slope": slope} for m, slope in s_map.items()],
+            "uncertainty_note": "Synthetic local Jacobian linearization (demo only). Verify in an EM solver.",
+            "asset_ids": ["demo-run-wpd-01", "demo-sens-wpd"],
+            "derived": True,
+            "demo_fallback": True,
+            "not_a_solver_result": True,
+        }
+    return out
+
+
+def demo_dossier(template: str | None = None) -> dict[str, Any]:
+    """Synthetic Evidence-Locked Auto-Dossier payload."""
+    tpl = (template or DEMO_TEMPLATE).strip() or DEMO_TEMPLATE
+    md = "\n".join([
+        f"# Auto-Dossier: {tpl} (Demo)",
+        "",
+        "> Derived summary assembled strictly from synthetic demo artifacts (`derived=True`, `not_a_solver_result=True`).",
+        "",
+        "## Summary",
+        f"- **Template**: `{tpl}`",
+        "- **Band**: `2.3-2.5 GHz` on `RO4350B`",
+        "- **Best S11**: `-28.1 dB` (`demo-pt-wpd-03`, HFSS)",
+        "- **Best S21**: `-3.12 dB` (`demo-run-wpd-01`, openEMS)",
+        "- **Citation certificate**: `3/3 verified (all_ok=True)`",
+        "",
+        "## Operating Point",
+        "| Asset ID | Tier | arm_len_mm | w_arm_mm | r_iso_ohm | S11 (dB) | S21 (dB) |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |",
+        "| `demo-run-wpd-01` | openems | 19.80 | 1.18 | 100.0 | -24.6 | -3.12 |",
+        "| `demo-pt-wpd-03` | hfss | 19.55 | 1.24 | 99.0 | -28.1 | -3.38 |",
+        "",
+        "## Key Guidance",
+        "- `DEMO-R001`: Increase `arm_len_mm` toward `lambda_g/4` (~19.8 mm at 2.4 GHz on RO4350B).",
+        "- `DEMO-R002`: Keep `r_iso_ohm` near `2*Z0 = 100 ohm` and minimize `gap_mm` parasitic inductance.",
+        "",
+    ])
+    tpl_tex = tpl.replace("_", "\\_")
+    latex = "\n".join([
+        "\\begin{table}[t]",
+        "\\centering",
+        f"\\caption{{Recorded Summary for {tpl_tex} (Demo)}}",
+        "\\begin{tabular}{lrrr}",
+        "\\hline",
+        "Asset ID & arm\\_len (mm) & S11 (dB) & S21 (dB) \\\\",
+        "\\hline",
+        "demo-run-wpd-01 & 19.80 & -24.6 & -3.12 \\\\",
+        "demo-pt-wpd-03 & 19.55 & -28.1 & -3.38 \\\\",
+        "\\hline",
+        "\\end{tabular}",
+        "\\end{table}",
+    ])
+    return {
+        "template": tpl,
+        "run_id": None,
+        "markdown": md,
+        "latex_tables": latex,
+        "svg_summary": None,
+        "citation_certificate": {
+            "total": 3,
+            "verified": 3,
+            "failed": 0,
+            "all_ok": True,
+            "ratio": 1.0,
+            "items": [
+                {"asset_id": "demo-run-wpd-01", "status": "verified", "quote": "arm_len_mm=19.8"},
+                {"asset_id": "demo-rule-r001", "status": "verified", "quote": "lambda_g/4"},
+                {"asset_id": "demo-rule-r002", "status": "verified", "quote": "r_iso_ohm near 2*Z0 = 100 ohm"},
+            ],
+        },
+        "written_files": [],
+        "n_points": 3,
+        "n_rules": 2,
+        "n_notes": 1,
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_note_conflicts(template: str | None = None) -> dict[str, Any]:
+    """Synthetic Bi-temporal note conflict candidates payload."""
+    tpl = (template or DEMO_TEMPLATE).strip() or DEMO_TEMPLATE
+    conflicts = [
+        {
+            "older_note_id": "demo-note-old-01",
+            "newer_note_id": "demo-note-new-02",
+            "older_event_time": "2026-09-10T08:00:00Z",
+            "newer_event_time": "2026-10-12T16:50:00Z",
+            "older_fidelity_tier": "openems",
+            "newer_fidelity_tier": "hfss",
+            "older_claim": "Set arm_len_mm to 20.6 mm for 2.4 GHz matching on RO4350B.",
+            "newer_claim": "Shorten arm_len_mm to 19.6 mm after HFSS port de-embedding.",
+            "scope_template": tpl,
+            "scope_band": "2.3-2.5",
+            "reasons": ["numeric_conflict", "direction_conflict", "fidelity_upgrade"],
+            "details": [
+                {"type": "numeric_conflict", "unit": "mm", "older_value": 20.6, "newer_value": 19.6},
+                {"type": "fidelity_upgrade", "older_tier": "openems", "newer_tier": "hfss", "older_rank": 2, "newer_rank": 3},
+            ],
+            "suggested_action": "supersede_older",
+            "shared_keywords": ["arm_len_mm", "ro4350b", "2.4"],
+        }
+    ]
+    return {
+        "conflicts": conflicts,
+        "n_notes_scanned": 2,
+        "n_conflicts": len(conflicts),
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }

@@ -1187,3 +1187,184 @@ def antenna_patterns(
         "limit": capped,
         "patterns": patterns,
     }
+
+
+# ------------------------------------------------------------------ Wave 20-22 facades
+
+
+def list_features_status(
+    config: Any = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return all registered feature flags with effective enabled/availability status."""
+    from .features import list_features
+
+    return list_features(config, env=env)
+
+
+def explain_search_query(
+    store: Store,
+    query: SearchQuery | str,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Run hybrid search with Retrieval X-Ray stage timings and score breakdown."""
+    from .search import explain_search
+
+    q = SearchQuery(text=query) if isinstance(query, str) else query
+    return explain_search(store, q, **kwargs)
+
+
+def browse_document_tree(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Return a compact hierarchical document tree over ingested files."""
+    from .tree_index import browse_tree
+
+    return browse_tree(store, **kwargs)
+
+
+def drill_down_tree(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Drill down into a document tree node or locator with verbatim passages."""
+    from .tree_index import drill_down
+
+    return drill_down(store, **kwargs)
+
+
+def detect_note_conflicts_service(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Detect conflicting design notes using bitemporal scope/event metadata."""
+    from .bitemporal import detect_note_conflicts
+
+    return detect_note_conflicts(store, **kwargs)
+
+
+def failure_radar_report(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Cluster recurring failure patterns and cautions across recorded design runs."""
+    from .failure_radar import build_failure_radar
+
+    return build_failure_radar(store, **kwargs)
+
+
+def check_candidate_risk_service(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Check a candidate parameter vector or waveform against historical failure clusters."""
+    from .failure_radar import check_candidate_risk
+
+    return check_candidate_risk(store, **kwargs)
+
+
+def em_manifold_search(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Search cross-topology analogs in the dimensionless 9-D EM manifold."""
+    from .em_manifold import search_em_manifold
+
+    return search_em_manifold(store, **kwargs)
+
+
+def knowledge_gap_report(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Identify sparse coverage regions and recommended next simulations/reads."""
+    from .knowledge_gap import analyze_knowledge_gaps
+
+    return analyze_knowledge_gaps(store, **kwargs)
+
+
+def design_lineage_timeline(store: Store, template: str, **kwargs: Any) -> dict[str, Any]:
+    """Build the recorded design evolution timeline for ``template``."""
+    from .lineage import build_design_lineage
+
+    return build_design_lineage(store, template, **kwargs)
+
+
+def what_if_preview_service(store: Store, template: str, **kwargs: Any) -> dict[str, Any]:
+    """Estimate first-order empirical what-if deltas around a base parameter vector."""
+    from .lineage import what_if_preview
+
+    return what_if_preview(store, template, **kwargs)
+
+
+def auto_dossier_export(store: Store, template: str, **kwargs: Any) -> dict[str, Any]:
+    """Generate a reproducible design dossier with citations, LaTeX tables, and SVG summary."""
+    from .dossier import build_auto_dossier
+
+    return build_auto_dossier(store, template, **kwargs)
+
+
+def bench_diagnose_service(store: Store, **kwargs: Any) -> dict[str, Any]:
+    """Run multimodal bench co-diagnosis over photos, VNA plots, and Touchstone sweeps."""
+    from .bench_diag import bench_diagnose
+
+    return bench_diagnose(store, **kwargs)
+
+
+def digitize_plot_and_search(
+    store: Store,
+    path: str | Path,
+    *,
+    f_min_ghz: float,
+    f_max_ghz: float,
+    y_min_db: float,
+    y_max_db: float,
+    param: str = "S11",
+    trace_color: str = "auto",
+    limit: int = 10,
+    n_points: int = 101,
+    n_ports: int | None = None,
+    kind: str = "similar",
+) -> dict[str, Any]:
+    """Digitize an SVG or raster S-parameter plot and search matching stored waveforms."""
+    from .plot_digitizer import digitize_image_plot, digitize_svg_plot, search_by_digitized_plot
+
+    plot_path = Path(path)
+    if not plot_path.is_file():
+        raise FileNotFoundError(f"plot file not found: {plot_path}")
+    if plot_path.suffix.lower() == ".svg":
+        digitized = digitize_svg_plot(
+            plot_path,
+            f_min_ghz=f_min_ghz,
+            f_max_ghz=f_max_ghz,
+            y_min_db=y_min_db,
+            y_max_db=y_max_db,
+            param=param,
+            n_points=n_points,
+        )
+    else:
+        digitized = digitize_image_plot(
+            plot_path,
+            f_min_ghz=f_min_ghz,
+            f_max_ghz=f_max_ghz,
+            y_min_db=y_min_db,
+            y_max_db=y_max_db,
+            param=param,
+            trace_color=trace_color,
+            n_points=n_points,
+        )
+    matches = search_by_digitized_plot(
+        store,
+        digitized,
+        limit=limit,
+        n_ports=n_ports,
+        kind=kind,
+    )
+    return {
+        "digitized": digitized,
+        "search": matches,
+        "derived": True,
+        "not_a_solver_result": True,
+    }
+
+
+def visual_page_search(store: Store, query_text: str, **kwargs: Any) -> dict[str, Any]:
+    """Search indexed visual document pages using ColBERT MaxSim patch scoring."""
+    from .visual_index import search_visual_pages
+
+    return search_visual_pages(store, query_text, **kwargs)
+
+
+def late_chunk_embed(store: Store, encoder: Any, **kwargs: Any) -> dict[str, Any]:
+    """Run late chunking over library files into a dedicated vector namespace."""
+    from .late_chunking import late_chunk_library
+
+    return late_chunk_library(store, encoder, **kwargs)
+
+
+def sparse_embed(store: Store, encoder: Any, **kwargs: Any) -> dict[str, int]:
+    """Compute and persist sparse lexical weights for library assets."""
+    from .multi_head import embed_sparse
+
+    return embed_sparse(store, encoder, **kwargs)

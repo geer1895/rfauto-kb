@@ -50,7 +50,7 @@
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # 核心：目录、FTS5、结构化分面、先验、波形指纹
-pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 31 工具模式）
+pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 41 工具模式）
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与本地 OCR
 pip install -e ".[all]"                # 全部宽松许可证可选依赖（不含 AEDT 许可）
 ```
@@ -70,6 +70,58 @@ dkb --home dkb-demo-library serve --port 8780
 ```
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
+
+## 0.5.0 主要更新
+
+- **模块化插件与功能开关架构（`dkb features`）**：18 项内置能力清晰划分为 10 项默认开启与 8 项默认关闭，支持通过 CLI、`dkb.toml [features]` 或环境变量 `DKB_FEATURE_<ID>=1/0` 动态切换；第三方插件通过 `design_kb.plugins` 入口点扩展。
+- **Loop Bench v6.0 RF Lab 驾驶舱（`dkb serve`）**：新增 **实验室外脑 (RF Lab)** 标签页，集成检索 X-Ray 分数条、拖拽式 Sketch-to-Design S11 草图画布、失败原型雷达、知识盲区 SVG 热图、设计血缘时间机与 What-If 雅可比近似、证据锁定自动档案（Markdown/LaTeX + 引文证书）、双时态冲突列表与实时 18 项开关矩阵，对应 10 个新增 `/api/*` 接口。
+- **MCP 41 工具完整面**：`full` 模式扩展至 41 个工具，`compact` 模式继续保持 7 个精简工具面向本地模型。
+- **检索透明化、目录树与可选高阶检索**：新增检索 X-Ray（`GET /api/search/explain`）、确定性 PageIndex 目录树（`GET /api/tree`），以及默认关闭的 BGE-M3 多头混合检索、延迟分块与 LLM 抽象式 RAPTOR 摘要树。
+- **实时监听、多模态解析与签名 `.dkbpack` v2**：新增可选 `dkb watch` 文件监听、本地 MinerU/Marker PDF 桥接、视觉页索引、位图曲线数字化、台架/PCB 照片辅助诊断、RF 物理外脑模块（失败雷达、电磁流形、知识盲区、设计血缘、自动档案）与完整性签名的 `.dkbpack` v2 便携包。
+
+## 模块化插件与功能开关（默认开启 vs 默认关闭）
+
+全部 18 项内置特性在 `design_kb.features` 中以纯元数据注册（零隐式可选依赖导入）。第三方扩展可通过 `design_kb.plugins` entry point 组挂载自定义特性。
+
+| Feature ID | 类别 | 默认状态 | 可选依赖 / CLI | 一句话用途 |
+| :--- | :--- | :--- | :--- | :--- |
+| `retrieval_xray` | retrieval | **开启** | — | 解释每条检索候选的得分拆解、融合排序与过滤原因。 |
+| `tree_index` | retrieval | **开启** | — | 为已入库文件构建确定性的层级摘要树索引。 |
+| `bitemporal_conflicts` | memory | **开启** | — | 区分事件时间与入库时间，检测相互冲突的设计笔记。 |
+| `failure_radar` | rf_brain | **开启** | — | 聚类历史射频设计失败案例并在相似仿真前发出预警。 |
+| `em_manifold` | rf_brain | **开启** | — | 基于无量纲电磁参数邻域组织与检索射频设计。 |
+| `knowledge_gap` | memory | **开启** | — | 识别频段、基板、模板与证据覆盖不足的知识盲区。 |
+| `design_lineage` | memory | **开启** | — | 追踪模板、仿真运行、S 参数与衍生笔记间的血缘关系。 |
+| `auto_dossier` | automation | **开启** | — | 汇总分面、波形与笔记生成带引文证书的结构化档案。 |
+| `pack_signing` | federation | **开启** | — | 为导出的 `.dkbpack` v2 知识包提供完整性签名与校验。 |
+| `sketch_search` | retrieval | **开启** | — | 支持基于目标掩膜草图检索相似的 S 参数曲线。 |
+| `late_chunking` | retrieval | 关闭 | — | 在分段池化前执行保留上下文语义的延迟分块。 |
+| `bge_m3_multi_head` | retrieval | 关闭 | `vectors` | 基于本地 ONNX BGE-M3 的稠密与稀疏多头混合检索。 |
+| `visual_page_index` | multimodal | 关闭 | `ocr`, `pillow` | 为 PDF 与报告页面建立多块视觉向量索引。 |
+| `mineru_marker_parser` | parsing | 关闭 | `mineru\|marker` | 调用本地 MinerU 或 Marker 命令行解析复杂科技 PDF。 |
+| `plot_digitizer` | multimodal | 关闭 | `pillow` | 从位图曲线图片中数字化提取 S 参数等响应曲线。 |
+| `bench_photo_diag` | multimodal | 关闭 | `pillow` | 辅助结合设计笔记诊断实测台架与 PCB 照片。 |
+| `file_watcher` | automation | 关闭 | `watchdog` | 使用 watchdog 监听设计根目录以触发增量入库。 |
+| `raptor_llm_tree` | memory | 关闭 | — | 启用可选的大模型抽象式 RAPTOR 层级摘要生成。 |
+
+命令行管理示例：
+
+```bash
+dkb --home <lib> features list
+dkb --home <lib> features enable bge_m3_multi_head
+dkb --home <lib> features disable raptor_llm_tree
+```
+
+也可在 `dkb.toml` 中持久化配置：
+
+```toml
+[features]
+late_chunking = true
+file_watcher = true
+auto_dossier = false
+```
+
+临时覆盖可使用环境变量 `DKB_FEATURE_<ID>=1` 或 `0`（例如 `DKB_FEATURE_LATE_CHUNKING=1`）。优先级从低到高为：默认值 < `dkb.toml [features]` < `DKB_FEATURE_<ID>`。
 
 ## 0.4.0 主要更新
 

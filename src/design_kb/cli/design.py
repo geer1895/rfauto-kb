@@ -859,3 +859,270 @@ def register(app: typer.Typer) -> None:
             gain = item.get("peak_gain_dbi")
             gain_str = f"  gain={gain} dBi" if gain is not None else ""
             typer.echo(f"  {item['asset_id']}  {item['title']}{gain_str}")
+
+    @app.command("radar")
+    def radar_cmd(
+        ctx: typer.Context,
+        template: Annotated[str | None, typer.Option("--template", help="Restrict to a template family.")] = None,
+        max_clusters: Annotated[int, typer.Option("--max-clusters", help="Maximum failure clusters.")] = 10,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Cluster recurring historical failure patterns and parameter caution zones."""
+        from ..service import failure_radar_report
+
+        session: Session = ctx.obj
+        try:
+            report = failure_radar_report(
+                session.store(),
+                template=template,
+                max_clusters=max_clusters,
+                allow_fake=allow_fake,
+            )
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        archetypes = report.get("archetypes") or []
+        typer.echo(f"{len(archetypes)} failure archetype(s) (scanned {report.get('n_failures_scanned', 0)})")
+        for item in archetypes:
+            typer.echo(f"  [{item.get('archetype_id')}] count={item.get('count')}  {item.get('label', '')}")
+
+    @app.command("em-manifold")
+    def em_manifold_cmd(
+        ctx: typer.Context,
+        f0: Annotated[float | None, typer.Option("--f0", help="Target centre frequency in GHz.")] = None,
+        fbw: Annotated[float | None, typer.Option("--fbw", help="Target -10 dB fractional bandwidth (%).")] = None,
+        q: Annotated[float | None, typer.Option("--q", help="Target loaded Q factor.")] = None,
+        er: Annotated[float | None, typer.Option("--er", help="Substrate relative permittivity.")] = None,
+        h_mm: Annotated[float | None, typer.Option("--h-mm", help="Substrate thickness in mm.")] = None,
+        s11: Annotated[float | None, typer.Option("--s11", help="Target minimum S11 in dB.")] = None,
+        gd_ripple: Annotated[float | None, typer.Option("--gd-ripple", help="Group-delay ripple in ns.")] = None,
+        ports: Annotated[int | None, typer.Option("--ports", help="Number of ports.")] = None,
+        exclude_template: Annotated[
+            str | None, typer.Option("--exclude-template", help="Exclude this template for cross-topology analogs.")
+        ] = None,
+        top_k: Annotated[int, typer.Option("--top-k", help="Maximum analogs to return.")] = 10,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Search cross-topology RF analogs in the dimensionless 9-D EM manifold."""
+        from ..service import em_manifold_search
+
+        target: dict[str, float] = {}
+        if f0 is not None:
+            target["f0_ghz"] = f0
+        if fbw is not None:
+            target["fbw_10db_pct"] = fbw
+        if q is not None:
+            target["q_loaded"] = q
+        if er is not None:
+            target["er"] = er
+        if h_mm is not None:
+            target["h_mm"] = h_mm
+        if s11 is not None:
+            target["s11_min_db"] = s11
+        if gd_ripple is not None:
+            target["gd_ripple_ns"] = gd_ripple
+        if ports is not None:
+            target["n_ports"] = float(ports)
+
+        session: Session = ctx.obj
+        try:
+            report = em_manifold_search(
+                session.store(),
+                target_features=target,
+                exclude_template=exclude_template,
+                top_k=top_k,
+                allow_fake=allow_fake,
+            )
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        analogs = report.get("analogs") or []
+        typer.echo(f"{len(analogs)} analog(s) (scanned {report.get('n_candidates_scanned', 0)})")
+        for item in analogs:
+            typer.echo(
+                f"  [{item.get('template')}] dist={item.get('distance')}  "
+                f"shared={item.get('shared_dims')}  id={item.get('asset_id')}"
+            )
+
+    @app.command("knowledge-gap")
+    def knowledge_gap_cmd(
+        ctx: typer.Context,
+        template: Annotated[str | None, typer.Option("--template", help="Restrict to a template family.")] = None,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        top: Annotated[int, typer.Option("--top", help="Maximum recommendations to return.")] = 8,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Analyze sparse coverage regions and recommend high-value follow-up experiments."""
+        from ..service import knowledge_gap_report
+
+        session: Session = ctx.obj
+        try:
+            report = knowledge_gap_report(
+                session.store(),
+                template=template,
+                allow_fake=allow_fake,
+                top_recommendations=top,
+            )
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        gaps = report.get("gaps") or []
+        anchors = report.get("recommended_anchors") or []
+        typer.echo(f"{len(gaps)} gap(s), {len(anchors)} recommended anchor(s)")
+        for item in anchors:
+            typer.echo(f"  - [{item.get('priority', '?')}] {item.get('reason', item.get('description', item))}")
+
+    @app.command("lineage")
+    def lineage_cmd(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        run_id: Annotated[str | None, typer.Option("--run-id", help="Restrict timeline to a single run_id.")] = None,
+        limit: Annotated[int, typer.Option("--limit", help="Maximum timeline events.")] = 60,
+        what_if: Annotated[
+            list[str] | None,
+            typer.Option("--what-if", help="Parameter delta as KEY=DELTA for first-order preview. Repeatable."),
+        ] = None,
+        base: Annotated[
+            list[str] | None,
+            typer.Option("--base", help="Base parameter value as KEY=VAL for --what-if. Repeatable."),
+        ] = None,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Show recorded design evolution lineage and optional empirical what-if preview."""
+        from ..service import design_lineage_timeline, what_if_preview_service
+
+        session: Session = ctx.obj
+        try:
+            store = session.store()
+            report = design_lineage_timeline(
+                store,
+                template,
+                run_id=run_id,
+                limit=limit,
+                allow_fake=allow_fake,
+            )
+            if what_if:
+                deltas = _parse_params(what_if)
+                base_params = _parse_params(base or [])
+                if not base_params:
+                    # Fall back to the latest milestone's recorded params when available.
+                    for ev in reversed(report.get("milestones") or []):
+                        if isinstance(ev.get("params"), dict) and ev["params"]:
+                            base_params = {
+                                str(k): float(v)
+                                for k, v in ev["params"].items()
+                                if isinstance(v, (int, float)) and not isinstance(v, bool)
+                            }
+                            break
+                report["what_if"] = what_if_preview_service(
+                    store,
+                    template,
+                    base_params=base_params,
+                    deltas=deltas,
+                    allow_fake=allow_fake,
+                )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        milestones = report.get("milestones") or []
+        typer.echo(f"{template}: {len(milestones)} lineage milestone(s) (total {report.get('n_total', len(milestones))})")
+        for ev in milestones[:15]:
+            typer.echo(f"  {ev.get('event_time', ev.get('timestamp', ''))}  run={ev.get('run_id', '')}  cost={ev.get('cost')}")
+        if "what_if" in report:
+            typer.echo("what-if preview computed (derived first-order estimate; not a solver result)")
+
+    @app.command("dossier")
+    def dossier_cmd(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
+        run_id: Annotated[str | None, typer.Option("--run-id", help="Restrict dossier to one run_id.")] = None,
+        out_dir: Annotated[Path | None, typer.Option("--out-dir", help="Optional folder to write dossier files.")] = None,
+        no_latex: Annotated[bool, typer.Option("--no-latex", help="Skip LaTeX tables.")] = False,
+        no_svg: Annotated[bool, typer.Option("--no-svg", help="Skip SVG summary chart.")] = False,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Build a reproducible design dossier with markdown, LaTeX tables, SVG summary, and citations."""
+        from ..service import auto_dossier_export
+
+        session: Session = ctx.obj
+        try:
+            report = auto_dossier_export(
+                session.store(),
+                template,
+                run_id=run_id,
+                out_dir=out_dir,
+                include_latex=not no_latex,
+                include_svg=not no_svg,
+                allow_fake=allow_fake,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(
+            f"dossier {report.get('template')}: points={report.get('n_points', 0)}  "
+            f"rules={report.get('n_rules', 0)}  notes={report.get('n_notes', 0)}"
+        )
+        written = report.get("written_files") or []
+        if written:
+            typer.echo("wrote: " + ", ".join(str(p) for p in written))
+
+    @app.command("bench-diagnose")
+    def bench_diagnose_cmd(
+        ctx: typer.Context,
+        template: Annotated[str | None, typer.Option("--template", help="Optional template family.")] = None,
+        symptom: Annotated[str, typer.Option("--symptom", help="Observed bench issue or symptom.")] = "",
+        photo: Annotated[Path | None, typer.Option("--photo", help="Board/connector photo file.")] = None,
+        vna_image: Annotated[Path | None, typer.Option("--vna-image", help="VNA plot SVG or image file.")] = None,
+        touchstone: Annotated[Path | None, typer.Option("--touchstone", help="Measured Touchstone (.sNp/.ts) file.")] = None,
+        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Run multimodal bench co-diagnosis over photos, VNA plots, and Touchstone measurements."""
+        from ..service import bench_diagnose_service
+
+        session: Session = ctx.obj
+        try:
+            report = bench_diagnose_service(
+                session.store(),
+                template=template or "",
+                symptom=symptom,
+                photo_path=photo,
+                vna_image_path=vna_image,
+                touchstone_path=touchstone,
+                allow_fake=allow_fake,
+            )
+        except (ValueError, FileNotFoundError, RuntimeError, OSError, ImportError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        actions = report.get("checklist") or report.get("actions") or []
+        typer.echo(f"bench-diagnose: {len(actions)} check(s)")
+        for item in actions[:10]:
+            if isinstance(item, dict):
+                typer.echo(f"  - [{item.get('priority', '?')}] {item.get('action', item.get('title', item))}")
+            else:
+                typer.echo(f"  - {item}")

@@ -1311,3 +1311,199 @@ select option {
   margin: 4px 0 0 18px;
   padding: 0;
 }
+
+/* ---- Loop Bench v6.0 RF Lab Cockpit ---- */
+
+.lab-badges {
+  margin: 6px 0 8px;
+}
+
+.lab-pill-ok {
+  border-color: var(--pass);
+  color: var(--pass);
+  background: var(--pass-soft);
+}
+
+.lab-pill-warn {
+  border-color: var(--partial);
+  color: var(--partial);
+  background: var(--partial-soft);
+}
+
+.lab-pill-fail {
+  border-color: var(--fail);
+  color: var(--fail);
+  background: var(--fail-soft);
+}
+
+.lab-legend {
+  margin: 6px 0 10px;
+}
+
+.lab-xray-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lab-xray-row {
+  background: var(--plot);
+  border: 1px solid var(--bezel-soft);
+  border-radius: 7px;
+  padding: 7px 9px;
+}
+
+.lab-xray-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  font-size: 12px;
+}
+
+.lab-rank {
+  font-family: ui-monospace, Consolas, monospace;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.lab-score {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.lab-xray-svg {
+  display: block;
+  width: 100%;
+  height: 18px;
+}
+
+.lab-bar-bg { fill: var(--raised); }
+.lab-seg-word { fill: #0D9488; background: #0D9488; }
+.lab-seg-vec { fill: #3B82F6; background: #3B82F6; }
+.lab-seg-alias { fill: #8B5CF6; background: #8B5CF6; }
+.lab-seg-rerank { fill: #14B8A6; background: #14B8A6; }
+.lab-seg-sib { fill: #F59E0B; background: #F59E0B; }
+.lab-seg-pen { fill: #EF4444; background: #EF4444; }
+
+.lab-sketch-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 8px 0;
+  touch-action: none;
+  cursor: crosshair;
+  border: 1px solid var(--bezel);
+  border-radius: 8px;
+  background: var(--plot);
+}
+
+.lab-sketch-bg { fill: var(--plot); }
+.lab-sketch-grid { stroke: var(--bezel-soft); stroke-width: 1; }
+.lab-sketch-path { stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.lab-sketch-dot { fill: var(--copper); }
+
+.lab-radar-grid {
+  margin-top: 8px;
+}
+
+.lab-subcard {
+  background: var(--plot);
+  border: 1px solid var(--bezel-soft);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+
+.lab-subcard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.lab-cite-row {
+  margin-top: 8px;
+}
+
+.lab-heatmap-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 8px 0;
+  background: var(--plot);
+  border: 1px solid var(--bezel-soft);
+  border-radius: 8px;
+}
+
+.lab-hm-label {
+  fill: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.lab-hm-cell {
+  stroke: var(--plot);
+  stroke-width: 2;
+}
+
+.lab-hm-val {
+  fill: #F8FAFC;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.lab-scrub-wrap {
+  margin-bottom: 10px;
+}
+
+.lab-timeline-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.lab-ms-btn {
+  min-width: 28px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--bezel);
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.lab-ms-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.lab-ms-btn.fail {
+  border-color: var(--fail);
+  color: var(--fail);
+}
+
+.lab-dossier-pre {
+  background: var(--plot);
+  border: 1px solid var(--bezel-soft);
+  border-radius: 7px;
+  padding: 12px;
+  max-height: 360px;
+  overflow: auto;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  margin: 6px 0 0;
+}
+
+.mono {
+  font-family: ui-monospace, Consolas, monospace;
+}

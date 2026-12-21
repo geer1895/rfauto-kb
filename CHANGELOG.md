@@ -4,6 +4,20 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.5.0 - 2026-12-21
+
+Modular feature-toggle plugin architecture (18 built-in features: 10 Default ON / 8 Default OFF), Loop Bench v6.0 RF Lab cockpit, MCP 41-tool full profile, Retrieval X-Ray & PageIndex tree navigation, BGE-M3 multi-head & late-chunking opt-ins, live file watcher, multimodal report/plot bridges, RF Physical Brain, and signed `.dkbpack` v2 packs.
+
+### Added
+
+- **Modular Plugin & Feature-Toggle Registry (`features.py`, `dkb features`, `design_kb.plugins`)**: 18 declarative built-in capabilities split into 10 Default ON and 8 Default OFF, configurable via `dkb features list/enable/disable`, `dkb.toml [features]`, or `DKB_FEATURE_<ID>=1/0` env overrides; third-party plugins register through `design_kb.plugins`.
+- **Retrieval Transparency & Navigation**: Retrieval X-Ray (`explain_search`, `GET /api/search/explain`) exposing per-candidate stage scores, alias expansion, sibling boosts, and timing breakdowns; deterministic PageIndex TOC tree skeleton (`browse_tree`, `GET /api/tree`).
+- **Opt-In Advanced Retrieval & Live Ingest**: late chunking (`late_chunking`), local ONNX BGE-M3 multi-head dense + sparse retrieval (`bge_m3_multi_head`), optional LLM-synthesized RAPTOR tree summaries (`raptor_llm_tree`), and watchdog-backed `dkb watch` (`file_watcher`).
+- **Opt-In Multimodal & Scientific Parsing**: multi-patch visual page indexing (`visual_page_index`), local MinerU/Marker CLI parser bridge (`mineru_marker_parser`), raster plot curve digitizer (`plot_digitizer`), and PCB/bench photo diagnostics (`bench_photo_diag`).
+- **RF Physical Brain & Bi-temporal Memory**: Failure Archetype Radar (`failure_radar`), cross-topology EM Manifold (`em_manifold`), Knowledge-Gap heatmap & recommended anchors (`knowledge_gap`), Design Lineage time-machine + What-If Jacobian preview (`lineage`), Evidence-Locked Auto-Dossier (`dossier`), and bi-temporal note conflict detection (`bitemporal`).
+- **Signed `.dkbpack` v2 Packs & MCP 41-Tool Profile**: integrity digests and verification (`pack_signing`), expanded 41-tool MCP `full` profile (while keeping 7-tool `compact` profile intact).
+- **Loop Bench v6.0 RF Lab Cockpit (`web/` + `web_static/view_lab.js`)**: new `RF Lab` tab with Retrieval X-Ray bars, pointer-drag Sketch-to-Design S11 canvas, Failure Archetype Radar, Knowledge-Gap SVG heatmap, Design Lineage scrubber + What-If preview, Auto-Dossier Markdown/LaTeX viewer with citation certificate, Bi-temporal Conflicts panel, live 18-feature toggle matrix, 10 new `/api/*` endpoints (`/api/features`, `/api/search/explain`, `/api/tree`, `POST /api/waveforms/sketch-search`, `/api/failure-radar`, `/api/em-manifold`, `/api/knowledge-gap`, `/api/lineage`, `/api/dossier`, `/api/note-conflicts`), and full `demo_fallback` payloads.
+
 ## 0.4.0 - 2026-12-21
 
 Scale & speed architecture, 40 zero-license built-in connectors, dimensionless cross-band scaling, multi-fidelity bias profiling, deterministic RF hypergraph counterfactuals, portable `.dkbpack` knowledge packs, MCP 31-tool full profile, and Loop Bench v5.0 polar & cross-band cockpit.

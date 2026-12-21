@@ -965,6 +965,116 @@ def register(
             session.close()
         typer.echo(f"note {note_id} is superseded by {result['new']['note_id']}")
 
+    @note_app.command("conflicts")
+    def note_conflicts(
+        ctx: typer.Context,
+        template: Annotated[str | None, typer.Option("--template", help="Restrict to a template family.")] = None,
+        band: Annotated[str | None, typer.Option("--band", help="Restrict to a frequency band.")] = None,
+        include_resolved: Annotated[
+            bool,
+            typer.Option("--include-resolved", help="Include superseded/rejected notes in conflict checks."),
+        ] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Detect conflicting design notes across overlapping scopes and timelines."""
+        from ..service import detect_note_conflicts_service
+
+        session: Session = ctx.obj
+        try:
+            report = detect_note_conflicts_service(
+                session.store(),
+                template=template or "",
+                band=band or "",
+                include_resolved=include_resolved,
+            )
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        conflicts = report.get("conflicts") or []
+        typer.echo(
+            f"{len(conflicts)} conflict(s) detected (scanned {report.get('n_notes_scanned', 0)} note(s))"
+        )
+        for item in conflicts:
+            reasons = ",".join(str(r) for r in (item.get("reasons") or []))
+            typer.echo(
+                f"  [{item.get('suggested_action', 'conflict')}] "
+                f"{item.get('older_note_id')} <-> {item.get('newer_note_id')}  {reasons}"
+            )
+
+    # ------------------------------------------------------- feature flags
+    features_app = typer.Typer(
+        no_args_is_help=True,
+        help="Inspect and toggle [features] flags in dkb.toml.",
+    )
+
+    @features_app.command("list")
+    def features_list_cmd(ctx: typer.Context, json_output: JsonFlag = False) -> None:
+        """List all feature flags with effective enabled state and availability."""
+        from ..service import list_features_status
+
+        session: Session = ctx.obj
+        try:
+            items = list_features_status(session.config())
+        finally:
+            session.close()
+        if json_output:
+            _emit(items, True)
+            return
+        for item in items:
+            state = "on " if item["enabled"] else "off"
+            avail = "avail" if item["available"] else f"missing:{','.join(item['missing_extras'])}"
+            typer.echo(f"  {item['feature_id']:24s} {state}  [{item['source']}]  {avail}")
+
+    @features_app.command("enable")
+    def features_enable_cmd(
+        ctx: typer.Context,
+        feature_id: Annotated[str, typer.Argument(help="Feature id from `dkb features list`.")],
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Enable a feature flag and persist it under [features] in dkb.toml."""
+        session: Session = ctx.obj
+        try:
+            cfg = session.config()
+            cfg.set_feature(feature_id, True)
+            cfg.save()
+        except (KeyError, ValueError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        payload = {"feature_id": feature_id, "enabled": True, "path": str(cfg.path)}
+        if json_output:
+            _emit(payload, True)
+        else:
+            typer.echo(f"enabled {feature_id} in {cfg.path}")
+
+    @features_app.command("disable")
+    def features_disable_cmd(
+        ctx: typer.Context,
+        feature_id: Annotated[str, typer.Argument(help="Feature id from `dkb features list`.")],
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Disable a feature flag and persist it under [features] in dkb.toml."""
+        session: Session = ctx.obj
+        try:
+            cfg = session.config()
+            cfg.set_feature(feature_id, False)
+            cfg.save()
+        except (KeyError, ValueError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        payload = {"feature_id": feature_id, "enabled": False, "path": str(cfg.path)}
+        if json_output:
+            _emit(payload, True)
+        else:
+            typer.echo(f"disabled {feature_id} in {cfg.path}")
+
+    app.add_typer(features_app, name="features")
+
     # ------------------------------------------------------- local hot-memory daemon
     daemon_app = typer.Typer(
         no_args_is_help=True,
@@ -1043,6 +1153,15 @@ def register(
             typer.Option("--template", help="Restrict export to template family. Repeatable."),
         ] = None,
         allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        sign_key_env: Annotated[
+            str | None,
+            typer.Option("--sign-key-env", help="Env var holding the HMAC-SHA256 signing key."),
+        ] = None,
+        publisher: Annotated[str, typer.Option("--publisher", help="Publisher identifier for manifest.")] = "",
+        no_nda_attestation: Annotated[
+            bool,
+            typer.Option("--no-nda-attestation", help="Omit NDA compliance attestation flag in manifest."),
+        ] = False,
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print export manifest as JSON.")] = True,
     ) -> None:
         """Export an anonymized, leak-checked .dkbpack knowledge pack."""
@@ -1055,6 +1174,9 @@ def register(
                 out_path,
                 templates=template or None,
                 allow_fake=allow_fake,
+                sign_key_env=sign_key_env,
+                publisher=publisher,
+                nda_attestation=not no_nda_attestation,
             )
         except (ValueError, RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)
@@ -1069,6 +1191,30 @@ def register(
             f"wrote {report['path']} ({report['bytes']} bytes)  "
             + ", ".join(f"{k}={v}" for k, v in counts.items())
         )
+
+    @pack_app.command("verify")
+    def pack_verify_cmd(
+        ctx: typer.Context,
+        pack_path: Annotated[Path, typer.Argument(help="Path to a .dkbpack file.")],
+        sign_key_env: Annotated[
+            str | None,
+            typer.Option("--sign-key-env", help="Env var holding the HMAC-SHA256 signing key."),
+        ] = None,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print verification report as JSON.")] = True,
+    ) -> None:
+        """Verify .dkbpack checksums and HMAC-SHA256 signature."""
+        from ..pack import verify_pack_signature
+
+        session: Session = ctx.obj
+        session.close()
+        report = verify_pack_signature(pack_path, sign_key_env=sign_key_env)
+        if json_output:
+            _emit(report, True)
+        else:
+            status = "valid" if report.get("valid") else "invalid"
+            typer.echo(f"{pack_path}: {status} ({report.get('reason', '')})")
+        if not report.get("valid"):
+            raise typer.Exit(code=1)
 
     @pack_app.command("inspect")
     def pack_inspect_cmd(
@@ -1097,15 +1243,35 @@ def register(
         ctx: typer.Context,
         pack_path: Annotated[Path, typer.Argument(help="Path to a .dkbpack file.")],
         dry_run: Annotated[bool, typer.Option("--dry-run", help="Validate and count without writing.")] = False,
+        merge_policy: Annotated[
+            str,
+            typer.Option(
+                "--merge-policy",
+                help="Conflict policy: skip_existing | prefer_higher_fidelity | keep_both.",
+            ),
+        ] = "skip_existing",
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print import report as JSON.")] = True,
     ) -> None:
         """Idempotently import redacted rules and design notes from a .dkbpack."""
+        from ..pack import MERGE_POLICIES
         from ..service import import_knowledge_pack
 
         session: Session = ctx.obj
         try:
-            report = import_knowledge_pack(session.store(), pack_path, dry_run=dry_run)
-        except (ValueError, RuntimeError, OSError) as exc:
+            if merge_policy not in MERGE_POLICIES:
+                raise ValueError(
+                    f"invalid --merge-policy: {merge_policy!r} (expected one of {', '.join(MERGE_POLICIES)})"
+                )
+            report = import_knowledge_pack(
+                session.store(),
+                pack_path,
+                dry_run=dry_run,
+                merge_policy=merge_policy,
+            )
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        except (RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=1) from exc
         finally:

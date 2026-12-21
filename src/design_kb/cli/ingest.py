@@ -219,13 +219,58 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
         interval: Annotated[float, typer.Option("--interval", help="Polling interval in seconds.")] = 5.0,
         embed: Annotated[bool, typer.Option("--embed", help="Incrementally embed changed assets too.")] = False,
         once: Annotated[bool, typer.Option("--once", help="Run one cycle and exit (good as a post-run hook).")] = False,
+        use_watchdog: Annotated[
+            bool,
+            typer.Option("--use-watchdog", help="Use LibraryWatcher (watchdog when installed, else polling)."),
+        ] = False,
+        no_waveforms: Annotated[
+            bool,
+            typer.Option("--no-waveforms", help="Skip waveform signature refresh during LibraryWatcher cycles."),
+        ] = False,
         json_output: JsonFlag = False,
     ) -> None:
         """Watch roots for changes and ingest incrementally (read-only on roots)."""
-        from ..watch import watch_roots
-
         session: Session = ctx.obj
         try:
+            if use_watchdog or no_waveforms:
+                import time
+
+                from ..watcher import LibraryWatcher
+
+                cfg = session.config()
+                watcher = LibraryWatcher(
+                    cfg,
+                    poll_interval_s=interval,
+                    refresh_waveforms=not no_waveforms,
+                    use_watchdog=use_watchdog,
+                )
+                if once:
+                    result = watcher.run_once()
+                    if json_output:
+                        _emit(result, True)
+                    else:
+                        typer.echo(
+                            f"backend={result.get('backend')}  ingested={result.get('ingested', 0)}  "
+                            f"deleted={result.get('deleted', 0)}  waveforms={result.get('waveforms_refreshed', False)}"
+                        )
+                    return
+                watcher.start()
+                if not json_output:
+                    typer.echo(
+                        f"watching with LibraryWatcher (backend={watcher.backend}); Ctrl+C to stop",
+                        err=True,
+                    )
+                try:
+                    while True:
+                        time.sleep(max(0.2, interval))
+                except KeyboardInterrupt:
+                    watcher.stop()
+                if json_output:
+                    _emit(watcher.status(), True)
+                return
+
+            from ..watch import watch_roots
+
             history = watch_roots(
                 session.config(),
                 session.store(),

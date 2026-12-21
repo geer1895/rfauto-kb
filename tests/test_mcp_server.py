@@ -24,6 +24,9 @@ TOOLS = {
     "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
     "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
     "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_hypergraph_impact", "dkb_antenna_patterns",
+    "dkb_features", "dkb_search_explain", "dkb_browse_tree", "dkb_note_conflicts",
+    "dkb_failure_radar", "dkb_em_manifold", "dkb_knowledge_gap", "dkb_design_lineage",
+    "dkb_auto_dossier", "dkb_bench_diagnose",
 }
 COMPACT_TOOLS = {
     "dkb_search", "dkb_get", "dkb_case", "dkb_accelerate",

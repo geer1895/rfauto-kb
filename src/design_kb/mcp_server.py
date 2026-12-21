@@ -46,7 +46,14 @@ INSTRUCTIONS_FULL = (
     "S-parameter curves inside registered roots, dkb_dimensionless_analogs projects first-order "
     "guided-wavelength starting ranges across bands/substrates, dkb_fidelity_bias profiles "
     "cross-fidelity systematic bias shifts, dkb_hypergraph_impact compares counterfactual cohort "
-    "hyperedges, dkb_antenna_patterns inspects indexed radiation patterns, and dkb_record_note "
+    "hyperedges, dkb_antenna_patterns inspects indexed radiation patterns, dkb_features lists "
+    "feature flags and availability, dkb_search_explain returns Retrieval X-Ray timings and score "
+    "breakdowns, dkb_browse_tree browses hierarchical document trees and drills down to passages, "
+    "dkb_note_conflicts detects conflicting design notes, dkb_failure_radar clusters recurring "
+    "failure patterns, dkb_em_manifold finds cross-topology analogs in the 9-D EM manifold, "
+    "dkb_knowledge_gap highlights sparse coverage areas, dkb_design_lineage traces design "
+    "evolution and empirical what-if deltas, dkb_auto_dossier exports reproducible design dossiers, "
+    "dkb_bench_diagnose performs multimodal bench co-diagnosis, and dkb_record_note "
     "proposes an evidence-checked note for human review. Use dkb_verify_citations to check verbatim "
     "quotes and parameter provenance before citing them. Clients invoking on-demand reads or large "
     "queries should set tool_timeout_sec >= 300. Every result names the file it came from; quote "
@@ -130,19 +137,30 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
     from .service import (
         acceleration_plan,
         antenna_patterns,
+        auto_dossier_export,
+        bench_diagnose_service,
+        browse_document_tree,
         compare_curves,
         compare_design_assets,
         consolidate_library,
         consolidate_template,
+        design_lineage_timeline,
+        detect_note_conflicts_service,
         diagnose_design_issue,
         dimensionless_analogs,
+        drill_down_tree,
+        em_manifold_search,
         empirical_jacobian,
+        explain_search_query,
         export_prior_spec,
+        failure_radar_report,
         fidelity_bias_profile,
         find_designs_by_spec,
         group_stats,
         hypergraph_impact,
+        knowledge_gap_report,
         library_coverage,
+        list_features_status,
         nearest_eval,
         prior_pack,
         read_single_file,
@@ -150,6 +168,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         verify_answer_citations,
         waveform_features,
         waveform_search,
+        what_if_preview_service,
         worked_case,
     )
     from .store import Store
@@ -1229,6 +1248,292 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                 except (ValueError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc), "asset_id": asset_id}
 
+        @server.tool()
+        def dkb_features() -> dict[str, Any]:
+            """List all design-kb feature flags with effective enabled state and availability."""
+            try:
+                items = list_features_status(config)
+                return {"ok": True, "features": items, "total": len(items)}
+            except (ValueError, RuntimeError, OSError) as exc:
+                return {"ok": False, "error": str(exc), "features": [], "total": 0}
+
+        @server.tool()
+        def dkb_search_explain(
+            query: str,
+            kinds: list[str] | None = None,
+            where: list[str] | None = None,
+            root: list[str] | None = None,
+            limit: int = 10,
+            mode: str = "auto",
+            expand: bool | None = None,
+            use_sparse: bool = False,
+            use_colbert: bool = False,
+        ) -> dict[str, Any]:
+            """Run search with Retrieval X-Ray stage timings and per-hit score breakdown."""
+            try:
+                from .synonyms import load_library_synonyms
+
+                conditions = parse(where)
+                encoder = get_encoder() if mode != "word" else None
+                reranker = get_reranker() if mode != "word" else None
+                use_expand = config.search.query_expansion if expand is None else expand
+                extra = load_library_synonyms(config) if use_expand else ()
+                sq = SearchQuery(
+                    text=query,
+                    kinds=list(kinds or []),
+                    roots=list(root or []),
+                    where=conditions,
+                    limit=limit,
+                )
+                if encoder is not None or reranker is not None:
+                    local_store = Store.open(db_path, threaded=False)
+                    try:
+                        res = explain_search_query(
+                            local_store,
+                            sq,
+                            encoder=encoder,
+                            reranker=reranker,
+                            mode=mode,
+                            expand=use_expand,
+                            extra_synonyms=extra,
+                            use_sparse=use_sparse,
+                            use_colbert=use_colbert,
+                        )
+                    finally:
+                        local_store.close()
+                else:
+                    with lock:
+                        res = explain_search_query(
+                            store,
+                            sq,
+                            encoder=None,
+                            reranker=None,
+                            mode=mode,
+                            expand=use_expand,
+                            extra_synonyms=extra,
+                            use_sparse=use_sparse,
+                            use_colbert=use_colbert,
+                        )
+                return {"ok": True, **res}
+            except (ValueError, RuntimeError, OSError) as exc:
+                return {"ok": False, "error": str(exc), "hits": [], "total": 0, "xray": {}}
+
+        @server.tool()
+        def dkb_browse_tree(
+            file_id: str | None = None,
+            path_query: str | None = None,
+            node_id: str | None = None,
+            locator: str | None = None,
+            max_depth: int = 3,
+            limit_files: int = 10,
+            max_chars: int = 4000,
+        ) -> dict[str, Any]:
+            """Browse hierarchical document trees or drill down into a node/locator."""
+            with lock:
+                try:
+                    if node_id is not None or locator is not None:
+                        target_fid = file_id
+                        if not target_fid:
+                            preview = browse_document_tree(
+                                store, path_query=path_query, max_depth=1, limit_files=1
+                            )
+                            files = preview.get("files") or []
+                            if not files:
+                                raise ValueError("no matching file found to drill into")
+                            target_fid = str(files[0]["file_id"])
+                        res = drill_down_tree(
+                            store,
+                            file_id=target_fid,
+                            node_id=node_id,
+                            locator=locator,
+                            max_chars=max_chars,
+                        )
+                    else:
+                        res = browse_document_tree(
+                            store,
+                            file_id=file_id,
+                            path_query=path_query,
+                            max_depth=max_depth,
+                            limit_files=limit_files,
+                        )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_note_conflicts(
+            template: str = "",
+            band: str = "",
+            include_resolved: bool = False,
+        ) -> dict[str, Any]:
+            """Detect conflicting design notes across overlapping scopes and timelines."""
+            with lock:
+                try:
+                    res = detect_note_conflicts_service(
+                        store,
+                        template=template,
+                        band=band,
+                        include_resolved=include_resolved,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_failure_radar(
+            template: str | None = None,
+            max_clusters: int = 10,
+            allow_fake: bool = False,
+        ) -> dict[str, Any]:
+            """Cluster recurring historical failure patterns and parameter caution zones."""
+            with lock:
+                try:
+                    res = failure_radar_report(
+                        store,
+                        template=template,
+                        max_clusters=max_clusters,
+                        allow_fake=allow_fake,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_em_manifold(
+            target_features: dict[str, float],
+            exclude_template: str | None = None,
+            top_k: int = 10,
+            min_shared_dims: int = 2,
+            allow_fake: bool = False,
+        ) -> dict[str, Any]:
+            """Search cross-topology analogs in the dimensionless 9-D EM manifold."""
+            with lock:
+                try:
+                    res = em_manifold_search(
+                        store,
+                        target_features=target_features,
+                        exclude_template=exclude_template,
+                        top_k=top_k,
+                        min_shared_dims=min_shared_dims,
+                        allow_fake=allow_fake,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_knowledge_gap(
+            template: str | None = None,
+            allow_fake: bool = False,
+            top_recommendations: int = 8,
+            sparse_threshold: int = 5,
+        ) -> dict[str, Any]:
+            """Analyze sparse coverage regions and recommend follow-up experiments."""
+            with lock:
+                try:
+                    res = knowledge_gap_report(
+                        store,
+                        template=template,
+                        allow_fake=allow_fake,
+                        top_recommendations=top_recommendations,
+                        sparse_threshold=sparse_threshold,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_design_lineage(
+            template: str,
+            run_id: str | None = None,
+            limit: int = 60,
+            base_params: dict[str, float] | None = None,
+            what_if_deltas: dict[str, float] | None = None,
+            allow_fake: bool = False,
+        ) -> dict[str, Any]:
+            """Build the design evolution timeline and optional first-order what-if preview."""
+            with lock:
+                try:
+                    res = design_lineage_timeline(
+                        store,
+                        template,
+                        run_id=run_id,
+                        limit=limit,
+                        allow_fake=allow_fake,
+                    )
+                    if what_if_deltas:
+                        res["what_if"] = what_if_preview_service(
+                            store,
+                            template,
+                            base_params=base_params or {},
+                            deltas=what_if_deltas,
+                            allow_fake=allow_fake,
+                        )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "template": template}
+
+        @server.tool()
+        def dkb_auto_dossier(
+            template: str,
+            run_id: str | None = None,
+            include_latex: bool = True,
+            include_svg: bool = True,
+            allow_fake: bool = False,
+        ) -> dict[str, Any]:
+            """Generate an in-memory design dossier with markdown, LaTeX tables, SVG, and citations."""
+            with lock:
+                try:
+                    res = auto_dossier_export(
+                        store,
+                        template,
+                        run_id=run_id,
+                        out_dir=None,
+                        include_latex=include_latex,
+                        include_svg=include_svg,
+                        allow_fake=allow_fake,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "template": template}
+
+        @server.tool()
+        def dkb_bench_diagnose(
+            template: str = "",
+            symptom: str = "",
+            photo_path: str | None = None,
+            vna_image_path: str | None = None,
+            touchstone_path: str | None = None,
+            allow_fake: bool = False,
+        ) -> dict[str, Any]:
+            """Run multimodal bench co-diagnosis over optional photos, VNA plots, and Touchstone files.
+
+            All supplied file paths are resolved strictly inside registered library roots.
+            """
+            with lock:
+                try:
+                    allowed = _allowed_roots()
+
+                    def _safe_file(raw: str | None) -> Path | None:
+                        if not raw:
+                            return None
+                        if not allowed:
+                            raise ValueError("no registered roots available for bench file path")
+                        return _resolve_curve_file(None, raw, allowed)
+
+                    res = bench_diagnose_service(
+                        store,
+                        template=template,
+                        symptom=symptom,
+                        photo_path=_safe_file(photo_path),
+                        vna_image_path=_safe_file(vna_image_path),
+                        touchstone_path=_safe_file(touchstone_path),
+                        allow_fake=allow_fake,
+                    )
+                    return {"ok": True, **res}
+                except (ValueError, FileNotFoundError, RuntimeError, OSError, ImportError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
     register(server, store, lock=lock, profile=profile)
     apply_tool_meta(server)  # before the first tools/list: the SDK caches what a tool publishes
@@ -1270,7 +1575,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1", help="http only. Loopback by default.")
     parser.add_argument("--port", type=int, default=8765, help="http only.")
     parser.add_argument("--profile", choices=("compact", "full"), default="full",
-                        help="Tool profile: compact (7 core tools) or full (all 31 tools).")
+                        help="Tool profile: compact (7 core tools) or full (all 41 tools).")
     parser.add_argument("--print-config", action="store_true",
                         help="Print a client registration snippet and exit.")
     args = parser.parse_args(argv)

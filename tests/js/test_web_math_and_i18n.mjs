@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { DICT, setLang, t } from '../../src/design_kb/web_static/i18n.js';
 import { polarToXY } from '../../src/design_kb/web_static/view_antenna.js';
+import { heatmapCellColor, sketchPointsToMask } from '../../src/design_kb/web_static/view_lab.js';
 import {
   buildPairedTrace,
   clampGamma,
@@ -224,6 +225,66 @@ test('i18n includes Loop Bench v5.0 keys in both zh and en', () => {
     'perf.dbSize',
     'perf.hyperedges',
     'perf.backend',
+  ];
+  for (const key of required) {
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
+  }
+});
+
+test('sketchPointsToMask computes bounds, handles unsorted and invalid inputs', () => {
+  assert.equal(sketchPointsToMask([]), null);
+  assert.equal(sketchPointsToMask([['bad', NaN], [-1, -10]]), null);
+
+  const mask = sketchPointsToMask([
+    [2.6, -8.5],
+    [2.2, -12.0],
+    [2.4, -26.4],
+    [2.5, -18.2],
+  ]);
+  assert.ok(mask !== null);
+  assert.equal(mask.f_min, 2.2);
+  assert.equal(mask.f_max, 2.6);
+  assert.equal(mask.s11_max, -8.5);
+  assert.equal(mask.s11_min, -26.4);
+  assert.equal(mask.point_count, 4);
+
+  const single = sketchPointsToMask([[3.5, -15.0]]);
+  assert.equal(single.f_min, 3.5);
+  assert.equal(single.f_max, 3.5);
+  assert.equal(single.s11_max, -15.0);
+  assert.equal(single.point_count, 1);
+});
+
+test('heatmapCellColor maps empty, sparse, uncalibrated, and covered states deterministically', () => {
+  assert.equal(heatmapCellColor(0, 'empty'), '#334155');
+  assert.equal(heatmapCellColor(0, 'covered'), '#334155');
+  assert.equal(heatmapCellColor(3, 'uncalibrated_low_fidelity'), '#D97706');
+  assert.equal(heatmapCellColor(2, 'sparse'), '#B45309');
+  assert.equal(heatmapCellColor(6, 'no_measured'), '#0284C7');
+  assert.equal(heatmapCellColor(12, 'covered'), '#0D9488');
+  assert.equal(heatmapCellColor(7, 'covered'), '#14B8A6');
+  assert.equal(heatmapCellColor(3, 'covered'), '#2DD4BF');
+  assert.notEqual(heatmapCellColor(0, 'empty'), heatmapCellColor(12, 'covered'));
+});
+
+test('i18n includes Loop Bench v6.0 keys in both zh and en', () => {
+  const required = [
+    'tab.lab',
+    'lab.conceptTitle',
+    'lab.secXray',
+    'lab.secSketch',
+    'lab.notSolverBadge',
+    'lab.secRadar',
+    'lab.secGap',
+    'lab.secLineage',
+    'lab.whatIfBadge',
+    'lab.secDossier',
+    'lab.dossierCert',
+    'lab.secConflicts',
+    'lab.secFeatures',
+    'lab.featGroupOn',
+    'lab.featGroupOff',
   ];
   for (const key of required) {
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);

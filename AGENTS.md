@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`)
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.5.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -37,10 +37,15 @@ dkb --home /path/to/lib fidelity-bias wilkinson_power_divider --json
 dkb --home /path/to/lib hypergraph impact wilkinson_power_divider --from-substrate ro4350b --to-substrate fr4 --json
 dkb --home /path/to/lib eval FILE --json   # exits 1 if thresholds fail
 
+# Modular features & plugins (18 built-in: 10 Default ON, 8 Default OFF)
+dkb --home /path/to/lib features list
+dkb --home /path/to/lib features enable late_chunking
+dkb --home /path/to/lib features disable raptor_llm_tree
+
 # Interfaces
 dkb --home /path/to/lib mcp --profile compact   # 7-tool compact surface for local models
-dkb --home /path/to/lib mcp --profile full      # full 31-tool surface
-dkb --home /path/to/lib serve --port 8766       # Loop Bench v5.0 local web UI
+dkb --home /path/to/lib mcp --profile full      # full 41-tool surface
+dkb --home /path/to/lib serve --port 8766       # Loop Bench v6.0 local web UI
 ```
 
 Note: always pass `--home` **before** the subcommand.

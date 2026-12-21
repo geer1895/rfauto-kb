@@ -1,4 +1,4 @@
-// Loop Bench v5.0 Workbench Bootstrap: theme, i18n, shortcuts, Ctrl+K palette, views.
+// Loop Bench v6.0 Workbench Bootstrap: theme, i18n, shortcuts, Ctrl+K palette, views.
 
 import { api } from './api.js';
 import { initGuide, renderGlossary, renderGuide } from './guide.js';
@@ -9,16 +9,18 @@ import { initCaseView } from './view_case.js';
 import { initChartsView } from './view_charts.js';
 import { initDesignView } from './view_design.js';
 import { initGraphView } from './view_graph.js';
+import { initLabView } from './view_lab.js';
 import { initSearchView } from './view_search.js';
 import { initVerifyView } from './view_verify.js';
 
-const TAB_ORDER = ['search', 'case', 'design', 'charts', 'verify', 'graph', 'antenna'];
+const TAB_ORDER = ['search', 'case', 'design', 'charts', 'verify', 'graph', 'antenna', 'lab'];
 
 let chartsCtrl = null;
 let caseCtrl = null;
 let verifyCtrl = null;
 let graphCtrl = null;
 let antennaCtrl = null;
+let labCtrl = null;
 
 function switchTab(name) {
   state.activeTab = name;
@@ -40,6 +42,7 @@ function applyTheme(theme) {
   });
   if (chartsCtrl) chartsCtrl.redrawChartsForTheme();
   if (antennaCtrl) antennaCtrl.rerender();
+  if (labCtrl) labCtrl.rerender();
 }
 
 function updateStatusText() {
@@ -74,6 +77,7 @@ function applyLanguage(lang) {
   if (chartsCtrl) chartsCtrl.redrawChartsForTheme();
   if (graphCtrl) graphCtrl.rerender();
   if (antennaCtrl) antennaCtrl.rerender();
+  if (labCtrl) labCtrl.rerender();
 }
 
 async function openAsset(id) {
@@ -199,7 +203,7 @@ function initCommandPalette() {
 }
 
 function populateTemplateSelects(templates) {
-  for (const id of ['caseTpl', 'pTpl', 'paTpl', 'antDimTpl', 'antBiasTpl', 'antHgTpl']) {
+  for (const id of ['caseTpl', 'pTpl', 'paTpl', 'antDimTpl', 'antBiasTpl', 'antHgTpl', 'labTpl']) {
     const sel = document.getElementById(id);
     if (!sel) continue;
     while (sel.options.length > 1) sel.remove(1);
@@ -225,13 +229,14 @@ async function loadInitialStatus() {
   updateStatusText();
 
   if (state.templates.length) {
-    for (const id of ['caseTpl', 'pTpl', 'paTpl', 'antDimTpl', 'antBiasTpl', 'antHgTpl']) {
+    for (const id of ['caseTpl', 'pTpl', 'paTpl', 'antDimTpl', 'antBiasTpl', 'antHgTpl', 'labTpl']) {
       const el = document.getElementById(id);
       if (el) el.value = state.templates[0];
     }
     if (chartsCtrl) chartsCtrl.loadPaMetrics();
   }
   if (antennaCtrl) antennaCtrl.loadInitial();
+  if (labCtrl) labCtrl.loadInitial();
 }
 
 function bootstrap() {
@@ -245,6 +250,7 @@ function bootstrap() {
   verifyCtrl = initVerifyView({ openAsset });
   graphCtrl = initGraphView({ openAsset });
   antennaCtrl = initAntennaView({ openAsset });
+  labCtrl = initLabView({ openAsset });
   initGuide();
   const palette = initCommandPalette();
 
@@ -286,7 +292,7 @@ function bootstrap() {
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key >= '0' && e.key <= '6') {
+    if (e.key >= '0' && e.key <= '7') {
       const idx = Number(e.key);
       if (TAB_ORDER[idx]) switchTab(TAB_ORDER[idx]);
     } else if (e.key.toLowerCase() === 't') {

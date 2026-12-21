@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>design-kb · Loop Bench v5.0</title>
+  <title>design-kb · Loop Bench v6.0</title>
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -17,7 +17,7 @@
         </svg>
       </div>
       <div class="brand-text">
-        <h1 class="brand-title">design-kb <span class="brand-ver">v5.0</span></h1>
+        <h1 class="brand-title">design-kb <span class="brand-ver">v6.0</span></h1>
         <span class="pill status-pill" id="stats" data-i18n="status.loading">加载中...</span>
       </div>
       <span class="pill demo-badge hidden" id="demoBadge" data-i18n="demo.badge">示例演示模式</span>
@@ -75,6 +75,10 @@
     <button type="button" class="nav-tab" data-tab="antenna">
       <span class="tab-key">6</span>
       <span data-i18n="tab.antenna">天线与跨频段 (Antenna)</span>
+    </button>
+    <button type="button" class="nav-tab" data-tab="lab">
+      <span class="tab-key">7</span>
+      <span data-i18n="tab.lab">实验室外脑 (RF Lab)</span>
     </button>
   </nav>
 
@@ -430,6 +434,93 @@
         <div id="antHgBody"></div>
       </div>
     </section>
+
+    <!-- 7: RF Lab Cockpit (Loop Bench v6.0) -->
+    <section class="pane" id="pane-lab">
+      <div class="concept-bar">
+        <span class="c-badge accent">L</span>
+        <div class="c-text">
+          <strong data-i18n="lab.conceptTitle">RF Lab 实验室外脑 (Loop Bench v6.0)：</strong>
+          <span data-i18n="lab.conceptBody">整合检索 X-Ray 拆解、手绘草图搜设计、失败原型雷达、知识盲区热图、设计血缘时间机与 What-If、证据锁定自动档案、双时态冲突检测与 18 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
+        </div>
+      </div>
+
+      <div class="rf-card toolbar-card">
+        <div class="bar">
+          <select id="labTpl" class="w-lg" aria-label="Lab template family">
+            <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
+          </select>
+          <button type="button" class="btn-primary" id="btnLabRefreshAll" data-i18n="lab.btnRefreshAll">刷新全部面板</button>
+        </div>
+      </div>
+
+      <div class="grid-2 cockpit-grid">
+        <div class="rf-card">
+          <h4 data-i18n="lab.secXray">检索 X-Ray 评分拆解</h4>
+          <div class="bar compact-bar">
+            <input id="labXrayQ" class="grow" type="search" value="wilkinson isolation resistor" data-i18n-placeholder="lab.xrayPlaceholder" placeholder="输入检索词查看阶段得分拆解...">
+            <button type="button" class="btn-primary" id="btnLabXray" data-i18n="lab.btnXray">拆解检索</button>
+          </div>
+          <div id="labXrayBody"></div>
+        </div>
+
+        <div class="rf-card">
+          <h4 data-i18n="lab.secSketch">手绘 S11 草图搜设计 (Sketch-to-Design)</h4>
+          <div class="meta" data-i18n="lab.sketchHint">在下方画布按住拖拽绘制目标 S11 曲线，点击匹配历史波形（非求解器结果）。</div>
+          <svg id="labSketchSvg" class="lab-sketch-svg" role="img" aria-label="Sketch target S11 curve"></svg>
+          <div class="bar compact-bar">
+            <button type="button" class="btn-primary" id="btnLabSketchSearch" data-i18n="lab.btnSketchSearch">匹配草图设计</button>
+            <button type="button" class="btn-sec" id="btnLabSketchClear" data-i18n="lab.btnSketchClear">清空画布</button>
+          </div>
+          <div id="labSketchBody"></div>
+        </div>
+      </div>
+
+      <div class="grid-2 cockpit-grid">
+        <div class="rf-card">
+          <h4 data-i18n="lab.secRadar">失败原型雷达 (Failure Archetype Radar)</h4>
+          <div id="labRadarBody"></div>
+        </div>
+
+        <div class="rf-card">
+          <h4 data-i18n="lab.secGap">知识盲区热图 (Knowledge-Gap Heatmap)</h4>
+          <div id="labGapBody"></div>
+        </div>
+      </div>
+
+      <div class="rf-card cockpit-grid">
+        <div class="bar wf-head">
+          <h4 class="grow" data-i18n="lab.secLineage">设计血缘时间机 &amp; What-If (Lineage)</h4>
+          <input id="labDeltaKey" class="w-md" type="text" value="arm_len_mm" data-i18n-placeholder="lab.deltaKeyPlaceholder" placeholder="参数名 (如 arm_len_mm)">
+          <input id="labDeltaVal" class="w-sm" type="text" value="0.2" data-i18n-placeholder="lab.deltaValPlaceholder" placeholder="Δ 值">
+          <button type="button" class="btn-primary" id="btnLabLineage" data-i18n="lab.btnLineage">刷新时间线</button>
+        </div>
+        <div id="labLineageBody"></div>
+      </div>
+
+      <div class="grid-2 cockpit-grid">
+        <div class="rf-card">
+          <div class="bar wf-head">
+            <h4 class="grow" data-i18n="lab.secDossier">证据锁定自动档案 (Auto-Dossier)</h4>
+            <button type="button" class="btn-sec" id="btnLabDossier" data-i18n="lab.btnDossier">生成档案</button>
+          </div>
+          <div id="labDossierBody"></div>
+        </div>
+
+        <div class="rf-card">
+          <h4 data-i18n="lab.secConflicts">双时态笔记冲突 (Bi-temporal Conflicts)</h4>
+          <div id="labConflictsBody"></div>
+        </div>
+      </div>
+
+      <div class="rf-card cockpit-grid">
+        <div class="bar wf-head">
+          <h4 class="grow" data-i18n="lab.secFeatures">模块化插件与功能开关矩阵 (18 Features)</h4>
+          <button type="button" class="btn-sec" id="btnLabFeatures" data-i18n="lab.btnFeatures">刷新开关状态</button>
+        </div>
+        <div id="labFeaturesBody"></div>
+      </div>
+    </section>
   </main>
 
   <!-- Asset Inspector Dialog -->
@@ -460,7 +551,7 @@
   <!-- Interactive 3-Step Guide Dialog -->
   <dialog id="guideDlg" class="modal guide-modal">
     <div class="modal-head">
-      <strong data-i18n="guide.title">Loop Bench v5.0 快速导览</strong>
+      <strong data-i18n="guide.title">Loop Bench v6.0 快速导览</strong>
       <button type="button" class="btn-sec" id="guideClose" data-i18n="common.close">关闭</button>
     </div>
     <div class="guide-steps" id="guideSteps"></div>

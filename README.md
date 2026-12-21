@@ -50,7 +50,7 @@ Think of **`rfauto-kb`** as **a private, offline library of your past RF designs
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # core: catalog, FTS5, structured facets, priors, waveforms
-pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 31-tool profiles)
+pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 41-tool profiles)
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and local OCR
 pip install -e ".[all]"                # all permissively licensed optional extras (no AEDT license required)
 ```
@@ -71,7 +71,59 @@ dkb --home dkb-demo-library serve --port 8780
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
-## What's New in 0.4.0
+## What's New in 0.5.0
+
+- **Modular Plugin & Feature-Toggle Architecture (`dkb features`)**: 18 built-in features cleanly divided into 10 Default ON and 8 Default OFF, configurable via CLI, `dkb.toml [features]`, or `DKB_FEATURE_<ID>=1/0` env overrides. Third-party plugins register via the `design_kb.plugins` entry point.
+- **Loop Bench v6.0 RF Lab Cockpit (`dkb serve`)**: new **RF Lab** tab with Retrieval X-Ray stage score bars, pointer-drag Sketch-to-Design S11 canvas, Failure Archetype Radar, Knowledge-Gap SVG heatmap, Design Lineage time-machine + What-If Jacobian preview, Evidence-Locked Auto-Dossier (Markdown/LaTeX + citation certificate), Bi-temporal Conflict viewer, and live 18-feature toggle matrix backed by 10 new `/api/*` endpoints.
+- **MCP 41-Tool Full Profile**: expanded `full` profile to 41 tools while keeping the 7-tool `compact` profile lean for local models.
+- **Retrieval Transparency, Tree Index & Advanced Opt-Ins**: Retrieval X-Ray (`GET /api/search/explain`), deterministic PageIndex TOC tree (`GET /api/tree`), opt-in BGE-M3 multi-head dense + sparse retrieval, late chunking, and optional LLM-synthesized RAPTOR tree summaries.
+- **Live Watcher, Multimodal Bridges & Signed `.dkbpack` v2**: opt-in watchdog-backed `dkb watch`, MinerU/Marker PDF CLI bridge, multi-patch visual page index, raster plot digitizer, bench/PCB photo diagnostics, RF Physical Brain modules (Failure Radar, EM Manifold, Knowledge Gap, Design Lineage, Auto-Dossier), and integrity-signed `.dkbpack` v2 packs.
+
+## Modular Plugins & Feature Toggles (Default ON vs Default OFF)
+
+All 18 built-in capabilities are declared in `design_kb.features` with zero hidden optional imports. Third-party packages can extend this list via the `design_kb.plugins` entry point group.
+
+| Feature ID | Category | Default | Optional Extra / CLI | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| `retrieval_xray` | retrieval | **ON** | — | Explain per-candidate scores, fusion ranks, and filter drops. |
+| `tree_index` | retrieval | **ON** | — | Build deterministic hierarchical summary trees over ingested files. |
+| `bitemporal_conflicts` | memory | **ON** | — | Track event vs. ingest time and surface conflicting design notes. |
+| `failure_radar` | rf_brain | **ON** | — | Cluster historical RF failures and warn before similar runs. |
+| `em_manifold` | rf_brain | **ON** | — | Search RF designs over dimensionless EM parameter neighborhoods. |
+| `knowledge_gap` | memory | **ON** | — | Highlight under-covered bands, substrates, templates, and missing evidence. |
+| `design_lineage` | memory | **ON** | — | Trace provenance across templates, runs, S-parameters, and notes. |
+| `auto_dossier` | automation | **ON** | — | Assemble structured Markdown/LaTeX dossiers with citation certificates. |
+| `pack_signing` | federation | **ON** | — | Sign and verify exported `.dkbpack` v2 knowledge packs. |
+| `sketch_search` | retrieval | **ON** | — | Match S-parameter curves from user-sketched target masks. |
+| `late_chunking` | retrieval | OFF | — | Context-preserving late chunking before per-segment pooling. |
+| `bge_m3_multi_head` | retrieval | OFF | `vectors` | Dense + sparse lexical retrieval via local ONNX BGE-M3. |
+| `visual_page_index` | multimodal | OFF | `ocr`, `pillow` | Store multi-patch visual embeddings for PDF/report pages. |
+| `mineru_marker_parser` | parsing | OFF | `mineru\|marker` | Parse complex scientific PDFs via local MinerU or Marker CLI. |
+| `plot_digitizer` | multimodal | OFF | `pillow` | Digitize S-parameter and response curves from raster plot images. |
+| `bench_photo_diag` | multimodal | OFF | `pillow` | Assist inspection of bench/PCB measurement photos against notes. |
+| `file_watcher` | automation | OFF | `watchdog` | Watch configured roots with watchdog for incremental re-ingestion. |
+| `raptor_llm_tree` | memory | OFF | — | Enable optional LLM-synthesized abstractive RAPTOR tree summaries. |
+
+Manage flags with the CLI:
+
+```bash
+dkb --home <lib> features list
+dkb --home <lib> features enable bge_m3_multi_head
+dkb --home <lib> features disable raptor_llm_tree
+```
+
+Or configure them in `dkb.toml`:
+
+```toml
+[features]
+late_chunking = true
+file_watcher = true
+auto_dossier = false
+```
+
+For per-command overrides, set environment variable `DKB_FEATURE_<ID>=1` or `0` (for example, `DKB_FEATURE_LATE_CHUNKING=1`). Precedence is: default < `dkb.toml [features]` < `DKB_FEATURE_<ID>`.
+
+## Highlights from 0.4.0
 
 - **Schema v10 & Scale/Speed Engine**: additive `hyperedges` table and `dimensionless_json` facet projection; memory-mapped `int8-mmap` and SQLite `binary-int8` vector index backends; warm-process `dkb daemon`; parallel multi-worker ingest; and Turbo FTS5 indexing.
 - **40 Zero-License Built-In Connectors**: added pure-stdlib **`AntennaPatternConnector`** (`.ffd`, `.ffe`, `.msi`, `.pln`, `.pat` polar cuts, peak gain, HPBW-E/H, F/B, SLL, XPD) alongside `IbisConnector`, `InstrumentTraceConnector`, `Ipc2581Connector`, and static `CstConnector` metadata parsing.

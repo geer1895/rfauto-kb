@@ -120,7 +120,7 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         code, _, raw = _get(f"{base}/api/status")
         st = json.loads(raw)
         assert code == 200 and st["demo_fallback"] is True and "wilkinson_power_divider" in st["templates"]
-        assert st.get("ui_version") == "5.0"
+        assert st.get("ui_version") == "6.0"
 
         code, _, raw = _get(f"{base}/api/case?template=wilkinson_power_divider")
         card = json.loads(raw)
@@ -251,7 +251,7 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         code, hdrs, raw = _get(f"{base}/api/perf-stats")
         _assert_security_headers(hdrs)
         ps = json.loads(raw)
-        assert code == 200 and ps["demo_fallback"] is True and ps["ui_version"] == "5.0"
+        assert code == 200 and ps["demo_fallback"] is True and ps["ui_version"] == "6.0"
         assert ps["counts"]["antenna_patterns"] == 1 and "hyperedges" in ps["counts"]
 
         code, _, _ = _get(f"{base}/api/graph/does-not-exist")
@@ -1125,7 +1125,7 @@ def test_v5_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
         ps = json.loads(raw)
         assert code == 200 and ps["demo_fallback"] is False and ps["db_bytes"] > 0
         assert ps["counts"]["antenna_patterns"] == 1 and ps["counts"]["hyperedges"] >= 2
-        assert ps["ui_version"] == "5.0" and ps["schema_version"] == 10
+        assert ps["ui_version"] == "6.0" and ps["schema_version"] == 11
     finally:
         server.shutdown()
         server.server_close()

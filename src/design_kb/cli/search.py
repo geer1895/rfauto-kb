@@ -438,6 +438,18 @@ def register(app: typer.Typer) -> None:
             bool,
             typer.Option("--daemon", help="Route query through the local hot-memory daemon if running."),
         ] = False,
+        explain: Annotated[
+            bool,
+            typer.Option("--explain", help="Include Retrieval X-Ray stage timings and score breakdown."),
+        ] = False,
+        sparse: Annotated[
+            bool,
+            typer.Option("--sparse", help="Include sparse lexical multi-head retrieval when indexed."),
+        ] = False,
+        colbert: Annotated[
+            bool,
+            typer.Option("--colbert", help="Apply ColBERT MaxSim reranking when supported by the encoder."),
+        ] = False,
         json_output: JsonFlag = False,
     ) -> None:
         """Search the library. Uses hybrid word + vector ranking when vectors are available."""
@@ -453,7 +465,8 @@ def register(app: typer.Typer) -> None:
             hits: list[dict[str, Any]] = []
             total = 0
             linked: list[dict[str, Any]] = []
-            if use_daemon:
+            xray: dict[str, Any] | None = None
+            if use_daemon and not explain and not sparse and not colbert:
                 from ..daemon import rpc_call
 
                 params: dict[str, Any] = {
@@ -485,24 +498,45 @@ def register(app: typer.Typer) -> None:
                 reranker = _configured_reranker(cfg) if mode != "word" else None
                 extra_synonyms = load_library_synonyms(cfg) if use_expand else ()
                 store = session.store()
-                hits, total = hybrid_search(
-                    store,
-                    SearchQuery(
-                        text=query,
-                        kinds=list(kind or []),
-                        roots=list(root or []),
-                        exts=list(ext or []),
-                        where=conditions,
-                        limit=limit,
-                        offset=offset,
-                        min_coverage=min_coverage,
-                    ),
-                    encoder=encoder,
-                    reranker=reranker,
-                    mode=mode,
-                    expand=use_expand,
-                    extra_synonyms=extra_synonyms,
+                sq = SearchQuery(
+                    text=query,
+                    kinds=list(kind or []),
+                    roots=list(root or []),
+                    exts=list(ext or []),
+                    where=conditions,
+                    limit=limit,
+                    offset=offset,
+                    min_coverage=min_coverage,
                 )
+                if explain:
+                    from ..service import explain_search_query
+
+                    explained = explain_search_query(
+                        store,
+                        sq,
+                        encoder=encoder,
+                        reranker=reranker,
+                        mode=mode,
+                        expand=use_expand,
+                        extra_synonyms=extra_synonyms,
+                        use_sparse=sparse,
+                        use_colbert=colbert,
+                    )
+                    hits = list(explained.get("hits") or [])
+                    total = int(explained.get("total") or 0)
+                    xray = explained.get("xray") or {}
+                else:
+                    hits, total = hybrid_search(
+                        store,
+                        sq,
+                        encoder=encoder,
+                        reranker=reranker,
+                        mode=mode,
+                        expand=use_expand,
+                        extra_synonyms=extra_synonyms,
+                        use_sparse=sparse,
+                        use_colbert=colbert,
+                    )
                 linked = []
                 if graph and hits:
                     from ..search import related_hits
@@ -514,9 +548,16 @@ def register(app: typer.Typer) -> None:
         finally:
             session.close()
         if json_output:
-            _emit({"total": total, "hits": hits, "linked": linked}, True)
+            payload: dict[str, Any] = {"total": total, "hits": hits, "linked": linked}
+            if xray is not None:
+                payload["xray"] = xray
+            _emit(payload, True)
             return
         typer.echo(f"{_n(total)} hit(s); showing {len(hits)}")
+        if xray is not None:
+            stages = xray.get("stages_ms") or {}
+            stage_str = ", ".join(f"{k}={v:.2f}ms" for k, v in stages.items()) if isinstance(stages, dict) else ""
+            typer.echo(f"xray: mode={xray.get('mode', mode)}  total_ms={xray.get('total_ms', '?')}  {stage_str}")
         for index, hit in enumerate(hits, start=offset + 1):
             where_ = hit["files"][0] if hit["files"] else {}
             location = f"{where_.get('root', '?')}:{where_.get('rel_path', '?')}"
@@ -634,6 +675,19 @@ def register(app: typer.Typer) -> None:
             bool,
             typer.Option("--include-copies", help="Also embed assets marked as copies of another (dkb dedup mark)."),
         ] = False,
+        late_chunking: Annotated[
+            bool,
+            typer.Option("--late-chunking", help="Run document-level late chunking into a dedicated namespace."),
+        ] = False,
+        namespace: Annotated[
+            str,
+            typer.Option("--namespace", help="Vector namespace for --late-chunking (default: late)."),
+        ] = "late",
+        sparse: Annotated[
+            bool,
+            typer.Option("--sparse", help="Also compute and store sparse lexical weights."),
+        ] = False,
+        json_output: JsonFlag = False,
     ) -> None:
         """Give the library's text a vector from an encoder, for hybrid search and `dkb similar`. Optional.
 
@@ -649,6 +703,26 @@ def register(app: typer.Typer) -> None:
             spec = encoder or session.config().models.vector_encoder or "hashing"
             enc = encoder_cached(spec)
             store = session.store()
+            if late_chunking:
+                from ..service import late_chunk_embed
+
+                late_res = late_chunk_embed(store, enc, namespace=namespace)
+                sparse_res = None
+                if sparse:
+                    from ..service import sparse_embed
+
+                    sparse_res = sparse_embed(store, enc, kinds=kind or EMBED_KINDS, limit=limit)
+                store.commit()
+                if json_output:
+                    payload: dict[str, Any] = {"late_chunking": late_res}
+                    if sparse_res is not None:
+                        payload["sparse"] = sparse_res
+                    _emit(payload, True)
+                    return
+                typer.echo(f"late chunking ({namespace}) completed in {time.perf_counter() - t0:.2f} s: {late_res}")
+                if sparse_res is not None:
+                    typer.echo(f"sparse embedded: {sparse_res}")
+                return
             made = embed_assets(
                 store,
                 enc,
@@ -659,6 +733,11 @@ def register(app: typer.Typer) -> None:
                 limit=limit,
                 skip_copies=not include_copies,
             )
+            sparse_res = None
+            if sparse:
+                from ..service import sparse_embed
+
+                sparse_res = sparse_embed(store, enc, kinds=kind or EMBED_KINDS, limit=limit)
             left = 0 if include_copies else store.count_copies_without_vector(enc.name, kind or EMBED_KINDS)
             store.commit()
         except (RuntimeError, OSError) as exc:
@@ -666,7 +745,15 @@ def register(app: typer.Typer) -> None:
             raise typer.Exit(code=1) from exc
         finally:
             session.close()
+        if json_output:
+            payload = {"embedded": made, "encoder": enc.name, "copies_skipped": left}
+            if sparse_res is not None:
+                payload["sparse"] = sparse_res
+            _emit(payload, True)
+            return
         typer.echo(f"{made} asset(s) embedded with {enc.name} in {time.perf_counter() - t0:.2f} s")
+        if sparse_res is not None:
+            typer.echo(f"sparse embedded: {sparse_res}")
         if left:
             typer.echo(
                 f"{left:,} marked copy/copies left without a vector: the asset standing for them carries the text"
@@ -835,3 +922,213 @@ def register(app: typer.Typer) -> None:
                     f"{idx:2d}. {hit.get('asset_id')}  violation_db={hit.get('violation_db')}  "
                     f"margin_db={hit.get('margin_db')}  ports={hit.get('n_ports')}"
                 )
+
+    @app.command("tree")
+    def tree_cmd(
+        ctx: typer.Context,
+        path_or_file_id: Annotated[
+            str | None,
+            typer.Argument(help="Optional file_id or relative path substring to browse."),
+        ] = None,
+        file_id: Annotated[str | None, typer.Option("--file-id", help="Explicit file_id.")] = None,
+        drill: Annotated[str | None, typer.Option("--drill", help="Drill down into a tree node_id.")] = None,
+        locator: Annotated[str | None, typer.Option("--locator", help="Drill down by asset locator.")] = None,
+        max_depth: Annotated[int, typer.Option("--max-depth", help="Maximum heading tree depth.")] = 3,
+        raptor: Annotated[
+            bool,
+            typer.Option("--raptor", help="Build extractive/RAPTOR summaries for the matched file."),
+        ] = False,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Browse hierarchical document trees, drill down to passages, or build RAPTOR summaries."""
+        from ..service import browse_document_tree, drill_down_tree
+
+        session: Session = ctx.obj
+        try:
+            store = session.store()
+            explicit_fid = file_id
+            path_q: str | None = None
+            if not explicit_fid and path_or_file_id:
+                row = store.conn.execute(
+                    "SELECT file_id FROM files WHERE file_id = ?", (path_or_file_id,)
+                ).fetchone()
+                if row is not None:
+                    explicit_fid = str(row[0])
+                else:
+                    path_q = path_or_file_id
+
+            if drill is not None or locator is not None:
+                target_fid = explicit_fid
+                if not target_fid:
+                    preview = browse_document_tree(store, path_query=path_q, max_depth=1, limit_files=1)
+                    files = preview.get("files") or []
+                    if not files:
+                        raise ValueError("no matching file found to drill into")
+                    target_fid = str(files[0]["file_id"])
+                report = drill_down_tree(store, file_id=target_fid, node_id=drill, locator=locator)
+            elif raptor:
+                from ..tree_index import build_raptor_summaries
+
+                target_fid = explicit_fid
+                if not target_fid:
+                    preview = browse_document_tree(store, path_query=path_q, max_depth=1, limit_files=1)
+                    files = preview.get("files") or []
+                    if not files:
+                        raise ValueError("no matching file found for --raptor")
+                    target_fid = str(files[0]["file_id"])
+                report = build_raptor_summaries(store, target_fid)
+            else:
+                report = browse_document_tree(
+                    store,
+                    file_id=explicit_fid,
+                    path_query=path_q,
+                    max_depth=max_depth,
+                )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        if drill is not None or locator is not None:
+            typer.echo(
+                f"node={report.get('node_id') or report.get('locator') or '-'}  "
+                f"chunks={len(report.get('chunks') or [])}"
+            )
+        elif raptor:
+            typer.echo(f"raptor summaries built for {report.get('file_id')}: {report.get('nodes_summarized', 0)}")
+        else:
+            files = report.get("files") or []
+            typer.echo(f"{len(files)} file tree(s)")
+            for item in files:
+                typer.echo(f"  {item.get('file_id')}  {item.get('rel_path', '')}  assets={item.get('n_assets', 0)}")
+
+    @app.command("digitize")
+    def digitize_cmd(
+        ctx: typer.Context,
+        file: Annotated[Path, typer.Argument(help="SVG or raster image plot file.")],
+        f_min: Annotated[float, typer.Option("--f-min", help="Left axis frequency in GHz.")],
+        f_max: Annotated[float, typer.Option("--f-max", help="Right axis frequency in GHz.")],
+        y_min: Annotated[float, typer.Option("--y-min", help="Bottom axis magnitude in dB.")],
+        y_max: Annotated[float, typer.Option("--y-max", help="Top axis magnitude in dB.")],
+        param: Annotated[str, typer.Option("--param", help="S-parameter trace label (e.g. S11, S21).")] = "S11",
+        color: Annotated[str, typer.Option("--color", help="Trace color: auto | blue | red | green | dark.")] = "auto",
+        search: Annotated[bool, typer.Option("--search", help="Also search indexed waveforms for matches.")] = False,
+        limit: Annotated[int, typer.Option("--limit", help="Maximum waveform matches when --search is set.")] = 10,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Digitize an SVG or raster S-parameter plot curve and optionally search the library."""
+        session: Session = ctx.obj
+        try:
+            if search:
+                from ..service import digitize_plot_and_search
+
+                report = digitize_plot_and_search(
+                    session.store(),
+                    file,
+                    f_min_ghz=f_min,
+                    f_max_ghz=f_max,
+                    y_min_db=y_min,
+                    y_max_db=y_max,
+                    param=param,
+                    trace_color=color,
+                    limit=limit,
+                )
+            else:
+                from ..plot_digitizer import digitize_image_plot, digitize_svg_plot
+
+                if not file.is_file():
+                    raise FileNotFoundError(f"plot file not found: {file}")
+                if file.suffix.lower() == ".svg":
+                    report = digitize_svg_plot(
+                        file,
+                        f_min_ghz=f_min,
+                        f_max_ghz=f_max,
+                        y_min_db=y_min,
+                        y_max_db=y_max,
+                        param=param,
+                    )
+                else:
+                    report = digitize_image_plot(
+                        file,
+                        f_min_ghz=f_min,
+                        f_max_ghz=f_max,
+                        y_min_db=y_min,
+                        y_max_db=y_max,
+                        param=param,
+                        trace_color=color,
+                    )
+        except (ValueError, FileNotFoundError, RuntimeError, OSError, ImportError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        dig = report.get("digitized") if search else report
+        pts = len((dig or {}).get("freqs_ghz") or [])
+        typer.echo(f"digitized {pts} point(s) for {param} from {file.name}")
+        if search:
+            hits = (report.get("search") or {}).get("hits") or []
+            typer.echo(f"matches: {len(hits)}")
+
+    visual_index_app = typer.Typer(
+        no_args_is_help=True,
+        help="Index and search visual document pages using patch-based MaxSim scoring.",
+    )
+
+    @visual_index_app.command("index")
+    def visual_index_cmd(
+        ctx: typer.Context,
+        path: Annotated[str, typer.Argument(help="File path or indexed file_id.")],
+        max_pages: Annotated[int, typer.Option("--max-pages", help="Maximum pages to index.")] = 50,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Index document pages into the visual patch table."""
+        from ..visual_index import index_visual_pages
+
+        session: Session = ctx.obj
+        try:
+            report = index_visual_pages(session.store(), path, max_pages=max_pages)
+        except (ValueError, FileNotFoundError, RuntimeError, OSError, ImportError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        typer.echo(f"indexed {report.get('pages_indexed', 0)} visual page(s) from {path}")
+
+    @visual_index_app.command("search")
+    def visual_search_cmd(
+        ctx: typer.Context,
+        query: Annotated[str, typer.Argument(help="Visual page query text.")],
+        top_k: Annotated[int, typer.Option("--top-k", help="Maximum pages to return.")] = 10,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Search indexed visual pages using ColBERT MaxSim patch scoring."""
+        from ..service import visual_page_search
+
+        session: Session = ctx.obj
+        try:
+            report = visual_page_search(session.store(), query, top_k=top_k)
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        hits = report.get("hits") or []
+        typer.echo(f"{len(hits)} visual page hit(s)")
+        for item in hits:
+            typer.echo(
+                f"  file={item.get('file_id')}  page={item.get('page_no')}  score={item.get('score')}"
+            )
+
+    app.add_typer(visual_index_app, name="visual-index")
