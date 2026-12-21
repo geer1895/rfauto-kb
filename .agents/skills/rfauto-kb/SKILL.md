@@ -37,7 +37,12 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> read <root> <rel_path> [--force] [--allow-aedt] --json`
 - `dkb --home <lib> case <template> [--band LO-HI] --json`
 - `dkb --home <lib> accelerate <template> [--band LO-HI] --json`
+- `dkb --home <lib> jacobian <template> [--band LO-HI] --json`
+- `dkb --home <lib> consolidate [<template>] --json`
 - `dkb --home <lib> nearest-eval <template> k=v ... --json`
 - `dkb --home <lib> wave-search --f-min F1 --f-max F2 [--s11-max DB] --json`
-- `dkb --home <lib> mcp --profile compact` (7-tool surface for local models)
-- `dkb --home <lib> serve --port 8766` (Loop Bench v3.1 web UI)
+- `dkb --home <lib> wave-features <asset_id> --json`
+- `dkb --home <lib> compare-curves <file_a> <file_b> [--suggest-rules] --json`
+- `dkb --home <lib> graph explain <src_id> <dst_id> --json`
+- `dkb --home <lib> mcp --profile compact` (7-tool surface for local models; `--profile full` for all 27 tools)
+- `dkb --home <lib> serve --port 8766` (Loop Bench v4.0 web UI)

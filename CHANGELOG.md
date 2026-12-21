@@ -4,6 +4,25 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.3.0 - 2026-12-21
+
+Major reliability hardening, physics-aware RF waveform intelligence, geometry/gradient acceleration, retrieval & inference caching, temporal cognitive memory, zero-license static EDA, and Loop Bench v4.0 cockpit release.
+
+### Added
+
+- **Schema v9 additive tables & temporal memory columns**: `outcome_receipts` (durable `validated_by`/`refuted_by` receipts surviving full `graph.build()`), `waveform_features`, `inference_cache` (persistent content-addressed query-vector & Cross-Encoder reranker score cache), and temporal lifecycle columns on `design_notes` (`valid_from`, `valid_until`, `superseded_by`, `validated_count`, `refuted_count`, derived `confidence_state`).
+- **Physics-aware RF Waveform Feature Engine 2.0 (`waveform_features.py`, `dkb wave-features`, `dkb_waveform_features`, `dkb compare-curves`, `dkb_compare_curves`)**: resonance dips (`f_res_ghz`, `s11_min_db`), `-10 dB` bandwidth & `FBW%`, loaded `Q_L` (only when well-defined), unwrapped phase group delay (`gd_mean_ns`, `gd_ripple_ns`), 3/4-port amplitude/phase balance & isolation, Hann-windowed IFFT TDR top-3 peaks with pure-Python Cooley-Tukey fallback, feature-based `dkb wave-search`, and Sim-vs-Meas differential diagnosis with symptom rule suggestions (all labeled `derived=True`, `not_a_solver_result=True`).
+- **Geometry- & Gradient-Aware Acceleration 2.0 (`jacobian.py`, `dkb jacobian`, `dkb_jacobian`, `acceleration.py`, `prior_export.py`)**: empirical local Jacobian atlas (single-param FD + regularized local ridge slopes, sign consistency, step hints, traceable citations), correlated basin manifolds (regularized covariance, Cholesky, PCA axes, Spearman coupling, Mahalanobis p90/p95 OOD scoring, pure-Python Jacobi eigendecomp), self-calibrated leave-one-run-out (`LORO`) negative-transfer confidence, Space-Mapping cross-fidelity offsets, and zero-leakage `mahalanobis_ellipsoid` replay arm in `benchmarks/range_prior/offline_3d.py`.
+- **Retrieval Precision & Performance Engine**: zero-LLM contextual heading breadcrumbs & short-table `context_preamble` across `docbuilder`/`markup`/`pdf`/`office`, universal bilingual RF textbook synonyms, `BM25F` column weighting, same-file sibling-document context boost, query-type adaptive routing, query-centered `900`-char rerank window, persistent SQLite `inference_cache`, `design_facets` migration across `prior_pack`/`find_by_spec`/`outcome_points_pack`/`transfer`/`context`/`diagnose`, and 23× faster precomputed MinHash densification in `dedup.py`.
+- **Deterministic Offline Consolidation (`consolidate.py`, `dkb consolidate`, `dkb_consolidate_summary`) & Graph Explanation Paths (`graph.explain_path`, `dkb graph explain`)**: zero-LLM per-template engineering snapshots, shortest multi-hop provenance paths.
+- **Zero-License Static EDA Upgrades**: pure-text **`SonnetConnector`** (`.son`), KiCad `.kicad_sch` component symbol & net label extraction, and enhanced static `.aedt`/`.aedtz` sweep/`MaxDeltaS`/stackup hints.
+- **Loop Bench v4.0 Cockpit (`web/` + `web_static/`)**: Pro interactive Smith chart (`Z`, `Y`, `VSWR`, `RL`, phase, constant-`Q` circles, admittance grid, Sim-vs-Meas `ΔS11` overlay), Group Delay & TDR mini-charts, Empirical Jacobian table & debounced What-If sliders, interactive SVG Provenance Graph Explorer tab (`view_graph.js`), full `demo_fallback` coverage, and 5 new `/api/*` endpoints (`/api/waveform-features`, `/api/compare-curves`, `/api/jacobian`, `/api/consolidate`, `/api/graph/<id>`).
+- **MCP 2026 upgrade**: lean 7-tool `compact` profile with strictly profile-aligned prompts/instructions, expanded 27-tool `full` profile, and per-server `RLock` releasing locks across heavy I/O and ONNX inference.
+
+### Fixed
+
+- Fixed ALL Wave 8 audit defects: host-safe `post_solve` (`guard=False`), durable `outcome_receipts`, unified `readers/touchstone.py` & `readers/sparams_csv.py` parsing across `waveforms.py`/`finder.py` (including run-bundled `meta.json` `s_param` assets, descending 1.x sweeps, partial-port & 150-element phased-array CSVs), complex-domain deduplication & phase unwrapping, strict mask `coverage_ratio`, linear-power IDW estimation in `nearest_eval_lookup`, consistent `contract_audit` & `fake` filtering across all physics/prior/case/acceleration modules, `replace_assets` `prev_content_sha256` & shared-asset protection, recursive `_claims_changed`, `expander_for` `accepts()`, `pareto.py` pure-Python core-only safety, `search.py` double-`offset` & `%`/`_` escape, FTS5-safe `neg_15_db` token, `eval_tasks.py` echo stripping & path anchoring, `viz.js` `null` coercion & `0 Hz`/`lo === hi` fixes, and `review.py` missing `commit()`.
+
 ## 0.2.0 - 2026-12-21
 
 Major reliability, physics, security, local-model usability, and RFAuto ecosystem alignment release.

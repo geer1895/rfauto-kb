@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>design-kb · Loop Bench v3.1</title>
+  <title>design-kb · Loop Bench v4.0</title>
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -17,7 +17,7 @@
         </svg>
       </div>
       <div class="brand-text">
-        <h1 class="brand-title">design-kb <span class="brand-ver">v3.1</span></h1>
+        <h1 class="brand-title">design-kb <span class="brand-ver">v4.0</span></h1>
         <span class="pill status-pill" id="stats" data-i18n="status.loading">加载中...</span>
       </div>
       <span class="pill demo-badge hidden" id="demoBadge" data-i18n="demo.badge">示例演示模式</span>
@@ -67,6 +67,10 @@
     <button type="button" class="nav-tab" data-tab="verify">
       <span class="tab-key">4</span>
       <span data-i18n="tab.verify">引文核验 (Verify)</span>
+    </button>
+    <button type="button" class="nav-tab" data-tab="graph">
+      <span class="tab-key">5</span>
+      <span data-i18n="tab.graph">血缘图谱 (Graph)</span>
     </button>
   </nav>
 
@@ -226,11 +230,22 @@
             <input id="cBandLow" class="w-md" type="text" data-i18n-placeholder="curves.bandLowPlaceholder" placeholder="频带下限 GHz (可选)">
             <input id="cBandHigh" class="w-md" type="text" data-i18n-placeholder="curves.bandHighPlaceholder" placeholder="频带上限 GHz (可选)">
             <button type="button" class="btn-primary hidden" id="btnDrawCurves" data-i18n="curves.btnDraw">绘制选中曲线</button>
+            <button type="button" class="btn-sec hidden" id="btnCompareCurves" data-i18n="curves.btnCompare">对比 A vs B (Sim-vs-Meas)</button>
+            <label class="chk-pill">
+              <input type="checkbox" id="chkSmithQ">
+              <span data-i18n="curves.toggleQ">等 Q 圆 (1, 2, 5)</span>
+            </label>
+            <label class="chk-pill">
+              <input type="checkbox" id="chkSmithY">
+              <span data-i18n="curves.toggleY">导纳网格 (Y)</span>
+            </label>
           </div>
         </div>
         <div class="meta" id="cMeta" data-i18n="curves.metaIdle">列出库中 S 参数曲线，最多勾选 8 条绘制 dB 幅频响应与复数 Γ=S11 史密斯圆图。</div>
         <div id="cList"></div>
         <div id="cBody"></div>
+        <div id="cCompare"></div>
+        <div id="cWf"></div>
       </div>
 
       <div class="sub-pane" id="subpane-wave">
@@ -306,13 +321,41 @@
       <div class="meta" id="vMeta" data-i18n="verify.metaIdle">粘贴引用列表 JSON，点击批量校验以核对真实出处。</div>
       <div id="vBody"></div>
     </section>
+
+    <!-- 5: Interactive Provenance Graph Explorer -->
+    <section class="pane" id="pane-graph">
+      <div class="concept-bar">
+        <span class="c-badge">G</span>
+        <div class="c-text">
+          <strong data-i18n="graph.conceptTitle">血缘图谱 (Provenance Graph)：</strong>
+          <span data-i18n="graph.conceptBody">展示资产间的 1–2 跳确定性关联（uses_template / measured_by / triggered_rule / derived_from / supported_by）。点击任意节点重居中，再次点击中心节点打开详情。</span>
+        </div>
+      </div>
+
+      <div class="rf-card toolbar-card">
+        <div class="bar">
+          <input id="graphSeed" class="grow" type="text" data-i18n-placeholder="graph.seedPlaceholder" placeholder="输入起始 asset_id（例如 demo-run-wpd-01）...">
+          <select id="graphHops" class="w-sm" aria-label="Graph hops">
+            <option value="1" data-i18n="graph.hops1">1 跳</option>
+            <option value="2" selected data-i18n="graph.hops2">2 跳</option>
+          </select>
+          <button type="button" class="btn-primary" id="btnGraphLoad" data-i18n="graph.btnLoad">探索图谱</button>
+          <button type="button" class="btn-sec hidden" id="btnGraphOpenCenter" data-i18n="graph.openCenter">打开中心资产详情</button>
+        </div>
+      </div>
+      <div class="meta" id="graphMeta" data-i18n="graph.metaIdle">输入 asset_id 或在任意资产详情弹窗点击「查看血缘图谱」。</div>
+      <div id="graphBody"></div>
+    </section>
   </main>
 
   <!-- Asset Inspector Dialog -->
   <dialog id="dlg" class="modal">
     <div class="modal-head">
       <strong id="dlgTitle"></strong>
-      <button type="button" class="btn-sec" id="dlgClose" data-i18n="common.close">关闭</button>
+      <div class="bar">
+        <button type="button" class="btn-sec" id="dlgExploreGraph" data-i18n="modal.exploreGraph">查看血缘图谱</button>
+        <button type="button" class="btn-sec" id="dlgClose" data-i18n="common.close">关闭</button>
+      </div>
     </div>
     <div class="src" id="dlgSrc"></div>
     <h4 data-i18n="modal.text">原文 (Text)</h4>
@@ -333,7 +376,7 @@
   <!-- Interactive 3-Step Guide Dialog -->
   <dialog id="guideDlg" class="modal guide-modal">
     <div class="modal-head">
-      <strong data-i18n="guide.title">Loop Bench v3.1 快速导览</strong>
+      <strong data-i18n="guide.title">Loop Bench v4.0 快速导览</strong>
       <button type="button" class="btn-sec" id="guideClose" data-i18n="common.close">关闭</button>
     </div>
     <div class="guide-steps" id="guideSteps"></div>

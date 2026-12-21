@@ -71,7 +71,16 @@ dkb --home dkb-demo-library serve --port 8780
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
-## What's New in 0.2.0
+## What's New in 0.3.0
+
+- **Schema v9 Additive Foundation**: durable `outcome_receipts` surviving full `graph.build()`, `waveform_features`, persistent content-addressed SQLite `inference_cache`, and temporal lifecycle columns on `design_notes` (`confidence_state`: `active` / `validated` / `contested` / `superseded`).
+- **Physics-Aware RF Waveform Feature Engine 2.0 (`dkb wave-features` / `dkb compare-curves`)**: resonance dips, `-10 dB` bandwidth & `FBW%`, loaded `Q_L`, unwrapped-phase group delay, 3/4-port amplitude/phase balance & isolation, Hann-windowed IFFT TDR top-3 peaks (pure-Python Cooley-Tukey fallback), feature-based `dkb wave-search`, and Sim-vs-Meas differential diagnosis with rule citations (`derived=True`, `not_a_solver_result=True`).
+- **Geometry- & Gradient-Aware Acceleration 2.0 (`dkb jacobian` / `dkb_jacobian`)**: empirical local Jacobian atlas (single-parameter FD + regularized ridge slopes, sign consistency, step hints), correlated basin manifolds (regularized covariance, Cholesky, PCA axes, Spearman coupling, Mahalanobis OOD scoring), self-calibrated leave-one-run-out (`LORO`) negative-transfer confidence, Space-Mapping cross-fidelity offsets, and zero-leakage `mahalanobis_ellipsoid` replay arm.
+- **Contextual Retrieval & Single-Machine Performance**: zero-LLM heading breadcrumbs & short-table `context_preamble`, universal bilingual RF textbook synonyms, `BM25F` weighting, same-file sibling context boost, query-centered `900`-char rerank window, persistent query/rerank `inference_cache`, `design_facets` migration across core query engines, and 23× faster MinHash densification.
+- **Deterministic Consolidation, Graph Explanations & Zero-License Static EDA**: `dkb consolidate`, `dkb graph explain`, pure-text **`SonnetConnector` (`.son`)**, KiCad `.kicad_sch` component/label extraction, and enhanced static `.aedt` sweep/`MaxDeltaS`/stackup hints.
+- **Loop Bench v4.0 Cockpit (`dkb serve`) & MCP 2026 (`compact` 7 / `full` 27 tools)**: Pro interactive Smith chart (`Z`, `Y`, `VSWR`, `RL`, constant-`Q` circles, admittance grid, Sim-vs-Meas `ΔS11`), Group Delay & TDR mini-charts, Empirical Jacobian table & debounced What-If sliders, interactive SVG Provenance Graph Explorer, and per-server lock releasing during heavy I/O and ONNX inference.
+
+## Highlights from 0.2.0
 
 - **Indexed RF Design Facets & Waveform Signatures (Schema v8)**: structured queries over `design_facets` and float32 resampled S-parameter `waveform_signatures` (`dkb rebuild-facets`, `dkb rebuild-waveforms`, `dkb wave-search` mask & curve similarity/`diagnose` search).
 - **Worked-Case Cards (`dkb case` / `dkb_case`)**: deterministic, token-budgeted dossiers combining verified precedents, sensitivity rankings, tuning trajectories, anti-patterns, rules, approved notes, and deduplicated `asset_id` citations.

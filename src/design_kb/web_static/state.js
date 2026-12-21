@@ -15,6 +15,14 @@ export const state = {
   lastParetoData: null,
   lastCaseData: null,
   lastAccelData: null,
+  lastJacobianData: null,
+  lastConsolidateData: null,
+  lastCompareCurvesData: null,
+  lastWfFeatures: null,
+  lastWfAssetId: null,
+  lastGraphData: null,
+  activeAssetId: null,
+  smithOptions: { showQ: false, showAdmittance: false },
 };
 
 export function loadPref(key, fallback) {

@@ -14,6 +14,7 @@ DEMO_TEMPLATE = "wilkinson_power_divider"
 DEMO_NOTE = "synthetic read-only demo fallback active because library contains 0 assets"
 
 _DEMO_CURVE_ID = "demo-curve-wpd-24"
+_DEMO_CURVE_ID_B = "demo-curve-wpd-24-meas"
 
 _DEMO_ASSETS: list[dict[str, Any]] = [
     {
@@ -232,6 +233,25 @@ _DEMO_ASSETS: list[dict[str, Any]] = [
         "files": [{"root": "demo", "rel_path": "wilkinson/demo_wpd_01/wilkinson_24ghz_demo.s2p", "path": "wilkinson/demo_wpd_01/wilkinson_24ghz_demo.s2p"}],
         "fields": {
             "file": "wilkinson_24ghz_demo.s2p",
+            "format": "RI",
+            "n_ports": 2,
+            "n_points": 73,
+            "band_ghz": [2.3, 2.5],
+            "template_family": DEMO_TEMPLATE,
+            "demo_fallback": True,
+        },
+    },
+    {
+        "asset_id": _DEMO_CURVE_ID_B,
+        "kind": "s_param",
+        "title": "wilkinson_24ghz_meas_demo.s2p",
+        "level": 2,
+        "method": "demo_fallback",
+        "locator": "root",
+        "text": "Synthetic measured 2.46 GHz shifted Wilkinson S-parameter sweep (RI, 1.5–3.3 GHz, 73 points) for Sim-vs-Meas comparison.",
+        "files": [{"root": "demo", "rel_path": "wilkinson/demo_wpd_02/wilkinson_24ghz_meas_demo.s2p", "path": "wilkinson/demo_wpd_02/wilkinson_24ghz_meas_demo.s2p"}],
+        "fields": {
+            "file": "wilkinson_24ghz_meas_demo.s2p",
             "format": "RI",
             "n_ports": 2,
             "n_points": 73,
@@ -696,6 +716,41 @@ def demo_acceleration_plan(template: str | None = None) -> dict[str, Any]:
                 "hfss": {"count": 6, "median_s11_max_db": -26.8, "median_s21_min_db": -3.31, "median_cost": 0.29},
             },
         },
+        "correlated_basins": [
+            {
+                "basin_id": "B1",
+                "n_members": 9,
+                "dims": ["arm_len_mm", "w_arm_mm", "r_iso_ohm"],
+                "explained_variance_ratio": [0.71, 0.21, 0.08],
+                "volume_ratio_vs_box": 0.34,
+                "spearman_pairs": [
+                    {"param_a": "arm_len_mm", "param_b": "w_arm_mm", "spearman_rho": -0.84},
+                    {"param_a": "r_iso_ohm", "param_b": "gap_mm", "spearman_rho": 0.62},
+                ],
+                "member_asset_ids": ["demo-run-wpd-01", "demo-pt-wpd-02"],
+            },
+            {
+                "basin_id": "B2",
+                "n_members": 5,
+                "dims": ["arm_len_mm", "w_arm_mm"],
+                "explained_variance_ratio": [0.79, 0.21],
+                "volume_ratio_vs_box": 0.42,
+                "spearman_pairs": [
+                    {"param_a": "arm_len_mm", "param_b": "w_arm_mm", "spearman_rho": -0.71},
+                ],
+                "member_asset_ids": ["demo-pt-wpd-03"],
+            },
+        ],
+        "confidence": {
+            "method": "leave_one_run_out",
+            "n_runs": 2,
+            "loso_target_retention_rate": 0.75,
+            "mean_volume_ratio": 0.38,
+            "prior_confidence": 0.69,
+            "recommended_prior_weight": 0.69,
+            "negative_transfer_warning": False,
+            "note": "synthetic demo LORO confidence (2 runs)",
+        },
         "source_asset_ids": ["demo-run-wpd-01", "demo-pt-wpd-02", "demo-pt-wpd-03"],
         "derived": True,
         "demo_fallback": True,
@@ -760,7 +815,7 @@ def demo_nearest_eval(template: str | None, params: dict[str, float], k: int = 5
     }
 
 
-def demo_curve_payload(asset_id: str) -> tuple[int, dict[str, Any]]:
+def _synth_curve(f_center: float, depth_factor: float = 0.04, il_penalty: float = 0.0) -> dict[str, Any]:
     freqs_hz: list[float] = []
     s11_pairs: list[list[float]] = []
     s11_db: list[float] = []
@@ -769,27 +824,346 @@ def demo_curve_payload(asset_id: str) -> tuple[int, dict[str, Any]]:
     for i in range(73):
         f_ghz = 1.5 + i * (1.8 / 72.0)
         freqs_hz.append(round(f_ghz * 1e9, 1))
-        detune = (f_ghz - 2.4) / 0.38
-        # Smooth RLC-like reflection trajectory passing right through (0, 0) at 2.4 GHz
-        mag11 = min(0.88, math.hypot(detune, 0.04) / math.hypot(detune, 1.0))
+        detune = (f_ghz - f_center) / 0.38
+        mag11 = min(0.90, math.hypot(detune, depth_factor) / math.hypot(detune, 1.0))
         ang11 = -math.pi * (f_ghz - 1.5) * 0.85
         re11 = mag11 * math.cos(ang11)
         im11 = mag11 * math.sin(ang11)
         s11_pairs.append([round(re11, 5), round(im11, 5)])
         s11_db.append(round(20.0 * math.log10(max(mag11, 1e-4)), 3))
-        s21_mag = max(0.25, 0.707 * math.sqrt(max(0.05, 1.0 - 0.55 * mag11 * mag11)))
-        s21_db.append(round(20.0 * math.log10(s21_mag), 3))
+        s21_mag = max(0.22, 0.707 * math.sqrt(max(0.05, 1.0 - 0.55 * mag11 * mag11)))
+        s21_db.append(round(20.0 * math.log10(s21_mag) - il_penalty, 3))
         s22_db.append(round(20.0 * math.log10(max(mag11 * 0.92, 1e-4)), 3))
+    return {
+        "freq_hz": freqs_hz,
+        "s11": s11_pairs,
+        "db": {"S11": s11_db, "S21": s21_db, "S22": s22_db},
+    }
+
+
+def demo_curve_payload(asset_id: str) -> tuple[int, dict[str, Any]]:
+    is_b = asset_id == _DEMO_CURVE_ID_B
+    data = _synth_curve(2.46, depth_factor=0.075, il_penalty=0.22) if is_b else _synth_curve(2.40, depth_factor=0.04, il_penalty=0.0)
+    title = "wilkinson_24ghz_meas_demo.s2p" if is_b else "wilkinson_24ghz_demo.s2p"
+    file_lbl = (
+        "demo:wilkinson/demo_wpd_02/wilkinson_24ghz_meas_demo.s2p"
+        if is_b
+        else "demo:wilkinson/demo_wpd_01/wilkinson_24ghz_demo.s2p"
+    )
     return 200, {
         "asset_id": asset_id,
-        "title": "wilkinson_24ghz_demo.s2p",
-        "file": "demo:wilkinson/demo_wpd_01/wilkinson_24ghz_demo.s2p",
+        "title": title,
+        "file": file_lbl,
         "format": "RI",
-        "freq_hz": freqs_hz,
-        "db": {"S11": s11_db, "S21": s21_db, "S22": s22_db},
-        "s11": s11_pairs,
+        "freq_hz": data["freq_hz"],
+        "db": data["db"],
+        "s11": data["s11"],
         "band_ghz": [2.3, 2.5],
         "note": DEMO_NOTE,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+    }
+
+
+def demo_waveform_features(asset_id: str) -> tuple[int, dict[str, Any]]:
+    if asset_id not in (_DEMO_CURVE_ID, _DEMO_CURVE_ID_B):
+        return 404, {"error": f"no such demo curve asset: {asset_id}"}
+    is_b = asset_id == _DEMO_CURVE_ID_B
+    f_res = 2.46 if is_b else 2.40
+    s11_min = -22.5 if is_b else -27.96
+    gd_freqs = [round(2.1 + i * 0.05, 3) for i in range(13)]
+    gd_vals = [
+        round((0.88 if is_b else 0.76) + 0.09 * math.exp(-(((f - f_res) / 0.18) ** 2)) + 0.015 * math.sin(i * 0.9), 4)
+        for i, f in enumerate(gd_freqs)
+    ]
+    peaks = (
+        [
+            {"delay_ps": 182.4, "amplitude": 0.118, "approx_z_ratio": 1.268, "approx_z_note": "unsigned approximate reflection magnitude proxy"},
+            {"delay_ps": 446.0, "amplitude": 0.064, "approx_z_ratio": 1.137, "approx_z_note": "unsigned approximate reflection magnitude proxy"},
+        ]
+        if is_b
+        else [
+            {"delay_ps": 168.0, "amplitude": 0.072, "approx_z_ratio": 1.155, "approx_z_note": "unsigned approximate reflection magnitude proxy"},
+            {"delay_ps": 421.5, "amplitude": 0.041, "approx_z_ratio": 1.086, "approx_z_note": "unsigned approximate reflection magnitude proxy"},
+        ]
+    )
+    return 200, {
+        "asset_id": asset_id,
+        "persisted": False,
+        "available": True,
+        "n_ports": 2,
+        "ports_present": ["s11", "s21", "s22"],
+        "target_band_ghz": [2.3, 2.5],
+        "f_res_ghz": f_res,
+        "s11_min_db": s11_min,
+        "bw_10db_ghz": 0.62 if is_b else 0.68,
+        "fbw_10db_pct": 25.2 if is_b else 28.33,
+        "q_loaded": 7.9 if is_b else 7.1,
+        "s21_min_db": -3.48 if is_b else -3.19,
+        "s21_median_db": -3.34 if is_b else -3.12,
+        "s21_ripple_db": 0.24 if is_b else 0.12,
+        "gd_mean_ns": round(sum(gd_vals) / len(gd_vals), 4),
+        "gd_ripple_ns": round(max(gd_vals) - min(gd_vals), 4),
+        "gd_freqs_ghz": gd_freqs,
+        "gd_ns": gd_vals,
+        "amp_imbalance_db": 0.18 if is_b else 0.06,
+        "phase_diff_deg": 2.1 if is_b else 0.7,
+        "phase_imbalance_deg": 2.1 if is_b else 0.7,
+        "isolation_min_db": -23.4 if is_b else -26.4,
+        "tdr_peaks": peaks,
+        "tdr_res_ps": 277.8,
+        "warnings": [],
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+        "derived_method": "demo_rf_waveform_features",
+    }
+
+
+def demo_compare_curves(id_a: str, id_b: str, *, band_ghz: list[float] | None = None) -> dict[str, Any]:
+    ca = _synth_curve(2.40, depth_factor=0.04, il_penalty=0.0)
+    cb = _synth_curve(2.46, depth_factor=0.075, il_penalty=0.22)
+    freqs_ghz = [round(f / 1e9, 4) for f in ca["freq_hz"]]
+    s11_a = ca["db"]["S11"]
+    s11_b = cb["db"]["S11"]
+    if band_ghz and len(band_ghz) == 2:
+        lo, hi = min(band_ghz[0], band_ghz[1]), max(band_ghz[0], band_ghz[1])
+        idx = [i for i, f in enumerate(freqs_ghz) if lo <= f <= hi]
+    else:
+        idx = list(range(len(freqs_ghz)))
+    if not idx:
+        idx = list(range(len(freqs_ghz)))
+    gf = [freqs_ghz[i] for i in idx]
+    diff = [round(s11_b[i] - s11_a[i], 4) for i in idx]
+    sq_err = sum(d * d for d in diff) / max(len(diff), 1)
+    mae = sum(abs(d) for d in diff) / max(len(diff), 1)
+    return {
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+        "derived_method": "demo_interpolated_s_param_curve_comparison",
+        "a": {"asset_id": id_a, "title": "wilkinson_24ghz_demo.s2p"},
+        "b": {"asset_id": id_b, "title": "wilkinson_24ghz_meas_demo.s2p"},
+        "overlap_band_ghz": [gf[0], gf[-1]],
+        "grid_points": len(gf),
+        "s11_db_rmse": round(math.sqrt(sq_err), 4),
+        "s11_db_mae": round(mae, 4),
+        "s11_db_corr": 0.9612,
+        "s11_min_a_db": -27.96,
+        "s11_min_b_db": -22.5,
+        "s21_db_rmse": 0.24,
+        "s21_db_mae": 0.22,
+        "delta": {
+            "convention": "b_minus_a",
+            "delta_f_res_ghz": 0.06,
+            "delta_s11_min_db": 5.46,
+            "delta_s21_median_db": -0.22,
+            "tdr_peak_shift_ps": 14.4,
+            "symptoms": [
+                "resonant_freq_shifted_up",
+                "return_loss_degraded",
+                "imped_discontinuity_shifted",
+            ],
+        },
+        "delta_trace": {
+            "convention": "b_minus_a",
+            "freq_ghz": gf,
+            "delta_s11_db": diff,
+        },
+        "suggested_rules": [
+            {
+                "asset_id": "demo-rule-r001",
+                "title": "rule DEMO-R001 · Quarter-wave arm resonance shift",
+                "locator": "rules.DEMO-R001",
+                "matched_symptoms": ["resonant_freq_shifted_up"],
+                "score": 2,
+            },
+            {
+                "asset_id": "demo-rule-r002",
+                "title": "rule DEMO-R002 · Isolation resistor tuning",
+                "locator": "rules.DEMO-R002",
+                "matched_symptoms": ["return_loss_degraded"],
+                "score": 1,
+            },
+        ],
+    }
+
+
+def demo_jacobian(template: str | None = None) -> dict[str, Any]:
+    tpl = template or DEMO_TEMPLATE
+    entries = [
+        {
+            "metric": "f_res_ghz",
+            "param": "arm_len_mm",
+            "median_slope": -0.118,
+            "iqr_slope": [-0.126, -0.109],
+            "median_elasticity": -2.336,
+            "sign_consistency": 1.0,
+            "n_pairs": 8,
+            "n_fd_pairs": 6,
+            "n_ridge_runs": 2,
+            "n_runs": 2,
+            "method": "mixed",
+            "typical_step_hint": 0.25,
+            "asset_ids": ["demo-run-wpd-01", "demo-pt-wpd-02"],
+        },
+        {
+            "metric": "s11_max_db",
+            "param": "w_arm_mm",
+            "median_slope": -18.4,
+            "iqr_slope": [-21.0, -15.2],
+            "median_elasticity": -21.71,
+            "sign_consistency": 0.875,
+            "n_pairs": 8,
+            "n_fd_pairs": 5,
+            "n_ridge_runs": 3,
+            "n_runs": 2,
+            "method": "mixed",
+            "typical_step_hint": 0.05,
+            "asset_ids": ["demo-run-wpd-01", "demo-pt-wpd-03"],
+        },
+        {
+            "metric": "cost",
+            "param": "r_iso_ohm",
+            "median_slope": 0.014,
+            "iqr_slope": [0.008, 0.022],
+            "median_elasticity": 1.4,
+            "sign_consistency": 0.75,
+            "n_pairs": 6,
+            "n_fd_pairs": 4,
+            "n_ridge_runs": 2,
+            "n_runs": 2,
+            "method": "single_param_fd",
+            "typical_step_hint": 2.0,
+            "asset_ids": ["demo-pt-wpd-02", "demo-pt-wpd-05"],
+        },
+        {
+            "metric": "s21_min_db",
+            "param": "gap_mm",
+            "median_slope": -0.62,
+            "iqr_slope": [-0.88, -0.34],
+            "median_elasticity": -0.26,
+            "sign_consistency": 0.6667,
+            "n_pairs": 6,
+            "n_fd_pairs": 6,
+            "n_ridge_runs": 0,
+            "n_runs": 1,
+            "method": "single_param_fd",
+            "typical_step_hint": 0.04,
+            "asset_ids": ["demo-pt-wpd-05", "demo-pt-wpd-06"],
+        },
+    ]
+    return {
+        "schema": "dkb.jacobian.v1",
+        "template": tpl,
+        "band": "2.3-2.5 GHz",
+        "substrate": "ro4350b",
+        "n_eval_points": 6,
+        "n_groups": 2,
+        "entries": entries,
+        "by_metric": {
+            "cost": [entries[2]],
+            "f_res_ghz": [entries[0]],
+            "s11_max_db": [entries[1]],
+            "s21_min_db": [entries[3]],
+        },
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+        "derived_method": "demo_within_run_jacobian",
+    }
+
+
+def demo_consolidate(template: str | None = None) -> dict[str, Any]:
+    tpl = template or DEMO_TEMPLATE
+    summary = {
+        "schema": "dkb.consolidate.v1",
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+        "derived_method": "demo_offline_consolidation",
+        "template": tpl,
+        "n_facets": 10,
+        "n_runs": 1,
+        "n_eval_points": 5,
+        "n_s_params": 2,
+        "best_cost_timeline": [
+            {"run_id": "demo_wpd_01", "cost": 0.22, "s11_max_db": -19.8, "asset_id": "demo-pt-wpd-02"},
+            {"run_id": "demo_wpd_01", "cost": 0.14, "s11_max_db": -24.6, "asset_id": "demo-run-wpd-01"},
+        ],
+        "top_failure_clusters": [{"cluster": "resonance_shift", "count": 1}],
+        "notes_summary": {
+            "active": 0,
+            "validated": 1,
+            "contested": 0,
+            "superseded": 0,
+            "total": 1,
+            "contested_warnings": [],
+        },
+        "outcome_receipts_summary": {"validated": 2, "refuted": 0, "total": 2},
+        "parameter_drift_alert": {
+            "detected": False,
+            "reason": "insufficient_runs",
+            "n_runs_compared": 2,
+            "drifts": [],
+        },
+    }
+    if template:
+        return summary
+    return {
+        "schema": "dkb.consolidate.v1",
+        "derived": True,
+        "demo_fallback": True,
+        "not_a_solver_result": True,
+        "n_templates": 1,
+        "templates": [summary],
+    }
+
+
+def demo_graph(asset_id: str, *, hops: int = 2) -> tuple[int, dict[str, Any]]:
+    if asset_id != "note:demo-note-1" and asset_id not in _DEMO_ASSET_MAP:
+        return 404, {"error": f"no such demo asset: {asset_id}"}
+    all_edges = [
+        {"src": "demo-run-wpd-01", "dst": _DEMO_CURVE_ID, "rel": "measured_by", "weight": 1.0, "source_method": "demo"},
+        {"src": "demo-run-wpd-01", "dst": "demo-rule-r001", "rel": "triggered_rule", "weight": 1.0, "source_method": "demo"},
+        {"src": "demo-run-wpd-01", "dst": "demo-pt-wpd-02", "rel": "derived_from", "weight": 1.0, "source_method": "demo"},
+        {"src": "demo-run-wpd-01", "dst": "demo-pt-wpd-04", "rel": "derived_from", "weight": 0.6, "source_method": "demo"},
+        {"src": "demo-sens-wpd", "dst": "demo-run-wpd-01", "rel": "derived_from", "weight": 1.0, "source_method": "demo"},
+        {"src": "note:demo-note-1", "dst": "demo-run-wpd-01", "rel": "supported_by", "weight": 1.0, "source_method": "demo"},
+        {"src": "demo-pt-wpd-03", "dst": _DEMO_CURVE_ID_B, "rel": "measured_by", "weight": 1.0, "source_method": "demo"},
+        {"src": "demo-pt-wpd-03", "dst": "demo-rule-r002", "rel": "triggered_rule", "weight": 0.8, "source_method": "demo"},
+        {"src": "demo-pt-wpd-02", "dst": "demo-pt-wpd-03", "rel": "derived_from", "weight": 0.7, "source_method": "demo"},
+        {"src": "demo-pt-wpd-05", "dst": "demo-run-wpd-01", "rel": "derived_from", "weight": 0.9, "source_method": "demo"},
+    ]
+    why: dict[str, tuple[int, str]] = {asset_id: (0, "seed")}
+    frontier = [asset_id]
+    kept_edges: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for depth in range(1, max(1, min(hops, 2)) + 1):
+        nxt: list[str] = []
+        for e in all_edges:
+            if e["src"] in frontier or e["dst"] in frontier:
+                kept_edges[(e["src"], e["dst"], e["rel"])] = e
+                if e["dst"] not in why:
+                    why[e["dst"]] = (depth, f"via {e['rel']} from {e['src']}")
+                    nxt.append(e["dst"])
+                if e["src"] not in why:
+                    why[e["src"]] = (depth, f"via ~{e['rel']} from {e['dst']}")
+                    nxt.append(e["src"])
+        frontier = nxt
+    nodes = []
+    for nid, (d, reached) in sorted(why.items(), key=lambda kv: (kv[1][0], kv[0])):
+        if nid == "note:demo-note-1":
+            nodes.append({"id": nid, "kind": "design_note", "title": "Keep arm_len_mm close to 19.8 mm before sweeping resistor parasitics.", "hops": d, "why": reached, "path": []})
+        else:
+            a = _DEMO_ASSET_MAP.get(nid)
+            nodes.append({"id": nid, "kind": a["kind"] if a else "unknown", "title": a["title"] if a else nid, "hops": d, "why": reached, "path": []})
+    return 200, {
+        "center": asset_id,
+        "hops": hops,
+        "nodes": nodes,
+        "edges": list(kept_edges.values()),
+        "notes": [],
+        "derived": True,
         "demo_fallback": True,
         "not_a_solver_result": True,
     }

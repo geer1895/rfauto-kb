@@ -33,6 +33,23 @@ export const api = {
   accelerate: (params) => requestJson('/api/accelerate?' + new URLSearchParams(params).toString()),
   nearestEval: (params) => requestJson('/api/nearest-eval?' + new URLSearchParams(params).toString()),
   waveSearch: (params) => requestJson('/api/wave-search?' + new URLSearchParams(params).toString()),
+  waveformFeatures: (assetId, band) => {
+    const qs = new URLSearchParams({ asset_id: assetId });
+    if (band) qs.set('band', band);
+    return requestJson('/api/waveform-features?' + qs.toString());
+  },
+  compareCurves: (a, b, band) => {
+    const qs = new URLSearchParams({ a, b });
+    if (band) qs.set('band', band);
+    return requestJson('/api/compare-curves?' + qs.toString());
+  },
+  jacobian: (params) => requestJson('/api/jacobian?' + new URLSearchParams(params).toString()),
+  consolidate: (template) => {
+    const qs = template ? '?' + new URLSearchParams({ template }).toString() : '';
+    return requestJson('/api/consolidate' + qs);
+  },
+  graph: (assetId, hops = 2, limit = 80) =>
+    requestJson('/api/graph/' + encodeURIComponent(assetId) + '?' + new URLSearchParams({ hops: String(hops), limit: String(limit) }).toString()),
   verify: (citations) =>
     requestJson('/api/verify', {
       method: 'POST',

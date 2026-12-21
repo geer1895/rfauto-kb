@@ -95,6 +95,7 @@ def test_static_assets_csp_and_zero_external_refs() -> None:
         assert "http://" not in scrubbed and "https://" not in scrubbed, f"external URL found in {path.name}"
         assert "@import" not in text, f"@import found in {path.name}"
         assert not re.search(r"\beval\s*\(|new\s+Function\s*\(", text), f"dynamic eval found in {path.name}"
+        assert not re.search(r"\b(innerHTML|outerHTML|document\.write)\b", text), f"unsafe DOM sink in {path.name}"
         if path.suffix in (".css", ".js"):
             assert not re.search(r"""(?:src|href)\s*=\s*["']\s*//""", text), f"protocol-relative ref in {path.name}"
 
@@ -119,6 +120,7 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         code, _, raw = _get(f"{base}/api/status")
         st = json.loads(raw)
         assert code == 200 and st["demo_fallback"] is True and "wilkinson_power_divider" in st["templates"]
+        assert st.get("ui_version") == "4.0"
 
         code, _, raw = _get(f"{base}/api/case?template=wilkinson_power_divider")
         card = json.loads(raw)
@@ -150,6 +152,60 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         )
         ver = json.loads(raw)
         assert code == 200 and ver["verified"] == 1
+
+        # Wave 13B v4.0 endpoints in demo fallback mode
+        code, hdrs, raw = _get(f"{base}/api/waveform-features?asset_id=demo-curve-wpd-24")
+        _assert_security_headers(hdrs)
+        wf = json.loads(raw)
+        assert code == 200 and wf["demo_fallback"] is True and wf["derived"] is True and wf["not_a_solver_result"] is True
+        assert wf["f_res_ghz"] == 2.4 and wf["gd_freqs_ghz"] and wf["tdr_peaks"]
+
+        code, _, _ = _get(f"{base}/api/waveform-features?asset_id=missing-demo-curve")
+        assert code == 404
+
+        code, hdrs, raw = _get(f"{base}/api/compare-curves?a=demo-curve-wpd-24&b=demo-curve-wpd-24-meas&band=2.2,2.7")
+        _assert_security_headers(hdrs)
+        cmp_d = json.loads(raw)
+        assert code == 200 and cmp_d["demo_fallback"] is True and cmp_d["delta"]["symptoms"]
+        assert cmp_d["suggested_rules"] and cmp_d["delta_trace"]["delta_s11_db"]
+        # Zero dangling IDs in suggested_rules
+        for sr in cmp_d["suggested_rules"]:
+            rc, _, _ = _get(f"{base}/api/asset/{sr['asset_id']}")
+            assert rc == 200, f"dangling demo rule {sr['asset_id']}"
+
+        code, hdrs, raw = _get(f"{base}/api/jacobian?template=wilkinson_power_divider")
+        _assert_security_headers(hdrs)
+        jac = json.loads(raw)
+        assert code == 200 and jac["demo_fallback"] is True and jac["entries"]
+        for entry in jac["entries"]:
+            for aid in entry["asset_ids"]:
+                rc, _, _ = _get(f"{base}/api/asset/{aid}")
+                assert rc == 200, f"dangling demo jacobian cite {aid}"
+
+        code, hdrs, raw = _get(f"{base}/api/consolidate?template=wilkinson_power_divider")
+        _assert_security_headers(hdrs)
+        cons = json.loads(raw)
+        assert code == 200 and cons["demo_fallback"] is True and cons["n_runs"] >= 1
+
+        code, _, raw = _get(f"{base}/api/consolidate")
+        cons_lib = json.loads(raw)
+        assert code == 200 and cons_lib["demo_fallback"] is True and cons_lib["templates"]
+
+        code, hdrs, raw = _get(f"{base}/api/graph/demo-run-wpd-01?hops=2")
+        _assert_security_headers(hdrs)
+        gr = json.loads(raw)
+        assert code == 200 and gr["demo_fallback"] is True and gr["center"] == "demo-run-wpd-01"
+        assert gr["nodes"] and gr["edges"]
+        node_ids = {n["id"] for n in gr["nodes"]}
+        for edge in gr["edges"]:
+            assert edge["src"] in node_ids and edge["dst"] in node_ids
+
+        code, _, _ = _get(f"{base}/api/graph/does-not-exist")
+        assert code == 404
+
+        code, hdrs, raw = _get(f"{base}/static/view_graph.js")
+        _assert_security_headers(hdrs)
+        assert code == 200 and "renderGraphSvg" in raw
     finally:
         server.shutdown()
         server.server_close()
@@ -650,6 +706,232 @@ def test_wave8c_web_and_demo_fixes(home: Path, data: Path, monkeypatch: pytest.M
 
         code, _, raw = _get(f"{base}/api/diagnose?q=test&band=2.3,2.5&fidelity=openems")
         assert code == 200 and "facets" in json.loads(raw)
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_store.close()
+
+
+def _write_synth_s2p(path: Path, f_res_ghz: float, depth: float = 0.05) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# GHZ S RI R 50"]
+    for i in range(41):
+        f = 2.0 + i * 0.02
+        det = (f - f_res_ghz) / 0.25
+        mag = min(0.88, math.hypot(det, depth) / math.hypot(det, 1.0))
+        ang = -math.pi * (f - 2.0) * 1.1
+        s11_r = mag * math.cos(ang)
+        s11_i = mag * math.sin(ang)
+        s21_mag = max(0.3, 0.707 * math.sqrt(max(0.1, 1.0 - 0.4 * mag * mag)))
+        s21_ang = -math.pi * (f - 2.0) * 0.7
+        s21_r = s21_mag * math.cos(s21_ang)
+        s21_i = s21_mag * math.sin(s21_ang)
+        lines.append(f"{f:.4f} {s11_r:.5f} {s11_i:.5f} {s21_r:.5f} {s21_i:.5f} {s21_r:.5f} {s21_i:.5f} {s11_r:.5f} {s11_i:.5f}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_v4_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Path) -> None:
+    from design_kb import graph as graph_mod
+
+    data.mkdir(exist_ok=True)
+    s2p_a = data / "runs" / "r1" / "sim.s2p"
+    s2p_b = data / "runs" / "r1" / "meas.s2p"
+    _write_synth_s2p(s2p_a, 2.40, depth=0.04)
+    _write_synth_s2p(s2p_b, 2.48, depth=0.14)
+
+    store, _ingestor = make_ingestor(home)
+    store.upsert_root("docs", "docs", str(data), False, {})
+
+    _seed(
+        store,
+        data,
+        "runs/r1/sim.s2p",
+        [
+            AssetDraft(
+                kind="s_param",
+                title="sim.s2p",
+                locator="root",
+                text="sim curve",
+                fields={
+                    "run_id": "run_v4",
+                    "file": "sim.s2p",
+                    "format": "RI",
+                    "n_ports": 2,
+                    "band_ghz": [2.2, 2.6],
+                    "template_family": "wilkinson_power_divider",
+                },
+            )
+        ],
+    )
+    _seed(
+        store,
+        data,
+        "runs/r1/meas.s2p",
+        [
+            AssetDraft(
+                kind="s_param",
+                title="meas.s2p",
+                locator="root",
+                text="meas curve",
+                fields={
+                    "run_id": "run_v4",
+                    "file": "meas.s2p",
+                    "format": "RI",
+                    "n_ports": 2,
+                    "band_ghz": [2.2, 2.6],
+                    "template_family": "wilkinson_power_divider",
+                },
+            )
+        ],
+    )
+    _seed(
+        store,
+        data,
+        "rules/r.yaml",
+        [
+            AssetDraft(
+                kind="rule",
+                title="rule R100 · resonance shift",
+                locator="R100",
+                text="resonance shifted high freq return loss arm length",
+                fields={
+                    "id": "R100",
+                    "category": "diagnosis",
+                    "description": "resonance shifted high",
+                    "formula": "increase arm_len_mm",
+                    "applicable_models": ["wilkinson_power_divider"],
+                },
+            )
+        ],
+    )
+    _seed(
+        store,
+        data,
+        "runs/r1/meta.json",
+        [
+            AssetDraft(
+                kind="design_run",
+                title="wilkinson run_v4",
+                locator="run",
+                text="run_v4",
+                fields={
+                    "run_id": "run_v4",
+                    "template_family": "wilkinson_power_divider",
+                    "fidelity_tier": "openems",
+                    "substrate": "ro4350b",
+                    "band_ghz": [2.2, 2.6],
+                    "cost": 0.15,
+                    "params": {"arm_len_mm": 19.8, "w_arm_mm": 1.18},
+                    "outcome": {"s11_db": -25.0, "s21_db": -3.1},
+                },
+            ),
+            AssetDraft(
+                kind="eval_point",
+                title="trial 1",
+                locator="t1",
+                text="t1",
+                fields={
+                    "run_id": "run_v4",
+                    "template_family": "wilkinson_power_divider",
+                    "fidelity_tier": "openems",
+                    "substrate": "ro4350b",
+                    "band_ghz": [2.2, 2.6],
+                    "cost": 0.30,
+                    "params": {"arm_len_mm": 19.5, "w_arm_mm": 1.18},
+                    "metrics": {"s11_max_db": -16.0, "s21_min_db": -3.3, "f_res_ghz": 2.48},
+                },
+            ),
+            AssetDraft(
+                kind="eval_point",
+                title="trial 2",
+                locator="t2",
+                text="t2",
+                fields={
+                    "run_id": "run_v4",
+                    "template_family": "wilkinson_power_divider",
+                    "fidelity_tier": "openems",
+                    "substrate": "ro4350b",
+                    "band_ghz": [2.2, 2.6],
+                    "cost": 0.15,
+                    "params": {"arm_len_mm": 19.8, "w_arm_mm": 1.18},
+                    "metrics": {"s11_max_db": -25.0, "s21_min_db": -3.1, "f_res_ghz": 2.40},
+                },
+            ),
+        ],
+    )
+    # Restore actual Touchstone bytes after _seed writes placeholder text.
+    _write_synth_s2p(s2p_a, 2.40, depth=0.04)
+    _write_synth_s2p(s2p_b, 2.48, depth=0.14)
+
+    store.rebuild_design_facets()
+    graph_mod.build(store)
+    sim_id = store.conn.execute("SELECT asset_id FROM assets WHERE title = 'sim.s2p'").fetchone()[0]
+    meas_id = store.conn.execute("SELECT asset_id FROM assets WHERE title = 'meas.s2p'").fetchone()[0]
+    run_id = store.conn.execute("SELECT asset_id FROM assets WHERE kind = 'design_run'").fetchone()[0]
+    store.commit()
+    store.close()
+    LibraryConfig(home=home, roots=[RootConfig(name="docs", path=data)]).save()
+
+    server, srv_store = build_app(home, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+
+        # 1. /api/waveform-features (live compute fallback when unindexed)
+        code, hdrs, raw = _get(f"{base}/api/waveform-features?asset_id={sim_id}")
+        _assert_security_headers(hdrs)
+        wf = json.loads(raw)
+        assert code == 200 and wf["derived"] is True and wf["not_a_solver_result"] is True
+        assert wf["persisted"] is False and wf["available"] is True
+        assert wf["f_res_ghz"] == pytest.approx(2.40, abs=0.03)
+        assert wf["gd_freqs_ghz"] and wf["tdr_peaks"]
+
+        code, _, _ = _get(f"{base}/api/waveform-features?asset_id=no-such-id")
+        assert code == 404
+
+        code, _, _ = _get(f"{base}/api/waveform-features")
+        assert code == 400
+
+        # 2. /api/compare-curves
+        code, hdrs, raw = _get(f"{base}/api/compare-curves?a={sim_id}&b={meas_id}&band=2.0,2.8")
+        _assert_security_headers(hdrs)
+        cmp_d = json.loads(raw)
+        assert code == 200 and cmp_d["derived"] is True
+        assert cmp_d["delta"]["delta_f_res_ghz"] > 0.04
+        assert "resonant_freq_shifted_up" in cmp_d["delta"]["symptoms"]
+        assert cmp_d["suggested_rules"]
+        assert cmp_d["delta_trace"]["delta_s11_db"]
+
+        # 3. /api/jacobian
+        code, hdrs, raw = _get(f"{base}/api/jacobian?template=wilkinson_power_divider")
+        _assert_security_headers(hdrs)
+        jac = json.loads(raw)
+        assert code == 200 and jac["derived"] is True and jac["entries"]
+        assert any(e["param"] == "arm_len_mm" for e in jac["entries"])
+
+        # 4. /api/consolidate (both template & library mode)
+        code, hdrs, raw = _get(f"{base}/api/consolidate?template=wilkinson_power_divider")
+        _assert_security_headers(hdrs)
+        cons = json.loads(raw)
+        assert code == 200 and cons["derived"] is True and cons["n_runs"] == 1
+
+        code, _, raw = _get(f"{base}/api/consolidate")
+        cons_lib = json.loads(raw)
+        assert code == 200 and cons_lib["n_templates"] >= 1
+
+        # 5. /api/graph/<asset_id>
+        code, hdrs, raw = _get(f"{base}/api/graph/{run_id}?hops=2")
+        _assert_security_headers(hdrs)
+        gr = json.loads(raw)
+        assert code == 200 and gr["center"] == run_id and gr["hops"] == 2
+        node_ids = {n["id"] for n in gr["nodes"]}
+        assert sim_id in node_ids and meas_id in node_ids
+        assert gr["edges"]
+
+        code, _, _ = _get(f"{base}/api/graph/missing-node-id")
+        assert code == 404
     finally:
         server.shutdown()
         server.server_close()

@@ -1,4 +1,4 @@
-"""Read-only local loopback HTTP server for the Loop Bench v3.1 web workbench."""
+"""Read-only local loopback HTTP server for the Loop Bench v4.0 web workbench."""
 
 from __future__ import annotations
 
@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from .. import consolidate as consolidate_mod
+from .. import finder as finder_mod
+from .. import graph as graph_mod
+from .. import jacobian as jacobian_mod
+from .. import waveform_features as wf_mod
 from ..acceleration import build_acceleration_plan, nearest_eval_lookup
 from ..config import LibraryConfig
 from ..connectors.sparam_file import read_curve
@@ -62,6 +67,7 @@ _STATIC_ALLOWLIST: frozenset[str] = frozenset({
     "view_case.js",
     "view_design.js",
     "view_charts.js",
+    "view_graph.js",
     "view_verify.js",
     "app.js",
 })
@@ -403,6 +409,189 @@ def _resolve_static(name: str) -> tuple[Path | None, str]:
     return candidate, mime
 
 
+def _curve_band_for_asset(store: Store, asset: dict[str, Any]) -> list[float] | None:
+    fields = asset.get("fields") or {}
+    band = _band_of(fields)
+    if band is None and fields.get("run_id"):
+        row = store.conn.execute(
+            "SELECT fields_json FROM assets WHERE kind = 'design_run' "
+            "AND json_extract(fields_json, '$.run_id') = ? LIMIT 1",
+            (str(fields["run_id"]),),
+        ).fetchone()
+        if row is not None:
+            band = _band_of(json.loads(row[0] or "{}"))
+    return band
+
+
+def _waveform_features_payload(
+    store: Store,
+    lock: threading.RLock,
+    config: LibraryConfig,
+    asset_id: str,
+    *,
+    band: list[float] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Return persisted ``waveform_features`` or compute live from the curve file outside DB lock."""
+    with lock:
+        asset = store.get_asset(asset_id)
+        if asset is None:
+            return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {asset_id}"}
+        stored = wf_mod.get_waveform_features(store, asset_id)
+        if stored is not None:
+            inner = stored.get("features") if isinstance(stored.get("features"), dict) else {}
+            out = {
+                **inner,
+                **{k: v for k, v in stored.items() if k != "features"},
+                "persisted": True,
+                "derived": True,
+                "not_a_solver_result": True,
+            }
+            return HTTPStatus.OK, out
+        target_band = band if band is not None else _curve_band_for_asset(store, asset)
+
+    path, file_label, why = _locate_curve_file(config, asset)
+    if path is None:
+        return HTTPStatus.OK, {
+            "asset_id": asset_id,
+            "file": file_label,
+            "persisted": False,
+            "available": False,
+            "note": why,
+            "tdr_peaks": [],
+            "gd_freqs_ghz": [],
+            "gd_ns": [],
+            "warnings": [why] if why else [],
+            "derived": True,
+            "not_a_solver_result": True,
+        }
+    try:
+        mp = wf_mod.load_multiport_curves(path)
+        feats = wf_mod.extract_waveform_features(
+            mp["freqs_hz"],
+            mp["s_params_complex"],
+            s_params_db=mp.get("s_params_db") or None,
+            n_ports=mp.get("n_ports"),
+            target_band_ghz=target_band,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        return HTTPStatus.OK, {
+            "asset_id": asset_id,
+            "file": file_label,
+            "persisted": False,
+            "available": False,
+            "note": f"waveform features could not be computed: {exc}",
+            "tdr_peaks": [],
+            "gd_freqs_ghz": [],
+            "gd_ns": [],
+            "warnings": [str(exc)],
+            "derived": True,
+            "not_a_solver_result": True,
+        }
+    feats.update({
+        "asset_id": asset_id,
+        "file": file_label,
+        "persisted": False,
+        "available": True,
+        "derived": True,
+        "not_a_solver_result": True,
+    })
+    return HTTPStatus.OK, feats
+
+
+def _compute_s11_delta_trace(
+    path_a: Path,
+    path_b: Path,
+    band_ghz: list[float] | None,
+) -> dict[str, Any] | None:
+    """Compute interpolated S11(B) - S11(A) trace in dB for differential plotting."""
+    try:
+        fa, s11_a, _ = finder_mod._sort_curve(*finder_mod._load_curve(path_a))
+        fb, s11_b, _ = finder_mod._sort_curve(*finder_mod._load_curve(path_b))
+        lo = max(fa[0], fb[0])
+        hi = min(fa[-1], fb[-1])
+        if band_ghz and len(band_ghz) == 2:
+            lo = max(lo, min(float(band_ghz[0]), float(band_ghz[1])))
+            hi = min(hi, max(float(band_ghz[0]), float(band_ghz[1])))
+        if hi <= lo:
+            return None
+        n_a = sum(1 for f in fa if lo <= f <= hi)
+        n_b = sum(1 for f in fb if lo <= f <= hi)
+        n_grid = max(2, min(max(n_a, n_b, 2), 201))
+        grid = finder_mod._linspace(lo, hi, n_grid)
+        ia = finder_mod._linear_resample(fa, s11_a, grid)
+        ib = finder_mod._linear_resample(fb, s11_b, grid)
+        diff: list[float | None] = []
+        for va, vb in zip(ia, ib, strict=True):
+            if math.isfinite(va) and math.isfinite(vb):
+                diff.append(round(vb - va, 4))
+            else:
+                diff.append(None)
+        return {
+            "convention": "b_minus_a",
+            "freq_ghz": [round(f, 6) for f in grid],
+            "delta_s11_db": diff,
+        }
+    except (OSError, ValueError):
+        return None
+
+
+def _compare_curves_payload(
+    store: Store,
+    lock: threading.RLock,
+    config: LibraryConfig,
+    id_a: str,
+    id_b: str,
+    *,
+    band_ghz: list[float] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    with lock:
+        asset_a = store.get_asset(id_a)
+        asset_b = store.get_asset(id_b)
+    if asset_a is None:
+        return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {id_a}"}
+    if asset_b is None:
+        return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {id_b}"}
+    path_a, label_a, why_a = _locate_curve_file(config, asset_a)
+    if path_a is None:
+        return HTTPStatus.BAD_REQUEST, {"error": f"curve a unavailable ({label_a}): {why_a}"}
+    path_b, label_b, why_b = _locate_curve_file(config, asset_b)
+    if path_b is None:
+        return HTTPStatus.BAD_REQUEST, {"error": f"curve b unavailable ({label_b}): {why_b}"}
+
+    # Verify both resolved files stay strictly inside their registered roots.
+    for p, asset in ((path_a, asset_a), (path_b, asset_b)):
+        resolved = p.resolve()
+        inside = False
+        for entry in asset.get("files") or []:
+            root = config.root(str(entry.get("root") or ""))
+            if root is None:
+                continue
+            try:
+                resolved.relative_to(Path(root.path).resolve())
+                inside = True
+                break
+            except ValueError:
+                continue
+        if not inside:
+            return HTTPStatus.BAD_REQUEST, {"error": "curve file path escapes registered root"}
+
+    with lock:
+        try:
+            res = finder_mod.compare_s_param_curves(
+                path_a, path_b, band_ghz=band_ghz, store=store
+            )
+        except (OSError, ValueError) as exc:
+            return HTTPStatus.BAD_REQUEST, {"error": str(exc)}
+
+    delta_trace = _compute_s11_delta_trace(path_a, path_b, band_ghz)
+    res.update({
+        "a": {"asset_id": id_a, "title": asset_a.get("title"), "file": label_a},
+        "b": {"asset_id": id_b, "title": asset_b.get("title"), "file": label_b},
+        "delta_trace": delta_trace,
+    })
+    return HTTPStatus.OK, res
+
+
 def _parse_nearest_params(qs: dict[str, list[str]]) -> dict[str, float]:
     params: dict[str, float] = {}
     raw_json = (qs.get("params") or [""])[0].strip()
@@ -531,6 +720,8 @@ def build_app(
                     data["templates"] = _known_templates(store)
                 is_demo = int(data.get("assets") or 0) == 0
                 data["demo_fallback"] = is_demo
+                data["ui_version"] = "4.0"
+                data["workbench"] = "Loop Bench v4.0"
                 data["models"] = {
                     "vector_encoder": config.models.vector_encoder,
                     "reranker": config.models.reranker,
@@ -995,6 +1186,116 @@ def build_app(
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/waveform-features":
+                asset_id = (qs.get("asset_id") or qs.get("id") or [""])[0].strip()
+                if not asset_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "asset_id parameter is required"})
+                    return
+                try:
+                    band = _parse_band((qs.get("band") or [""])[0])
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if _is_empty():
+                    status, payload = demo_fallback.demo_waveform_features(asset_id)
+                    self._send_json(status, payload)
+                    return
+                status, payload = _waveform_features_payload(store, lock, config, asset_id, band=band)
+                self._send_json(status, payload)
+                return
+
+            if path == "/api/compare-curves":
+                id_a = (qs.get("a") or [""])[0].strip()
+                id_b = (qs.get("b") or [""])[0].strip()
+                if not id_a or not id_b:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "both a and b asset_id parameters are required"})
+                    return
+                try:
+                    band = _parse_band((qs.get("band") or [""])[0])
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_compare_curves(id_a, id_b, band_ghz=band))
+                    return
+                status, payload = _compare_curves_payload(store, lock, config, id_a, id_b, band_ghz=band)
+                self._send_json(status, payload)
+                return
+
+            if path == "/api/jacobian":
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                band = (qs.get("band") or [""])[0].strip() or None
+                substrate = (qs.get("substrate") or [""])[0].strip() or None
+                real_only = _parse_bool((qs.get("real_only") or [""])[0])
+                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_jacobian(template))
+                    return
+                try:
+                    with lock:
+                        res = jacobian_mod.build_empirical_jacobian(
+                            store,
+                            template,
+                            band=band,
+                            substrate=substrate,
+                            real_solver_only=real_only,
+                            allow_fake=allow_fake,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/consolidate":
+                template = (qs.get("template") or [""])[0].strip() or None
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_consolidate(template))
+                    return
+                with lock:
+                    if template:
+                        res = consolidate_mod.consolidate_template(store, template)
+                    else:
+                        res = consolidate_mod.consolidate_library(store)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path.startswith("/api/graph/"):
+                aid = unquote(path[len("/api/graph/") :]).strip()
+                if not aid:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "asset_id is required"})
+                    return
+                try:
+                    hops = max(1, min(int((qs.get("hops") or ["2"])[0]), 2))
+                    limit = max(1, min(int((qs.get("limit") or ["80"])[0]), 200))
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "hops and limit must be integers"})
+                    return
+                if _is_empty():
+                    status, payload = demo_fallback.demo_graph(aid, hops=hops)
+                    self._send_json(status, payload)
+                    return
+                with lock:
+                    exists = (
+                        store.get_note(aid[len("note:") :]) is not None
+                        if aid.startswith("note:")
+                        else store.get_asset(aid) is not None
+                    )
+                    if not exists:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"no such asset: {aid}"})
+                        return
+                    sub = graph_mod.neighbors(store, [aid], hops=hops, limit=limit)
+                sub.update({
+                    "center": aid,
+                    "hops": hops,
+                    "derived": True,
+                })
+                self._send_json(HTTPStatus.OK, sub)
                 return
 
             if path == "/api/wave-search":

@@ -1,4 +1,4 @@
-// View 1: Worked-Case Card & Acceleration Plan (Loop Bench v3.1 centerpiece).
+// View 1: Worked-Case Card, Acceleration Plan, Empirical Jacobian & What-If Cockpit (Loop Bench v4.0).
 
 import { api } from './api.js';
 import { t } from './i18n.js';
@@ -35,7 +35,7 @@ export function initCaseView({ openAsset, verifyCitations }) {
     return card;
   }
 
-  function renderAll(cardData, accelData) {
+  function renderAll(cardData, accelData, jacData, consData) {
     clearEl(bodyEl);
     const spec = cardData.spec || {};
     const kpis = makeEl('div', 'kpi-strip');
@@ -45,6 +45,43 @@ export function initCaseView({ openAsset, verifyCitations }) {
     kpis.appendChild(buildKpi(t('case.kpiAnti'), String((cardData.anti_patterns || []).length), (cardData.anti_patterns || []).length ? 'fail' : ''));
     kpis.appendChild(buildKpi(t('case.kpiFacets'), String(accelData.n_total_facets ?? '-')));
     bodyEl.appendChild(kpis);
+
+    // Confidence & Correlated Basins Spearman Coupling Pills
+    const conf = accelData.confidence;
+    const corrBasins = accelData.correlated_basins || [];
+    const couplingPills = [];
+    for (const cb of corrBasins) {
+      for (const sp of cb.spearman_pairs || []) {
+        couplingPills.push({
+          basin: cb.basin_id,
+          label: `${cb.basin_id}: ${sp.param_a} ↔ ${sp.param_b} ρ=${fmtNum(sp.spearman_rho, 2)}`,
+          rho: Number(sp.spearman_rho) || 0,
+        });
+      }
+    }
+    if (conf || couplingPills.length) {
+      const confCard = makeEl('div', 'rf-card conf-strip-card');
+      confCard.appendChild(makeEl('h4', '', t('case.secCoupling')));
+      const pillRow = makeEl('div', 'chips');
+      if (conf) {
+        if (conf.negative_transfer_warning) {
+          pillRow.appendChild(makeEl('span', 'badge-bad', `⚠ ${t('case.negTransferWarn')}`));
+        } else {
+          pillRow.appendChild(makeEl('span', 'badge-ok', `${t('case.confOk')}: ${fmtNum(conf.prior_confidence, 2)}`));
+        }
+        if (conf.loso_target_retention_rate !== null && conf.loso_target_retention_rate !== undefined) {
+          pillRow.appendChild(makeEl('span', 'pill', `LORO ret=${fmtNum(conf.loso_target_retention_rate, 2)}`));
+        }
+        if (conf.recommended_prior_weight !== null && conf.recommended_prior_weight !== undefined) {
+          pillRow.appendChild(makeEl('span', 'pill', `w_prior=${fmtNum(conf.recommended_prior_weight, 2)}`));
+        }
+      }
+      for (const cp of couplingPills.slice(0, 8)) {
+        pillRow.appendChild(makeEl('span', Math.abs(cp.rho) >= 0.75 ? 'badge-warn' : 'badge-undec', cp.label));
+      }
+      confCard.appendChild(pillRow);
+      bodyEl.appendChild(confCard);
+    }
 
     // Row 1: Sensitivity bar chart + Dimension-Freezing Hints
     const row1 = makeEl('div', 'grid-2');
@@ -213,37 +250,109 @@ export function initCaseView({ openAsset, verifyCitations }) {
     row4.appendChild(mfCard);
     bodyEl.appendChild(row4);
 
-    // Row 5: Interactive k-NN Nearest Eval Lookup
+    // Row 5: Empirical Jacobian Table
+    const jacCard = makeEl('div', 'rf-card');
+    const jacHead = makeEl('div', 'hit-head wf-head');
+    jacHead.appendChild(makeEl('h4', '', t('case.secJacobian')));
+    jacHead.appendChild(makeEl('span', 'badge-warn', t('case.sliderBadge')));
+    jacCard.appendChild(jacHead);
+    const jacEntries = (jacData && Array.isArray(jacData.entries)) ? jacData.entries : [];
+    if (jacEntries.length) {
+      const tbl = makeEl('table');
+      const thead = makeEl('thead');
+      const hr = makeEl('tr');
+      ['Metric', 'Param', 'Median Slope', 'Sign Consistency', 'n_pairs', 'Step Hint', 'Citations'].forEach((h) => hr.appendChild(makeEl('th', '', h)));
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = makeEl('tbody');
+      for (const e of jacEntries.slice(0, 20)) {
+        const tr = makeEl('tr');
+        tr.appendChild(makeEl('td', '', e.metric || '-'));
+        const tdP = makeEl('td');
+        tdP.appendChild(makeEl('code', '', e.param || '-'));
+        tr.appendChild(tdP);
+        tr.appendChild(makeEl('td', 'num', fmtNum(e.median_slope, 4)));
+
+        const tdCons = makeEl('td');
+        const consVal = Math.max(0, Math.min(1, Number(e.sign_consistency) || 0));
+        const consWrap = makeEl('div', 'cons-wrap');
+        const track = makeEl('div', 'cons-track');
+        const fill = makeEl('div', 'cons-fill ' + (consVal >= 0.75 ? 'high' : (consVal >= 0.5 ? 'mid' : 'low')));
+        fill.style.width = `${Math.round(consVal * 100)}%`;
+        track.appendChild(fill);
+        consWrap.appendChild(track);
+        consWrap.appendChild(makeEl('span', 'num cons-lbl', `${Math.round(consVal * 100)}%`));
+        tdCons.appendChild(consWrap);
+        tr.appendChild(tdCons);
+
+        tr.appendChild(makeEl('td', 'num', String(e.n_pairs ?? 0)));
+        tr.appendChild(makeEl('td', 'num', e.typical_step_hint !== null && e.typical_step_hint !== undefined ? fmtNum(e.typical_step_hint, 4) : '-'));
+
+        const tdCite = makeEl('td');
+        const aids = (e.asset_ids || []).slice(0, 2);
+        aids.forEach((aid, idx) => {
+          const btn = makeEl('button', 'cite-link', aid.slice(0, 14));
+          btn.type = 'button';
+          btn.title = aid;
+          btn.addEventListener('click', () => openAsset(aid));
+          tdCite.appendChild(btn);
+          if (idx < aids.length - 1) tdCite.appendChild(document.createTextNode(' '));
+        });
+        if (!aids.length) tdCite.textContent = '-';
+        tr.appendChild(tdCite);
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      jacCard.appendChild(tbl);
+    } else {
+      jacCard.appendChild(makeEl('div', 'src', t('case.jacobianEmpty')));
+    }
+    bodyEl.appendChild(jacCard);
+
+    // Row 5b: Consolidation Summary Strip
+    if (consData && !consData.error) {
+      const consCard = makeEl('div', 'rf-card');
+      consCard.appendChild(makeEl('h4', '', t('case.secConsolidate')));
+      const row = makeEl('div', 'chips');
+      row.appendChild(makeEl('span', 'pill', `runs=${consData.n_runs ?? 0}`));
+      row.appendChild(makeEl('span', 'pill', `evals=${consData.n_eval_points ?? 0}`));
+      row.appendChild(makeEl('span', 'pill', `curves=${consData.n_s_params ?? 0}`));
+      const ns = consData.notes_summary || {};
+      row.appendChild(makeEl('span', 'badge-ok', `notes validated=${ns.validated ?? 0}`));
+      if ((ns.contested || 0) > 0) {
+        row.appendChild(makeEl('span', 'badge-bad', `contested=${ns.contested}`));
+      }
+      const rc = consData.outcome_receipts_summary || {};
+      row.appendChild(makeEl('span', 'pill', `receipts ok=${rc.validated ?? 0} / ref=${rc.refuted ?? 0}`));
+      const drift = consData.parameter_drift_alert || {};
+      if (drift.detected) {
+        row.appendChild(makeEl('span', 'badge-warn', `⚠ ${t('case.driftDetected')} (${(drift.drifts || []).length})`));
+      } else {
+        row.appendChild(makeEl('span', 'pill', t('case.driftNone')));
+      }
+      consCard.appendChild(row);
+      bodyEl.appendChild(consCard);
+    }
+
+    // Row 6: Interactive "What-If" Tuning Sliders & k-NN Nearest Eval Lookup
     const knnCard = makeEl('div', 'rf-card');
-    knnCard.appendChild(makeEl('h4', '', t('case.secKnn')));
+    const knnHead = makeEl('div', 'hit-head wf-head');
+    knnHead.appendChild(makeEl('h4', '', `${t('case.secSliders')} · ${t('case.secKnn')}`));
+    knnHead.appendChild(makeEl('span', 'badge-warn', t('case.sliderBadge')));
+    knnCard.appendChild(knnHead);
     knnCard.appendChild(makeEl('div', 'src', t('case.knnHint')));
-    const defaultParams = (bestList[0] && bestList[0].params) ? bestList[0].params : {};
-    const knnBar = makeEl('div', 'bar');
+    const defaultParams = (bestList[0] && bestList[0].params) ? { ...bestList[0].params } : {};
     const knnInput = makeEl('textarea');
     knnInput.rows = 3;
     knnInput.value = JSON.stringify(defaultParams);
-    const knnRun = makeEl('button', 'btn-primary', t('case.knnBtn'));
-    knnRun.type = 'button';
-    const knnPrefill = makeEl('button', 'btn-sec', t('case.knnPrefill'));
-    knnPrefill.type = 'button';
     const knnOut = makeEl('div');
-    knnPrefill.addEventListener('click', () => {
-      knnInput.value = JSON.stringify(defaultParams);
-    });
-    knnRun.addEventListener('click', async () => {
-      let parsed;
-      try {
-        parsed = JSON.parse(knnInput.value);
-      } catch (err) {
-        clearEl(knnOut);
-        knnOut.appendChild(makeEl('div', 'src', t('common.error', { msg: err.message })));
-        return;
-      }
+
+    async function runNearestEval(parsedParams) {
       clearEl(knnOut);
       knnOut.appendChild(makeEl('div', 'src', t('common.loading')));
       const { data } = await api.nearestEval({
         template: spec.template || tplEl.value,
-        params: JSON.stringify(parsed),
+        params: JSON.stringify(parsedParams),
         k: '5',
       });
       clearEl(knnOut);
@@ -253,7 +362,11 @@ export function initCaseView({ openAsset, verifyCitations }) {
       }
       const est = data.estimate || {};
       const estLine = Object.entries(est).map(([k, v]) => `${k}=${fmtNum(v, 3)}`).join(' · ');
-      knnOut.appendChild(makeEl('div', 'meta', `${t('case.knnEstimate')}: ${estLine || '-'}`));
+      const estBox = makeEl('div', 'est-callout');
+      estBox.appendChild(makeEl('span', 'badge-warn', t('case.sliderBadge')));
+      estBox.appendChild(makeEl('span', 'num', `  ${t('case.knnEstimate')}: ${estLine || '-'}`));
+      knnOut.appendChild(estBox);
+
       const neighbors = data.neighbors || [];
       if (neighbors.length) {
         const tbl = makeEl('table');
@@ -271,12 +384,85 @@ export function initCaseView({ openAsset, verifyCitations }) {
           tr.appendChild(makeEl('td', 'num', fmtNum(n.s11_max_db, 2)));
           tr.appendChild(makeEl('td', 'num', fmtNum(n.s21_min_db, 2)));
           tr.appendChild(makeEl('td', '', n.fidelity_tier || '-'));
+          tr.style.cursor = 'pointer';
           tr.addEventListener('click', () => openAsset(n.asset_id));
           tbody.appendChild(tr);
         }
         tbl.appendChild(tbody);
         knnOut.appendChild(tbl);
       }
+    }
+
+    // Build What-If sliders from acceleration parameter_ranges
+    const pRanges = accelData.parameter_ranges || {};
+    const hintOrder = (accelData.dimension_hints || []).map((h) => h.param).filter((p) => p && pRanges[p]);
+    const sliderKeys = Array.from(new Set([...hintOrder, ...Object.keys(pRanges)])).slice(0, 6);
+    let sliderTimer = null;
+    const sliderState = { ...defaultParams };
+
+    if (sliderKeys.length) {
+      const sliderGrid = makeEl('div', 'slider-grid');
+      for (const pk of sliderKeys) {
+        const st = pRanges[pk];
+        if (!st || !Number.isFinite(Number(st.min)) || !Number.isFinite(Number(st.max))) continue;
+        const lo = Number(st.min);
+        const hi = Number(st.max);
+        if (hi <= lo) continue;
+        const med = Number.isFinite(Number(sliderState[pk])) ? Number(sliderState[pk]) : Number(st.median ?? ((lo + hi) / 2));
+        const clampedVal = Math.max(lo, Math.min(hi, med));
+        sliderState[pk] = clampedVal;
+
+        const box = makeEl('div', 'slider-item');
+        const labelRow = makeEl('div', 'slider-label-row');
+        labelRow.appendChild(makeEl('code', '', pk));
+        const valEl = makeEl('span', 'num slider-val', fmtNum(clampedVal, 3));
+        labelRow.appendChild(valEl);
+        box.appendChild(labelRow);
+
+        const inp = makeEl('input', 'rf-slider');
+        inp.type = 'range';
+        inp.min = String(lo);
+        inp.max = String(hi);
+        inp.step = String((hi - lo) / 100);
+        inp.value = String(clampedVal);
+        inp.addEventListener('input', () => {
+          const nextVal = Number(inp.value);
+          sliderState[pk] = nextVal;
+          valEl.textContent = fmtNum(nextVal, 3);
+          knnInput.value = JSON.stringify(sliderState);
+          clearTimeout(sliderTimer);
+          sliderTimer = setTimeout(() => runNearestEval({ ...sliderState }), 180);
+        });
+        box.appendChild(inp);
+
+        const boundRow = makeEl('div', 'slider-bounds num');
+        boundRow.appendChild(makeEl('span', '', fmtNum(lo, 2)));
+        boundRow.appendChild(makeEl('span', '', fmtNum(hi, 2)));
+        box.appendChild(boundRow);
+        sliderGrid.appendChild(box);
+      }
+      knnCard.appendChild(sliderGrid);
+      knnInput.value = JSON.stringify(sliderState);
+    }
+
+    const knnBar = makeEl('div', 'bar');
+    const knnRun = makeEl('button', 'btn-primary', t('case.knnBtn'));
+    knnRun.type = 'button';
+    const knnPrefill = makeEl('button', 'btn-sec', t('case.knnPrefill'));
+    knnPrefill.type = 'button';
+    knnPrefill.addEventListener('click', () => {
+      knnInput.value = JSON.stringify(defaultParams);
+    });
+    knnRun.addEventListener('click', () => {
+      let parsed;
+      try {
+        parsed = JSON.parse(knnInput.value);
+      } catch (err) {
+        clearEl(knnOut);
+        knnOut.appendChild(makeEl('div', 'src', t('common.error', { msg: err.message })));
+        return;
+      }
+      runNearestEval(parsed);
     });
     knnCard.appendChild(knnInput);
     knnBar.appendChild(knnRun);
@@ -322,13 +508,20 @@ export function initCaseView({ openAsset, verifyCitations }) {
     if (bandEl.value.trim()) q.band = bandEl.value.trim();
     if (subEl.value.trim()) q.substrate = subEl.value.trim();
     if (realEl.checked) q.real_only = '1';
-    const [caseRes, accelRes] = await Promise.all([api.workedCase(q), api.accelerate(q)]);
+    const [caseRes, accelRes, jacRes, consRes] = await Promise.all([
+      api.workedCase(q),
+      api.accelerate(q),
+      api.jacobian(q),
+      api.consolidate(tpl),
+    ]);
     if (caseRes.data.error || accelRes.data.error) {
       metaEl.textContent = t('common.error', { msg: caseRes.data.error || accelRes.data.error });
       return;
     }
     state.lastCaseData = caseRes.data;
     state.lastAccelData = accelRes.data;
+    state.lastJacobianData = jacRes.ok ? jacRes.data : null;
+    state.lastConsolidateData = consRes.ok ? consRes.data : null;
     state.lastCaseCitations = (caseRes.data.citations || []).map((c) => ({
       claim: c.label || c.role,
       asset_id: c.asset_id,
@@ -338,7 +531,7 @@ export function initCaseView({ openAsset, verifyCitations }) {
     verifyBtn.classList.toggle('hidden', state.lastCaseCitations.length === 0);
     const quoteNote = missingQuotes > 0 ? t('case.missingQuotes', { n: missingQuotes }) : '';
     metaEl.textContent = `${tpl} · ${t('common.derived')} · ${accelRes.data.good_basis || ''}${quoteNote}`;
-    renderAll(caseRes.data, accelRes.data);
+    renderAll(caseRes.data, accelRes.data, state.lastJacobianData, state.lastConsolidateData);
   }
 
   document.getElementById('btnLoadCase').addEventListener('click', () => loadCase());
@@ -347,7 +540,9 @@ export function initCaseView({ openAsset, verifyCitations }) {
   return {
     loadCase,
     rerender: () => {
-      if (state.lastCaseData && state.lastAccelData) renderAll(state.lastCaseData, state.lastAccelData);
+      if (state.lastCaseData && state.lastAccelData) {
+        renderAll(state.lastCaseData, state.lastAccelData, state.lastJacobianData, state.lastConsolidateData);
+      }
     },
   };
 }

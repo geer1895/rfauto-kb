@@ -1052,3 +1052,194 @@ dialog.modal::backdrop {
   margin: 0;
   color: var(--muted);
 }
+
+/* ---- Loop Bench v4.0 Cockpit Extensions ---- */
+
+.wf-head {
+  margin-bottom: 10px;
+}
+
+.wf-head h4 {
+  margin: 0;
+}
+
+.wf-pills {
+  margin-top: 0;
+  margin-bottom: 10px;
+}
+
+.wf-kpi-strip {
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.wf-kpi {
+  padding: 7px 10px;
+}
+
+.wf-kpi-val {
+  font-size: 15px;
+}
+
+.wf-chart-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rule-subhead {
+  margin: 12px 0 6px;
+}
+
+/* Sign consistency progress bar in Jacobian table */
+.cons-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cons-track {
+  flex: 1 1 70px;
+  min-width: 60px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--plot);
+  border: 1px solid var(--bezel-soft);
+  overflow: hidden;
+}
+
+.cons-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.cons-fill.high { background: var(--pass); }
+.cons-fill.mid { background: var(--partial); }
+.cons-fill.low { background: var(--fail); }
+
+.cons-lbl {
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 34px;
+  text-align: right;
+}
+
+.cite-link {
+  background: var(--raised);
+  color: var(--accent);
+  border: 1px solid var(--bezel-soft);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.cite-link:hover {
+  border-color: var(--accent);
+}
+
+/* What-If Sliders */
+.slider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 14px;
+  margin: 10px 0;
+}
+
+.slider-item {
+  background: var(--plot);
+  border: 1px solid var(--bezel-soft);
+  border-radius: 8px;
+  padding: 8px 11px;
+}
+
+.slider-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.slider-val {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.rf-slider {
+  width: 100%;
+  padding: 0;
+  margin: 4px 0;
+  border: none;
+  background: transparent;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.slider-bounds {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+.est-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  margin: 10px 0;
+  border-radius: 8px;
+  background: var(--partial-soft);
+  border: 1px solid var(--partial);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.conf-strip-card .chips {
+  margin-top: 4px;
+}
+
+/* Provenance graph node legend colors */
+.graph-kind-design_run { background: var(--accent); }
+.graph-kind-eval_point,
+.graph-kind-design_point { background: var(--int); }
+.graph-kind-s_param { background: var(--copper); }
+.graph-kind-rule { background: var(--pass); }
+.graph-kind-sensitivity_ranking { background: var(--partial); }
+.graph-kind-design_note { background: var(--undec); }
+.graph-kind-template,
+.graph-kind-document,
+.graph-kind-unknown { background: var(--muted); }
+
+.graph-row-center td {
+  background: var(--accent-soft);
+}
+
+/* Ensure dark/light select readability */
+select {
+  color: var(--ink);
+  background: var(--plot);
+}
+
+select option {
+  color: var(--ink);
+  background: var(--raised);
+}
+
+@media (max-width: 720px) {
+  .slider-grid {
+    grid-template-columns: 1fr;
+  }
+  .wf-kpi-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  table {
+    display: block;
+    overflow-x: auto;
+  }
+}

@@ -7,6 +7,7 @@ import {
   clampGamma,
   downsamplePoints,
   gammaToImpedance,
+  gammaToImpedanceAdmittance,
   gammaToVswr,
   niceTicks,
   s11Db,
@@ -100,5 +101,72 @@ test('niceTicks handles constant lo === hi and non-finite inputs', () => {
   assert.deepEqual(niceTicks(0, 0), [0]);
   assert.deepEqual(niceTicks(NaN, 1), []);
   const ticks = niceTicks(0, 10, 5);
-  assert.ok(ticks.length >= 2);
+  assert.equal(ticks.length >= 2, true);
+});
+
+test('gammaToImpedanceAdmittance: match, short, open, inductive (0+j), interior, and NaN', () => {
+  // 50 ohm match
+  const m = gammaToImpedanceAdmittance(0, 0, 50);
+  assert.equal(m.open, false);
+  assert.equal(m.short, false);
+  assert.equal(m.zReal, 50);
+  assert.equal(m.zImag, 0);
+  assert.equal(m.r, 1);
+  assert.equal(m.x, 0);
+  assert.ok(Math.abs(m.yRealMs - 20) < 1e-9);
+  assert.equal(m.yImagMs, 0);
+  assert.equal(m.vswr, 1);
+  assert.equal(m.rlDb, Infinity);
+  assert.equal(m.s11Db, null);
+
+  // Short (-1, 0)
+  const sh = gammaToImpedanceAdmittance(-1, 0, 50);
+  assert.equal(sh.short, true);
+  assert.equal(sh.zReal, 0);
+  assert.equal(sh.yRealMs, Infinity);
+  assert.equal(sh.vswr, Infinity);
+  assert.equal(sh.rlDb, 0);
+
+  // Open (1, 0)
+  const op = gammaToImpedanceAdmittance(1, 0, 50);
+  assert.equal(op.open, true);
+  assert.equal(op.zReal, Infinity);
+  assert.equal(op.yRealMs, 0);
+  assert.equal(op.vswr, Infinity);
+  assert.equal(op.rlDb, 0);
+
+  // Pure inductive (0, 1) -> Z = 0 + j50 ohm, Y = 0 - j20 mS, phase = +90 deg
+  const ind = gammaToImpedanceAdmittance(0, 1, 50);
+  assert.equal(ind.open, false);
+  assert.equal(ind.short, false);
+  assert.ok(Math.abs(ind.r) < 1e-9);
+  assert.ok(Math.abs(ind.x - 1) < 1e-9);
+  assert.ok(Math.abs(ind.zReal) < 1e-9);
+  assert.ok(Math.abs(ind.zImag - 50) < 1e-9);
+  assert.ok(Math.abs(ind.g) < 1e-9);
+  assert.ok(Math.abs(ind.b - (-1)) < 1e-9);
+  assert.ok(Math.abs(ind.yRealMs) < 1e-9);
+  assert.ok(Math.abs(ind.yImagMs - (-20)) < 1e-9);
+  assert.ok(Math.abs(ind.phaseDeg - 90) < 1e-9);
+  assert.ok(Math.abs(ind.rlDb) < 1e-9);
+
+  // Interior real (0.5, 0) -> Z = 150 ohm, Y = 6.6667 mS, VSWR = 3, RL = 6.0206 dB
+  const mid = gammaToImpedanceAdmittance(0.5, 0, 50);
+  assert.ok(Math.abs(mid.zReal - 150) < 1e-9);
+  assert.ok(Math.abs(mid.yRealMs - (20 / 3)) < 1e-9);
+  assert.ok(Math.abs(mid.vswr - 3) < 1e-9);
+  assert.ok(Math.abs(mid.rlDb - 6.0205999) < 1e-4);
+
+  // Non-finite inputs
+  const bad = gammaToImpedanceAdmittance(NaN, Infinity, 50);
+  assert.equal(Number.isNaN(bad.zReal), true);
+  assert.equal(Number.isNaN(bad.yRealMs), true);
+  assert.equal(bad.s11Db, null);
+});
+
+test('i18n includes Loop Bench v4.0 keys in both zh and en', () => {
+  for (const required of ['tab.graph', 'curves.toggleQ', 'curves.toggleY', 'curves.btnCompare', 'case.secJacobian', 'case.secSliders', 'modal.exploreGraph']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, required), true, `missing zh.${required}`);
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, required), true, `missing en.${required}`);
+  }
 });

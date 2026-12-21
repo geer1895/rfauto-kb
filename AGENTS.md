@@ -25,14 +25,19 @@ dkb --home /path/to/lib read ROOT REL_PATH [--force] [--allow-aedt]
 dkb --home /path/to/lib search "wilkinson 2.4GHz" --json
 dkb --home /path/to/lib case wilkinson_power_divider --json
 dkb --home /path/to/lib accelerate wilkinson_power_divider --json
+dkb --home /path/to/lib jacobian wilkinson_power_divider --json
+dkb --home /path/to/lib consolidate wilkinson_power_divider --json
 dkb --home /path/to/lib nearest-eval wilkinson_power_divider arm_len_mm=19.0 --json
-dkb --home /path/to/lib wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --json
+dkb --home /path/to/lib wave-search --f-min 2.3 --f-max 2.5 --s11-max=-15 --json
+dkb --home /path/to/lib wave-features ASSET_ID --json
+dkb --home /path/to/lib compare-curves A.s2p B.s2p --suggest-rules --json
+dkb --home /path/to/lib graph explain SRC_ID DST_ID --json
 dkb --home /path/to/lib eval FILE --json   # exits 1 if thresholds fail
 
 # Interfaces
 dkb --home /path/to/lib mcp --profile compact   # 7-tool compact surface for local models
-dkb --home /path/to/lib mcp --profile full      # full tool surface
-dkb --home /path/to/lib serve --port 8766       # Loop Bench v3.1 local web UI
+dkb --home /path/to/lib mcp --profile full      # full 27-tool surface
+dkb --home /path/to/lib serve --port 8766       # Loop Bench v4.0 local web UI
 ```
 
 Note: always pass `--home` **before** the subcommand.

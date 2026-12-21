@@ -1,4 +1,4 @@
-// Loop Bench v3.1 Workbench Bootstrap: theme, i18n, shortcuts, Ctrl+K palette, views.
+// Loop Bench v4.0 Workbench Bootstrap: theme, i18n, shortcuts, Ctrl+K palette, views.
 
 import { api } from './api.js';
 import { initGuide, renderGlossary, renderGuide } from './guide.js';
@@ -7,14 +7,16 @@ import { clearEl, loadPref, makeEl, savePref, state } from './state.js';
 import { initCaseView } from './view_case.js';
 import { initChartsView } from './view_charts.js';
 import { initDesignView } from './view_design.js';
+import { initGraphView } from './view_graph.js';
 import { initSearchView } from './view_search.js';
 import { initVerifyView } from './view_verify.js';
 
-const TAB_ORDER = ['search', 'case', 'design', 'charts', 'verify'];
+const TAB_ORDER = ['search', 'case', 'design', 'charts', 'verify', 'graph'];
 
 let chartsCtrl = null;
 let caseCtrl = null;
 let verifyCtrl = null;
+let graphCtrl = null;
 
 function switchTab(name) {
   state.activeTab = name;
@@ -67,9 +69,11 @@ function applyLanguage(lang) {
   if (document.getElementById('guideDlg')?.open) renderGuide();
   if (caseCtrl) caseCtrl.rerender();
   if (chartsCtrl) chartsCtrl.redrawChartsForTheme();
+  if (graphCtrl) graphCtrl.rerender();
 }
 
 async function openAsset(id) {
+  state.activeAssetId = id;
   const { ok, status, data } = await api.asset(id);
   const dlg = document.getElementById('dlg');
   if (!ok || !data || data.error) {
@@ -233,6 +237,7 @@ function bootstrap() {
   initDesignView({ openAsset, verifyCitations });
   chartsCtrl = initChartsView({ openAsset });
   verifyCtrl = initVerifyView({ openAsset });
+  graphCtrl = initGraphView({ openAsset });
   initGuide();
   const palette = initCommandPalette();
 
@@ -247,13 +252,24 @@ function bootstrap() {
   });
 
   document.getElementById('dlgClose').addEventListener('click', () => document.getElementById('dlg').close());
+  const dlgGraphBtn = document.getElementById('dlgExploreGraph');
+  if (dlgGraphBtn) {
+    dlgGraphBtn.addEventListener('click', () => {
+      const aid = state.activeAssetId;
+      document.getElementById('dlg').close();
+      if (aid) {
+        switchTab('graph');
+        if (graphCtrl) graphCtrl.loadGraph(aid);
+      }
+    });
+  }
   document.getElementById('btnGloss').addEventListener('click', () => {
     renderGlossary();
     document.getElementById('gloss').showModal();
   });
   document.getElementById('glossClose').addEventListener('click', () => document.getElementById('gloss').close());
 
-  // Global keyboard shortcuts: 0-4 switch views, t toggles theme, Ctrl+K opens palette
+  // Global keyboard shortcuts: 0-5 switch views, t toggles theme, Ctrl+K opens palette
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
@@ -263,7 +279,7 @@ function bootstrap() {
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key >= '0' && e.key <= '4') {
+    if (e.key >= '0' && e.key <= '5') {
       const idx = Number(e.key);
       if (TAB_ORDER[idx]) switchTab(TAB_ORDER[idx]);
     } else if (e.key.toLowerCase() === 't') {

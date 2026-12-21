@@ -3,7 +3,14 @@
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { clearEl, fmtNum, makeEl, renderEmpty, state } from './state.js';
-import { renderParetoChart, renderSParamChart, renderSmithChart } from './viz.js';
+import {
+  renderDeltaCurveChart,
+  renderGroupDelayChart,
+  renderParetoChart,
+  renderSParamChart,
+  renderSmithChart,
+  renderTdrPeaksChart,
+} from './viz.js';
 
 export function initChartsView({ openAsset }) {
   function setChartSubtab(target) {
@@ -27,6 +34,175 @@ export function initChartsView({ openAsset }) {
   const cBandLow = document.getElementById('cBandLow');
   const cBandHigh = document.getElementById('cBandHigh');
   const btnDraw = document.getElementById('btnDrawCurves');
+  const btnCompare = document.getElementById('btnCompareCurves');
+  const chkShowQ = document.getElementById('chkSmithQ');
+  const chkShowY = document.getElementById('chkSmithY');
+  const cCompare = document.getElementById('cCompare');
+  const cWf = document.getElementById('cWf');
+
+  function makeMiniKpi(label, val, cls = '') {
+    const k = makeEl('div', 'kpi-card wf-kpi');
+    k.appendChild(makeEl('div', 'kpi-label', label));
+    k.appendChild(makeEl('div', 'kpi-val wf-kpi-val' + (cls ? ' ' + cls : ''), val));
+    return k;
+  }
+
+  function renderWaveformFeatures(wf, plottedCurves) {
+    clearEl(cWf);
+    if (!wf && (!plottedCurves || !plottedCurves.length)) return;
+    const card = makeEl('div', 'rf-card');
+    const head = makeEl('div', 'hit-head wf-head');
+    head.appendChild(makeEl('h4', '', t('curves.wfTitle')));
+    head.appendChild(makeEl('span', 'badge-warn', t('curves.wfDerivedBadge')));
+    card.appendChild(head);
+
+    if (plottedCurves && plottedCurves.length > 1) {
+      const pills = makeEl('div', 'chips wf-pills');
+      for (const c of plottedCurves) {
+        const b = makeEl('button', 'chip' + (state.lastWfAssetId === c.asset_id ? ' active' : ''), c.title || c.asset_id);
+        b.type = 'button';
+        b.addEventListener('click', () => loadWaveformFeatures(c.asset_id, plottedCurves));
+        pills.appendChild(b);
+      }
+      card.appendChild(pills);
+    }
+
+    if (!wf || wf.error) {
+      card.appendChild(makeEl('div', 'src', (wf && wf.error) || t('common.none')));
+      cWf.appendChild(card);
+      return;
+    }
+
+    const kpis = makeEl('div', 'kpi-strip wf-kpi-strip');
+    const v = (val, unit = '', d = 2) => (val !== null && val !== undefined && Number.isFinite(Number(val)) ? `${fmtNum(val, d)}${unit}` : '-');
+    kpis.appendChild(makeMiniKpi('f_res', v(wf.f_res_ghz, ' GHz', 3), 'accent'));
+    kpis.appendChild(makeMiniKpi('BW -10 dB', v(wf.bw_10db_ghz, ' GHz', 3)));
+    kpis.appendChild(makeMiniKpi('FBW%', v(wf.fbw_10db_pct, '%', 1)));
+    kpis.appendChild(makeMiniKpi('Q_L', v(wf.q_loaded, '', 1)));
+    kpis.appendChild(makeMiniKpi('GD mean', v(wf.gd_mean_ns, ' ns', 3)));
+    kpis.appendChild(makeMiniKpi('GD ripple', v(wf.gd_ripple_ns, ' ns', 3)));
+    const imbStr = (wf.amp_imbalance_db !== null && wf.amp_imbalance_db !== undefined) || (wf.phase_imbalance_deg !== null && wf.phase_imbalance_deg !== undefined)
+      ? `${v(wf.amp_imbalance_db, 'dB', 2)} / ${v(wf.phase_imbalance_deg, '°', 1)}`
+      : '-';
+    kpis.appendChild(makeMiniKpi('Amp/Ph imb', imbStr));
+    kpis.appendChild(makeMiniKpi('Isolation', v(wf.isolation_min_db, ' dB', 1)));
+    kpis.appendChild(makeMiniKpi('TDR res', v(wf.tdr_res_ps, ' ps', 1), 'copper'));
+    card.appendChild(kpis);
+
+    const grid = makeEl('div', 'grid-2');
+    const gdBox = makeEl('div', 'wf-chart-box');
+    gdBox.appendChild(makeEl('div', 'kpi-label', t('curves.wfGdTitle')));
+    renderGroupDelayChart(gdBox, wf.gd_freqs_ghz || [], wf.gd_ns || [], { emptyText: t('curves.wfNoGd') });
+    grid.appendChild(gdBox);
+
+    const tdrBox = makeEl('div', 'wf-chart-box');
+    tdrBox.appendChild(makeEl('div', 'kpi-label', t('curves.wfTdrTitle')));
+    renderTdrPeaksChart(tdrBox, wf.tdr_peaks || [], { emptyText: t('curves.wfNoTdr') });
+    grid.appendChild(tdrBox);
+    card.appendChild(grid);
+
+    if (Array.isArray(wf.warnings) && wf.warnings.length) {
+      card.appendChild(makeEl('div', 'src', `Warnings: ${wf.warnings.join(', ')}`));
+    }
+    cWf.appendChild(card);
+  }
+
+  async function loadWaveformFeatures(assetId, plottedCurves) {
+    state.lastWfAssetId = assetId;
+    const lo = parseFloat(cBandLow.value);
+    const hi = parseFloat(cBandHigh.value);
+    const bandStr = Number.isFinite(lo) && Number.isFinite(hi) ? `${lo},${hi}` : '';
+    const { ok, data } = await api.waveformFeatures(assetId, bandStr);
+    if (!ok || !data) {
+      renderWaveformFeatures({ error: (data && data.error) || 'failed' }, plottedCurves);
+      return;
+    }
+    state.lastWfFeatures = data;
+    renderWaveformFeatures(data, plottedCurves);
+  }
+
+  function renderCompareResult(data) {
+    clearEl(cCompare);
+    if (!data) return;
+    const card = makeEl('div', 'rf-card');
+    const head = makeEl('div', 'hit-head wf-head');
+    head.appendChild(makeEl('h4', '', t('curves.compareTitle')));
+    head.appendChild(makeEl('span', 'badge-warn', t('curves.wfDerivedBadge')));
+    card.appendChild(head);
+    if (data.error) {
+      card.appendChild(makeEl('div', 'src', t('common.error', { msg: data.error })));
+      cCompare.appendChild(card);
+      return;
+    }
+    const labelA = (data.a && (data.a.title || data.a.asset_id)) || 'A';
+    const labelB = (data.b && (data.b.title || data.b.asset_id)) || 'B';
+    card.appendChild(makeEl('div', 'src', `A: ${labelA}  vs  B: ${labelB}  (overlap ${fmtNum((data.overlap_band_ghz || [])[0], 3)}–${fmtNum((data.overlap_band_ghz || [])[1], 3)} GHz · RMSE=${fmtNum(data.s11_db_rmse, 2)} dB · corr=${fmtNum(data.s11_db_corr, 3)})`));
+
+    const d = data.delta || {};
+    const kpis = makeEl('div', 'kpi-strip wf-kpi-strip');
+    const sv = (val, unit = '', dec = 2) => (val !== null && val !== undefined && Number.isFinite(Number(val)) ? `${Number(val) >= 0 ? '+' : ''}${fmtNum(val, dec)}${unit}` : '-');
+    kpis.appendChild(makeMiniKpi('Δf_res', sv(d.delta_f_res_ghz, ' GHz', 3), 'accent'));
+    kpis.appendChild(makeMiniKpi('ΔS11_min', sv(d.delta_s11_min_db, ' dB', 2), Math.abs(Number(d.delta_s11_min_db) || 0) >= 2 ? 'fail' : ''));
+    kpis.appendChild(makeMiniKpi('ΔS21_med', sv(d.delta_s21_median_db, ' dB', 2)));
+    kpis.appendChild(makeMiniKpi('TDR shift', sv(d.tdr_peak_shift_ps, ' ps', 1), 'copper'));
+    card.appendChild(kpis);
+
+    const trace = data.delta_trace;
+    if (trace && Array.isArray(trace.freq_ghz) && Array.isArray(trace.delta_s11_db)) {
+      renderDeltaCurveChart(card, trace.freq_ghz, trace.delta_s11_db, { emptyText: t('common.none') });
+    }
+
+    const syms = d.symptoms || [];
+    if (syms.length) {
+      const symBar = makeEl('div', 'chips');
+      for (const s of syms) {
+        symBar.appendChild(makeEl('span', 'badge-bad', s));
+      }
+      card.appendChild(symBar);
+    }
+
+    const rules = data.suggested_rules || [];
+    if (rules.length) {
+      card.appendChild(makeEl('div', 'kpi-label rule-subhead', t('curves.suggestedRules')));
+      for (const r of rules) {
+        const row = makeEl('div', 'hit');
+        const rh = makeEl('div', 'hit-head');
+        rh.appendChild(makeEl('span', 'title', r.title || r.asset_id));
+        rh.appendChild(makeEl('span', 'scores', (r.matched_symptoms || []).join(', ')));
+        row.appendChild(rh);
+        row.addEventListener('click', () => openAsset(r.asset_id));
+        card.appendChild(row);
+      }
+    }
+    cCompare.appendChild(card);
+  }
+
+  async function doCompareCurves() {
+    const ids = Array.from(document.querySelectorAll('.curve-chk:checked')).map((c) => c.value);
+    if (ids.length < 2) {
+      cMeta.textContent = t('curves.compareNeedTwo');
+      return;
+    }
+    const lo = parseFloat(cBandLow.value);
+    const hi = parseFloat(cBandHigh.value);
+    const bandStr = Number.isFinite(lo) && Number.isFinite(hi) ? `${lo},${hi}` : '';
+    cMeta.textContent = t('common.loading');
+    const { ok, data } = await api.compareCurves(ids[0], ids[1], bandStr);
+    if (!ok || !data) {
+      renderCompareResult({ error: (data && data.error) || 'compare failed' });
+      cMeta.textContent = t('common.error', { msg: (data && data.error) || 'compare failed' });
+      return;
+    }
+    state.lastCompareCurvesData = data;
+    cMeta.textContent = `Compare A vs B: RMSE=${fmtNum(data.s11_db_rmse, 2)} dB · ${((data.delta && data.delta.symptoms) || []).length} symptom(s)`;
+    renderCompareResult(data);
+  }
+
+  function updateCompareBtnVisibility() {
+    if (!btnCompare) return;
+    const checked = document.querySelectorAll('.curve-chk:checked').length;
+    btnCompare.classList.toggle('hidden', checked < 2);
+  }
 
   function drawCurves(curves, band, notes) {
     clearEl(cBody);
@@ -35,6 +211,7 @@ export function initChartsView({ openAsset }) {
     }
     if (!curves.length) {
       renderEmpty(cBody, t('common.none'));
+      clearEl(cWf);
       return;
     }
     const grid = makeEl('div', 'chart-grid');
@@ -44,8 +221,15 @@ export function initChartsView({ openAsset }) {
     grid.appendChild(spCard);
 
     const smCard = makeEl('div', 'rf-card');
-    smCard.appendChild(makeEl('h4', '', t('curves.smithTitle')));
-    renderSmithChart(smCard, curves, { hoverHint: t('curves.hoverHint'), emptyText: t('curves.noSmith') });
+    const smHead = makeEl('div', 'hit-head wf-head');
+    smHead.appendChild(makeEl('h4', '', t('curves.smithTitle')));
+    smCard.appendChild(smHead);
+    renderSmithChart(smCard, curves, {
+      hoverHint: t('curves.hoverHint'),
+      emptyText: t('curves.noSmith'),
+      showQ: Boolean(state.smithOptions.showQ),
+      showAdmittance: Boolean(state.smithOptions.showAdmittance),
+    });
     grid.appendChild(smCard);
 
     cBody.appendChild(grid);
@@ -80,6 +264,9 @@ export function initChartsView({ openAsset }) {
     state.lastCurvesData = { curves, band, notes };
     cMeta.textContent = `${curves.length} curve(s) plotted`;
     drawCurves(curves, band, notes);
+    if (curves.length) {
+      loadWaveformFeatures(curves[0].asset_id, curves);
+    }
   }
 
   async function listCurves() {
@@ -101,6 +288,7 @@ export function initChartsView({ openAsset }) {
       chk.type = 'checkbox';
       chk.value = h.asset_id;
       chk.addEventListener('click', (e) => e.stopPropagation());
+      chk.addEventListener('change', updateCompareBtnVisibility);
       left.appendChild(chk);
       left.appendChild(makeEl('span', 'kind', h.kind));
       left.appendChild(makeEl('span', 'title', h.title));
@@ -121,6 +309,19 @@ export function initChartsView({ openAsset }) {
     const ids = Array.from(document.querySelectorAll('.curve-chk:checked')).map((c) => c.value);
     plotCurveIds(ids);
   });
+  if (btnCompare) btnCompare.addEventListener('click', doCompareCurves);
+  if (chkShowQ) {
+    chkShowQ.addEventListener('change', () => {
+      state.smithOptions.showQ = chkShowQ.checked;
+      if (state.lastCurvesData) drawCurves(state.lastCurvesData.curves, state.lastCurvesData.band, state.lastCurvesData.notes);
+    });
+  }
+  if (chkShowY) {
+    chkShowY.addEventListener('change', () => {
+      state.smithOptions.showAdmittance = chkShowY.checked;
+      if (state.lastCurvesData) drawCurves(state.lastCurvesData.curves, state.lastCurvesData.band, state.lastCurvesData.notes);
+    });
+  }
 
   // ---- Waveform Mask Search
   const wFmin = document.getElementById('wFmin');
@@ -278,7 +479,11 @@ export function initChartsView({ openAsset }) {
   return {
     loadPaMetrics,
     redrawChartsForTheme: () => {
-      if (state.lastCurvesData) drawCurves(state.lastCurvesData.curves, state.lastCurvesData.band, state.lastCurvesData.notes);
+      if (state.lastCurvesData) {
+        drawCurves(state.lastCurvesData.curves, state.lastCurvesData.band, state.lastCurvesData.notes);
+        if (state.lastWfFeatures) renderWaveformFeatures(state.lastWfFeatures, state.lastCurvesData.curves);
+      }
+      if (state.lastCompareCurvesData) renderCompareResult(state.lastCompareCurvesData);
       if (state.lastParetoData) drawPareto(state.lastParetoData);
     },
   };

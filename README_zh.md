@@ -71,6 +71,15 @@ dkb --home dkb-demo-library serve --port 8780
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
 
+## 0.3.0 主要更新
+
+- **Schema v9 增量底座**：持久化 `outcome_receipts`（全量重建图谱不丢失）、`waveform_features`、内容寻址 SQLite `inference_cache`（查询向量与重排打分缓存），以及 `design_notes` 时序生命周期字段（`confidence_state`：`active` / `validated` / `contested` / `superseded`）。
+- **物理感知 RF 波形特征引擎 2.0（`dkb wave-features` / `dkb compare-curves`）**：谐振谷底、`-10 dB` 带宽与相对带宽 `FBW%`、有载 `Q_L`、解卷绕群时延、3/4 端口幅相不平衡与隔离度、Hann 窗 IFFT TDR 前三反射峰（纯 Python Cooley-Tukey 回退）、特征筛选 `dkb wave-search` 及 Sim-vs-Meas 差分诊断（全部标注 `derived=True`、`not_a_solver_result=True`）。
+- **几何与梯度感知优化加速 2.0（`dkb jacobian` / `dkb_jacobian`）**：经验局部雅可比图谱（单变量差分 + 正则化岭回归斜率、符号一致性、步长建议）、相关可行域流形（正则化协方差、Cholesky、PCA 主轴、Spearman 耦合、马氏 OOD 评分）、留一法（`LORO`）防负迁移置信度、跨保真度 Space-Mapping 偏移表与无泄漏 `mahalanobis_ellipsoid` 回放臂。
+- **上下文检索与单机性能加速**：零 LLM 章节面包屑与短表 `context_preamble`、通用双语 RF 同义词、`BM25F` 列加权、同文档兄弟段落上下文加成、查询中心 `900` 字重排截窗、持久化 `inference_cache`、核心查询全面迁移 `design_facets` 以及 23× 加速的 MinHash 稠密化。
+- **确定性离线归并、图谱解释与零许可静态 EDA**：`dkb consolidate`、`dkb graph explain`、纯文本 **`SonnetConnector`（`.son`）**、KiCad `.kicad_sch` 元件符号与网络标签解析，以及增强版 `.aedt` 静态扫频/`MaxDeltaS`/叠层提取。
+- **Loop Bench v4.0 射频驾驶舱与 MCP 2026（`compact` 7 / `full` 27 工具）**：专业交互史密斯圆图（`Z`、`Y`、`VSWR`、`RL`、等 `Q` 圆、导纳网、Sim-vs-Meas `ΔS11`）、群时延与 TDR 迷你图、经验雅可比表与防抖 What-If 滑块、交互式 SVG 血缘图谱，以及按实例拆分释放重 I/O 锁的 MCP 服务端。
+
 ## 0.2.0 主要更新
 
 - **结构化分面索引与波形指纹表（Schema v8）**：新增 `design_facets` 与 float32 重采样 `waveform_signatures` 表（`dkb rebuild-facets`、`dkb rebuild-waveforms`、`dkb wave-search` 指标 Mask 检索与曲线相似/故障反查 `diagnose`）。
