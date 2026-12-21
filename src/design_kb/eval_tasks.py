@@ -323,6 +323,13 @@ def _match_count(outcome: dict[str, Any]) -> int:
         found = outcome.get(name)
         if isinstance(found, list):
             return len(found)
+    diag_lists = [
+        outcome.get(k)
+        for k in ("rules", "top_points", "passages", "sensitivities")
+        if isinstance(outcome.get(k), list)
+    ]
+    if diag_lists:
+        return sum(len(lst) for lst in diag_lists)
     return 0
 
 

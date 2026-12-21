@@ -607,7 +607,7 @@ def _constraint_file(ctx: ExtractContext) -> Iterable[AssetDraft]:
         return
     text = _source(ctx, rec.ext.upper())
     if rec.ext in ("sdc", "upf"):
-        text = text.replace("\\\r\n", " ").replace("\\\n", " ")  # a command carried over to the next line is one command
+        text = text.replace("\\" + "\r\n", " ").replace("\\" + "\n", " ")  # a command carried over to the next line is one command
     clean = _strip_comments(text, *_LITTER[rec.ext])
     parsed = _PARSERS[rec.ext](clean) if clean.strip() else None
     if parsed is None:

@@ -70,6 +70,14 @@ def test_failed_checks_rejects_non_finite_values_and_spans() -> None:
     assert any("found 0 match(es)" in msg for msg in f_bool_count)
 
 
+def test_match_count_supports_diagnose_design_issue_lists() -> None:
+    assert _failed_checks({"rules": [{"id": "R1"}], "passages": [], "top_points": []}, {"min_matches": 1}) == []
+    assert _failed_checks({"rules": [], "passages": [{"title": "p"}], "top_points": []}, {"min_matches": 1}) == []
+    assert _failed_checks({"rules": [], "top_points": [{"cost": 0.1}]}, {"min_matches": 1}) == []
+    empty_diag = {"rules": [], "top_points": [], "passages": [], "sensitivities": []}
+    assert any("found 0 match(es)" in msg for msg in _failed_checks(empty_diag, {"min_matches": 1}))
+
+
 def test_new_service_tools_pass_on_demo_library(tmp_path: Path) -> None:
     config = LibraryConfig(home=tmp_path / "lib")
     run_demo(config, tmp_path / "samples")

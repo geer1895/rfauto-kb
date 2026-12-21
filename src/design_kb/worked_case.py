@@ -24,6 +24,21 @@ def _parse_json(raw: str | None, default: Any) -> Any:
         return default
 
 
+def _template_matches(candidate: str, requested: str) -> bool:
+    cand = candidate.strip().lower()
+    req = requested.strip().lower()
+    if not req:
+        return True
+    if not cand:
+        return False
+    if cand == req:
+        return True
+    # Match family aliases like "wilkinson" <-> "wilkinson_power_divider" or "branchline" <-> "branchline_coupler".
+    if req.startswith(cand + "_") or cand.startswith(req + "_"):
+        return True
+    return False
+
+
 def _top_sensitivities(store: Store, template: str, limit: int = 8) -> list[dict[str, Any]]:
     rows = store.conn.execute(
         "SELECT asset_id, title, fields_json FROM assets WHERE kind = 'sensitivity_ranking' "
@@ -31,13 +46,10 @@ def _top_sensitivities(store: Store, template: str, limit: int = 8) -> list[dict
     ).fetchall()
     out: list[dict[str, Any]] = []
     seen_params: set[str] = set()
-    tpl_low = template.strip().lower()
     for row in rows:
         fields = _parse_json(row["fields_json"], {})
         ftpl = str(fields.get("template") or fields.get("template_family") or "").strip().lower()
-        if tpl_low and ftpl and ftpl != tpl_low:
-            continue
-        if tpl_low and not ftpl:
+        if not _template_matches(ftpl, template):
             continue
         ranking = fields.get("ranking")
         if not isinstance(ranking, list):
@@ -324,6 +336,32 @@ def build_worked_case(
             if rid and rid not in run_ids:
                 run_ids.append(rid)
     trajectories = _tuning_trajectories(store, run_ids, max_runs=3)
+    if len(trajectories) < 3:
+        # Also pull runs that actually have >=2 costed eval_points for this template.
+        clauses = ["kind = 'eval_point'", "template = ?", "run_id != ''", "cost IS NOT NULL"]
+        params: list[Any] = [tpl]
+        if band:
+            clauses.append("band = ?")
+            params.append(band)
+        if substrate:
+            clauses.append("substrate = ?")
+            params.append(substrate)
+        where_sql = " AND ".join(clauses)
+        extra_pt_runs: list[str] = []
+        for r in store.conn.execute(
+            f"SELECT run_id, COUNT(*) AS n, MIN(cost) AS best_cost, MAX(cost) AS max_cost "
+            f"FROM design_facets WHERE {where_sql} "
+            f"GROUP BY run_id HAVING n >= 2 AND max_cost > best_cost "
+            f"ORDER BY (max_cost - best_cost) DESC, best_cost ASC LIMIT 6",
+            params,
+        ).fetchall():
+            rid = str(r["run_id"] or "")
+            if rid and rid not in run_ids:
+                extra_pt_runs.append(rid)
+        if extra_pt_runs:
+            trajectories.extend(
+                _tuning_trajectories(store, extra_pt_runs, max_runs=3 - len(trajectories))
+            )
 
     # Deduplicated citations.
     citations: list[dict[str, str]] = []

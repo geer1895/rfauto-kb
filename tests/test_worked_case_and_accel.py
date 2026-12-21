@@ -118,7 +118,7 @@ def _seed_store(tmp_path: Path) -> Store:
             locator="sens:wilk",
             text="elasticity",
             fields={
-                "template": "wilkinson_power_divider",
+                "template": "wilkinson",
                 "method": "central_fd",
                 "target_quantity": "s11_db_max",
                 "ranking": [
@@ -179,5 +179,43 @@ def test_acceleration_plan_and_nearest_eval_lookup(tmp_path: Path) -> None:
         assert nn["not_a_solver_result"] is True and nn["derived"] is True
         assert nn["neighbors"] and nn["neighbors"][0]["cost"] == 0.25
         assert "cost" in nn["estimate"]
+    finally:
+        store.close()
+
+
+def test_worked_case_skips_flat_cost_runs_for_trajectories(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "flat.sqlite3")
+    try:
+        drafts = [
+            # Flat smoke run with better (0.0) cost — must NOT crowd out improving trajectories.
+            AssetDraft(
+                kind="eval_point", title="flat 0", locator="f0", text="flat",
+                fields={"run_id": "r_flat", "template_family": "wilkinson_power_divider", "cost": 0.0, "params": {"w": 1.0}},
+            ),
+            AssetDraft(
+                kind="eval_point", title="flat 1", locator="f1", text="flat",
+                fields={"run_id": "r_flat", "template_family": "wilkinson_power_divider", "cost": 0.0, "params": {"w": 1.1}},
+            ),
+            # Real improving run with higher minimum cost.
+            AssetDraft(
+                kind="eval_point", title="imp 0", locator="i0", text="imp",
+                fields={"run_id": "r_imp", "template_family": "wilkinson_power_divider", "cost": 5.0, "params": {"w": 0.9}},
+            ),
+            AssetDraft(
+                kind="eval_point", title="imp 1", locator="i1", text="imp",
+                fields={"run_id": "r_imp", "template_family": "wilkinson_power_divider", "cost": 0.5, "params": {"w": 1.2}},
+            ),
+            AssetDraft(
+                kind="sensitivity_ranking", title="sens short", locator="s1", text="sens",
+                fields={"template": "wilkinson", "ranking": [{"param": "w", "elasticity": 1.5}]},
+            ),
+        ]
+        store.replace_assets("f1", drafts, content_sha256="hf", connector_id="c", connector_version="1")
+        store.commit()
+        card = build_worked_case(store, "wilkinson_power_divider", max_chars=20_000)
+        assert card["sensitivities"] and card["sensitivities"][0]["param"] == "w"
+        # Flat run still may appear from best_examples run_ids, so assert the improving run is also surfaced.
+        traj_ids = {t["run_id"] for t in card["tuning_trajectories"]}
+        assert "r_imp" in traj_ids
     finally:
         store.close()
