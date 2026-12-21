@@ -17,6 +17,7 @@ import re
 import sqlite3
 import statistics
 import struct
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -24,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from .graph import ppr_expand
 from .store import Store, embed_text
 from .synonyms import SynonymGroup, expand_terms
-from .textutil import make_snippet, match_terms, tokenize
+from .textutil import make_snippet, match_terms, meaningful, tokenize
 
 if TYPE_CHECKING:
     from .vectors import Encoder, Reranker
@@ -54,9 +55,23 @@ _DEEPEN_ROUNDS = 2
 _RERANK_WINDOW_CHARS = 900
 _SIBLING_MAX_CHARS = 500
 _SIBLING_TOP_CANDIDATES = 30
+_SMALL_FILTER_LIMIT = 2500
+_ALIAS_PRUNE_TRIGGER = 8
+_ALIAS_PRUNE_KEEP = 10
+_ALIAS_BROAD_RATIO = 0.25
+_PARENT_CTX_MAX_CHARS = 450
+_PARENT_CTX_TOTAL_CHARS = 260
 _PROSE_KINDS = frozenset({"document", "section", "chunk"})
 
 _CJK_CHAR = re.compile(r"[\u4e00-\u9fff]")
+_QUESTION_CUE = re.compile(
+    r"(?:\b(?:what|how|why|where|which)\b|怎样|怎么|为什么|多少|什么|哪里|哪些)",
+    re.IGNORECASE,
+)
+_LOG_OR_CODE_CUE = re.compile(
+    r"(?:\.log\b|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|\b0x[0-9a-fA-F]+\b|\b(?:err(?:or)?[_-]?\d+|code\s*\d+|[A-Z]{2,}-\d+)\b)",
+    re.IGNORECASE,
+)
 _EXACT_ID_PATTERNS = re.compile(
     r"(?:"
     r"\bS[1-9][1-9]\b"
@@ -74,6 +89,228 @@ _STOP_SIBLING_TOKENS = frozenset({
     "param", "params", "parameter", "parameters", "value", "values", "table", "section", "page",
     "的参数", "什么", "如何", "怎么", "哪些", "是多少",
 })
+
+
+# ------------------------------------------------- lightweight Porter stemmer
+# Matches SQLite FTS5's ``porter unicode61`` tokenizer closely for small-set
+# Python scoring, in-memory alias overlap, and fts5vocab DF probes.
+_PORTER_STEP2 = (
+    ("ational", "ate"), ("tional", "tion"), ("enci", "ence"), ("anci", "ance"),
+    ("izer", "ize"), ("bli", "ble"), ("alli", "al"), ("entli", "ent"), ("eli", "e"),
+    ("ousli", "ous"), ("ization", "ize"), ("ation", "ate"), ("ator", "ate"),
+    ("alism", "al"), ("iveness", "ive"), ("fulness", "ful"), ("ousness", "ous"),
+    ("aliti", "al"), ("iviti", "ive"), ("biliti", "ble"), ("logi", "log"),
+)
+_PORTER_STEP3 = (
+    ("icate", "ic"), ("ative", ""), ("alize", "al"), ("iciti", "ic"),
+    ("ical", "ic"), ("ful", ""), ("ness", ""),
+)
+_PORTER_STEP4 = (
+    "al", "ance", "ence", "er", "ic", "able", "ible", "ant", "ement",
+    "ment", "ent", "ion", "ou", "ism", "ate", "iti", "ous", "ive", "ize",
+)
+
+
+def _p_is_cons(word: str, i: int) -> bool:
+    ch = word[i]
+    if ch in "aeiou":
+        return False
+    if ch == "y":
+        return True if i == 0 else not _p_is_cons(word, i - 1)
+    return True
+
+
+def _p_measure(stem: str) -> int:
+    m = 0
+    n = len(stem)
+    i = 0
+    while i < n and _p_is_cons(stem, i):
+        i += 1
+    while i < n:
+        while i < n and not _p_is_cons(stem, i):
+            i += 1
+        if i >= n:
+            break
+        m += 1
+        while i < n and _p_is_cons(stem, i):
+            i += 1
+    return m
+
+
+def _p_has_vowel(stem: str) -> bool:
+    return any(not _p_is_cons(stem, i) for i in range(len(stem)))
+
+
+def _p_double_cons(stem: str) -> bool:
+    return len(stem) >= 2 and stem[-1] == stem[-2] and _p_is_cons(stem, len(stem) - 1)
+
+
+def _p_cvc(stem: str) -> bool:
+    if len(stem) < 3:
+        return False
+    return (
+        _p_is_cons(stem, len(stem) - 1)
+        and not _p_is_cons(stem, len(stem) - 2)
+        and _p_is_cons(stem, len(stem) - 3)
+        and stem[-1] not in "wxy"
+    )
+
+
+def _porter_stem(word: str) -> str:
+    """Classic Porter (1980) stemmer for lowercase ASCII alphabetic words."""
+    w = word.lower()
+    if len(w) <= 2 or not (w.isascii() and w.isalpha()):
+        return w
+    # Step 1a
+    if w.endswith("sses"):
+        w = w[:-2]
+    elif w.endswith("ies"):
+        w = w[:-2]
+    elif not w.endswith("ss") and w.endswith("s"):
+        w = w[:-1]
+    # Step 1b
+    step1b_extra = False
+    if w.endswith("eed"):
+        stem = w[:-3]
+        if _p_measure(stem) > 0:
+            w = stem + "ee"
+    elif w.endswith("ed"):
+        stem = w[:-2]
+        if _p_has_vowel(stem):
+            w = stem
+            step1b_extra = True
+    elif w.endswith("ing"):
+        stem = w[:-3]
+        if _p_has_vowel(stem):
+            w = stem
+            step1b_extra = True
+    if step1b_extra:
+        if w.endswith(("at", "bl", "iz")):
+            w += "e"
+        elif _p_double_cons(w) and w[-1] not in "lsz":
+            w = w[:-1]
+        elif _p_measure(w) == 1 and _p_cvc(w):
+            w += "e"
+    # Step 1c
+    if w.endswith("y") and _p_has_vowel(w[:-1]):
+        w = w[:-1] + "i"
+    # Step 2
+    if len(w) > 3:
+        for suffix, repl in _PORTER_STEP2:
+            if w.endswith(suffix):
+                stem = w[: -len(suffix)]
+                if _p_measure(stem) > 0:
+                    w = stem + repl
+                break
+    # Step 3
+    for suffix, repl in _PORTER_STEP3:
+        if w.endswith(suffix):
+            stem = w[: -len(suffix)]
+            if _p_measure(stem) > 0:
+                w = stem + repl
+            break
+    # Step 4
+    for suffix in _PORTER_STEP4:
+        if w.endswith(suffix):
+            stem = w[: -len(suffix)]
+            if suffix == "ion":
+                if _p_measure(stem) > 1 and stem.endswith(("s", "t")):
+                    w = stem
+            elif _p_measure(stem) > 1:
+                w = stem
+            break
+    # Step 5a
+    if w.endswith("e"):
+        stem = w[:-1]
+        m = _p_measure(stem)
+        if m > 1 or (m == 1 and not _p_cvc(stem)):
+            w = stem
+    # Step 5b
+    if _p_measure(w) > 1 and _p_double_cons(w) and w.endswith("l"):
+        w = w[:-1]
+    return w
+
+
+def _parse_match_term(term: str) -> tuple[str, bool]:
+    """Extract ``(raw_token, is_prefix)`` from a quoted FTS5 term emitted by ``match_terms``."""
+    is_prefix = term.endswith('"*')
+    if is_prefix and term.startswith('"'):
+        return term[1:-2].lower(), True
+    if term.startswith('"') and term.endswith('"'):
+        return term[1:-1].lower(), False
+    return term.strip('"').rstrip("*").lower(), is_prefix
+
+
+def _term_matches_doc(term: str, doc_tokens: set[str], doc_stems: set[str]) -> bool:
+    """Check whether one FTS5 match term hits a document's token/stem sets."""
+    raw, is_prefix = _parse_match_term(term)
+    if not raw:
+        return False
+    if is_prefix:
+        return any(tok.startswith(raw) for tok in doc_tokens)
+    if raw in doc_tokens:
+        return True
+    if raw.isascii() and raw.isalpha():
+        return _porter_stem(raw) in doc_stems
+    return False
+
+
+def _is_natural_question(query_text: str) -> bool:
+    """True for natural-language questions (>=5 tokens, interrogative cue, no log/error/snake_case)."""
+    text = (query_text or "").strip()
+    if not text:
+        return False
+    if not _QUESTION_CUE.search(text):
+        return False
+    if _LOG_OR_CODE_CUE.search(text):
+        return False
+    return len(tokenize(text)) >= 5
+
+
+def _prune_alias_terms(
+    store: Store,
+    alias_text: str,
+    *,
+    max_trigger: int = _ALIAS_PRUNE_TRIGGER,
+    max_keep: int = _ALIAS_PRUNE_KEEP,
+    max_df_ratio: float = _ALIAS_BROAD_RATIO,
+) -> str:
+    """Prune overly broad alias tokens using ``assets_fts_vocab`` document frequencies.
+
+    Falls back cleanly to the original ``alias_text`` when vocabulary stats are absent.
+    """
+    raw_tokens = meaningful(tokenize(alias_text)) or tokenize(alias_text)
+    if len(raw_tokens) <= max_trigger:
+        return alias_text
+    total_row = store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()
+    total_assets = int(total_row[0]) if total_row else 0
+    if total_assets <= 0:
+        return alias_text
+
+    stems: dict[str, str] = {
+        tok: _porter_stem(tok) if (tok.isascii() and tok.isalpha()) else tok
+        for tok in raw_tokens
+    }
+    probe_terms = list(dict.fromkeys([*raw_tokens, *stems.values()]))
+    df_map = store.fts_term_df(probe_terms)
+    if not df_map:
+        return alias_text
+
+    df_of: dict[str, int] = {}
+    for tok in raw_tokens:
+        df_of[tok] = max(df_map.get(tok, 0), df_map.get(stems[tok], 0))
+
+    threshold = max_df_ratio * total_assets
+    narrow = [tok for tok in raw_tokens if df_of[tok] <= threshold]
+    candidates = narrow if len(narrow) >= 2 else raw_tokens
+
+    order_index = {tok: idx for idx, tok in enumerate(raw_tokens)}
+    # Highest-IDF tokens first: lowest positive df first, then unseen (df == 0).
+    ranked = sorted(
+        candidates,
+        key=lambda tok: (0 if df_of[tok] > 0 else 1, df_of[tok], order_index[tok]),
+    )
+    return " ".join(ranked[:max_keep])
 
 
 def _classify_query_weights(query_text: str) -> tuple[float, float, float, float]:
@@ -244,6 +481,7 @@ def _sibling_context_boosts(
     *,
     extra_synonyms: tuple[SynonymGroup, ...] = (),
     expand: bool = True,
+    max_candidates: int | None = _SIBLING_TOP_CANDIDATES,
 ) -> dict[str, float]:
     """Bounded structural bonus when a short section/table's same-file overview supplies missing query facets."""
     if not candidate_ids or not query_text:
@@ -266,8 +504,11 @@ def _sibling_context_boosts(
     if not all_probe_tokens:
         return {}
 
+    unique_ids = list(dict.fromkeys(candidate_ids))
+    if max_candidates is not None:
+        unique_ids = unique_ids[:max_candidates]
     short_missing: dict[str, list[str]] = {}
-    for aid in list(dict.fromkeys(candidate_ids))[:_SIBLING_TOP_CANDIDATES]:
+    for aid in unique_ids:
         kind, title, text, _rel = texts_map.get(aid, ("", "", "", ""))
         if kind not in ("section", "table") or len(text) > _SIBLING_MAX_CHARS:
             continue
@@ -505,10 +746,194 @@ def build_query(store: Store, query: SearchQuery) -> _Sql:
     return sql
 
 
+def _small_set_filtered_search(
+    store: Store,
+    query: SearchQuery,
+    *,
+    count_total: bool = True,
+) -> tuple[list[dict[str, Any]], int] | None:
+    """Invert filtered FTS queries when the structured filter matches <= 2500 assets.
+
+    Scores candidate rows in Python using ``match_terms`` coverage (Porter-stemmed /
+    prefix-aware to match ``assets_fts``) and lightweight BM25F weights
+    (title=5.0, tags=3.0, body=1.0). Returns ``None`` when the filtered set exceeds
+    the fast-path cap so the caller falls through to the SQLite FTS5 SQL path.
+    """
+    if not query.text or not (query.kinds or query.roots or query.exts or query.where):
+        return None
+    terms = match_terms(query.text)
+    if not terms:
+        return None
+    filtered = build_query(
+        store,
+        SearchQuery(text=None, kinds=query.kinds, roots=query.roots, exts=query.exts, where=query.where),
+    )
+    rows = store.conn.execute(
+        "SELECT a.asset_id, a.kind, a.title, a.level, a.method, a.locator, a.text, "
+        "a.fields_json, a.tags_json, a.evidence_json "
+        f"FROM assets a WHERE {filtered.where} LIMIT {_SMALL_FILTER_LIMIT + 1}",
+        filtered.params,
+    ).fetchall()
+    if len(rows) > _SMALL_FILTER_LIMIT:
+        return None
+    if not rows:
+        return [], 0
+
+    parsed_terms = [_parse_match_term(t) for t in terms]
+    stemmed_terms = [
+        _porter_stem(raw) if (not is_pref and raw.isascii() and raw.isalpha()) else raw
+        for raw, is_pref in parsed_terms
+    ]
+    n_docs = len(rows)
+    n_terms = len(terms)
+    needed = max(math.ceil(query.min_coverage * n_terms - 1e-9), 1)
+
+    docs: list[tuple[Any, Counter[str], Counter[str], Counter[str], Counter[str], Counter[str], Counter[str], set[str], set[str]]] = []
+    tot_title = tot_body = tot_tags = 0
+    df = [0] * n_terms
+    for row in rows:
+        title_toks = tokenize(row["title"] or "")
+        try:
+            fields_obj = json.loads(row["fields_json"] or "{}")
+        except (TypeError, ValueError):
+            fields_obj = {}
+        preamble = fields_obj.get("context_preamble", "") if isinstance(fields_obj, dict) else ""
+        raw_body = row["text"] or ""
+        body_text = f"{preamble}\n{raw_body}" if isinstance(preamble, str) and preamble else raw_body
+        body_toks = tokenize(body_text)
+        try:
+            tags_raw = json.loads(row["tags_json"] or "[]")
+        except (TypeError, ValueError):
+            tags_raw = []
+        tags_str = " ".join(str(t) for t in tags_raw) if isinstance(tags_raw, list) else ""
+        tags_toks = tokenize(tags_str)
+        tot_title += len(title_toks)
+        tot_body += len(body_toks)
+        tot_tags += len(tags_toks)
+
+        c_title = Counter(title_toks)
+        c_body = Counter(body_toks)
+        c_tags = Counter(tags_toks)
+        s_title = Counter(_porter_stem(t) for t in title_toks if t.isascii() and t.isalpha())
+        s_body = Counter(_porter_stem(t) for t in body_toks if t.isascii() and t.isalpha())
+        s_tags = Counter(_porter_stem(t) for t in tags_toks if t.isascii() and t.isalpha())
+        all_toks = set(c_title) | set(c_body) | set(c_tags)
+        all_stems = set(s_title) | set(s_body) | set(s_tags)
+
+        for tidx, (raw, is_pref) in enumerate(parsed_terms):
+            if not raw:
+                continue
+            if is_pref:
+                matched = any(t.startswith(raw) for t in all_toks)
+            elif raw in all_toks:
+                matched = True
+            elif raw.isascii() and raw.isalpha():
+                matched = stemmed_terms[tidx] in all_stems
+            else:
+                matched = False
+            if matched:
+                df[tidx] += 1
+
+        docs.append((row, c_title, c_body, c_tags, s_title, s_body, s_tags, all_toks, all_stems))
+
+    avg_title = tot_title / n_docs if n_docs else 0.0
+    avg_body = tot_body / n_docs if n_docs else 0.0
+    avg_tags = tot_tags / n_docs if n_docs else 0.0
+    idf = [math.log((n_docs - d + 0.5) / (d + 0.5) + 1.0) for d in df]
+    k1 = 1.2
+    b = 0.75
+
+    def _field_tf(
+        c_tok: Counter[str],
+        c_stem: Counter[str],
+        raw: str,
+        is_pref: bool,
+        stem: str,
+    ) -> int:
+        if is_pref:
+            return sum(cnt for tok, cnt in c_tok.items() if tok.startswith(raw))
+        if raw.isascii() and raw.isalpha():
+            return c_stem.get(stem, 0) or c_tok.get(raw, 0)
+        return c_tok.get(raw, 0)
+
+    scored: list[tuple[int, float, str, Any]] = []
+    for row, c_title, c_body, c_tags, s_title, s_body, s_tags, all_toks, all_stems in docs:
+        covered = 0
+        bm25 = 0.0
+        len_t = sum(c_title.values())
+        len_b = sum(c_body.values())
+        len_g = sum(c_tags.values())
+        for tidx, (raw, is_pref) in enumerate(parsed_terms):
+            if not raw:
+                continue
+            if is_pref:
+                hit_term = any(t.startswith(raw) for t in all_toks)
+            elif raw in all_toks:
+                hit_term = True
+            elif raw.isascii() and raw.isalpha():
+                hit_term = stemmed_terms[tidx] in all_stems
+            else:
+                hit_term = False
+            if not hit_term:
+                continue
+            covered += 1
+            stem = stemmed_terms[tidx]
+            tf_t = _field_tf(c_title, s_title, raw, is_pref, stem)
+            tf_b = _field_tf(c_body, s_body, raw, is_pref, stem)
+            tf_g = _field_tf(c_tags, s_tags, raw, is_pref, stem)
+            tf_total = 0.0
+            if tf_t and avg_title > 0.0:
+                tf_total += (5.0 * tf_t) / (1.0 - b + b * (len_t / avg_title))
+            if tf_b and avg_body > 0.0:
+                tf_total += (1.0 * tf_b) / (1.0 - b + b * (len_b / avg_body))
+            if tf_g and avg_tags > 0.0:
+                tf_total += (3.0 * tf_g) / (1.0 - b + b * (len_g / avg_tags))
+            if tf_total > 0.0:
+                bm25 += idf[tidx] * (tf_total * (k1 + 1.0)) / (tf_total + k1)
+        if covered >= needed:
+            # Negative rank mirrors FTS5 BM25 sign convention (lower = better).
+            scored.append((-covered, -bm25, str(row["asset_id"]), row))
+
+    scored.sort(key=lambda item: (item[0], item[1], item[2]))
+    start = max(int(query.offset), 0)
+    end = start + max(int(query.limit), 0)
+    page = scored[start:end]
+    hits = [
+        _hit(
+            {
+                "asset_id": row["asset_id"],
+                "kind": row["kind"],
+                "title": row["title"],
+                "level": row["level"],
+                "method": row["method"],
+                "locator": row["locator"],
+                "text": row["text"],
+                "fields_json": row["fields_json"],
+                "tags_json": row["tags_json"],
+                "evidence_json": row["evidence_json"],
+                "score": neg_bm25,
+                "covered": -neg_cov,
+            },
+            query.text,
+            n_terms,
+        )
+        for neg_cov, neg_bm25, _aid, row in page
+    ]
+    for asset_id, files in store.asset_files([hit["asset_id"] for hit in hits]).items():
+        for hit in hits:
+            if hit["asset_id"] == asset_id:
+                hit["files"] = files
+    total = len(scored) if count_total else len(hits)
+    return hits, total
+
+
 def _run_search(
     store: Store, query: SearchQuery, *, count_total: bool = True
 ) -> tuple[list[dict[str, Any]], int]:
     """Internal search runner with optional skip of ``COUNT(*) OVER()`` for discarded totals."""
+    fast = _small_set_filtered_search(store, query, count_total=count_total)
+    if fast is not None:
+        return fast
     sql = build_query(store, query)
     covered = _COVERED if sql.has_text else ""
     conn = store.conn
@@ -822,11 +1247,78 @@ def _short_path(rel_path: str) -> str:
     return "/".join(norm.split("/")[-2:])
 
 
-def _rerank_passage(kind: str, title: str, text: str, rel_path: str, query_text: str | None = None) -> str:
+def _batch_parent_context(
+    store: Store,
+    candidate_ids: Sequence[str],
+    texts_map: dict[str, tuple[str, str, str, str]],
+    max_chars: int = _PARENT_CTX_MAX_CHARS,
+) -> dict[str, str]:
+    """Fetch compact same-file overview headers for short section/table candidates in one SQL query."""
+    short_ids = [
+        aid for aid in dict.fromkeys(candidate_ids)
+        if texts_map.get(aid, ("", "", "", ""))[0] in ("section", "table")
+        and len(texts_map.get(aid, ("", "", "", ""))[2]) <= max_chars
+    ]
+    if not short_ids:
+        return {}
+    marks = ",".join("?" * len(short_ids))
+    rows = store.conn.execute(
+        f"SELECT fa_c.asset_id AS cand_id, a_s.kind AS sib_kind, a_s.locator AS sib_loc, "
+        f"a_s.title AS sib_title, a_s.text AS sib_text, fa_s.ordinal AS sib_ord "
+        f"FROM file_assets fa_c "
+        f"JOIN file_assets fa_s ON fa_s.file_id = fa_c.file_id AND fa_s.asset_id != fa_c.asset_id "
+        f"JOIN assets a_s ON a_s.asset_id = fa_s.asset_id "
+        f"WHERE fa_c.asset_id IN ({marks}) "
+        f"  AND (a_s.kind = 'document' OR a_s.locator IN ('root', 's1', 's2', 'p1', 'slide-1'))",
+        short_ids,
+    ).fetchall()
+    best: dict[str, tuple[int, str, str]] = {}
+    for row in rows:
+        cid = str(row["cand_id"])
+        kind = row["sib_kind"] or ""
+        loc = (row["sib_loc"] or "").lower()
+        sib_ord = int(row["sib_ord"]) if row["sib_ord"] is not None else 999
+        if kind == "document":
+            prio = 0
+        elif loc in ("root", "s1", "p1", "slide-1"):
+            prio = 1
+        elif loc == "s2":
+            prio = 2
+        else:
+            prio = 3 + min(sib_ord, 10)
+        sib_title = " ".join((row["sib_title"] or "").split())
+        sib_text = " ".join((row["sib_text"] or "").split())[:180]
+        cur = best.get(cid)
+        if cur is None or prio < cur[0]:
+            best[cid] = (prio, sib_title, sib_text)
+    out: dict[str, str] = {}
+    for cid, (_prio, sib_title, sib_text) in best.items():
+        if sib_title and sib_text and not sib_text.lower().startswith(sib_title.lower()):
+            header = f"{sib_title}: {sib_text}"
+        else:
+            header = sib_text or sib_title
+        header = header.strip()
+        if header:
+            out[cid] = header[:_PARENT_CTX_TOTAL_CHARS]
+    return out
+
+
+def _rerank_passage(
+    kind: str,
+    title: str,
+    text: str,
+    rel_path: str,
+    query_text: str | None = None,
+    parent_context: str = "",
+) -> str:
     windowed = _query_centered_window(text, query_text, max_chars=_RERANK_WINDOW_CHARS)
     body = embed_text(title, windowed)
     short = _short_path(rel_path)
     header = f"[{kind}] {short}".strip() if short else f"[{kind}]"
+    if parent_context:
+        ctx = " ".join(parent_context.split())[:_PARENT_CTX_TOTAL_CHARS]
+        if ctx:
+            return f"{header} | Context: {ctx} | {body}" if body else f"{header} | Context: {ctx}"
     return f"{header} | {body}" if body else header
 
 
@@ -971,8 +1463,9 @@ def hybrid_search(
     alias_vec: list[tuple[str, float]] = []
     if alias_text:
         alias_pool = max(pool // 2, 30)
+        pruned_alias_text = _prune_alias_terms(store, alias_text)
         alias_hits, _ = _run_search(
-            store, replace(query, text=alias_text, limit=alias_pool, offset=0), count_total=False
+            store, replace(query, text=pruned_alias_text, limit=alias_pool, offset=0), count_total=False
         )
         alias_vec = vector_rank(store, encoder, alias_text, k=alias_pool, allowed_ids=allowed)
     if not vec_ranked and not alias_vec and reranker is None:
@@ -1018,14 +1511,6 @@ def hybrid_search(
         votes[aid] = votes.get(aid, 0.0) + w_alias_vec / (60 + pos + 1)
     fused_raw = sorted(votes.items(), key=lambda item: -item[1])
     fused = _dedupe_items(fused_raw, lambda item: item[0], texts_map, clusters)
-    sib_boosts = _sibling_context_boosts(
-        store,
-        [aid for aid, _score in fused[:_SIBLING_TOP_CANDIDATES]],
-        texts_map,
-        query.text,
-        extra_synonyms=extra_synonyms,
-        expand=expand,
-    )
 
     final_order: list[tuple[str, float, float | None]]
     if reranker is not None and fused and query.offset < max(need, 16):
@@ -1088,8 +1573,13 @@ def hybrid_search(
                 break
             _add_pool(aid, allow_overflow_record=True)
 
+        parent_ctx = _batch_parent_context(store, rerank_ids, texts_map)
         passages = [
-            _rerank_passage(*texts_map.get(aid, ("", "", "", "")), query_text=query.text)
+            _rerank_passage(
+                *texts_map.get(aid, ("", "", "", "")),
+                query_text=query.text,
+                parent_context=parent_ctx.get(aid, ""),
+            )
             for aid in rerank_ids
         ]
         rr_scores = _rerank_with_cache(store, reranker, query.text, passages)
@@ -1124,13 +1614,31 @@ def hybrid_search(
                         break
             if not more:
                 break
+            parent_ctx.update(_batch_parent_context(store, more, texts_map))
             deeper = _rerank_with_cache(
                 store,
                 reranker,
                 query.text,
-                [_rerank_passage(*texts_map.get(aid, ("", "", "", "")), query_text=query.text) for aid in more],
+                [
+                    _rerank_passage(
+                        *texts_map.get(aid, ("", "", "", "")),
+                        query_text=query.text,
+                        parent_context=parent_ctx.get(aid, ""),
+                    )
+                    for aid in more
+                ],
             )
             reranked.update(zip(more, (float(rr) for rr in deeper), strict=True))
+        # Compute sibling context boosts over the entire reranked pool (including deepening / avec hits).
+        sib_boosts = _sibling_context_boosts(
+            store,
+            list(reranked),
+            texts_map,
+            query.text,
+            extra_synonyms=extra_synonyms,
+            expand=expand,
+            max_candidates=None,
+        )
         # The partial-coverage and alias bonuses are relative to how confident the
         # reranker is about the best of what it read. An absolute bonus decided the
         # order wherever the reranker found nothing strongly relevant: every score
@@ -1152,20 +1660,36 @@ def hybrid_search(
                 chunk,
             ):
                 tiers[str(row["asset_id"])] = row["tier"] or ""
+        alias_query_terms = match_terms(alias_text) if alias_text else []
+        is_nat_q = _is_natural_question(query.text)
+        weak_penalty_amt = 0.07 if is_nat_q else 0.04
         rescored: list[tuple[str, float, float]] = []
         for aid, rr in reranked.items():
             cov = cov_by_id.get(aid, 0.0)
             word_bonus = (0.15 * cov) if cov >= 0.99 else (0.05 * cov * confidence)
-            alias_bonus = 0.08 * (alias_cov_by_id.get(aid, 0.0) ** 2) * confidence
+            acov = alias_cov_by_id.get(aid, 0.0)
+            kind, title, text, rel_path = texts_map.get(aid, ("", "", "", ""))
+            if acov == 0.0 and alias_query_terms:
+                doc_tokens = set(tokenize(f"{title}\n{text}"))
+                doc_stems = {_porter_stem(t) for t in doc_tokens if t.isascii() and t.isalpha()}
+                hit_count = sum(
+                    1 for term in alias_query_terms if _term_matches_doc(term, doc_tokens, doc_stems)
+                )
+                acov = max(acov, hit_count / len(alias_query_terms))
+            alias_bonus = 0.08 * (acov ** 2) * confidence
             bonus = max(word_bonus, alias_bonus)
-            kind = texts_map.get(aid, ("", "", "", ""))[0]
             # A dump record and a stand-in-channel run or trial are weak evidence of what was
             # actually designed: every other consumer of the library treats them as
             # second-class (the prior pack leaves stand-in points out, the spec
             # finder skips them), so the ranking does not hand them a page place
-            # over a passage that answers the question.
-            weak_penalty = 0.04 if (not query.kinds and (kind == "record" or (
-                kind in ("design_run", "eval_point") and tiers.get(aid) == "fake"))) else 0.0
+            # over a passage that answers the question. Natural-language questions also
+            # weakly penalize raw .log files.
+            is_weak = (
+                kind == "record"
+                or (kind in ("design_run", "eval_point") and tiers.get(aid) == "fake")
+                or (is_nat_q and rel_path.lower().endswith(".log"))
+            )
+            weak_penalty = weak_penalty_amt if (not query.kinds and is_weak) else 0.0
             sib_bonus = sib_boosts.get(aid, 0.0)
             rescored.append((aid, 0.85 * float(rr) + bonus + sib_bonus - weak_penalty, float(rr)))
         rescored.sort(key=lambda item: -item[1])
@@ -1183,6 +1707,14 @@ def hybrid_search(
                     tail_s = (min_rescored - 1e-3) - (1.0 - ratio) * 0.1
                 final_order.append((aid, tail_s, None))
     else:
+        sib_boosts = _sibling_context_boosts(
+            store,
+            [aid for aid, _score in fused[:_SIBLING_TOP_CANDIDATES]],
+            texts_map,
+            query.text,
+            extra_synonyms=extra_synonyms,
+            expand=expand,
+        )
         if sib_boosts:
             base_rrf = fused[0][1] if fused else 0.0
             boosted = [(aid, rrf_score + sib_boosts.get(aid, 0.0) * base_rrf * 2.0, None) for aid, rrf_score in fused]
