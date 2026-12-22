@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "design-kb"
-version = "0.7.0"
+version = "0.7.1"
 description = "Local-first, plugin-based knowledge base for engineering design files."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -89,6 +89,9 @@ kb = "design_kb.plugins.rfauto:rfauto_kb_hook"
 
 [project.entry-points."rfauto.candidate_gates"]
 rfauto_kb = "design_kb.plugins.rfauto:rfauto_kb_gate"
+
+[project.entry-points."rfauto.priors"]
+rfauto-kb = "design_kb.plugins.rfauto:rfauto_kb_prior"
 
 [project.urls]
 Homepage = "https://github.com/geer1895/rfauto-kb"

@@ -7,14 +7,23 @@ from .registry import (
     discover_plugin_features,
     discover_plugins,
 )
-from .rfauto import RfAutoKbGate, RfAutoKbHook, rfauto_kb_gate, rfauto_kb_hook
+from .rfauto import (
+    RfAutoKbGate,
+    RfAutoKbHook,
+    RfAutoKbPrior,
+    rfauto_kb_gate,
+    rfauto_kb_hook,
+    rfauto_kb_prior,
+)
 
 __all__ = [
     "PLUGIN_ENTRY_POINT_GROUP",
     "RfAutoKbGate",
     "RfAutoKbHook",
+    "RfAutoKbPrior",
     "discover_plugin_features",
     "discover_plugins",
     "rfauto_kb_gate",
     "rfauto_kb_hook",
+    "rfauto_kb_prior",
 ]

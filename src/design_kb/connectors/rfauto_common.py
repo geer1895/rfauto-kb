@@ -26,6 +26,7 @@ META_KEYS_KEPT = (
     "aedt_version", "ads_version", "seed", "optuna_seed", "timestamp", "model", "adapter",
     "status", "study_name", "algorithm", "wall_s", "mesh_resolution_mm", "freq_range_ghz",
     "solver_versions", "os", "source", "metrics",
+    "substrate_er", "substrate_h_mm", "substrate_structured", "param_bounds",
 )
 # Never stored, whatever they are nested in.
 SENSITIVE_KEYS = frozenset(
@@ -44,7 +45,7 @@ _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 # Solver channels that mean "a real electromagnetic or circuit solver ran".
 _ENGINES = (
     "fake", "openems", "hfss", "ads", "comsol", "elmer", "ngspice", "xyce", "meep", "palace",
-    "qucsatorrf", "ngsolve", "fdtdx", "mmt", "kicad", "vna", "icepak", "q3d", "aeds",
+    "qucsatorrf", "ngsolve", "fdtdx", "mmt", "kicad", "vna", "icepak", "q3d", "aeds", "helm",
 )
 _ENGINE_PATTERNS = tuple(
     (engine, re.compile(rf"(?<![a-z0-9]){re.escape(engine)}(?![a-z0-9])"))

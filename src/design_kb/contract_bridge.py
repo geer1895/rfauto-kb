@@ -33,7 +33,7 @@ def _extract_summary(report_dict: Mapping[str, Any]) -> dict[str, Any]:
     failed_checks: list[str] = []
     for item in report_dict.get("results", ()) or ():
         if isinstance(item, Mapping) and str(item.get("status", "")).upper() == "FAIL":
-            cid = str(item.get("check_id") or item.get("name") or "unknown")
+            cid = str(item.get("rule_id") or item.get("check_id") or item.get("name") or "unknown")
             failed_checks.append(cid)
     return {
         "available": True,

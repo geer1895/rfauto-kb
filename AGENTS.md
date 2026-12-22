@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.7.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.7.1
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -70,10 +70,11 @@ Note: always pass `--home` **before** the subcommand.
 - Optional entry points exported in `pyproject.toml`:
   - `rfauto.hooks`: `kb = "design_kb.plugins.rfauto:rfauto_kb_hook"` (pre-instantiated singleton)
   - `rfauto.candidate_gates`: `rfauto_kb = "design_kb.plugins.rfauto:rfauto_kb_gate"` (pre-instantiated singleton, strictly `bool` values)
+  - `rfauto.priors`: `rfauto-kb = "design_kb.plugins.rfauto:rfauto_kb_prior"` (pre-instantiated read-only singleton)
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`. Physically invalid records stay indexed with `physics_verified: false` and are excluded by default from priors/finder/dataset exports.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Key Modules (`v0.7.0`)
+## Key Modules (`v0.7.1`)
 
 - `orchestrator.py` (manifest, progressive MCP tool discovery, pre-simulation design brief), `bench.py` (read-only latency probes), `duckdb_bridge.py` (optional `[analytics]` DuckDB engine with SQLite fallback), `muvera.py` (MUVERA FDE encoding), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py` (HFSS/openEMS convergence telemetry), `datasheet_compare.py` (citation-locked compare matrix), and `rational_fingerprint.py` (poles/`Q`/transmission zeros).
 

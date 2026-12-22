@@ -4,6 +4,21 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.7.1 - 2026-12-22
+
+Cross-family contract alignment for `rfauto.priors`, cold-start candidate gating, `model_type` compatibility, `rule_id` extraction, and F-020 / `helm` solver recognition.
+
+### Added
+
+- **`rfauto.priors` Entry Point (`plugins/rfauto.py`, `plugins/__init__.py`, `pyproject.toml`)**: added stateless `RfAutoKbPrior` / `rfauto_kb_prior` singleton (`name="rfauto-kb"`) backed strictly by read-only (`?mode=ro`) `build_prior_spec`, never creating `~/.design-kb`, returning `recorded_bounds`, flattened `diverse_seeds`, and `pibo_prior_density` marked `derived=True` and `not_a_solver_result=True`.
+- **Structured Run Metadata & `helm` Recognition (`connectors/rfauto_common.py`)**: kept F-020 keys (`substrate_er`, `substrate_h_mm`, `substrate_structured`, `param_bounds`) in `META_KEYS_KEPT` and added `"helm"` to `_ENGINES` so `fidelity_tier("rfauto-helm") == "helm"`.
+
+### Fixed
+
+- **Cold-Start Candidate Gate (`plugins/rfauto.py`)**: `RfAutoKbGate.check` still rejects `physics_verified=False` (including `numpy.bool_`), keeps `rfauto_kb_has_prior: True` when prior exists, and allows cold starts by returning `rfauto_kb_cold_start_allowed: True` by default (returning `rfauto_kb_has_prior: False` only when `require_kb_prior=True`).
+- **`model_type` Alias Compatibility (`plugins/rfauto.py`)**: `RfAutoKbHook._handle_pre_solve` and `RfAutoKbGate.check` now resolve `template` / `template_family` / `model_type`.
+- **`rule_id` Extraction (`contract_bridge.py`)**: `_extract_summary` now reads `rule_id` first before falling back to `check_id`, `name`, or `"unknown"`.
+
 ## 0.7.0 - 2026-12-21
 
 Orchestrator readiness, DuckDB `[analytics]` opt-in, vectorized EM manifold, MUVERA FDE & exact MaxScore/WAND sparse indexing, S-parameter causality & 4-port mixed-mode telemetry, solver convergence telemetry, citation-locked datasheet comparison, rational pole/`Q`/zero fingerprints, 30 built-in features (18 Default ON / 12 Default OFF), 49/7 MCP tools, and Loop Bench v6.2.

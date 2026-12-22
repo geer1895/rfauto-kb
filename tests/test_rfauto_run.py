@@ -445,3 +445,33 @@ def test_stats_group_a_query_by_one_field(lake) -> None:
     assert {group["value"]: group["count"] for group in grouped} == {
         None: 3, "rogers4350b_h0.508": 1,
     }
+
+
+def test_f020_meta_keys_and_helm_fidelity_tier(tmp_path: Path) -> None:
+    from design_kb.connectors.rfauto_common import META_KEYS_KEPT, fidelity_tier, load_meta
+
+    for key in ("substrate_er", "substrate_h_mm", "substrate_structured", "param_bounds"):
+        assert key in META_KEYS_KEPT
+
+    meta_path = tmp_path / "meta.json"
+    _dump(
+        meta_path,
+        {
+            "run_id": "helm_01",
+            "adapter": "rfauto-helm",
+            "substrate_er": 3.55,
+            "substrate_h_mm": 0.508,
+            "substrate_structured": {"name": "RO4350B", "er": 3.55, "h_mm": 0.508},
+            "param_bounds": {"w_mm": {"low": 0.5, "high": 2.0}},
+        },
+    )
+    kept, error = load_meta(meta_path)
+    assert error is None and kept is not None
+    assert kept["substrate_er"] == 3.55
+    assert kept["substrate_h_mm"] == 0.508
+    assert kept["substrate_structured"] == {"name": "RO4350B", "er": 3.55, "h_mm": 0.508}
+    assert kept["param_bounds"] == {"w_mm": {"low": 0.5, "high": 2.0}}
+
+    assert fidelity_tier("rfauto-helm") == "helm"
+    assert fidelity_tier("helm") == "helm"
+    assert fidelity_tier("rfauto-helm+hfss") == "mixed"

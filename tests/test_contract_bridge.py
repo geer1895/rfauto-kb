@@ -62,3 +62,22 @@ def test_filter_verified_assets_excludes_only_false_by_default() -> None:
     assert is_contract_verified(items[0]) is True
     assert is_contract_verified(items[1]) is None
     assert is_contract_verified(items[2]) is False
+
+
+def test_extract_summary_prefers_rule_id_over_check_id_and_name() -> None:
+    from design_kb.contract_bridge import _extract_summary
+
+    summary = _extract_summary(
+        {
+            "overall_status": "FAIL",
+            "forensics_clean": False,
+            "results": [
+                {"rule_id": "RF-PASS-01", "check_id": "legacy_id", "name": "Legacy", "status": "FAIL"},
+                {"check_id": "reciprocity", "name": "Reciprocity", "status": "FAIL"},
+                {"name": "causality", "status": "FAIL"},
+                {"status": "FAIL"},
+                {"rule_id": "RF-OK-01", "status": "PASS"},
+            ],
+        }
+    )
+    assert summary["failed_checks"] == ["RF-PASS-01", "reciprocity", "causality", "unknown"]

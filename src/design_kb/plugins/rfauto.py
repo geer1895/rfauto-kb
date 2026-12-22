@@ -3,6 +3,7 @@
 Entry points exported via ``pyproject.toml``:
 - ``rfauto.hooks``           -> ``rfauto_kb_hook`` (pre-instantiated stateless singleton)
 - ``rfauto.candidate_gates`` -> ``rfauto_kb_gate`` (pre-instantiated stateless singleton)
+- ``rfauto.priors``          -> ``rfauto_kb_prior`` (pre-instantiated stateless singleton)
 
 Never silently creates ``~/.design-kb``; operates only when an existing library is
 explicitly configured via ``payload["dkb_home"]`` or the ``DKB_HOME`` environment variable.
@@ -10,6 +11,7 @@ explicitly configured via ``payload["dkb_home"]`` or the ``DKB_HOME`` environmen
 
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 from collections.abc import Mapping
@@ -21,6 +23,24 @@ from ..store import Store
 
 _RECEIPT_REL_VALID = "validated_by"
 _RECEIPT_REL_REFUTED = "refuted_by"
+
+
+def _is_finite_number(value: Any) -> bool:
+    if isinstance(value, (bool, str, bytes)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _resolve_template(data: Mapping[str, Any], *, include_family: bool = False) -> str:
+    raw = data.get("template") or data.get("template_family")
+    if not raw and include_family:
+        raw = data.get("family")
+    if not raw:
+        raw = data.get("model_type")
+    return str(raw or "").strip()
 
 
 def _resolve_library_home(payload: Mapping[str, Any] | None = None) -> Path | None:
@@ -100,7 +120,7 @@ class RfAutoKbHook:
     def _handle_pre_solve(
         self, home: Path, event: str, payload: Mapping[str, Any]
     ) -> dict[str, Any]:
-        template = str(payload.get("template") or payload.get("template_family") or "").strip()
+        template = _resolve_template(payload)
         band = str(payload.get("band") or "").strip()
         substrate = str(payload.get("substrate") or "").strip()
         limit = int(payload.get("limit") or 10)
@@ -205,7 +225,7 @@ class RfAutoKbGate:
                 "rfauto_kb_physics_verified": False,
             }
 
-        template = str(data.get("template") or data.get("template_family") or "").strip()
+        template = _resolve_template(data)
         if not template:
             return {"rfauto_kb_applicable": True}
 
@@ -217,9 +237,19 @@ class RfAutoKbGate:
                 exclude_unverified=True,
                 limit=1,
             )
+            if known_good:
+                return {
+                    "rfauto_kb_applicable": True,
+                    "rfauto_kb_has_prior": True,
+                }
+            if bool(data.get("require_kb_prior", False)):
+                return {
+                    "rfauto_kb_applicable": True,
+                    "rfauto_kb_has_prior": False,
+                }
             return {
                 "rfauto_kb_applicable": True,
-                "rfauto_kb_has_prior": bool(known_good),
+                "rfauto_kb_cold_start_allowed": True,
             }
         finally:
             store.close()
@@ -227,6 +257,125 @@ class RfAutoKbGate:
     __call__ = check
 
 
+class RfAutoKbPrior:
+    """Stateless ``rfauto.priors`` plugin backed strictly by read-only ``build_prior_spec``."""
+
+    name: str = "rfauto-kb"
+
+    def query_priors(self, query: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        data: Mapping[str, Any] = query if isinstance(query, Mapping) else {}
+        home = _resolve_library_home(data)
+        if home is None:
+            return {
+                "recorded_bounds": {},
+                "diverse_seeds": [],
+                "pibo_prior_density": None,
+                "derived": True,
+                "not_a_solver_result": True,
+                "skipped": True,
+                "reason": "no_library_configured",
+            }
+        template = _resolve_template(data, include_family=True)
+        if not template:
+            return {
+                "recorded_bounds": {},
+                "diverse_seeds": [],
+                "pibo_prior_density": None,
+                "derived": True,
+                "not_a_solver_result": True,
+                "skipped": True,
+                "reason": "missing_template",
+            }
+
+        kwargs: dict[str, Any] = {
+            "include_unverified": bool(data.get("include_unverified", False)),
+        }
+        target_bounds = data.get("target_bounds")
+        if isinstance(target_bounds, Mapping) and target_bounds:
+            kwargs["target_bounds"] = dict(target_bounds)
+        band_ghz = data.get("band_ghz")
+        if (
+            isinstance(band_ghz, (list, tuple))
+            and len(band_ghz) == 2
+            and _is_finite_number(band_ghz[0])
+            and _is_finite_number(band_ghz[1])
+        ):
+            kwargs["band_ghz"] = [float(band_ghz[0]), float(band_ghz[1])]
+        f0_ghz = data.get("f0_ghz")
+        if _is_finite_number(f0_ghz):
+            kwargs["f0_ghz"] = float(f0_ghz)
+        substrate = data.get("substrate")
+        if isinstance(substrate, str) and substrate.strip():
+            kwargs["substrate"] = substrate.strip()
+        fidelity = data.get("fidelity")
+        if isinstance(fidelity, str) and fidelity.strip():
+            kwargs["fidelity"] = fidelity.strip()
+        if "allow_fake" in data:
+            kwargs["allow_fake"] = bool(data.get("allow_fake"))
+        top_k = data.get("top_k")
+        if _is_finite_number(top_k) and int(top_k) >= 1:
+            kwargs["top_k"] = int(top_k)
+        n_seeds = data.get("n_diverse_seeds")
+        if _is_finite_number(n_seeds) and int(n_seeds) >= 0:
+            kwargs["n_diverse_seeds"] = int(n_seeds)
+
+        from ..prior_export import build_prior_spec
+
+        store = _open_readonly_store(home / "dkb.sqlite3")
+        try:
+            spec = build_prior_spec(store, template, **kwargs)
+        finally:
+            store.close()
+
+        recorded_bounds: dict[str, dict[str, Any]] = {}
+        raw_space = spec.get("optuna_search_space")
+        if isinstance(raw_space, Mapping):
+            for name, span in raw_space.items():
+                if not isinstance(span, Mapping):
+                    continue
+                lo_raw, hi_raw = span.get("low"), span.get("high")
+                if not (_is_finite_number(lo_raw) and _is_finite_number(hi_raw)):
+                    continue
+                lo, hi = float(lo_raw), float(hi_raw)
+                if lo < hi:
+                    recorded_bounds[str(name)] = {"low": lo, "high": hi, "log": False}
+
+        diverse_seeds: list[dict[str, float]] = []
+        for item in spec.get("diverse_seeds") or ():
+            params = item.get("params") if isinstance(item, Mapping) else None
+            if not isinstance(params, Mapping):
+                continue
+            flat: dict[str, float] = {
+                str(k): float(v) for k, v in params.items() if _is_finite_number(v)
+            }
+            if flat:
+                diverse_seeds.append(flat)
+
+        raw_pibo = spec.get("pibo_priors")
+        pibo_prior_density: dict[str, Any] | None
+        if isinstance(raw_pibo, Mapping) and raw_pibo:
+            pibo_prior_density = {
+                "distribution": "truncnorm",
+                "params": dict(raw_pibo),
+                "derived": True,
+                "not_a_solver_result": True,
+            }
+        else:
+            pibo_prior_density = None
+
+        return {
+            "recorded_bounds": recorded_bounds,
+            "diverse_seeds": diverse_seeds,
+            "pibo_prior_density": pibo_prior_density,
+            "derived": True,
+            "not_a_solver_result": True,
+            "fallback": bool(spec.get("fallback", False)),
+            "citations": list(spec.get("citations") or []),
+            "skipped": False,
+        }
+
+
 # Pre-instantiated stateless singletons exported via entry points.
 rfauto_kb_hook = RfAutoKbHook()
 rfauto_kb_gate = RfAutoKbGate()
+rfauto_kb_prior = RfAutoKbPrior()
