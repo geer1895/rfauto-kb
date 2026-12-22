@@ -1012,3 +1012,79 @@ def _read_mineru_marker(backend: str, pdfium, ctx: ExtractContext) -> Iterable[A
         yield from _read_default(pdfium, ctx, backend_note=reason)
         return
     yield from drafts
+
+
+def extract_pdf_figure_curves(
+    pdf_path: str | Path,
+    *,
+    page_no: int | None = None,
+    param: str = "S11",
+    trace_color: str = "auto",
+    n_points: int = 101,
+    fallback_axes: tuple[float, float, float, float] | None = None,
+) -> dict[str, Any]:
+    """Bridge PDF embedded/rendered figures into ``plot_digitizer.digitize_image_auto``.
+
+    Optional ``pypdfium2`` and ``Pillow`` are strictly lazy-imported. When missing,
+    returns ``available=False`` honestly without raising.
+    """
+    import tempfile
+
+    base: dict[str, Any] = {
+        "available": False,
+        "source": str(pdf_path),
+        "figures": [],
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+    target = Path(pdf_path)
+    if not target.is_file():
+        return {**base, "reason": f"pdf not found: {target.name}"}
+    try:
+        pdfium = import_module("pypdfium2")
+        from PIL import Image  # noqa: F401
+    except ImportError as exc:
+        return {**base, "reason": f"optional dependency unavailable: {exc}"}
+
+    from ..plot_digitizer import digitize_image_auto
+
+    results: list[dict[str, Any]] = []
+    doc = pdfium.PdfDocument(str(target))
+    try:
+        total_pages = len(doc)
+        if page_no is not None:
+            idx_list = [page_no - 1] if 1 <= page_no <= total_pages else []
+        else:
+            idx_list = list(range(total_pages))
+        with tempfile.TemporaryDirectory() as td:
+            for p_idx in idx_list:
+                page = doc[p_idx]
+                bitmap = page.render(scale=OCR_SCALE)
+                pil_img = bitmap.to_pil()
+                img_path = Path(td) / f"page_{p_idx + 1}.png"
+                pil_img.save(img_path)
+                try:
+                    dig = digitize_image_auto(
+                        img_path,
+                        param=param,
+                        trace_color=trace_color,
+                        n_points=n_points,
+                        fallback_axes=fallback_axes,
+                    )
+                    results.append({"page_no": p_idx + 1, "digitized": dig})
+                except ValueError as exc:
+                    results.append({"page_no": p_idx + 1, "error": str(exc)})
+                finally:
+                    page.close()
+    finally:
+        doc.close()
+
+    return {
+        "available": True,
+        "source": target.name,
+        "figures": results,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }

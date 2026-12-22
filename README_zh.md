@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `.rfkb-pack v3`（`SCHEMA_V3 = "dkb.pack.v3"`）五表无损往返与隔离投影表（`pack_priors`、`pack_waveform_features`、`pack_hypergraph`，SQLite schema v12）、增量游标元数据、归一化频率跨频段形状检索（`u = (f - f0) / BW`，`dkb wave-search --normalized`）并正式激活 `rational_fingerprint`（数据库索引、CLI `dkb wave-fingerprint` 与 MCP `dkb_wave_fingerprint`）；优化了 `import_rfpack` 自动物化内嵌 `.sNp` 波形/特征/极点零点指纹、填充派生 `design_facets` 并兼容 `.rfpack.zip v2` 可选键（`farfield`、`budget_context`、`thermal_drift`、`calibration_profile`、`causal_receipt`）；以及对于内置功能默认开关（共 31 项：20 默认开启 / 11 默认关闭）与 MCP 工具面（full 56 / compact 7）和版本文档实现了更改。目前版本 v0.4.0。
+更新日志：本次更新了色散 Buckingham-Pi 无量纲尺度不变检索（`Hammerstad-Jensen` + `Kirschning-Jansen`，`dkb dimensionless --dispersive`）与 `RfAutoKbPrior.query_priors` 冷启动自动回退、纯标准库复数有理 Vector Fitting / Sanathanan-Koerner 极零点拟合与折叠 `N+2` 耦合矩阵 `M_ij` 提取（`dkb wave-fingerprint --vf --coupling-matrix`）、可选 OCR 自动坐标轴推断与 PDF 提图对接 `datasheet_compare`，以及完整只读 `contract_bridge`（`check`、`feasibility`、`rfpack-inspect`）；优化了 `2.4 GHz FR4` 至 `10 GHz / 28 GHz` 同构先验跨频段投影并保持核心必选依赖严格为 2 项（`typer`、`pyyaml`）；以及对于版本文档与元数据实现了更改（MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v0.5.0。

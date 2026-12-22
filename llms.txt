@@ -24,7 +24,8 @@
 - `dkb --home <lib> case wilkinson_power_divider --json`
 - `dkb --home <lib> accelerate wilkinson_power_divider --json`
 - `dkb --home <lib> import-rfpack bundle.rfpack.zip --json`
-- `dkb --home <lib> wave-fingerprint filter.s2p --port-pair 2,1 --json`
+- `dkb --home <lib> dimensionless wilkinson_power_divider --f0 10 --er 3.55 --dispersive --json`
+- `dkb --home <lib> wave-fingerprint filter.s2p --port-pair 2,1 --vf --coupling-matrix --json`
 - `dkb --home <lib> wave-search --curve-file filter.s2p --normalized --json`
 - `dkb --home <lib> export-trajectories --format sft --out trajectories.jsonl --json`
 - `dkb --home <lib> digitize plot.png --f-min 1 --f-max 6 --y-min -40 --y-max 0 --out-snp draft.s1p --json`
@@ -32,5 +33,5 @@
 - `dkb --home <lib> serve --port 8766`
 
 ## Installation (GitHub-Only, No PyPI)
-- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.4.0
+- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.5.0
 - Source: `git clone https://github.com/geer1895/rfauto-kb.git && cd rfauto-kb && pip install -e "."`

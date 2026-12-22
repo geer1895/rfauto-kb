@@ -324,32 +324,98 @@ class RfAutoKbPrior:
         store = _open_readonly_store(home / "dkb.sqlite3")
         try:
             spec = build_prior_spec(store, template, **kwargs)
+            recorded_bounds: dict[str, dict[str, Any]] = {}
+            raw_space = spec.get("optuna_search_space")
+            if isinstance(raw_space, Mapping):
+                for name, span in raw_space.items():
+                    if not isinstance(span, Mapping):
+                        continue
+                    lo_raw, hi_raw = span.get("low"), span.get("high")
+                    if not (_is_finite_number(lo_raw) and _is_finite_number(hi_raw)):
+                        continue
+                    lo, hi = float(lo_raw), float(hi_raw)
+                    if lo < hi:
+                        recorded_bounds[str(name)] = {"low": lo, "high": hi, "log": False}
+
+            diverse_seeds: list[dict[str, float]] = []
+            for item in spec.get("diverse_seeds") or ():
+                params = item.get("params") if isinstance(item, Mapping) else None
+                if not isinstance(params, Mapping):
+                    continue
+                flat: dict[str, float] = {
+                    str(k): float(v) for k, v in params.items() if _is_finite_number(v)
+                }
+                if flat:
+                    diverse_seeds.append(flat)
+
+            cross_band_projected = False
+            pi_summary: dict[str, Any] | None = None
+            citations = list(spec.get("citations") or [])
+            fallback_flag = bool(spec.get("fallback", False))
+
+            # Cold-start fallback: when exact band/substrate has no recorded bounds,
+            # project isomorphic analogs via dispersive Buckingham-Pi (Hammerstad-Jensen + Kirschning-Jansen).
+            if not recorded_bounds and (
+                "f0_ghz" in kwargs or "band_ghz" in kwargs
+            ):
+                from ..dimensionless import (
+                    resolve_substrate_constants,
+                    search_buckingham_pi_analogs,
+                )
+
+                target_f0 = kwargs.get("f0_ghz")
+                if target_f0 is None and "band_ghz" in kwargs:
+                    bg = kwargs["band_ghz"]
+                    target_f0 = 0.5 * (bg[0] + bg[1])
+                raw_er = data.get("er") if _is_finite_number(data.get("er")) else None
+                raw_h = data.get("h_mm") if _is_finite_number(data.get("h_mm")) else None
+                target_er, target_h, _sub_src = resolve_substrate_constants(
+                    kwargs.get("substrate"),
+                    er=float(raw_er) if raw_er is not None else None,
+                    h_mm=float(raw_h) if raw_h is not None else None,
+                )
+                if target_f0 is not None and target_er is not None:
+                    pi_res = search_buckingham_pi_analogs(
+                        store,
+                        template=template,
+                        target_f0_ghz=float(target_f0),
+                        target_er=float(target_er),
+                        target_h_mm=target_h,
+                        top_k=int(kwargs.get("top_k", 10)),
+                        allow_fake=bool(kwargs.get("allow_fake", False)),
+                    )
+                    if pi_res["projected_starting_ranges"]:
+                        cross_band_projected = True
+                        fallback_flag = True
+                        citations = list(pi_res["citations"])
+                        pi_summary = {
+                            "derived_method": pi_res["derived_method"],
+                            "query": pi_res["query"],
+                            "returned_count": pi_res["returned_count"],
+                        }
+                        for pname, span in pi_res["projected_starting_ranges"].items():
+                            lo = float(span["min_mm"])
+                            hi = float(span["max_mm"])
+                            if lo >= hi:
+                                mid = float(span["median_mm"])
+                                lo, hi = mid * 0.85, mid * 1.15
+                            if lo < hi:
+                                recorded_bounds[pname] = {
+                                    "low": round(lo, 6),
+                                    "high": round(hi, 6),
+                                    "log": False,
+                                    "cross_band_projected": True,
+                                }
+                        for analog in pi_res["analogs"][: max(1, int(kwargs.get("n_diverse_seeds", 3)))]:
+                            proj_seed = {
+                                pk: float(pinfo["value_mm"])
+                                for pk, pinfo in (analog.get("projected_params") or {}).items()
+                                if _is_finite_number(pinfo.get("value_mm"))
+                            }
+                            if proj_seed:
+                                diverse_seeds.append(proj_seed)
         finally:
             store.close()
-
-        recorded_bounds: dict[str, dict[str, Any]] = {}
-        raw_space = spec.get("optuna_search_space")
-        if isinstance(raw_space, Mapping):
-            for name, span in raw_space.items():
-                if not isinstance(span, Mapping):
-                    continue
-                lo_raw, hi_raw = span.get("low"), span.get("high")
-                if not (_is_finite_number(lo_raw) and _is_finite_number(hi_raw)):
-                    continue
-                lo, hi = float(lo_raw), float(hi_raw)
-                if lo < hi:
-                    recorded_bounds[str(name)] = {"low": lo, "high": hi, "log": False}
-
-        diverse_seeds: list[dict[str, float]] = []
-        for item in spec.get("diverse_seeds") or ():
-            params = item.get("params") if isinstance(item, Mapping) else None
-            if not isinstance(params, Mapping):
-                continue
-            flat: dict[str, float] = {
-                str(k): float(v) for k, v in params.items() if _is_finite_number(v)
-            }
-            if flat:
-                diverse_seeds.append(flat)
 
         raw_pibo = spec.get("pibo_priors")
         pibo_prior_density: dict[str, Any] | None
@@ -363,16 +429,20 @@ class RfAutoKbPrior:
         else:
             pibo_prior_density = None
 
-        return {
+        out: dict[str, Any] = {
             "recorded_bounds": recorded_bounds,
             "diverse_seeds": diverse_seeds,
             "pibo_prior_density": pibo_prior_density,
             "derived": True,
             "not_a_solver_result": True,
-            "fallback": bool(spec.get("fallback", False)),
-            "citations": list(spec.get("citations") or []),
+            "cross_band_projected": cross_band_projected,
+            "fallback": fallback_flag,
+            "citations": citations,
             "skipped": False,
         }
+        if pi_summary is not None:
+            out["pi_projection"] = pi_summary
+        return out
 
 
 def query_root_cause_notes(

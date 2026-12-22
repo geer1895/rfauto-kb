@@ -4,6 +4,17 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.5.0 - 2026-12-22
+
+Adds dispersive Buckingham-Pi scale-invariant retrieval (`Hammerstad-Jensen` + `Kirschning-Jansen`) with cold-start fallback in `RfAutoKbPrior.query_priors`, pure-stdlib complex rational Vector Fitting / Sanathanan-Koerner pole-zero fitting and canonical folded `N+2` coupling matrix `M_ij` extraction, optional OCR auto-axis inference & PDF figure digitization linked to `datasheet_compare`, and full read-only `contract_bridge` helpers (`check`, `feasibility`, `rfpack-inspect`). Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **Buckingham-Pi Dispersive Scaling & Cold-Start Fallback (`design_kb.dimensionless`, `design_kb.plugins.rfauto`)**: pure-stdlib `hammerstad_jensen_eps_eff`, `kirschning_jansen_eps_eff`, `copper_skin_depth_mm`, `compute_buckingham_pi_vector`, and `search_buckingham_pi_analogs` (`L/lambda_g`, `W/h`, `h/lambda_0`, `t/delta_s`, `Q_e`, `k_ij`, flagged `derived=True`, `not_a_solver_result=True`, `cross_band_projected=True`). Wired as automatic cold-start fallback in `RfAutoKbPrior.query_priors` (e.g., 2.4 GHz FR4 -> 10 GHz / 28 GHz analogs) and exposed via `dkb dimensionless --dispersive` and MCP `dkb_dimensionless_analogs(..., dispersive=True)`.
+- **Complex Rational VF & Folded `N+2` Coupling Matrix (`design_kb.rational_fingerprint`)**: pure-stdlib `fit_complex_loewner_vf` (Sanathanan-Koerner iteratively reweighted linear fit + Durand-Kerner complex roots), `extract_coupling_matrix_n2` (lowpass-prototype admittance fit + Givens orthogonal folding + forward reconstruction residual `reconstruction_rmse_db`), and `compare_coupling_matrices`. Exposed via `dkb wave-fingerprint --vf --coupling-matrix` and MCP `dkb_wave_fingerprint(..., include_vf=True, include_coupling_matrix=True)`.
+- **OCR Auto-Axis, PDF Figure Bridge & Digitized Comparison (`design_kb.plot_digitizer`, `design_kb.connectors.pdf`, `design_kb.datasheet_compare`)**: adds lazy-imported `infer_plot_axes_from_ocr`, `digitize_image_auto`, `extract_pdf_figure_curves`, and `compare_digitized_curve` with honest graceful fallback when optional `ocr`/`pypdfium2`/`Pillow` are absent and preserving `C-030-2` Touchstone provenance headers and 4 confidence metrics.
+- **Full Read-Only `contract_bridge` (`design_kb.contract_bridge`)**: adds `check_contract_file`, `query_feasibility_map`, and `inspect_rfpack_via_contract` alongside existing `audit_touchstone`, returning `available=False` honestly when `rfauto-contract` is absent.
+
 ## 0.4.0 - 2026-12-22
 
 Upgrades knowledge packs to `.rfkb-pack v3` (`SCHEMA_V3 = "dkb.pack.v3"`) with lossless 5-table round-trip and isolated SQLite projection tables, upgrades `import_rfpack` to auto-materialize embedded `.sNp` waveforms/features/`rational_fingerprint` and accept `.rfpack.zip v2` optional keys, adds cross-band normalized-frequency shape search (`(f - f0) / BW`), activates `rational_fingerprint` across DB/CLI/MCP (56 full / 7 compact MCP tools; 31 built-in features: 20 Default ON / 11 Default OFF), and bumps SQLite schema to v12.

@@ -31,8 +31,12 @@ from typing import Any
 from .store import Store
 
 SCHEMA = "dkb.dimensionless.v1"
+SCHEMA_V2 = "dkb.dimensionless.v2"
 DERIVED_METHOD = "first_order_guided_wavelength_invariant_v1"
+DERIVED_METHOD_PI = "buckingham_pi_hj_kj_dispersive_v2"
 _C_MM_GHZ = 299.792458
+_MU0 = 4.0e-7 * math.pi
+_COPPER_SIGMA = 5.8e7  # S/m nominal annealed copper
 
 _SOLVER_WARNING = (
     "Dimensionless ratios and projected dimensions are first-order guided-wavelength estimates "
@@ -318,6 +322,348 @@ def compute_invariants(
         "width_over_h": width_over_h,
         "warning": _SOLVER_WARNING,
     }
+
+
+# ------------------------------------------------------------------ Buckingham-Pi (W2)
+def hammerstad_jensen_eps_eff(u: float, er: float) -> float:
+    """Static microstrip effective permittivity via Hammerstad-Jensen (1980), pure stdlib."""
+    u_val = _pos_float(u)
+    er_val = _pos_float(er)
+    if u_val is None or er_val is None:
+        raise ValueError(f"u=W/h and er must be finite positive numbers, got u={u!r}, er={er!r}")
+    if er_val <= 1.0:
+        return 1.0
+    u4 = u_val ** 4
+    a_u = (
+        1.0
+        + (1.0 / 49.0) * math.log((u4 + (u_val / 52.0) ** 2) / (u4 + 0.432))
+        + (1.0 / 18.7) * math.log(1.0 + (u_val / 18.1) ** 3)
+    )
+    b_er = 0.564 * ((er_val - 0.9) / (er_val + 3.0)) ** 0.053
+    return 0.5 * (er_val + 1.0) + 0.5 * (er_val - 1.0) * (1.0 + 10.0 / u_val) ** (-a_u * b_er)
+
+
+def kirschning_jansen_eps_eff(u: float, er: float, f_ghz: float, h_mm: float) -> float:
+    """Dispersive microstrip effective permittivity via Kirschning-Jansen (1982), pure stdlib."""
+    u_val = _pos_float(u)
+    er_val = _pos_float(er)
+    f_val = _pos_float(f_ghz)
+    h_val = _pos_float(h_mm)
+    if u_val is None or er_val is None or f_val is None or h_val is None:
+        raise ValueError("u, er, f_ghz, and h_mm must all be finite positive numbers")
+    eps_0 = hammerstad_jensen_eps_eff(u_val, er_val)
+    if er_val <= 1.0:
+        return 1.0
+    fh = f_val * h_val  # GHz * mm
+    p1 = (
+        0.27488
+        + (0.6315 + 0.525 / ((1.0 + 0.157 * fh) ** 20)) * u_val
+        - 0.065683 * math.exp(-max(-50.0, min(50.0, 8.7513 * u_val)))
+    )
+    p2 = 0.33622 * (1.0 - math.exp(-max(-50.0, min(50.0, 0.03442 * er_val))))
+    arg_inner = min(50.0, (fh / 3.87) ** 4.97)
+    p3 = 0.0363 * math.exp(-min(50.0, 4.6 * u_val)) * (1.0 - math.exp(-arg_inner))
+    arg_p4 = min(50.0, (er_val / 15.916) ** 8)
+    p4 = 1.0 + 2.751 * (1.0 - math.exp(-arg_p4))
+    p_f = max(0.0, p1 * p2 * ((0.1844 + p3 * p4) * 10.0 * fh) ** 1.5763)
+    return er_val - (er_val - eps_0) / (1.0 + p_f)
+
+
+def copper_skin_depth_mm(f_ghz: float, sigma_s_m: float = _COPPER_SIGMA) -> float:
+    """Classical conductor skin depth in mm for frequency ``f_ghz`` and conductivity ``sigma_s_m``."""
+    f_val = _pos_float(f_ghz)
+    sig = _pos_float(sigma_s_m)
+    if f_val is None or sig is None:
+        raise ValueError("f_ghz and sigma_s_m must be finite positive numbers")
+    return 1000.0 / math.sqrt(math.pi * (f_val * 1e9) * _MU0 * sig)
+
+
+def _infer_microstrip_width_mm(params: Mapping[str, Any], h_mm: float | None) -> float:
+    if isinstance(params, Mapping):
+        for k, v in params.items():
+            kl = str(k).lower()
+            if _is_width_gap_key(kl):
+                num = _pos_float(v)
+                if num is not None:
+                    return num
+    # Default 50-ohm-like aspect ratio fallback only when no width param is recorded.
+    return (h_mm * 1.9) if (h_mm is not None and h_mm > 0.0) else 1.0
+
+
+def compute_buckingham_pi_vector(
+    params: Mapping[str, Any],
+    *,
+    f0_ghz: float,
+    er: float,
+    h_mm: float | None = None,
+    w_mm: float | None = None,
+    t_um: float = 35.0,
+    q_e: float | None = None,
+    k_ij: float | None = None,
+) -> dict[str, Any]:
+    """Compute dispersive Buckingham-Pi invariants ``(L/lambda_g, W/h, h/lambda_0, t/delta_s, Q_e, k_ij)``."""
+    f0 = _pos_float(f0_ghz)
+    er_val = _pos_float(er)
+    if f0 is None or er_val is None:
+        raise ValueError("f0_ghz and er must be finite positive numbers")
+    h_val = _pos_float(h_mm)
+    w_val = _pos_float(w_mm) if w_mm is not None else _infer_microstrip_width_mm(params, h_val)
+    lambda_0 = _C_MM_GHZ / f0
+    if h_val is not None and w_val is not None:
+        u = w_val / h_val
+        eps_eff_static = hammerstad_jensen_eps_eff(u, er_val)
+        eps_eff_disp = kirschning_jansen_eps_eff(u, er_val, f0, h_val)
+        h_over_lambda_0: float | None = round(h_val / lambda_0, 6)
+        w_over_h_ref: float | None = round(u, 6)
+    else:
+        eps_eff_static = er_val
+        eps_eff_disp = er_val
+        h_over_lambda_0 = None
+        w_over_h_ref = None
+    lambda_g = lambda_0 / math.sqrt(eps_eff_disp)
+    delta_mm = copper_skin_depth_mm(f0)
+    t_mm = (_pos_float(t_um) or 35.0) * 1e-3
+    t_over_delta = t_mm / delta_mm
+
+    length_over_lambda_g: dict[str, float] = {}
+    width_over_h: dict[str, float] = {}
+    if isinstance(params, Mapping):
+        for raw_key, raw_val in params.items():
+            val = _pos_float(raw_val)
+            if val is None:
+                continue
+            key = str(raw_key)
+            key_low = key.lower()
+            if _is_width_gap_key(key_low):
+                if h_val is not None:
+                    width_over_h[key] = round(val / h_val, 6)
+            elif _is_length_key(key_low):
+                length_over_lambda_g[key] = round(val / lambda_g, 6)
+
+    return {
+        "schema": SCHEMA_V2,
+        "derived": True,
+        "not_a_solver_result": True,
+        "derived_method": DERIVED_METHOD_PI,
+        "f0_ghz": f0,
+        "er": er_val,
+        "h_mm": h_val,
+        "w_mm": round(w_val, 6) if w_val is not None else None,
+        "eps_eff_static": round(eps_eff_static, 6),
+        "eps_eff_dispersive": round(eps_eff_disp, 6),
+        "lambda_0_mm": round(lambda_0, 6),
+        "lambda_g_mm": round(lambda_g, 6),
+        "skin_depth_um": round(delta_mm * 1000.0, 6),
+        "pi_vector": {
+            "L_over_lambda_g": length_over_lambda_g,
+            "W_over_h": width_over_h,
+            "W_over_h_ref": w_over_h_ref,
+            "h_over_lambda_0": h_over_lambda_0,
+            "t_over_delta_s": round(t_over_delta, 4),
+            "Q_e": _pos_float(q_e),
+            "k_ij": _pos_float(k_ij),
+        },
+        "warning": (
+            "Buckingham-Pi invariants use Hammerstad-Jensen static and Kirschning-Jansen dispersive "
+            "effective permittivity estimates; derived starting ranges must be verified in an EM solver."
+        ),
+    }
+
+
+def search_buckingham_pi_analogs(
+    store: Store,
+    *,
+    template: str | None = None,
+    target_f0_ghz: float,
+    target_er: float,
+    target_h_mm: float | None = None,
+    target_w_mm: float | None = None,
+    target_t_um: float = 35.0,
+    top_k: int = 10,
+    allow_fake: bool = False,
+    substrate_table: Mapping[str, Mapping[str, float]] | None = None,
+) -> dict[str, Any]:
+    """Scale-invariant cross-band/cross-substrate analog retrieval via dispersive Buckingham-Pi."""
+    target_f0 = _pos_float(target_f0_ghz)
+    target_er_val = _pos_float(target_er)
+    if target_f0 is None or target_er_val is None:
+        raise ValueError("target_f0_ghz and target_er must be finite positive numbers")
+    target_h_val = _pos_float(target_h_mm) if target_h_mm is not None else None
+    target_pi = compute_buckingham_pi_vector(
+        {},
+        f0_ghz=target_f0,
+        er=target_er_val,
+        h_mm=target_h_val,
+        w_mm=target_w_mm,
+        t_um=target_t_um,
+    )
+    target_lambda_g = float(target_pi["lambda_g_mm"])
+    k = max(0, int(top_k))
+
+    result: dict[str, Any] = {
+        "schema": SCHEMA_V2,
+        "derived": True,
+        "not_a_solver_result": True,
+        "cross_band_projected": True,
+        "derived_method": DERIVED_METHOD_PI,
+        "solver_check_required": True,
+        "warning": target_pi["warning"],
+        "query": {
+            "template": template,
+            "target_f0_ghz": target_f0,
+            "target_er": target_er_val,
+            "target_h_mm": target_h_val,
+            "target_eps_eff_static": target_pi["eps_eff_static"],
+            "target_eps_eff_dispersive": target_pi["eps_eff_dispersive"],
+            "target_lambda_0_mm": target_pi["lambda_0_mm"],
+            "target_lambda_g_mm": target_lambda_g,
+            "target_skin_depth_um": target_pi["skin_depth_um"],
+            "top_k": k,
+            "allow_fake": bool(allow_fake),
+        },
+        "analogs": [],
+        "projected_starting_ranges": {},
+        "citations": [],
+        "candidate_count": 0,
+        "returned_count": 0,
+    }
+    cols = _facet_columns(store)
+    if not cols:
+        return result
+    where_clauses = [
+        "df.params_json IS NOT NULL",
+        "df.params_json != ''",
+        "df.params_json != '{}'",
+    ]
+    if not allow_fake:
+        where_clauses.append("LOWER(COALESCE(df.fidelity_tier, '')) != 'fake'")
+        where_clauses.append("LOWER(COALESCE(df.solver, '')) != 'fake'")
+    sql = (
+        "SELECT df.asset_id, df.kind, df.template, df.run_id, df.band, df.substrate, "
+        "df.er, df.h_mm, df.f_min_ghz, df.f_max_ghz, df.feasible, df.solver, "
+        "df.fidelity_tier, df.real_solver, df.params_json, a.fields_json "
+        "FROM design_facets df "
+        "LEFT JOIN assets a ON a.asset_id = df.asset_id "
+        f"WHERE {' AND '.join(where_clauses)}"
+    )
+    rows = store.conn.execute(sql).fetchall()
+    analogs: list[dict[str, Any]] = []
+    for row in rows:
+        data = dict(row)
+        row_tpl = str(data.get("template") or "")
+        tpl_match = bool(template and _family_matches(template, row_tpl))
+        if template and not tpl_match:
+            continue
+        params, src_f0, src_er, src_h, sub_source = _extract_row_inputs(
+            data, substrate_table=substrate_table
+        )
+        if src_f0 is None or src_er is None or not params:
+            continue
+        src_pi = compute_buckingham_pi_vector(
+            params, f0_ghz=src_f0, er=src_er, h_mm=src_h, t_um=target_t_um
+        )
+        l_ratios = src_pi["pi_vector"]["L_over_lambda_g"]
+        w_ratios = src_pi["pi_vector"]["W_over_h"]
+        if not l_ratios and not w_ratios:
+            continue
+        src_lambda_g = float(src_pi["lambda_g_mm"])
+        scale_factor = target_lambda_g / src_lambda_g
+        h_scale = (target_h_val / src_h) if (target_h_val is not None and src_h is not None and src_h > 0) else None
+        projected_params: dict[str, dict[str, Any]] = {}
+        for pk, ratio in l_ratios.items():
+            projected_params[pk] = {
+                "value_mm": round(ratio * target_lambda_g, 6),
+                "ratio": ratio,
+                "basis": "L_over_lambda_g_dispersive",
+                "scale_factor": round(scale_factor, 6),
+                "source_value": _pos_float(params.get(pk)),
+                "derived": True,
+                "not_a_solver_result": True,
+                "cross_band_projected": True,
+                "derived_method": DERIVED_METHOD_PI,
+            }
+        if target_h_val is not None and h_scale is not None:
+            for pk, ratio in w_ratios.items():
+                projected_params[pk] = {
+                    "value_mm": round(ratio * target_h_val, 6),
+                    "ratio": ratio,
+                    "basis": "W_over_h",
+                    "scale_factor": round(h_scale, 6),
+                    "source_value": _pos_float(params.get(pk)),
+                    "derived": True,
+                    "not_a_solver_result": True,
+                    "cross_band_projected": True,
+                    "derived_method": DERIVED_METHOD_PI,
+                }
+        # Scale-invariant similarity rewards matching topology, solver fidelity, feasibility, and close electrical thickness h/lambda_0.
+        tpl_score = 0.45 if tpl_match else 0.0
+        tier_score = _solver_tier_score(str(data.get("solver") or ""), str(data.get("fidelity_tier") or ""), data.get("real_solver"))
+        feas_score = 0.15 if data.get("feasible") == 1 else 0.0
+        t_hl = target_pi["pi_vector"]["h_over_lambda_0"]
+        s_hl = src_pi["pi_vector"]["h_over_lambda_0"]
+        hl_dist = abs(math.log10(t_hl / s_hl)) if (t_hl and s_hl) else 0.5
+        eps_dist = abs(target_pi["eps_eff_dispersive"] - src_pi["eps_eff_dispersive"]) / max(target_pi["eps_eff_dispersive"], 1.0)
+        prox_score = 0.25 * math.exp(-0.8 * (hl_dist + eps_dist))
+        analogs.append({
+            "asset_id": str(data["asset_id"]),
+            "kind": str(data.get("kind") or ""),
+            "template": row_tpl,
+            "run_id": str(data.get("run_id") or ""),
+            "substrate": str(data.get("substrate") or ""),
+            "substrate_source": sub_source,
+            "solver": str(data.get("solver") or ""),
+            "fidelity_tier": str(data.get("fidelity_tier") or ""),
+            "feasible": data.get("feasible"),
+            "src_f0_ghz": src_f0,
+            "src_er": src_er,
+            "src_h_mm": src_h,
+            "src_eps_eff_static": src_pi["eps_eff_static"],
+            "src_eps_eff_dispersive": src_pi["eps_eff_dispersive"],
+            "src_lambda_g_mm": src_lambda_g,
+            "scale_factor": round(scale_factor, 6),
+            "h_scale": round(h_scale, 6) if h_scale is not None else None,
+            "compatibility_score": round(tpl_score + tier_score + feas_score + prox_score, 6),
+            "pi_vector": src_pi["pi_vector"],
+            "projected_params": projected_params,
+            "cross_band_projected": True,
+            "derived": True,
+            "not_a_solver_result": True,
+            "derived_method": DERIVED_METHOD_PI,
+            "solver_check_required": True,
+        })
+
+    analogs.sort(key=lambda item: (-item["compatibility_score"], item["asset_id"]))
+    top_analogs = analogs[:k]
+    grouped: dict[str, list[tuple[float, str, str]]] = {}
+    for item in top_analogs:
+        aid = item["asset_id"]
+        for pk, pinfo in item["projected_params"].items():
+            grouped.setdefault(pk, []).append((float(pinfo["value_mm"]), aid, str(pinfo["basis"])))
+    projected_starting_ranges: dict[str, dict[str, Any]] = {}
+    for pk in sorted(grouped):
+        entries = grouped[pk]
+        vals = [e[0] for e in entries]
+        bases = sorted({e[2] for e in entries})
+        citations = sorted({e[1] for e in entries})
+        projected_starting_ranges[pk] = {
+            "min_mm": round(min(vals), 6),
+            "median_mm": round(float(statistics.median(vals)), 6),
+            "max_mm": round(max(vals), 6),
+            "count": len(vals),
+            "basis": bases[0] if len(bases) == 1 else "mixed",
+            "asset_ids": citations,
+            "cross_band_projected": True,
+            "derived": True,
+            "not_a_solver_result": True,
+            "derived_method": DERIVED_METHOD_PI,
+            "solver_check_required": True,
+        }
+    result["analogs"] = top_analogs
+    result["projected_starting_ranges"] = projected_starting_ranges
+    result["citations"] = sorted({item["asset_id"] for item in top_analogs})
+    result["candidate_count"] = len(analogs)
+    result["returned_count"] = len(top_analogs)
+    return result
 
 
 def _parse_band_center_ghz(band_str: str | None) -> float | None:

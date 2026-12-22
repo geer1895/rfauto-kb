@@ -791,3 +791,73 @@ def compare_parts(
         "derived": True,
         "not_a_solver_result": True,
     }
+
+
+def compare_digitized_curve(
+    store: Store,
+    part_name: str,
+    digitized: dict[str, Any],
+    *,
+    limit_per_part: int = 20,
+) -> dict[str, Any]:
+    """Compare a digitized plot curve summary against recorded datasheet metrics for ``part_name``."""
+    freqs = [float(f) for f in (digitized.get("freqs_ghz") or ()) if isinstance(f, (int, float))]
+    vals = [float(v) for v in (digitized.get("values_db") or ()) if isinstance(v, (int, float))]
+    param = str(digitized.get("param") or "S11").strip().upper()
+    dig_summary: dict[str, Any] = {
+        "param": param,
+        "f_min_ghz": round(min(freqs), 6) if freqs else None,
+        "f_max_ghz": round(max(freqs), 6) if freqs else None,
+        "min_db": round(min(vals), 4) if vals else None,
+        "max_db": round(max(vals), 4) if vals else None,
+        "confidence": dict(digitized.get("confidence") or {})
+        if isinstance(digitized.get("confidence"), dict)
+        else {},
+        "source": digitized.get("source", "digitized_plot"),
+    }
+
+    ds = compare_parts(
+        store,
+        [part_name],
+        metrics=["f_min_ghz", "f_max_ghz", "s11_min_db", "s21_min_db"],
+        limit_per_part=limit_per_part,
+    )
+    matrix = ds.get("matrix") or {}
+
+    def _recorded_val(metric_key: str) -> float | None:
+        cell = (matrix.get(metric_key) or {}).get(part_name)
+        if isinstance(cell, dict) and isinstance(cell.get("value"), (int, float)):
+            return float(cell["value"])
+        return None
+
+    deltas: dict[str, float | None] = {
+        "f_min_ghz": None,
+        "f_max_ghz": None,
+        "s11_min_db": None,
+        "s21_min_db": None,
+    }
+    rec_fmin = _recorded_val("f_min_ghz")
+    rec_fmax = _recorded_val("f_max_ghz")
+    if rec_fmin is not None and dig_summary["f_min_ghz"] is not None:
+        deltas["f_min_ghz"] = round(dig_summary["f_min_ghz"] - rec_fmin, 6)
+    if rec_fmax is not None and dig_summary["f_max_ghz"] is not None:
+        deltas["f_max_ghz"] = round(dig_summary["f_max_ghz"] - rec_fmax, 6)
+    if param in ("S11", "S22"):
+        rec_s11 = _recorded_val("s11_min_db")
+        if rec_s11 is not None and dig_summary["min_db"] is not None:
+            deltas["s11_min_db"] = round(dig_summary["min_db"] - rec_s11, 4)
+    elif param in ("S21", "S12"):
+        rec_s21 = _recorded_val("s21_min_db")
+        if rec_s21 is not None and dig_summary["min_db"] is not None:
+            deltas["s21_min_db"] = round(dig_summary["min_db"] - rec_s21, 4)
+
+    return {
+        "part": part_name,
+        "digitized_summary": dig_summary,
+        "recorded_matrix": matrix,
+        "deltas": deltas,
+        "coverage": ds.get("coverage", {}).get(part_name),
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }

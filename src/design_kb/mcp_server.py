@@ -1185,13 +1185,15 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             target_h_mm: float | None = None,
             top_k: int = 10,
             allow_fake: bool = False,
+            dispersive: bool = False,
         ) -> dict[str, Any]:
-            """Find prior RF designs and project first-order dimensionless starting ranges.
+            """Find prior RF designs and project dimensionless starting ranges.
 
             Projects length/lambda_g and width/h ratios to ``target_f0_ghz``,
-            ``target_er``, and optional ``target_h_mm``. Every projection is
-            flagged ``derived=True``, ``not_a_solver_result=True``, and
-            ``solver_check_required=True``.
+            ``target_er``, and optional ``target_h_mm``. Set ``dispersive=True``
+            for Hammerstad-Jensen + Kirschning-Jansen Buckingham-Pi scaling. Every
+            projection is flagged ``derived=True``, ``not_a_solver_result=True``,
+            and ``solver_check_required=True``.
             """
             with lock:
                 try:
@@ -1203,6 +1205,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         target_h_mm=target_h_mm,
                         top_k=top_k,
                         allow_fake=allow_fake,
+                        dispersive=dispersive,
                     )
                     return {"ok": True, **res}
                 except (ValueError, RuntimeError, OSError) as exc:
@@ -1850,9 +1853,11 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             mode: str = "auto",
             max_poles: int = 6,
             max_zeros: int = 6,
+            include_vf: bool = False,
+            include_coupling_matrix: bool = False,
             max_tokens: int | None = None,
         ) -> dict[str, Any]:
-            """Extract dominant poles, loaded Q, and finite transmission zeros from a Touchstone file or indexed asset."""
+            """Extract dominant poles, loaded Q, transmission zeros, and optional VF/M_ij coupling matrix."""
             from .service import wave_fingerprint
 
             pair = (2, 1)
@@ -1867,6 +1872,8 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         mode=mode,
                         max_poles=max_poles,
                         max_zeros=max_zeros,
+                        include_vf=include_vf,
+                        include_coupling_matrix=include_coupling_matrix,
                     )
                     return _apply_budget({"ok": True, **res}, max_tokens)
                 except (KeyError, FileNotFoundError, ValueError, OSError) as exc:

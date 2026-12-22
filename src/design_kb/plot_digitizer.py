@@ -1390,3 +1390,173 @@ def search_by_digitized_plot(
     res["derived"] = True
     res["not_a_solver_result"] = True
     return res
+
+
+def _ols_linear_bounds(
+    samples: Sequence[tuple[float, float]],
+    target_lo: float,
+    target_hi: float,
+) -> tuple[float, float] | None:
+    """Fit ``val = a * px + b`` via OLS and evaluate at ``(target_lo, target_hi)``."""
+    if len(samples) < 2:
+        return None
+    n = len(samples)
+    mx = sum(p for p, _v in samples) / n
+    my = sum(v for _p, v in samples) / n
+    sxx = sum((p - mx) ** 2 for p, _v in samples)
+    if sxx < 1e-9:
+        return None
+    sxy = sum((p - mx) * (v - my) for p, v in samples)
+    slope = sxy / sxx
+    intercept = my - slope * mx
+    return intercept + slope * target_lo, intercept + slope * target_hi
+
+
+def infer_plot_axes_from_ocr(
+    img_path: str | Path,
+    *,
+    plot_box_px: Sequence[float] | None = None,
+) -> dict[str, Any]:
+    """Infer ``(f_min_ghz, f_max_ghz, y_min_db, y_max_db)`` from tick labels using optional ``ocr``.
+
+    Gracefully returns ``available=False`` when ``ocr`` or Pillow is unavailable.
+    Never fabricates axis limits.
+    """
+    from . import ocr
+
+    base: dict[str, Any] = {
+        "available": False,
+        "f_min_ghz": None,
+        "f_max_ghz": None,
+        "y_min_db": None,
+        "y_max_db": None,
+        "x_ticks_used": 0,
+        "y_ticks_used": 0,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+    if not ocr.available():
+        return {**base, "reason": ocr.unavailable_reason()}
+
+    target = Path(img_path)
+    if not target.is_file():
+        return {**base, "reason": f"image not found: {target.name}"}
+
+    if plot_box_px is not None and len(plot_box_px) == 4:
+        x0, y0, x1, y1 = (float(v) for v in plot_box_px)
+    else:
+        try:
+            pixels, w, h = _load_raster_rgb(target)
+            hsv = _rgb_to_hsv_grid(pixels)
+            bx0, by0, bx1, by1 = _detect_raster_plot_box(hsv, w, h)
+            x0, y0, x1, y1 = float(bx0), float(by0), float(bx1), float(by1)
+        except Exception as exc:
+            return {**base, "reason": f"plot_box_failed: {type(exc).__name__}: {exc}"}
+
+    try:
+        ocr_res = ocr.recognize(target)
+    except Exception as exc:
+        return {**base, "reason": f"ocr_failed: {type(exc).__name__}: {exc}"}
+
+    unit_scale = 1.0
+    for line in ocr_res.lines:
+        low = line.text.lower()
+        if "mhz" in low:
+            unit_scale = 1e-3
+            break
+        if "khz" in low:
+            unit_scale = 1e-6
+            break
+        if "ghz" in low:
+            unit_scale = 1.0
+            break
+
+    x_ticks: list[tuple[float, float]] = []
+    y_ticks: list[tuple[float, float]] = []
+    for line in ocr_res.lines:
+        m = _NUMBER_RE.search(line.text)
+        if not m:
+            continue
+        val = float(m.group(0))
+        if not math.isfinite(val):
+            continue
+        bx0, by0, bx1, by1 = line.box
+        cx = 0.5 * (bx0 + bx1)
+        cy = 0.5 * (by0 + by1)
+        if cy > y1 and (x0 - 15.0) <= cx <= (x1 + 15.0):
+            x_ticks.append((cx, val * unit_scale))
+        elif cx < x0 and (y0 - 15.0) <= cy <= (y1 + 15.0):
+            y_ticks.append((cy, val))
+
+    f_bounds = _ols_linear_bounds(x_ticks, x0, x1)
+    y_bounds = _ols_linear_bounds(y_ticks, y1, y0)
+    if f_bounds is None or y_bounds is None:
+        return {
+            **base,
+            "plot_box_px": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
+            "x_ticks_used": len(x_ticks),
+            "y_ticks_used": len(y_ticks),
+            "reason": "insufficient_axis_ticks_detected",
+        }
+    f_min, f_max = min(f_bounds), max(f_bounds)
+    y_min, y_max = min(y_bounds), max(y_bounds)
+    if f_max <= f_min or y_max <= y_min:
+        return {
+            **base,
+            "plot_box_px": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
+            "reason": "degenerate_inferred_axis_bounds",
+        }
+    return {
+        "available": True,
+        "f_min_ghz": round(f_min, 6),
+        "f_max_ghz": round(f_max, 6),
+        "y_min_db": round(y_min, 4),
+        "y_max_db": round(y_max, 4),
+        "plot_box_px": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
+        "x_ticks_used": len(x_ticks),
+        "y_ticks_used": len(y_ticks),
+        "freq_unit_scale_to_ghz": unit_scale,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def digitize_image_auto(
+    img_path: str | Path,
+    *,
+    param: str = "S11",
+    trace_color: str = "auto",
+    n_points: int = 101,
+    fallback_axes: tuple[float, float, float, float] | None = None,
+) -> dict[str, Any]:
+    """Digitize a raster S-parameter plot using OCR-inferred axes with optional explicit fallback."""
+    inferred = infer_plot_axes_from_ocr(img_path)
+    if inferred.get("available"):
+        f_min = float(inferred["f_min_ghz"])
+        f_max = float(inferred["f_max_ghz"])
+        y_min = float(inferred["y_min_db"])
+        y_max = float(inferred["y_max_db"])
+        axis_source = "ocr_inferred"
+    elif fallback_axes is not None and len(fallback_axes) == 4:
+        f_min, f_max, y_min, y_max = (float(v) for v in fallback_axes)
+        axis_source = "caller_fallback"
+    else:
+        raise ValueError(
+            f"could not infer plot axes via OCR ({inferred.get('reason')}); supply fallback_axes"
+        )
+    res = digitize_image_plot(
+        img_path,
+        f_min_ghz=f_min,
+        f_max_ghz=f_max,
+        y_min_db=y_min,
+        y_max_db=y_max,
+        param=param,
+        trace_color=trace_color,
+        n_points=n_points,
+    )
+    res["axis_source"] = axis_source
+    res["ocr_axes"] = inferred
+    res["is_health_verdict"] = False
+    return res

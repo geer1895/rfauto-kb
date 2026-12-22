@@ -694,9 +694,13 @@ def register(app: typer.Typer) -> None:
         h_mm: Annotated[float | None, typer.Option("--h-mm", help="Target substrate thickness in mm.")] = None,
         top_k: Annotated[int, typer.Option("--top-k", help="Maximum analogs to return.")] = 10,
         allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        dispersive: Annotated[
+            bool,
+            typer.Option("--dispersive", help="Use Hammerstad-Jensen + Kirschning-Jansen Buckingham-Pi scaling."),
+        ] = False,
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print results as JSON.")] = True,
     ) -> None:
-        """Project first-order guided-wavelength dimensionless ratios to a target spec."""
+        """Project guided-wavelength or dispersive Buckingham-Pi dimensionless ratios to a target spec."""
         from ..service import dimensionless_analogs
 
         session: Session = ctx.obj
@@ -709,6 +713,7 @@ def register(app: typer.Typer) -> None:
                 target_h_mm=h_mm,
                 top_k=top_k,
                 allow_fake=allow_fake,
+                dispersive=dispersive,
             )
         except (ValueError, RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)

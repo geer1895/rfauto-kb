@@ -962,22 +962,46 @@ def wave_fingerprint(
     mode: str = "auto",
     max_poles: int = 6,
     max_zeros: int = 6,
+    include_vf: bool = False,
+    include_coupling_matrix: bool = False,
 ) -> dict[str, Any]:
     """Extract or retrieve a dominant pole/Q/zero rational fingerprint."""
     from .rational_fingerprint import (
+        extract_coupling_matrix_n2,
         extract_rational_fingerprint,
         extract_rational_from_touchstone,
+        fit_complex_loewner_vf,
     )
 
     candidate = Path(target)
     if candidate.is_file():
-        return extract_rational_from_touchstone(
+        fp = extract_rational_from_touchstone(
             candidate,
             port_pair=port_pair,
             mode=mode,
             max_poles=max_poles,
             max_zeros=max_zeros,
         )
+        if include_vf or include_coupling_matrix:
+            try:
+                from .waveform_features import load_multiport_curves
+
+                mp = load_multiport_curves(candidate)
+                s_comp = mp.get("s_params_complex") or {}
+                if include_vf:
+                    key = f"s{port_pair[0]}{port_pair[1]}"
+                    s_seq = s_comp.get(key) or s_comp.get("s21") or s_comp.get("s11")
+                    if s_seq:
+                        fp["complex_vf"] = fit_complex_loewner_vf(
+                            mp["freqs_hz"], s_seq, order=max(2, min(max_poles, 6))
+                        )
+                if include_coupling_matrix and "s11" in s_comp and "s21" in s_comp:
+                    fp["coupling_matrix"] = extract_coupling_matrix_n2(
+                        mp["freqs_hz"], s_comp["s11"], s_comp["s21"]
+                    )
+            except Exception as exc:
+                fp["advanced_fit_error"] = f"{type(exc).__name__}: {exc}"[:200]
+        return fp
     if store is None:
         raise FileNotFoundError(f"Touchstone file not found: {target}")
 
@@ -1128,8 +1152,12 @@ def supersede_note(store: Store, old_note_id: str, new_note_id: str, **kwargs: A
     return _supersede_note(store, old_note_id, new_note_id, **kwargs)
 
 
-def dimensionless_analogs(store: Store, **kwargs: Any) -> dict[str, Any]:
-    """Find prior RF designs and project first-order dimensionless starting ranges."""
+def dimensionless_analogs(store: Store, *, dispersive: bool = False, **kwargs: Any) -> dict[str, Any]:
+    """Find prior RF designs and project dimensionless starting ranges."""
+    if dispersive:
+        from .dimensionless import search_buckingham_pi_analogs
+
+        return search_buckingham_pi_analogs(store, **kwargs)
     from .dimensionless import search_dimensionless_analogs
 
     return search_dimensionless_analogs(store, **kwargs)
