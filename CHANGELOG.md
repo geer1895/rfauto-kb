@@ -4,6 +4,17 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.4.0 - 2026-12-22
+
+Upgrades knowledge packs to `.rfkb-pack v3` (`SCHEMA_V3 = "dkb.pack.v3"`) with lossless 5-table round-trip and isolated SQLite projection tables, upgrades `import_rfpack` to auto-materialize embedded `.sNp` waveforms/features/`rational_fingerprint` and accept `.rfpack.zip v2` optional keys, adds cross-band normalized-frequency shape search (`(f - f0) / BW`), activates `rational_fingerprint` across DB/CLI/MCP (56 full / 7 compact MCP tools; 31 built-in features: 20 Default ON / 11 Default OFF), and bumps SQLite schema to v12.
+
+### Added
+
+- **`.rfkb-pack v3` 5-Table Lossless Round-Trip (`design_kb.pack`, `design_kb.store`)**: adds `SCHEMA_V3 = "dkb.pack.v3"` (backward-compatible with `v1`/`v2`), SQLite schema v12 isolated projection tables (`pack_priors`, `pack_waveform_features`, `pack_hypergraph`) keyed by deterministic `content_sha256` so imported projections never pollute `files`, `design_facets`, `waveform_features`, or `hyperedges`. `import_pack` now imports all 5 sections atomically and idempotently; `export_pack` supports `schema="dkb.pack.v3"`, `include_imported_projections=True`, and incremental `cursor_since` metadata (`cursor`, `table_counts`). Extended `dkb pack export` with `--schema`, `--include-projections`, and `--since`.
+- **`import_rfpack` Auto-Materialization & `.rfpack.zip v2` Keys (`design_kb.family_exchange`, `design_kb.connectors.rfauto_helm`)**: parses embedded `.sNp` bytes in memory to materialize `waveform_signatures`, `waveform_features`, and `rational_fingerprint` summaries, enriches `design_facets` from Touchstone metrics and sidecars (`contract_report`, `accuracy_certificate`, `corner_manifest`, `mesh_quality`, `geometry_spec`), and accepts v2 optional keys (`farfield`, `budget_context`, `thermal_drift`, `calibration_profile`, `causal_receipt`).
+- **Normalized-Frequency Cross-Band Shape Search (`design_kb.waveforms`)**: adds `search_by_normalized_shape(...)` using dimensionless coordinate `u = (f - f0) / BW` (removing absolute frequency overlap requirements) with `derived=True` and `not_a_solver_result=True`. Exposed via `dkb wave-search --curve-file ... --normalized` and MCP `dkb_wave_search(..., normalized=True)`.
+- **Activated `rational_fingerprint` Across DB, CLI & MCP**: wired pure-stdlib pole/Q/zero extraction into waveform indexing (`_index_features_best_effort` and `import_rfpack`), added CLI `dkb wave-fingerprint`, registered MCP tool #56 `dkb_wave_fingerprint` (exact 3-way parity `56 == 56 == 56`, compact `7`), and flipped `rational_fingerprint` to `default_enabled=True` (31 total: 20 Default ON / 11 Default OFF).
+
 ## 0.3.0 - 2026-12-22
 
 Adds offline verified SFT/DPO trajectory export with NDA exclusion and sanitization firewall, upgrades the S-parameter plot digitizer with HSV scoring, gridline suppression, Viterbi DP tracing, multi-trace peeling, subdivided SVG Bézier sampling, and Touchstone v1.1 provenance export, expands MCP to 55 full / 7 compact tools and 31 built-in features (19 Default ON / 12 Default OFF), and adds Loop Bench v6.2 trajectory preview and bilingual glossary entries.

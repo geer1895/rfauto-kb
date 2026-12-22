@@ -92,6 +92,7 @@ _EXPLICIT_TOOL_CATEGORIES: dict[str, str] = {
     "dkb_hygiene_audit": "library",
     "dkb_inspect_rfpack": "orchestration",
     "dkb_export_trajectories": "orchestration",
+    "dkb_wave_fingerprint": "waveform",
 }
 
 _CATEGORY_TAGS: dict[str, tuple[str, ...]] = {

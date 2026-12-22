@@ -1315,9 +1315,21 @@ def register(
             bool,
             typer.Option("--no-nda-attestation", help="Omit NDA compliance attestation flag in manifest."),
         ] = False,
+        schema: Annotated[
+            str | None,
+            typer.Option("--schema", help="Optional pack schema: dkb.pack.v1 | dkb.pack.v2 | dkb.pack.v3 (or v3)."),
+        ] = None,
+        include_projections: Annotated[
+            bool,
+            typer.Option("--include-projections", help="Include previously imported v3 projection table rows."),
+        ] = False,
+        since: Annotated[
+            str | None,
+            typer.Option("--since", help="Optional ISO UTC cursor timestamp for incremental v3 exports."),
+        ] = None,
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print export manifest as JSON.")] = True,
     ) -> None:
-        """Export an anonymized, leak-checked .dkbpack knowledge pack."""
+        """Export an anonymized, leak-checked .dkbpack / .rfkb-pack knowledge pack."""
         from ..service import export_knowledge_pack
 
         session: Session = ctx.obj
@@ -1330,6 +1342,9 @@ def register(
                 sign_key_env=sign_key_env,
                 publisher=publisher,
                 nda_attestation=not no_nda_attestation,
+                schema=schema,
+                include_imported_projections=include_projections,
+                cursor_since=since,
             )
         except (ValueError, RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)
@@ -1435,7 +1450,10 @@ def register(
         prefix = "[dry-run] " if report.get("dry_run") else ""
         typer.echo(
             f"{prefix}rules imported={report['rules_imported']} skipped={report['rules_skipped']}  "
-            f"notes imported={report['notes_imported']} skipped={report['notes_skipped']}"
+            f"notes imported={report['notes_imported']} skipped={report['notes_skipped']}  "
+            f"priors={report.get('priors_imported', 0)}  "
+            f"wf={report.get('waveform_features_imported', 0)}  "
+            f"hg={report.get('hypergraph_imported', 0)}"
         )
 
     app.add_typer(pack_app, name="pack")

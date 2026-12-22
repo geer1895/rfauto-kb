@@ -279,8 +279,99 @@ def inspect_rfpack(zip_path: str | Path) -> dict[str, Any]:
     }
 
 
+def _parse_embedded_touchstone_bytes(
+    raw_ts: bytes,
+    filename: str,
+) -> dict[str, Any] | None:
+    """Parse embedded Touchstone 1.0/2.0 bytes purely in memory (stdlib only)."""
+    from .connectors.sparam_file import _complex, _parse_s_name
+    from .readers.touchstone import (
+        info_from_parsed,
+        iter_points_1x,
+        iter_points_2x,
+        parse_touchstone_stream,
+        ports_from_name,
+    )
+    from .waveforms import _pair_to_db_phase
+
+    if raw_ts.startswith(b"\xef\xbb\xbf"):
+        raw_ts = raw_ts[3:]
+    text = raw_ts.decode("latin-1")
+    hint = ports_from_name(filename)
+    parsed = parse_touchstone_stream(text, n_ports_hint=hint)
+    info = info_from_parsed(parsed, name=filename)
+    option = parsed.get("option") or {}
+    parameter = str(option.get("parameter") or info.parameter or "S").upper()
+    data_format = str(option.get("format") or info.data_format or "MA").upper()
+    if parameter != "S" or data_format not in ("DB", "MA", "RI"):
+        return None
+
+    if info.version_2:
+        points_iter, meta2 = iter_points_2x(parsed)
+        if not meta2.get("assembled") or not meta2.get("n_ports"):
+            return None
+        n_ports = int(meta2["n_ports"])
+    else:
+        if info.n_ports is None:
+            return None
+        points_iter, _ = iter_points_1x(parsed, info)
+        n_ports = int(info.n_ports)
+
+    freqs_hz: list[float] = []
+    s11_db: list[float] = []
+    s11_phase_rad: list[float] = []
+    s21_db: list[float] = []
+    s_complex: dict[str, list[complex]] = {}
+    saw_s11 = False
+    saw_s21 = False
+
+    for freq_hz, names, pairs in points_iter:
+        if not math.isfinite(freq_hz):
+            continue
+        freqs_hz.append(float(freq_hz))
+        by_ij: dict[tuple[int, int], tuple[float, float]] = {}
+        for name, pair in zip(names, pairs, strict=False):
+            ij = _parse_s_name(name, n_ports_hint=n_ports)
+            if ij is not None:
+                by_ij[ij] = pair
+                key = f"s{ij[0]}{ij[1]}" if (ij[0] < 10 and ij[1] < 10) else f"s{ij[0]}_{ij[1]}"
+                s_complex.setdefault(key, []).append(_complex(pair[0], pair[1], data_format))
+
+        p11 = by_ij.get((1, 1))
+        if p11 is not None:
+            db11, ph11 = _pair_to_db_phase(p11[0], p11[1], data_format)
+            s11_db.append(db11)
+            s11_phase_rad.append(ph11)
+            saw_s11 = True
+        else:
+            s11_db.append(math.nan)
+            s11_phase_rad.append(math.nan)
+
+        if n_ports >= 2:
+            p21 = by_ij.get((2, 1))
+            if p21 is not None:
+                db21, _ph21 = _pair_to_db_phase(p21[0], p21[1], data_format)
+                s21_db.append(db21)
+                saw_s21 = True
+            else:
+                s21_db.append(math.nan)
+
+    if len(freqs_hz) < 2 or not (saw_s11 or saw_s21):
+        return None
+    # Keep only complex series matching freqs_hz length.
+    aligned_complex = {k: v for k, v in s_complex.items() if len(v) == len(freqs_hz)}
+    return {
+        "n_ports": n_ports,
+        "freqs_hz": freqs_hz,
+        "s11_db": s11_db if saw_s11 else None,
+        "s11_phase_rad": s11_phase_rad if saw_s11 else None,
+        "s21_db": s21_db if saw_s21 else None,
+        "s_params_complex": aligned_complex,
+    }
+
+
 def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
-    """Inspect and persist an ``.rfpack.zip`` bundle into ``store``."""
+    """Inspect, auto-materialize waveforms/features/facets, and persist an ``.rfpack.zip`` bundle."""
     target = Path(zip_path)
     if not target.is_file():
         raise FileNotFoundError(f"rfpack file not found: {target}")
@@ -288,11 +379,67 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
     if len(raw) > _MAX_RFPACK_BYTES:
         raise ValueError(f"rfpack exceeds limit ({_MAX_RFPACK_BYTES} bytes)")
     sha = hashlib.sha256(raw).hexdigest()
+    ts_parsed: dict[str, Any] | None = None
     try:
         with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
             summary, drafts = _parse_rfpack_archive(zf, target.name)
+            ts_rel = summary.get("touchstone")
+            if isinstance(ts_rel, str) and ts_rel:
+                try:
+                    ts_info = zf.getinfo(ts_rel)
+                    if ts_info.file_size <= _MAX_RFPACK_BYTES:
+                        ts_parsed = _parse_embedded_touchstone_bytes(zf.read(ts_info), ts_rel)
+                except (KeyError, ValueError, OSError):
+                    ts_parsed = None
     except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
         raise ValueError(f"invalid rfpack zip archive: {exc}") from exc
+
+    sig: dict[str, Any] | None = None
+    feats: dict[str, Any] | None = None
+    rfp: dict[str, Any] | None = None
+    if ts_parsed is not None:
+        from .rational_fingerprint import extract_rational_fingerprint
+        from .waveform_features import extract_waveform_features
+        from .waveforms import extract_waveform_signature
+
+        sig = extract_waveform_signature(
+            ts_parsed["freqs_hz"],
+            s11_db=ts_parsed["s11_db"],
+            s21_db=ts_parsed["s21_db"],
+            s11_phase_rad=ts_parsed["s11_phase_rad"],
+            n_ports=ts_parsed["n_ports"],
+        )
+        feats = extract_waveform_features(
+            ts_parsed["freqs_hz"],
+            ts_parsed["s_params_complex"],
+            n_ports=ts_parsed["n_ports"],
+        )
+        s_comp = ts_parsed["s_params_complex"]
+        if "s21" in s_comp and len(s_comp["s21"]) >= 5:
+            rfp = extract_rational_fingerprint(ts_parsed["freqs_hz"], s_comp["s21"], mode="s21")
+        elif "s11" in s_comp and len(s_comp["s11"]) >= 5:
+            rfp = extract_rational_fingerprint(ts_parsed["freqs_hz"], s_comp["s11"], mode="s11")
+        if rfp is not None and feats is not None:
+            feats["rational_fingerprint"] = rfp
+        if drafts:
+            df = drafts[0].fields
+            df["n_ports"] = ts_parsed["n_ports"]
+            df["f_min_hz"] = min(ts_parsed["freqs_hz"])
+            df["f_max_hz"] = max(ts_parsed["freqs_hz"])
+            if sig is not None and isinstance(sig.get("meta"), Mapping):
+                sm = sig["meta"]
+                if sm.get("s11_min_db") is not None:
+                    df.setdefault("s11_min_db", sm["s11_min_db"])
+                if sm.get("s21_max_db") is not None:
+                    df.setdefault("s21_max_db", sm["s21_max_db"])
+                if sm.get("s21_min_db") is not None:
+                    df.setdefault("s21_min_db", sm["s21_min_db"])
+            if ts_parsed["s11_db"]:
+                fin11 = [v for v in ts_parsed["s11_db"] if math.isfinite(v)]
+                if fin11:
+                    df.setdefault("s11_max_db", round(max(fin11), 4))
+            if rfp is not None:
+                df["rational_fingerprint"] = rfp
 
     file_key = f"rfpack:{sha[:16]}"
     now = datetime.now(UTC).isoformat()
@@ -322,6 +469,33 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         connector_id="rfauto_helm",
         connector_version="1",
     )
+
+    waveform_materialized = False
+    features_materialized = False
+    design_facet_populated = False
+    if asset_ids:
+        primary_id = asset_ids[0]
+        if sig is not None:
+            from .waveforms import store_signature
+
+            store_signature(store, primary_id, sig, kind="s_param")
+            waveform_materialized = True
+        if feats is not None:
+            from .waveform_features import upsert_waveform_features
+
+            upsert_waveform_features(store, primary_id, feats)
+            if ts_parsed is not None:
+                store.conn.execute(
+                    "UPDATE waveform_features SET n_ports = ? WHERE asset_id = ?",
+                    (int(ts_parsed["n_ports"]), primary_id),
+                )
+            features_materialized = True
+        row_f = store.conn.execute(
+            "SELECT 1 FROM design_facets WHERE asset_id = ?",
+            (primary_id,),
+        ).fetchone()
+        design_facet_populated = row_f is not None
+
     store.commit()
     return {
         "ok": True,
@@ -330,7 +504,12 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         "integrity_status": summary["integrity_status"],
         "asset_ids": asset_ids,
         "present_files": summary["present_files"],
+        "v2_keys_present": summary.get("v2_keys_present") or [],
         "template_family": summary["template_family"],
+        "waveform_materialized": waveform_materialized,
+        "features_materialized": features_materialized,
+        "design_facet_populated": design_facet_populated,
+        "rational_fingerprint_summary": rfp.get("fingerprint_summary") if isinstance(rfp, Mapping) else None,
     }
 
 
@@ -394,6 +573,11 @@ def export_rfpack(
     _attach_json("gradients", "gradients.json", fields.get("gradients"))
     _attach_json("contract_mask", "contract_mask.json", fields.get("contract_mask"))
     _attach_json("corner_manifest", "corner_manifest.json", fields.get("corner_manifest"))
+    _attach_json("solver_hints", "solver_hints.json", fields.get("solver_hints"))
+    _attach_json("mesh_quality", "mesh_quality.json", fields.get("mesh_quality"))
+    _attach_json("geometry_spec", "geometry_spec.json", fields.get("geometry_spec"))
+    for v2_key in ("farfield", "budget_context", "thermal_drift", "calibration_profile", "causal_receipt"):
+        _attach_json(v2_key, f"{v2_key}.json", fields.get(v2_key))
 
     prov: dict[str, Any] = {
         "asset_id": asset_id,

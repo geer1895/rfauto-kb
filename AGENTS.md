@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.3.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.4.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -31,6 +31,8 @@ dkb --home /path/to/lib jacobian wilkinson_power_divider --json
 dkb --home /path/to/lib consolidate wilkinson_power_divider --json
 dkb --home /path/to/lib nearest-eval wilkinson_power_divider arm_len_mm=19.0 --json
 dkb --home /path/to/lib wave-search --f-min 2.3 --f-max 2.5 --s11-max=-15 --json
+dkb --home /path/to/lib wave-search --curve-file filter.s2p --normalized --json
+dkb --home /path/to/lib wave-fingerprint filter.s2p --port-pair 2,1 --json
 dkb --home /path/to/lib wave-features ASSET_ID --json
 dkb --home /path/to/lib compare-curves A.s2p B.s2p --suggest-rules --json
 dkb --home /path/to/lib graph explain SRC_ID DST_ID --json

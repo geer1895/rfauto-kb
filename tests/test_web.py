@@ -1180,7 +1180,7 @@ def test_v5_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
         ps = json.loads(raw)
         assert code == 200 and ps["demo_fallback"] is False and ps["db_bytes"] > 0
         assert ps["counts"]["antenna_patterns"] == 1 and ps["counts"]["hyperedges"] >= 2
-        assert ps["ui_version"] == "6.2" and ps["schema_version"] == 11
+        assert ps["ui_version"] == "6.2" and ps["schema_version"] == 12
     finally:
         server.shutdown()
         server.server_close()
@@ -1381,8 +1381,8 @@ def test_v62_manifest_compare_parts_convergence_port_map_and_duckdb(
         man = json.loads(raw)
         assert code == 200 and man["derived"] is True and man["not_a_solver_result"] is True
         assert man["features"]["total"] == 31
-        assert man["features"]["default_on"] == 19
-        assert man["features"]["default_off"] == 12
+        assert man["features"]["default_on"] == 20
+        assert man["features"]["default_off"] == 11
         assert man["mcp"]["full_tool_count"] >= man["mcp"]["compact_tool_count"]
         assert len(man["mcp"]["tools"]) == man["mcp"]["full_tool_count"]
 

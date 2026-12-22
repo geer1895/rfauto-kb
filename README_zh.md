@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了离线已验真 SFT/DPO 设计轨迹导出器（`dkb export-trajectories`、MCP `dkb_export_trajectories` 与只读 `/api/trajectories/preview`）、`trajectory_export` 功能开关（共 31 项：19 默认开启 / 12 默认关闭）以及 Loop Bench v6.2 轨迹预览与 14 条中英双语术语表；优化了 S 参数曲线数字化提取器（`colorsys` HSV 色彩似然、矩形图框检测、网格线抑制、Viterbi DP 全局追踪、多曲线剥离、SVG 贝塞尔细分采样及 Touchstone v1.1 `.s1p`/`.s2p` 溯源导出）；以及对于 MCP 工具面（full 55 / compact 7）和版本文档实现了更改。目前版本 v0.3.0。
+更新日志：本次更新了 `.rfkb-pack v3`（`SCHEMA_V3 = "dkb.pack.v3"`）五表无损往返与隔离投影表（`pack_priors`、`pack_waveform_features`、`pack_hypergraph`，SQLite schema v12）、增量游标元数据、归一化频率跨频段形状检索（`u = (f - f0) / BW`，`dkb wave-search --normalized`）并正式激活 `rational_fingerprint`（数据库索引、CLI `dkb wave-fingerprint` 与 MCP `dkb_wave_fingerprint`）；优化了 `import_rfpack` 自动物化内嵌 `.sNp` 波形/特征/极点零点指纹、填充派生 `design_facets` 并兼容 `.rfpack.zip v2` 可选键（`farfield`、`budget_context`、`thermal_drift`、`calibration_profile`、`causal_receipt`）；以及对于内置功能默认开关（共 31 项：20 默认开启 / 11 默认关闭）与 MCP 工具面（full 56 / compact 7）和版本文档实现了更改。目前版本 v0.4.0。

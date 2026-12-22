@@ -27,7 +27,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 FACET_KINDS = frozenset({
     "design_run", "eval_point", "design_point", "s_param", "template",
@@ -352,6 +352,44 @@ CREATE TABLE IF NOT EXISTS tree_summaries (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tree_summaries_file ON tree_summaries (file_id, level);
+-- Isolated projection tables for imported .dkbpack / .rfkb-pack v3 sections.
+-- Never write synthetic rows into files, design_facets, waveform_features, or hyperedges.
+CREATE TABLE IF NOT EXISTS pack_priors (
+    content_sha256 TEXT PRIMARY KEY,
+    pack_sha256 TEXT NOT NULL DEFAULT '',
+    template TEXT NOT NULL DEFAULT '',
+    sample_count INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    imported_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pack_priors_tpl ON pack_priors (template);
+CREATE TABLE IF NOT EXISTS pack_waveform_features (
+    content_sha256 TEXT PRIMARY KEY,
+    pack_sha256 TEXT NOT NULL DEFAULT '',
+    template TEXT NOT NULL DEFAULT '',
+    f_res_ghz REAL,
+    s11_min_db REAL,
+    fbw_10db_pct REAL,
+    q_loaded REAL,
+    n_ports INTEGER,
+    payload_json TEXT NOT NULL,
+    imported_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pack_wf_feat_tpl ON pack_waveform_features (template);
+CREATE TABLE IF NOT EXISTS pack_hypergraph (
+    content_sha256 TEXT PRIMARY KEY,
+    pack_sha256 TEXT NOT NULL DEFAULT '',
+    template TEXT NOT NULL DEFAULT '',
+    substrate TEXT NOT NULL DEFAULT '',
+    band_bucket TEXT NOT NULL DEFAULT '',
+    solver TEXT NOT NULL DEFAULT '',
+    verdict TEXT NOT NULL DEFAULT '',
+    failure_cluster TEXT NOT NULL DEFAULT '',
+    count INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    imported_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pack_hypergraph_tpl ON pack_hypergraph (template);
 """
 
 

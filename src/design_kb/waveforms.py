@@ -1023,6 +1023,24 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
     }
 
 
+def _attach_rational_fingerprint(feats: dict[str, Any], mp: dict[str, Any]) -> None:
+    """Attach pure-stdlib pole/Q/zero fingerprint to extracted waveform features."""
+    try:
+        from .rational_fingerprint import extract_rational_fingerprint
+
+        s_comp = mp.get("s_params_complex") or {}
+        if "s21" in s_comp and len(s_comp["s21"]) >= 5:
+            feats["rational_fingerprint"] = extract_rational_fingerprint(
+                mp["freqs_hz"], s_comp["s21"], mode="s21"
+            )
+        elif "s11" in s_comp and len(s_comp["s11"]) >= 5:
+            feats["rational_fingerprint"] = extract_rational_fingerprint(
+                mp["freqs_hz"], s_comp["s11"], mode="s11"
+            )
+    except Exception:
+        return
+
+
 def _index_features_best_effort(store: Store, asset_id: str, path: str | Path) -> None:
     """Extract and upsert physics-aware waveform features without aborting signature indexing."""
     try:
@@ -1039,6 +1057,7 @@ def _index_features_best_effort(store: Store, asset_id: str, path: str | Path) -
             s_params_db=mp.get("s_params_db"),
             n_ports=mp["n_ports"],
         )
+        _attach_rational_fingerprint(feats, mp)
         upsert_waveform_features(store, asset_id, feats)
     except Exception:
         return
@@ -1198,6 +1217,7 @@ def _extract_waveform_bundle(
             s_params_db=mp.get("s_params_db"),
             n_ports=mp["n_ports"],
         )
+        _attach_rational_fingerprint(feats, mp)
     except Exception:
         feats = None
     return sig, feats
@@ -1742,6 +1762,221 @@ def search_by_curve(
             "derived": True,
         }
         results.append(item)
+
+    results.sort(key=lambda item: (-item["score"], item["rmse_db"], item["asset_id"]))
+    top = results[: int(limit)]
+    if kind == "diagnose":
+        for item in top:
+            item["related_hints"] = _related_hints(store, item["asset_id"])
+    return top
+
+
+def _estimate_center_and_bw_ghz(
+    xs_ghz: list[float],
+    ys_db: list[float],
+    channel: str,
+) -> tuple[float, float] | None:
+    """Estimate ``(f0_ghz, bw_ghz)`` for normalized coordinate ``u = (f - f0) / BW``."""
+    finite = [(x, y) for x, y in zip(xs_ghz, ys_db, strict=True) if math.isfinite(x) and math.isfinite(y)]
+    if len(finite) < 2:
+        return None
+    fxs = [p[0] for p in finite]
+    fys = [p[1] for p in finite]
+    span = fxs[-1] - fxs[0]
+    if span <= 0.0:
+        return None
+
+    if channel == "s21_db":
+        peak_idx = max(range(len(fys)), key=lambda i: fys[i])
+        f0 = fxs[peak_idx]
+        peak_db = fys[peak_idx]
+        # -3 dB passband width below peak using negated curve helper.
+        bw = _bandwidth_below_db(fxs, [-v for v in fys], -(peak_db - 3.0))
+    else:
+        dip_idx = min(range(len(fys)), key=lambda i: fys[i])
+        f0 = fxs[dip_idx]
+        bw = _bandwidth_below_db(fxs, fys, -10.0)
+        if bw <= 0.0:
+            half_drop = max(fys) - 0.5 * (max(fys) - fys[dip_idx])
+            bw = _bandwidth_below_db(fxs, fys, half_drop)
+    if bw <= 0.0 or not math.isfinite(bw):
+        bw = span
+    if bw <= 0.0 or not math.isfinite(f0):
+        return None
+    return f0, bw
+
+
+def search_by_normalized_shape(
+    store: Store,
+    query_freqs_hz: Sequence[float],
+    *,
+    s11_db: Sequence[float] | None = None,
+    s21_db: Sequence[float] | None = None,
+    f0_ghz: float | None = None,
+    bw_ghz: float | None = None,
+    n_ports: int | None = None,
+    kind: str = "similar",
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Cross-band waveform shape search using normalized frequency ``u = (f - f0) / BW``.
+
+    Removes the absolute frequency overlap requirement so scaled filters/antennas
+    (e.g., 2.4 GHz vs 10 GHz) match by normalized response shape.
+    """
+    if kind not in ("similar", "diagnose"):
+        raise ValueError(f"unsupported search kind: {kind!r} (expected 'similar' or 'diagnose')")
+    if limit <= 0:
+        return []
+    freqs_list = list(query_freqs_hz)
+    if len(freqs_list) < 2:
+        return []
+
+    query_channels: dict[str, tuple[list[float], list[float], list[float], float, float]] = {}
+    q_f0_opt = _to_finite_float(f0_ghz)
+    q_bw_opt = _to_finite_float(bw_ghz)
+    for ch_name, raw_vals in (("s11_db", s11_db), ("s21_db", s21_db)):
+        if raw_vals is None:
+            continue
+        cleaned = _clean_power_series(freqs_list, list(raw_vals))
+        if cleaned is None:
+            continue
+        xs_hz, ys_db, ys_pwr = cleaned
+        xs_ghz = [x / 1e9 for x in xs_hz]
+        est = _estimate_center_and_bw_ghz(xs_ghz, ys_db, ch_name)
+        if est is None:
+            continue
+        eff_f0 = q_f0_opt if (q_f0_opt is not None and q_f0_opt > 0.0) else est[0]
+        eff_bw = q_bw_opt if (q_bw_opt is not None and q_bw_opt > 0.0) else est[1]
+        if eff_bw <= 0.0:
+            continue
+        u_vals = [(x - eff_f0) / eff_bw for x in xs_ghz]
+        query_channels[ch_name] = (u_vals, ys_db, ys_pwr, eff_f0, eff_bw)
+
+    if not query_channels:
+        return []
+
+    if n_ports is not None:
+        rows = store.conn.execute(
+            "SELECT asset_id, kind, n_ports, f_min_ghz, f_max_ghz, n_points, n_bins, "
+            "s11_db, s21_db, s11_phase_rad, meta_json "
+            "FROM waveform_signatures WHERE n_ports = ?",
+            (int(n_ports),),
+        ).fetchall()
+    else:
+        rows = store.conn.execute(
+            "SELECT asset_id, kind, n_ports, f_min_ghz, f_max_ghz, n_points, n_bins, "
+            "s11_db, s21_db, s11_phase_rad, meta_json "
+            "FROM waveform_signatures"
+        ).fetchall()
+
+    np = _get_numpy()
+    results: list[dict[str, Any]] = []
+    primary_ch = "s11_db" if "s11_db" in query_channels else "s21_db"
+    q_f0_rep = query_channels[primary_ch][3]
+    q_bw_rep = query_channels[primary_ch][4]
+
+    for row in rows:
+        cand_lo = float(row["f_min_ghz"])
+        cand_hi = float(row["f_max_ghz"])
+        if cand_hi <= cand_lo:
+            continue
+
+        eval_a: list[float] = []
+        eval_b: list[float] = []
+        compared: list[str] = []
+        ov_lo_best: float | None = None
+        ov_hi_best: float | None = None
+        cand_f0_rep: float | None = None
+        cand_bw_rep: float | None = None
+
+        cand_meta = _load_meta(row["meta_json"])
+        for ch_name, (q_u, _q_db, q_pwr, _qf0, _qbw) in query_channels.items():
+            blob = row[ch_name]
+            if blob is None:
+                continue
+            cand_vals = decode_f32(blob)
+            if not cand_vals or len(cand_vals) < 2:
+                continue
+            cand_xs = _linspace(cand_lo, cand_hi, len(cand_vals))
+            segs = _finite_segments(cand_xs, cand_vals)
+            if not segs:
+                continue
+            meta_f0 = _to_finite_float(cand_meta.get("s11_min_freq_ghz")) if ch_name == "s11_db" else None
+            meta_bw = _to_finite_float(cand_meta.get("s11_bw_10db_ghz")) if ch_name == "s11_db" else None
+            if meta_f0 is not None and meta_f0 > 0.0 and meta_bw is not None and meta_bw > 0.0:
+                est_c: tuple[float, float] | None = (meta_f0, meta_bw)
+            else:
+                est_c = _estimate_center_and_bw_ghz(cand_xs, cand_vals, ch_name)
+                if est_c is not None and meta_f0 is not None and meta_f0 > 0.0:
+                    est_c = (meta_f0, est_c[1])
+            if est_c is None:
+                continue
+            c_f0, c_bw = est_c
+            if cand_f0_rep is None or ch_name == primary_ch:
+                cand_f0_rep, cand_bw_rep = c_f0, c_bw
+
+            ch_hit = False
+            for seg_x, seg_y in segs:
+                if len(seg_x) < 2:
+                    continue
+                seg_u = [(x - c_f0) / c_bw for x in seg_x]
+                ov_lo = max(q_u[0], seg_u[0])
+                ov_hi = min(q_u[-1], seg_u[-1])
+                if ov_hi <= ov_lo:
+                    continue
+                n_eval = max(16, min(DEFAULT_BINS, max(int(row["n_bins"]), len(q_u))))
+                grid = _linspace(ov_lo, ov_hi, n_eval)
+                seg_pwr = [10.0 ** (v / 10.0) for v in seg_y]
+                q_sample_p = _linear_resample(q_u, q_pwr, grid, np=np)
+                c_sample_p = _linear_resample(seg_u, seg_pwr, grid, np=np)
+                for qa_p, cb_p in zip(q_sample_p, c_sample_p, strict=True):
+                    if math.isfinite(qa_p) and math.isfinite(cb_p):
+                        eval_a.append(10.0 * math.log10(max(qa_p, _PWR_FLOOR)))
+                        eval_b.append(10.0 * math.log10(max(cb_p, _PWR_FLOOR)))
+                        ch_hit = True
+                if ch_hit:
+                    ov_lo_best = ov_lo if ov_lo_best is None else min(ov_lo_best, ov_lo)
+                    ov_hi_best = ov_hi if ov_hi_best is None else max(ov_hi_best, ov_hi)
+            if ch_hit:
+                compared.append(ch_name)
+
+        if not compared or ov_lo_best is None or ov_hi_best is None:
+            continue
+
+        rmse_db = _rmse(eval_a, eval_b, np=np)
+        if not math.isfinite(rmse_db):
+            continue
+        score = 1.0 / (1.0 + rmse_db / _SIMILARITY_SCALE_DB)
+        q_u_span = query_channels[primary_ch][0][-1] - query_channels[primary_ch][0][0]
+        overlap_ratio = min(1.0, (ov_hi_best - ov_lo_best) / q_u_span) if q_u_span > 0 else 0.0
+        scale_ratio = (
+            round(cand_f0_rep / q_f0_rep, 6)
+            if (cand_f0_rep is not None and q_f0_rep > 0.0)
+            else None
+        )
+        results.append(
+            {
+                "asset_id": str(row["asset_id"]),
+                "kind": str(row["kind"]),
+                "n_ports": int(row["n_ports"]),
+                "f_min_ghz": cand_lo,
+                "f_max_ghz": cand_hi,
+                "score": round(score, 6),
+                "rmse_db": round(rmse_db, 4),
+                "query_f0_ghz": round(q_f0_rep, 6),
+                "query_bw_ghz": round(q_bw_rep, 6),
+                "cand_f0_ghz": round(cand_f0_rep, 6) if cand_f0_rep is not None else None,
+                "cand_bw_ghz": round(cand_bw_rep, 6) if cand_bw_rep is not None else None,
+                "freq_scale_ratio": scale_ratio,
+                "u_overlap": [round(ov_lo_best, 4), round(ov_hi_best, 4)],
+                "overlap_ratio": round(overlap_ratio, 4),
+                "channels_compared": compared,
+                "normalized": True,
+                "meta": _load_meta(row["meta_json"]),
+                "derived": True,
+                "not_a_solver_result": True,
+            }
+        )
 
     results.sort(key=lambda item: (-item["score"], item["rmse_db"], item["asset_id"]))
     top = results[: int(limit)]

@@ -439,6 +439,18 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "not_a_solver_result": (_BOOL_NULL, bool, False),
         "error": (_STR_NULL, str, False),
     },
+    "dkb_wave_fingerprint": {
+        "ok": (_BOOL, bool, True),
+        "has_features": (_BOOL_NULL, bool, False),
+        "detected_mode": (_STR_NULL, str, False),
+        "poles": (_ARR_NULL, list, False),
+        "zeros": (_ARR_NULL, list, False),
+        "fingerprint_summary": (_OBJ_NULL, dict, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "is_health_verdict": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
 }
 
 _OUTPUT_MODELS: dict[str, Any] = {}
@@ -480,7 +492,7 @@ TOOL_META: dict[str, dict[str, Any]] = {
         "dkb_manifest", "dkb_discover_tools", "dkb_design_brief",
         "dkb_convergence", "dkb_compare_parts",
         "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
-        "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories",
+        "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories", "dkb_wave_fingerprint",
     )
 }
 TOOL_META["dkb_record_note"]["annotations"] = {**_WRITE, "idempotent_hint": False}

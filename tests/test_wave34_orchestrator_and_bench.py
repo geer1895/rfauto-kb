@@ -167,15 +167,16 @@ def test_wave34_features_30_total_and_env_overrides() -> None:
     assert len(FEATURE_BY_ID) == 31
     default_on = {s.feature_id for s in BUILTIN_FEATURES if s.default_enabled}
     default_off = {s.feature_id for s in BUILTIN_FEATURES if not s.default_enabled}
-    assert len(default_on) == 19
-    assert len(default_off) == 12
+    assert len(default_on) == 20
+    assert len(default_off) == 11
     assert {
         "sibling_drilldown",
         "solver_convergence",
         "datasheet_compare",
         "orchestrator_manifest",
     }.issubset(default_on)
-    assert {"muvera_fde", "rational_fingerprint"}.issubset(default_off)
+    assert {"muvera_fde"}.issubset(default_off)
+    assert {"rational_fingerprint"}.issubset(default_on)
 
     with patch("design_kb.plugins.registry.discover_plugin_features", return_value=[]):
         resolved = resolve_features(
@@ -186,7 +187,7 @@ def test_wave34_features_30_total_and_env_overrides() -> None:
         )
     assert resolved["muvera_fde"] is True
     assert resolved["sibling_drilldown"] is False
-    assert resolved["rational_fingerprint"] is False
+    assert resolved["rational_fingerprint"] is True
     assert resolved["orchestrator_manifest"] is True
 
 
@@ -203,9 +204,9 @@ def test_orchestrator_manifest_without_and_with_store(tmp_path: Path) -> None:
     assert round_trip["entry_points"]["rfauto.hooks"] == "kb"
     assert round_trip["entry_points"]["rfauto.candidate_gates"] == "rfauto_kb"
     assert round_trip["features"]["total"] == 31
-    assert round_trip["features"]["enabled_count"] == 19
-    assert round_trip["features"]["default_on"] == 19
-    assert round_trip["features"]["default_off"] == 12
+    assert round_trip["features"]["enabled_count"] == 20
+    assert round_trip["features"]["default_on"] == 20
+    assert round_trip["features"]["default_off"] == 11
     assert round_trip["mcp"]["full_tool_count"] >= 44
     assert round_trip["mcp"]["compact_tool_count"] == 7
     assert len(round_trip["mcp"]["tools"]) == round_trip["mcp"]["full_tool_count"]

@@ -382,7 +382,7 @@ def test_mcp_wave29_compat_and_full_count(tmp_path: Path) -> None:
 
         full = build_server(home, profile="full")
         full_tools = {t.name for t in await full.list_tools()}
-        assert len(full_tools) == 55
+        assert len(full_tools) == 56
         assert full_tools == set(TOOL_META)
         assert "dkb_compat" in full_tools
         assert "dkb_compat" in full.instructions

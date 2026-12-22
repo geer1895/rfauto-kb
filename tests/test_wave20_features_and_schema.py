@@ -52,6 +52,7 @@ EXPECTED_DEFAULT_ON = {
     "datasheet_compare",
     "orchestrator_manifest",
     "trajectory_export",
+    "rational_fingerprint",
 }
 
 EXPECTED_DEFAULT_OFF = {
@@ -66,7 +67,6 @@ EXPECTED_DEFAULT_OFF = {
     "multi_lib_federation",
     "duckdb_analytics",
     "muvera_fde",
-    "rational_fingerprint",
 }
 
 
@@ -298,10 +298,17 @@ def test_schema_v11_fresh_and_v10_lossless_migration(tmp_path: Path) -> None:
     fresh_path = tmp_path / "fresh.sqlite3"
     fresh = Store.open(fresh_path)
     try:
-        assert SCHEMA_VERSION == 11
-        assert fresh.conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert SCHEMA_VERSION == 12
+        assert fresh.conn.execute("PRAGMA user_version").fetchone()[0] == 12
         tables = {r[0] for r in fresh.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        assert {"asset_sparse_vectors", "visual_page_index", "tree_summaries"}.issubset(tables)
+        assert {
+            "asset_sparse_vectors",
+            "visual_page_index",
+            "tree_summaries",
+            "pack_priors",
+            "pack_waveform_features",
+            "pack_hypergraph",
+        }.issubset(tables)
         indexes = {r[0] for r in fresh.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
         assert {"idx_visual_page_file", "idx_tree_summaries_file"}.issubset(indexes)
         note_cols = {r[1] for r in fresh.conn.execute("PRAGMA table_info(design_notes)")}
@@ -343,7 +350,7 @@ def test_schema_v11_fresh_and_v10_lossless_migration(tmp_path: Path) -> None:
 
     migrated = Store.open(mig_path)
     try:
-        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 12
         tables = {r[0] for r in migrated.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"asset_sparse_vectors", "visual_page_index", "tree_summaries"}.issubset(tables)
         note_cols = {r[1] for r in migrated.conn.execute("PRAGMA table_info(design_notes)")}

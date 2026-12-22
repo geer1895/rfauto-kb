@@ -50,7 +50,8 @@ from .textutil import meaningful, tokenize
 
 SCHEMA = "dkb.pack.v1"
 SCHEMA_V2 = "dkb.pack.v2"
-SUPPORTED_SCHEMAS: tuple[str, ...] = (SCHEMA, SCHEMA_V2)
+SCHEMA_V3 = "dkb.pack.v3"
+SUPPORTED_SCHEMAS: tuple[str, ...] = (SCHEMA, SCHEMA_V2, SCHEMA_V3)
 SIGNATURE_MEMBER = "signature.json"
 MERGE_POLICIES: tuple[str, ...] = ("skip_existing", "prefer_higher_fidelity", "keep_both")
 MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024  # 64 MiB safety limit
@@ -351,6 +352,11 @@ def _collect_rules(
             raw_tags = []
         tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
         fields = _strip_path_keys(raw_fields)
+        # Strip pack-import tracking metadata so re-exporting an imported rule stays lossless.
+        if fields.get("origin") == "pack" and "pack_content_sha256" in fields:
+            fields.pop("origin", None)
+            fields.pop("pack_sha256", None)
+            fields.pop("pack_content_sha256", None)
         out.append({
             "kind": "rule",
             "title": str(row["title"] or ""),
@@ -467,6 +473,56 @@ def _collect_priors(
     return out
 
 
+def _canonical_content_sha(item: dict[str, Any]) -> str:
+    payload = {k: v for k, v in item.items() if k != "content_sha256"}
+    blob = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return sha256_bytes(blob)
+
+
+def _load_imported_projections(
+    store: Store,
+    table: str,
+    *,
+    wanted_templates: list[str],
+    allow_fake: bool,
+) -> list[dict[str, Any]]:
+    if not _has_table(store, table):
+        return []
+    out: list[dict[str, Any]] = []
+    rows = store.conn.execute(
+        f"SELECT content_sha256, payload_json FROM {table} ORDER BY content_sha256"
+    ).fetchall()
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if not allow_fake and payload.get("allow_fake") is True:
+            continue
+        tpl = str(payload.get("template") or "")
+        if not _matches_templates(tpl, wanted_templates, allow_empty=False):
+            continue
+        payload.setdefault("content_sha256", str(row["content_sha256"]))
+        out.append(payload)
+    return out
+
+
+def _merge_by_sha(primary: list[dict[str, Any]], imported: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    merged: list[dict[str, Any]] = []
+    for item in (*primary, *imported):
+        sha = str(item.get("content_sha256") or "") or _canonical_content_sha(item)
+        if sha in seen:
+            continue
+        seen.add(sha)
+        enriched = dict(item)
+        enriched["content_sha256"] = sha
+        merged.append(enriched)
+    return merged
+
+
 def _collect_waveform_features(
     store: Store,
     *,
@@ -478,7 +534,7 @@ def _collect_waveform_features(
     if not _has_table(store, "waveform_features"):
         return []
     tpl_map: dict[str, str] = {}
-    if wanted_templates and _has_table(store, "design_facets"):
+    if _has_table(store, "design_facets"):
         for r in store.conn.execute("SELECT asset_id, template FROM design_facets"):
             tpl_map[str(r[0])] = str(r[1] or "")
 
@@ -490,11 +546,11 @@ def _collect_waveform_features(
             continue
         if not allow_fake and aid in fake_ids:
             continue
-        if wanted_templates:
-            tpl = tpl_map.get(aid, "")
-            if not _matches_templates(tpl, wanted_templates, allow_empty=False):
-                continue
+        tpl = tpl_map.get(aid, "")
+        if wanted_templates and not _matches_templates(tpl, wanted_templates, allow_empty=False):
+            continue
         entry: dict[str, Any] = {
+            "template": tpl,
             "derived": True,
             "not_a_solver_result": True,
         }
@@ -592,14 +648,29 @@ def export_pack(
     sign_key_env: str | None = None,
     publisher: str = "",
     nda_attestation: bool = True,
+    schema: str | None = None,
+    include_imported_projections: bool = False,
+    cursor_since: str | None = None,
 ) -> dict[str, Any]:
-    """Export an anonymized, leak-checked ``.dkbpack`` zip archive atomically."""
+    """Export an anonymized, leak-checked ``.dkbpack`` / ``.rfkb-pack`` zip archive atomically."""
     resolved_key = _resolve_sign_key(sign_key, sign_key_env)
-    pack_schema = SCHEMA_V2 if resolved_key is not None else SCHEMA
+    if schema is None:
+        pack_schema = SCHEMA_V2 if resolved_key is not None else SCHEMA
+    else:
+        schema_clean = str(schema).strip()
+        if schema_clean in ("v3", SCHEMA_V3):
+            pack_schema = SCHEMA_V3
+        elif schema_clean in SUPPORTED_SCHEMAS:
+            pack_schema = schema_clean
+        else:
+            raise ValueError(
+                f"unsupported export schema: {schema!r} (expected one of {SUPPORTED_SCHEMAS!r})"
+            )
     dest = Path(out_path)
     nda_blocked = _nda_blocked_assets(store)
     fake_ids = set() if allow_fake else _fake_asset_ids(store)
     wanted_templates = [_normalize_tpl(t) for t in (templates or ()) if _normalize_tpl(t)]
+    since_filter = str(cursor_since).strip() if cursor_since else None
 
     sections: dict[str, Any] = {}
     counts: dict[str, int] = {
@@ -616,12 +687,22 @@ def export_pack(
         counts["rules"] = len(items)
     if include_notes:
         items = _collect_notes(store, nda_blocked=nda_blocked, wanted_templates=wanted_templates)
+        if since_filter:
+            items = [
+                n for n in items
+                if str(n.get("event_time") or "") >= since_filter
+            ]
         sections["notes.json"] = items
         counts["notes"] = len(items)
     if include_priors:
         items = _collect_priors(
             store, nda_blocked=nda_blocked, wanted_templates=wanted_templates, allow_fake=allow_fake
         )
+        if include_imported_projections:
+            imp_p = _load_imported_projections(
+                store, "pack_priors", wanted_templates=wanted_templates, allow_fake=allow_fake
+            )
+            items = _merge_by_sha(items, imp_p)
         sections["priors.json"] = items
         counts["priors"] = len(items)
     if include_wave_features:
@@ -632,12 +713,22 @@ def export_pack(
             wanted_templates=wanted_templates,
             allow_fake=allow_fake,
         )
+        if include_imported_projections:
+            imp_w = _load_imported_projections(
+                store, "pack_waveform_features", wanted_templates=wanted_templates, allow_fake=allow_fake
+            )
+            items = _merge_by_sha(items, imp_w)
         sections["waveform_features.json"] = items
         counts["waveform_features"] = len(items)
     if include_hypergraph:
         items = _collect_hypergraph(
             store, nda_blocked=nda_blocked, wanted_templates=wanted_templates, allow_fake=allow_fake
         )
+        if include_imported_projections:
+            imp_h = _load_imported_projections(
+                store, "pack_hypergraph", wanted_templates=wanted_templates, allow_fake=allow_fake
+            )
+            items = _merge_by_sha(items, imp_h)
         sections["hypergraph.json"] = items
         counts["hypergraph"] = len(items)
 
@@ -646,7 +737,7 @@ def export_pack(
     scrubbed_publisher = redact_text(str(publisher or ""), learned_users)
     redacted_sections: dict[str, Any] = _redact_value(sections, learned_users)
 
-    # Attach deterministic content hashes to redacted rules for idempotent import.
+    # Attach deterministic content hashes to redacted rules and v3 projection sections.
     if "rules.json" in redacted_sections:
         for rule in redacted_sections["rules.json"]:
             rule["content_sha256"] = _rule_content_sha(
@@ -656,6 +747,12 @@ def export_pack(
                 tags=rule.get("tags") or [],
                 fields=rule.get("fields") or {},
             )
+    if pack_schema == SCHEMA_V3 or include_imported_projections:
+        for sec_name in ("priors.json", "waveform_features.json", "hypergraph.json"):
+            if sec_name in redacted_sections:
+                for entry in redacted_sections[sec_name]:
+                    if isinstance(entry, dict):
+                        entry["content_sha256"] = _canonical_content_sha(entry)
 
     encoded_members: dict[str, bytes] = {}
     files_meta: dict[str, dict[str, Any]] = {}
@@ -669,9 +766,10 @@ def export_pack(
             "bytes": len(data),
         }
 
+    created_iso = datetime.now(UTC).isoformat(timespec="seconds")
     manifest: dict[str, Any] = {
         "schema": pack_schema,
-        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "created_at": created_iso,
         "allow_fake": bool(allow_fake),
         "templates": [redact_text(str(t), learned_users) for t in templates] if templates else None,
         "counts": counts,
@@ -679,6 +777,18 @@ def export_pack(
         "nda_attestation": bool(nda_attestation),
         "files": files_meta,
     }
+    if pack_schema == SCHEMA_V3:
+        watermark_src = json.dumps(
+            {k: v["sha256"] for k, v in sorted(files_meta.items())},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        manifest["table_counts"] = dict(counts)
+        manifest["cursor"] = {
+            "since_utc": since_filter,
+            "until_utc": created_iso,
+            "watermark_sha256": sha256_bytes(watermark_src),
+        }
     if scrubbed_publisher:
         manifest["publisher"] = scrubbed_publisher
     manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True)
@@ -1197,6 +1307,9 @@ def import_pack(
 
     rules_payload: list[dict[str, Any]] = []
     notes_payload: list[dict[str, Any]] = []
+    priors_payload: list[dict[str, Any]] = []
+    wf_payload: list[dict[str, Any]] = []
+    hg_payload: list[dict[str, Any]] = []
     with zipfile.ZipFile(path, "r") as zf:
         if "rules.json" in files_spec:
             raw_rules = json.loads(zf.read("rules.json").decode("utf-8"))
@@ -1208,6 +1321,21 @@ def import_pack(
             if not isinstance(raw_notes, list):
                 raise ValueError("notes.json must be a JSON array")
             notes_payload = raw_notes
+        if "priors.json" in files_spec:
+            raw_priors = json.loads(zf.read("priors.json").decode("utf-8"))
+            if not isinstance(raw_priors, list):
+                raise ValueError("priors.json must be a JSON array")
+            priors_payload = raw_priors
+        if "waveform_features.json" in files_spec:
+            raw_wf = json.loads(zf.read("waveform_features.json").decode("utf-8"))
+            if not isinstance(raw_wf, list):
+                raise ValueError("waveform_features.json must be a JSON array")
+            wf_payload = raw_wf
+        if "hypergraph.json" in files_spec:
+            raw_hg = json.loads(zf.read("hypergraph.json").decode("utf-8"))
+            if not isinstance(raw_hg, list):
+                raise ValueError("hypergraph.json must be a JSON array")
+            hg_payload = raw_hg
 
     seen_rule_shas = _existing_rule_hashes(store)
     seen_note_keys = _existing_note_keys(store)
@@ -1322,8 +1450,38 @@ def import_pack(
             "supersedes_id": supersedes_id,
         })
 
-    if not dry_run and (rules_to_add or notes_to_add):
+    def _prepare_projection_items(
+        items: list[dict[str, Any]],
+        table_name: str,
+    ) -> tuple[list[tuple[str, dict[str, Any]]], int]:
+        existing_shas: set[str] = set()
+        if _has_table(store, table_name):
+            for r in store.conn.execute(f"SELECT content_sha256 FROM {table_name}"):
+                existing_shas.add(str(r[0]))
+        to_add: list[tuple[str, dict[str, Any]]] = []
+        skipped = 0
+        for item in items:
+            if not isinstance(item, dict):
+                skipped += 1
+                continue
+            sha = str(item.get("content_sha256") or "") or _canonical_content_sha(item)
+            if sha in existing_shas:
+                skipped += 1
+                continue
+            existing_shas.add(sha)
+            enriched = dict(item)
+            enriched["content_sha256"] = sha
+            to_add.append((sha, enriched))
+        return to_add, skipped
+
+    priors_to_add, priors_skipped = _prepare_projection_items(priors_payload, "pack_priors")
+    wf_to_add, wf_skipped = _prepare_projection_items(wf_payload, "pack_waveform_features")
+    hg_to_add, hg_skipped = _prepare_projection_items(hg_payload, "pack_hypergraph")
+
+    has_writes = bool(rules_to_add or notes_to_add or priors_to_add or wf_to_add or hg_to_add)
+    if not dry_run and has_writes:
         note_cols = _note_columns(store)
+        now_iso = utcnow()
         with _atomic(store):
             if rules_to_add:
                 fid = _ensure_pack_file(store, pack_sha)
@@ -1344,7 +1502,7 @@ def import_pack(
                         evidence={
                             "origin": "pack",
                             "pack_sha256": pack_sha,
-                            "imported_at": utcnow(),
+                            "imported_at": now_iso,
                         },
                         asset_id=entry["asset_id"],
                     )
@@ -1394,6 +1552,62 @@ def import_pack(
                             (now, old_id),
                         )
                     store.clear_edges([f"note:{old_id}"])
+            for sha, item in priors_to_add:
+                sc = item.get("sample_count")
+                store.conn.execute(
+                    "INSERT OR IGNORE INTO pack_priors "
+                    "(content_sha256, pack_sha256, template, sample_count, payload_json, imported_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        sha,
+                        pack_sha,
+                        str(item.get("template") or ""),
+                        int(sc) if isinstance(sc, int) and not isinstance(sc, bool) else 0,
+                        json.dumps(item, ensure_ascii=False, sort_keys=True),
+                        now_iso,
+                    ),
+                )
+            for sha, item in wf_to_add:
+                n_ports_raw = item.get("n_ports")
+                store.conn.execute(
+                    "INSERT OR IGNORE INTO pack_waveform_features "
+                    "(content_sha256, pack_sha256, template, f_res_ghz, s11_min_db, "
+                    "fbw_10db_pct, q_loaded, n_ports, payload_json, imported_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        sha,
+                        pack_sha,
+                        str(item.get("template") or ""),
+                        float(item["f_res_ghz"]) if _is_finite_number(item.get("f_res_ghz")) else None,
+                        float(item["s11_min_db"]) if _is_finite_number(item.get("s11_min_db")) else None,
+                        float(item["fbw_10db_pct"]) if _is_finite_number(item.get("fbw_10db_pct")) else None,
+                        float(item["q_loaded"]) if _is_finite_number(item.get("q_loaded")) else None,
+                        int(n_ports_raw) if isinstance(n_ports_raw, int) and not isinstance(n_ports_raw, bool) else None,
+                        json.dumps(item, ensure_ascii=False, sort_keys=True),
+                        now_iso,
+                    ),
+                )
+            for sha, item in hg_to_add:
+                cnt_raw = item.get("count")
+                store.conn.execute(
+                    "INSERT OR IGNORE INTO pack_hypergraph "
+                    "(content_sha256, pack_sha256, template, substrate, band_bucket, "
+                    "solver, verdict, failure_cluster, count, payload_json, imported_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        sha,
+                        pack_sha,
+                        str(item.get("template") or ""),
+                        str(item.get("substrate") or ""),
+                        str(item.get("band_bucket") or ""),
+                        str(item.get("solver") or ""),
+                        str(item.get("verdict") or ""),
+                        str(item.get("failure_cluster") or ""),
+                        int(cnt_raw) if isinstance(cnt_raw, int) and not isinstance(cnt_raw, bool) else 0,
+                        json.dumps(item, ensure_ascii=False, sort_keys=True),
+                        now_iso,
+                    ),
+                )
 
     return {
         "ok": True,
@@ -1404,5 +1618,11 @@ def import_pack(
         "notes_imported": len(notes_to_add),
         "notes_skipped": notes_skipped,
         "notes_superseded": notes_superseded,
+        "priors_imported": len(priors_to_add),
+        "priors_skipped": priors_skipped,
+        "waveform_features_imported": len(wf_to_add),
+        "waveform_features_skipped": wf_skipped,
+        "hypergraph_imported": len(hg_to_add),
+        "hypergraph_skipped": hg_skipped,
         "merge_policy": merge_policy,
     }

@@ -3,7 +3,7 @@ name: rfauto-kb
 description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, build Case Summaries, generate optimization acceleration plans, search S-parameter waveforms, and verify citations over CLI or MCP.
 ---
 
-# `rfauto-kb` (`design-kb`) Agent Skill (v0.3.0)
+# `rfauto-kb` (`design-kb`) Agent Skill (v0.4.0)
 
 ## Core Rules
 
@@ -23,7 +23,7 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 
 ### Discovering capabilities & comparing parts
 1. `dkb_manifest` (`dkb manifest --json`) — inspect version, features, MCP tool counts, connectors, and library scale.
-2. `dkb_discover_tools` — progressively discover relevant MCP tools without loading all 55 schemas.
+2. `dkb_discover_tools` — progressively discover relevant MCP tools without loading all 56 schemas.
 3. `dkb_compare_parts` (`dkb compare-parts <part_a> <part_b> --json`) — citation-locked side-by-side datasheet/laminate comparison matrix.
 4. `dkb_convergence` (`dkb convergence --solver auto --json`) — inspect HFSS adaptive-pass and openEMS energy-decay convergence telemetry.
 

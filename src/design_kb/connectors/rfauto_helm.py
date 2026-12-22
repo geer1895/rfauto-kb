@@ -27,6 +27,13 @@ _MAX_JSON_BYTES = 8 * 1024 * 1024
 _MAX_MEMBER_BYTES = 64 * 1024 * 1024
 _MAX_ZIP_MEMBERS = 256
 _HELM_RUN_MARKERS = ("accuracy_certificate", "active_plugins", "max_var_bound_db", "amr_passes")
+_RFPACK_V2_OPTIONAL_KEYS = (
+    "farfield",
+    "budget_context",
+    "thermal_drift",
+    "calibration_profile",
+    "causal_receipt",
+)
 _OPTIONAL_RFPACK_FILES = (
     "accuracy_certificate",
     "contract_report",
@@ -34,6 +41,10 @@ _OPTIONAL_RFPACK_FILES = (
     "kb_provenance",
     "contract_mask",
     "corner_manifest",
+    "solver_hints",
+    "mesh_quality",
+    "geometry_spec",
+    *_RFPACK_V2_OPTIONAL_KEYS,
 )
 
 
@@ -411,6 +422,15 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "kb_provenance": redact(dict(kb_prov)) if isinstance(kb_prov, Mapping) else None,
         "contract_mask": redact(dict(extracted_files["contract_mask"])) if "contract_mask" in extracted_files else None,
         "corner_manifest": redact(dict(extracted_files["corner_manifest"])) if "corner_manifest" in extracted_files else None,
+        "solver_hints": redact(dict(extracted_files["solver_hints"])) if "solver_hints" in extracted_files else None,
+        "mesh_quality": redact(dict(extracted_files["mesh_quality"])) if "mesh_quality" in extracted_files else None,
+        "geometry_spec": redact(dict(extracted_files["geometry_spec"])) if "geometry_spec" in extracted_files else None,
+        "farfield": redact(dict(extracted_files["farfield"])) if "farfield" in extracted_files else None,
+        "budget_context": redact(dict(extracted_files["budget_context"])) if "budget_context" in extracted_files else None,
+        "thermal_drift": redact(dict(extracted_files["thermal_drift"])) if "thermal_drift" in extracted_files else None,
+        "calibration_profile": redact(dict(extracted_files["calibration_profile"])) if "calibration_profile" in extracted_files else None,
+        "causal_receipt": redact(dict(extracted_files["causal_receipt"])) if "causal_receipt" in extracted_files else None,
+        "v2_keys_present": [k for k in _RFPACK_V2_OPTIONAL_KEYS if k in extracted_files],
     }
 
     fields: dict[str, Any] = {
@@ -433,8 +453,44 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "rfpack_manifest": summary["manifest"],
         "present_files": summary["present_files"],
         "status": "done",
-        "verdict": "not_recorded",
+        "verdict": str(contract_rep.get("overall_status") or "not_recorded") if isinstance(contract_rep, Mapping) else "not_recorded",
     }
+    for extra_key in (
+        "contract_mask",
+        "corner_manifest",
+        "solver_hints",
+        "mesh_quality",
+        "geometry_spec",
+        *_RFPACK_V2_OPTIONAL_KEYS,
+    ):
+        if summary.get(extra_key) is not None:
+            fields[extra_key] = summary[extra_key]
+    geom_spec = extracted_files.get("geometry_spec")
+    if isinstance(geom_spec, Mapping):
+        if not fields.get("substrate") and isinstance(geom_spec.get("substrate"), (str, Mapping)):
+            fields["substrate"] = redact(geom_spec.get("substrate"))
+        if isinstance(geom_spec.get("params"), Mapping):
+            fields.setdefault("params", redact(dict(geom_spec["params"])))
+    if isinstance(extracted_files.get("corner_manifest"), Mapping):
+        cm = extracted_files["corner_manifest"]
+        if cm.get("n_corners") is not None:
+            fields["n_corners"] = cm.get("n_corners")
+        if cm.get("yield_frac") is not None:
+            fields["yield_frac"] = _finite_float(cm.get("yield_frac"))
+    if isinstance(extracted_files.get("calibration_profile"), Mapping):
+        cp = extracted_files["calibration_profile"]
+        if not fields.get("substrate") and cp.get("substrate_name"):
+            fields["substrate"] = {
+                "name": str(cp["substrate_name"]),
+                "er": _finite_float(cp.get("er_nominal")),
+            }
+    if isinstance(contract_rep, Mapping):
+        overall_up = str(contract_rep.get("overall_status") or "").strip().upper()
+        if overall_up in ("PASS", "FAIL"):
+            fields["feasible"] = overall_up == "PASS"
+    if isinstance(cert, Mapping):
+        if cert.get("max_var_bound_db") is not None:
+            fields["max_var_bound_db"] = _finite_float(cert.get("max_var_bound_db"))
     text_parts = [
         source_name,
         "rfauto_rfpack",

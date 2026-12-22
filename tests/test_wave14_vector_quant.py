@@ -138,8 +138,8 @@ def test_schema_v9_to_v10_migration_preserves_data_and_adds_objects(tmp_path: Pa
 
     # Re-open through Store: lossless additive migration to v10.
     migrated = Store.open(db_path)
-    assert SCHEMA_VERSION == 11
-    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 11
+    assert SCHEMA_VERSION == 12
+    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 12
     assert migrated.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0] == 2
     assert migrated.conn.execute("SELECT COUNT(*) FROM asset_vectors").fetchone()[0] == 1
     assert migrated.conn.execute("SELECT COUNT(*) FROM design_facets").fetchone()[0] == 2
@@ -169,7 +169,7 @@ def test_schema_v9_to_v10_migration_preserves_data_and_adds_objects(tmp_path: Pa
     # Idempotent re-open.
     migrated.close()
     again = Store.open(db_path)
-    assert again.conn.execute("PRAGMA user_version").fetchone()[0] == 11
+    assert again.conn.execute("PRAGMA user_version").fetchone()[0] == 12
     again.close()
 
 

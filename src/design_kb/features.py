@@ -34,7 +34,7 @@ class FeatureSpec:
 
 
 BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
-    # ---- Default ON (19) ----
+    # ---- Default ON (20) ----
     FeatureSpec(
         feature_id="retrieval_xray",
         category="retrieval",
@@ -206,7 +206,7 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         description_en="Export sanitized, NDA-filtered SFT/DPO verified RF design trajectories to JSONL.",
         description_zh="导出经过脱敏与 NDA 过滤的 SFT/DPO 已验真射频设计轨迹 JSONL。",
     ),
-    # ---- Default OFF (12) ----
+    # ---- Default OFF (11) ----
     FeatureSpec(
         feature_id="late_chunking",
         category="retrieval",
@@ -309,7 +309,7 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
     FeatureSpec(
         feature_id="rational_fingerprint",
         category="rf_brain",
-        default_enabled=False,
+        default_enabled=True,
         requires_extras=(),
         module_path="design_kb.rational_fingerprint",
         description_en="Extract rational pole-residue fingerprints from recorded S-parameter sweeps.",

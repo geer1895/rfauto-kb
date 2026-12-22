@@ -245,7 +245,7 @@ def test_wave34_service_wrappers(tmp_path: Path) -> None:
     assert empty_manifest["derived"] is True
     assert empty_manifest["not_a_solver_result"] is True
     assert empty_manifest["features"]["total"] == 31
-    assert empty_manifest["mcp"]["full_tool_count"] == 55
+    assert empty_manifest["mcp"]["full_tool_count"] == 56
     assert empty_manifest["mcp"]["compact_tool_count"] == 7
 
     # Missing DB raises FileNotFoundError for DB-backed wrappers.
@@ -259,19 +259,19 @@ def test_wave34_service_wrappers(tmp_path: Path) -> None:
     assert manifest["ok"] is True
     assert isinstance(manifest["library"], dict)
     assert manifest["library"]["assets"] >= 4
-    assert manifest["mcp"]["full_tool_count"] == 55
-    assert len(manifest["mcp"]["tools"]) == 55
+    assert manifest["mcp"]["full_tool_count"] == 56
+    assert len(manifest["mcp"]["tools"]) == 56
     assert manifest["derived"] is True and manifest["not_a_solver_result"] is True
 
     disc = service.discover_tools("convergence", max_results=5)
     assert disc["ok"] is True
-    assert disc["total_available"] == 55
+    assert disc["total_available"] == 56
     assert disc["derived"] is True and disc["not_a_solver_result"] is True
     assert any(t["name"] == "dkb_convergence" for t in disc["tools"])
 
     disc_all = service.discover_tools("", max_results=100)
-    assert disc_all["total_available"] == 55
-    assert len(disc_all["tools"]) == 55
+    assert disc_all["total_available"] == 56
+    assert len(disc_all["tools"]) == 56
 
     brief = service.get_design_brief(
         home,
@@ -321,7 +321,7 @@ def test_wave34_cli_commands(tmp_path: Path) -> None:
     # 1. manifest (JSON + human)
     m_json = json.loads(_run_cli(home, "manifest", "--json").stdout)
     assert m_json["ok"] is True and m_json["derived"] is True and m_json["not_a_solver_result"] is True
-    assert m_json["mcp"]["full_tool_count"] == 55
+    assert m_json["mcp"]["full_tool_count"] == 56
     assert m_json["mcp"]["compact_tool_count"] == 7
     _run_cli(home, "manifest")
 
@@ -397,7 +397,7 @@ def test_wave34_mcp_surface_49_full_7_compact(tmp_path: Path) -> None:
 
         full = build_server(home, profile="full")
         full_tools = {t.name for t in await full.list_tools()}
-        assert len(full_tools) == 55
+        assert len(full_tools) == 56
         assert full_tools == set(TOOL_META)
         assert NEW_TOOLS.issubset(full_tools)
         for name in NEW_TOOLS:
@@ -406,7 +406,7 @@ def test_wave34_mcp_surface_49_full_7_compact(tmp_path: Path) -> None:
         # dkb_manifest
         man = _unwrap_tool_result(await full.call_tool("dkb_manifest", {"include_tools": True}))
         assert man["ok"] is True and man["derived"] is True and man["not_a_solver_result"] is True
-        assert man["mcp"]["full_tool_count"] == 55
+        assert man["mcp"]["full_tool_count"] == 56
         assert man["mcp"]["compact_tool_count"] == 7
         assert validate_result("dkb_manifest", man) == []
 
@@ -414,7 +414,7 @@ def test_wave34_mcp_surface_49_full_7_compact(tmp_path: Path) -> None:
         disc_all = _unwrap_tool_result(
             await full.call_tool("dkb_discover_tools", {"query": "", "max_results": 100})
         )
-        assert disc_all["ok"] is True and disc_all["total_available"] == 55
+        assert disc_all["ok"] is True and disc_all["total_available"] == 56
         assert {t["name"] for t in disc_all["tools"]} == full_tools
         assert validate_result("dkb_discover_tools", disc_all) == []
 

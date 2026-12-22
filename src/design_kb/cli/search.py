@@ -892,6 +892,10 @@ def register(app: typer.Typer) -> None:
             Path | None,
             typer.Option("--curve-file", help="Touchstone (.sNp/.ts) or S-parameter CSV query curve."),
         ] = None,
+        normalized: Annotated[
+            bool,
+            typer.Option("--normalized", help="Match cross-band response shape using u = (f - f0) / BW."),
+        ] = False,
         kind: Annotated[str, typer.Option("--kind", help="Curve search mode: similar | diagnose.")] = "similar",
         ports: Annotated[int | None, typer.Option("--ports", help="Required port count.")] = None,
         limit: Annotated[int, typer.Option("--limit", help="Maximum matches to return.")] = 20,
@@ -930,6 +934,7 @@ def register(app: typer.Typer) -> None:
                     query_freqs_hz=freqs_hz,
                     s11_db=s11_db,
                     s21_db=s21_db,
+                    normalized=normalized,
                     kind=kind,
                     n_ports=ports if ports is not None else detected_ports,
                     limit=limit,
@@ -969,6 +974,62 @@ def register(app: typer.Typer) -> None:
                     f"{idx:2d}. {hit.get('asset_id')}  violation_db={hit.get('violation_db')}  "
                     f"margin_db={hit.get('margin_db')}  ports={hit.get('n_ports')}"
                 )
+
+    @app.command("wave-fingerprint")
+    def wave_fingerprint_cmd(
+        ctx: typer.Context,
+        target: Annotated[str, typer.Argument(help="Touchstone (.sNp/.ts) file path or indexed asset_id.")],
+        port_pair: Annotated[str, typer.Option("--port-pair", help="Port pair i,j (e.g. 2,1 or 1,1).")] = "2,1",
+        mode: Annotated[str, typer.Option("--mode", help="Mode: auto | s11 | s21.")] = "auto",
+        max_poles: Annotated[int, typer.Option("--max-poles", help="Maximum resonant poles.")] = 6,
+        max_zeros: Annotated[int, typer.Option("--max-zeros", help="Maximum transmission zeros.")] = 6,
+        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print fingerprint as JSON.")] = True,
+    ) -> None:
+        """Extract dominant poles, loaded Q, and finite transmission zeros for an S-parameter sweep."""
+        from ..service import wave_fingerprint as run_wave_fingerprint
+
+        parts = [p.strip() for p in port_pair.split(",") if p.strip()]
+        if len(parts) != 2 or not all(p.isdigit() for p in parts):
+            typer.secho(f"invalid --port-pair {port_pair!r} (expected e.g. 2,1)", err=True)
+            raise typer.Exit(code=2)
+        pair = (int(parts[0]), int(parts[1]))
+
+        session: Session = ctx.obj
+        try:
+            candidate = Path(target)
+            if candidate.is_file():
+                session.close()
+                report = run_wave_fingerprint(
+                    None,
+                    target,
+                    port_pair=pair,
+                    mode=mode,
+                    max_poles=max_poles,
+                    max_zeros=max_zeros,
+                )
+            else:
+                report = run_wave_fingerprint(
+                    session.store(),
+                    target,
+                    port_pair=pair,
+                    mode=mode,
+                    max_poles=max_poles,
+                    max_zeros=max_zeros,
+                )
+        except (KeyError, FileNotFoundError, ValueError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2 if isinstance(exc, ValueError) else 1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(report, True)
+            return
+        summary = report.get("fingerprint_summary") or {}
+        typer.echo(
+            f"wave-fingerprint: mode={report.get('detected_mode')}  "
+            f"poles={summary.get('n_poles', 0)}  zeros={summary.get('n_zeros', 0)}  "
+            f"dominant_f0_hz={summary.get('dominant_f0_hz')}  dominant_q={summary.get('dominant_q')}"
+        )
 
     @app.command("tree")
     def tree_cmd(

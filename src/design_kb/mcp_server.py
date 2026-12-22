@@ -469,16 +469,19 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
         query_freqs_hz: list[float] | None = None,
         s11_db: list[float] | None = None,
         s21_db: list[float] | None = None,
+        normalized: bool = False,
+        f0_ghz: float | None = None,
+        bw_ghz: float | None = None,
         kind: str = "similar",
         n_ports: int | None = None,
         limit: int = 20,
     ) -> dict[str, Any]:
-        """Search indexed S-parameter waveform signatures by mask or query curve.
+        """Search indexed S-parameter waveform signatures by mask, curve, or normalized shape.
 
         Pass ``f_min_ghz`` + ``f_max_ghz`` (with optional ``s11_max_db``,
         ``s21_min_db``, ``s21_max_db``) for specification mask search, or
         ``query_freqs_hz`` with ``s11_db``/``s21_db`` for curve similarity
-        (``kind="similar"`` or ``"diagnose"``).
+        (set ``normalized=True`` for cross-band ``(f - f0) / BW`` matching).
         """
         with lock:
             try:
@@ -492,6 +495,9 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                     query_freqs_hz=query_freqs_hz,
                     s11_db=s11_db,
                     s21_db=s21_db,
+                    normalized=normalized,
+                    f0_ghz=f0_ghz,
+                    bw_ghz=bw_ghz,
                     kind=kind,
                     n_ports=n_ports,
                     limit=limit,
@@ -1836,6 +1842,35 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                     return {"ok": True, **res}
                 except (TrajectoryExportRefused, ValueError, OSError) as exc:
                     return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_wave_fingerprint(
+            target: str,
+            port_pair: list[int] | None = None,
+            mode: str = "auto",
+            max_poles: int = 6,
+            max_zeros: int = 6,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Extract dominant poles, loaded Q, and finite transmission zeros from a Touchstone file or indexed asset."""
+            from .service import wave_fingerprint
+
+            pair = (2, 1)
+            if port_pair and len(port_pair) == 2:
+                pair = (int(port_pair[0]), int(port_pair[1]))
+            with lock:
+                try:
+                    res = wave_fingerprint(
+                        store,
+                        target,
+                        port_pair=pair,
+                        mode=mode,
+                        max_poles=max_poles,
+                        max_zeros=max_zeros,
+                    )
+                    return _apply_budget({"ok": True, **res}, max_tokens)
+                except (KeyError, FileNotFoundError, ValueError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "target": target}
 
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
     register(server, store, lock=lock, profile=profile)

@@ -28,7 +28,7 @@ TOOLS = {
     "dkb_compat",
     "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
     "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
-    "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories",
+    "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories", "dkb_wave_fingerprint",
 }
 SCHEMAD_TOOLS = {
     "dkb_search", "dkb_get", "dkb_context", "dkb_prior_pack",
@@ -38,7 +38,7 @@ SCHEMAD_TOOLS = {
     "dkb_robustness", "dkb_sparam_hygiene", "dkb_compat",
     "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
     "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
-    "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories",
+    "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories", "dkb_wave_fingerprint",
 }
 
 
@@ -295,6 +295,7 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
         "dkb_hygiene_audit": {"check_physics": False, "quarantine": False},
         "dkb_inspect_rfpack": {"zip_path": str(library / "missing.rfpack.zip")},
         "dkb_export_trajectories": {"out_path": str(library / "trajectories_schema_test.jsonl"), "format": "sft"},
+        "dkb_wave_fingerprint": {"target": "missing_asset_id"},
     }
     assert set(arguments) == SCHEMAD_TOOLS
 

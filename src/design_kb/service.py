@@ -897,14 +897,38 @@ def waveform_search(
     query_freqs_hz: list[float] | None = None,
     s11_db: list[float] | None = None,
     s21_db: list[float] | None = None,
+    normalized: bool = False,
+    f0_ghz: float | None = None,
+    bw_ghz: float | None = None,
     kind: str = "similar",
     n_ports: int | None = None,
     limit: int = 20,
 ) -> dict[str, Any]:
-    """Search indexed S-parameter waveform signatures by mask or curve similarity."""
-    from .waveforms import search_by_curve, search_by_mask
+    """Search indexed S-parameter waveform signatures by mask, curve, or normalized shape."""
+    from .waveforms import search_by_curve, search_by_mask, search_by_normalized_shape
 
     if query_freqs_hz:
+        if normalized:
+            hits = search_by_normalized_shape(
+                store,
+                query_freqs_hz,
+                s11_db=s11_db,
+                s21_db=s21_db,
+                f0_ghz=f0_ghz,
+                bw_ghz=bw_ghz,
+                kind=kind,
+                n_ports=n_ports,
+                limit=limit,
+            )
+            return {
+                "mode": "normalized_shape",
+                "kind": kind,
+                "normalized": True,
+                "total": len(hits),
+                "hits": hits,
+                "derived": True,
+                "not_a_solver_result": True,
+            }
         hits = search_by_curve(
             store,
             query_freqs_hz,
@@ -928,6 +952,79 @@ def waveform_search(
         limit=limit,
     )
     return {"mode": "mask", "total": len(hits), "hits": hits}
+
+
+def wave_fingerprint(
+    store: Store | None,
+    target: str,
+    *,
+    port_pair: tuple[int, int] = (2, 1),
+    mode: str = "auto",
+    max_poles: int = 6,
+    max_zeros: int = 6,
+) -> dict[str, Any]:
+    """Extract or retrieve a dominant pole/Q/zero rational fingerprint."""
+    from .rational_fingerprint import (
+        extract_rational_fingerprint,
+        extract_rational_from_touchstone,
+    )
+
+    candidate = Path(target)
+    if candidate.is_file():
+        return extract_rational_from_touchstone(
+            candidate,
+            port_pair=port_pair,
+            mode=mode,
+            max_poles=max_poles,
+            max_zeros=max_zeros,
+        )
+    if store is None:
+        raise FileNotFoundError(f"Touchstone file not found: {target}")
+
+    # Check stored waveform_features.features_json first.
+    row = store.conn.execute(
+        "SELECT features_json FROM waveform_features WHERE asset_id = ?",
+        (str(target),),
+    ).fetchone()
+    if row is not None and row["features_json"]:
+        try:
+            feats = json.loads(row["features_json"])
+            stored_fp = feats.get("rational_fingerprint") if isinstance(feats, dict) else None
+            if isinstance(stored_fp, dict):
+                return {"asset_id": str(target), "source": "stored_features", **stored_fp}
+        except (TypeError, ValueError):
+            pass
+
+    # Fall back to waveform_signatures magnitude curve if indexed without raw file.
+    sig_row = store.conn.execute(
+        "SELECT n_ports, f_min_ghz, f_max_ghz, n_bins, s11_db, s21_db "
+        "FROM waveform_signatures WHERE asset_id = ?",
+        (str(target),),
+    ).fetchone()
+    if sig_row is None:
+        raise KeyError(f"no Touchstone file or indexed waveform for {target!r}")
+    from .waveforms import _linspace, decode_f32
+
+    f_lo = float(sig_row["f_min_ghz"]) * 1e9
+    f_hi = float(sig_row["f_max_ghz"]) * 1e9
+    use_s21 = mode == "s21" or (mode == "auto" and sig_row["s21_db"] is not None)
+    blob = sig_row["s21_db"] if (use_s21 and sig_row["s21_db"] is not None) else sig_row["s11_db"]
+    eff_mode = "s21" if (use_s21 and sig_row["s21_db"] is not None) else "s11"
+    vals_db = decode_f32(blob)
+    if not vals_db or len(vals_db) < 5:
+        raise ValueError(f"insufficient waveform points for {target!r}")
+    freqs_hz = _linspace(f_lo, f_hi, len(vals_db))
+    s_mag = [complex(10.0 ** (v / 20.0), 0.0) if math.isfinite(v) else complex(0.0, 0.0) for v in vals_db]
+    fp = extract_rational_fingerprint(
+        freqs_hz,
+        s_mag,
+        mode=eff_mode,
+        max_poles=max_poles,
+        max_zeros=max_zeros,
+    )
+    fp["asset_id"] = str(target)
+    fp["source"] = "waveform_signature_magnitude"
+    return fp
 
 
 def read_single_file(
