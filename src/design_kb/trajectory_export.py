@@ -11,6 +11,7 @@ atomically. Every emitted record carries ``derived=True`` and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -36,6 +37,42 @@ _SYSTEM_PROMPT = (
     "You are an RF/microwave design assistant grounded strictly in recorded, "
     "verified library entries. Report only recorded parameters, metrics, and "
     "evidence citations. Never fabricate solver results."
+)
+_FAILURE_MODE_ORDER = (
+    "passivity_violation",
+    "spec_miss",
+    "refuted_note",
+    "worse_margin",
+)
+_PASSIVITY_KEYWORDS = (
+    "passiv",
+    "non_passive",
+    "non-passive",
+    "sigma_max",
+    "singular_value",
+    "sv_max",
+    "energy_gain",
+    "energy_violation",
+    "gain_gt_1",
+    "gt_unity",
+)
+_SPEC_MISS_KEYWORDS = (
+    "spec",
+    "mask",
+    "margin",
+    "band",
+    "s11",
+    "s21",
+    "return_loss",
+    "insertion_loss",
+    "isolation",
+    "ripple",
+    "bandwidth",
+    "fbw",
+    "vswr",
+    "mismatch",
+    "miss",
+    "fail",
 )
 
 
@@ -331,6 +368,152 @@ def _margin_delta(
     return None, None
 
 
+def _canonicalize_value(val: Any) -> Any:
+    if isinstance(val, bool) or val is None or isinstance(val, str):
+        return val
+    if isinstance(val, (int, float)):
+        num = _is_finite_number(val)
+        if num is None:
+            return None
+        rounded = round(num, 12)
+        return 0.0 if rounded == 0.0 else rounded
+    if isinstance(val, Mapping):
+        return {str(k): _canonicalize_value(v) for k, v in sorted(val.items(), key=lambda item: str(item[0]))}
+    if isinstance(val, (list, tuple)):
+        return [_canonicalize_value(v) for v in val]
+    return str(val)
+
+
+def _content_fingerprint(entry: Mapping[str, Any]) -> str:
+    """Compute a deterministic SHA-256 fingerprint over canonical evaluation content."""
+    payload: dict[str, Any] = {
+        "template_family": str(entry["template_family"]).strip().lower(),
+        "band": str(entry["band"]).strip().lower(),
+        "substrate": str(entry["substrate"]).strip().lower(),
+        "params": _canonicalize_value(entry["params"]),
+        "metrics": _canonicalize_value(entry["metrics"]),
+    }
+    if not entry["params"] and not entry["metrics"]:
+        payload["title"] = str(entry["title"]).strip().lower()
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _verification_strength(entry: Mapping[str, Any]) -> int:
+    basis = set(entry.get("verification_basis") or ())
+    score = 0
+    if "contract_physics_verified" in basis:
+        score += 8
+    if "receipt_validated" in basis:
+        score += 4
+    if "review_approved" in basis:
+        score += 2
+    if "human_promotion" in basis:
+        score += 1
+    return score
+
+
+def _refutation_strength(entry: Mapping[str, Any]) -> int:
+    score = 0
+    if entry.get("failed_checks") or entry.get("root_causes"):
+        score += 4
+    if entry.get("rejection_reason") == "contract_physics_failed":
+        score += 2
+    if entry.get("has_receipt_refuted"):
+        score += 1
+    return score
+
+
+def _extract_contract_details(fields: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    audit = fields.get("contract_audit")
+    if not isinstance(audit, Mapping):
+        return [], []
+    failed_checks: list[str] = []
+    raw_fc = audit.get("failed_checks")
+    if isinstance(raw_fc, (list, tuple)):
+        for item in raw_fc:
+            text = str(item).strip().lower()
+            if text:
+                failed_checks.append(text)
+    root_causes: list[str] = []
+    raw_rc = audit.get("root_causes")
+    if isinstance(raw_rc, (list, tuple)):
+        for item in raw_rc:
+            if isinstance(item, Mapping):
+                parts = [
+                    str(item.get(k)).strip().lower()
+                    for k in ("code", "rule_id", "name", "category", "kind", "message", "reason")
+                    if item.get(k)
+                ]
+                if parts:
+                    root_causes.append(" ".join(parts))
+            else:
+                text = str(item).strip().lower()
+                if text:
+                    root_causes.append(text)
+    return failed_checks, root_causes
+
+
+def _classify_failure_mode(cand: Mapping[str, Any]) -> str:
+    """Classify a DPO rejected candidate into an honest physical failure mode."""
+    tokens: list[str] = [
+        *(str(x).lower() for x in (cand.get("failed_checks") or ())),
+        *(str(x).lower() for x in (cand.get("root_causes") or ())),
+    ]
+    joined = " ".join(tokens)
+    if any(kw in joined for kw in _PASSIVITY_KEYWORDS):
+        return "passivity_violation"
+    if any(kw in joined for kw in _SPEC_MISS_KEYWORDS):
+        return "spec_miss"
+    if cand.get("rejection_reason") == "contract_physics_failed":
+        return "spec_miss"
+    if cand.get("has_receipt_refuted"):
+        return "refuted_note"
+    return "worse_margin"
+
+
+def _build_dpo_record(
+    entry: Mapping[str, Any],
+    rej: Mapping[str, Any],
+    *,
+    delta: float | None,
+    metric_name: str | None,
+    reason: str,
+    failure_mode: str,
+    include_notes: bool,
+) -> dict[str, Any]:
+    pair_sources = list(dict.fromkeys([*entry["source_asset_ids"], *rej["source_asset_ids"]]))
+    return {
+        "prompt": _build_user_prompt(entry),
+        "chosen": _build_assistant_content(
+            entry,
+            notes=entry["notes"],
+            include_notes=include_notes,
+            status_label="verified",
+        ),
+        "rejected": _build_assistant_content(
+            {**rej, "verification_basis": rej["verification_basis"] or ["rejected"]},
+            notes=rej["notes"],
+            include_notes=include_notes,
+            status_label=f"rejected ({reason})",
+        ),
+        "margin_delta": delta,
+        "margin_metric": metric_name,
+        "rejection_reason": reason,
+        "failure_mode": failure_mode,
+        "template_family": entry["template_family"],
+        "verification_basis": list(entry["verification_basis"]),
+        "derived": True,
+        "not_a_solver_result": True,
+        "source_asset_ids": pair_sources,
+    }
+
+
 def _collect_records(
     store: Store,
     *,
@@ -339,6 +522,8 @@ def _collect_records(
     template: str | None,
     limit: int | None,
     include_notes: bool,
+    dedupe: bool = True,
+    stratify_dpo: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     nda_ids = _nda_asset_ids(store)
     promotions = _load_promotions(store)
@@ -378,12 +563,14 @@ def _collect_records(
 
     target_tpl = template.strip().lower() if template and template.strip() else None
 
-    stats = {
+    stats: dict[str, Any] = {
         "candidates_scanned": 0,
         "excluded_nda": 0,
         "excluded_unverified": 0,
         "excluded_refuted": 0,
         "excluded_template_mismatch": 0,
+        "deduped_count": 0,
+        "failure_mode_counts": {},
     }
 
     classified: list[dict[str, Any]] = []
@@ -445,7 +632,8 @@ def _collect_records(
                 if ev_id not in src_ids and ev_id not in nda_ids:
                     src_ids.append(ev_id)
 
-        classified.append({
+        failed_checks, root_causes = _extract_contract_details(fields)
+        entry_dict: dict[str, Any] = {
             "asset_id": asset_id,
             "kind": str(kind),
             "title": str(title or asset_id),
@@ -460,13 +648,44 @@ def _collect_records(
             "verification_basis": basis,
             "is_verified": bool(basis) and not is_refuted,
             "is_refuted": is_refuted,
+            "has_receipt_refuted": has_refuted,
+            "failed_checks": failed_checks,
+            "root_causes": root_causes,
             "rejection_reason": rejection_reason,
             "promotion_note": promotions.get(asset_id, ""),
             "review_texts": rev_list,
             "receipt_notes": receipt_notes.get(asset_id, []),
             "notes": linked_notes,
             "source_asset_ids": src_ids,
-        })
+        }
+        entry_dict["content_fingerprint"] = _content_fingerprint(entry_dict)
+        classified.append(entry_dict)
+
+    if dedupe:
+        winners: dict[tuple[bool, str], tuple[int, dict[str, Any]]] = {}
+        for idx, entry in enumerate(classified):
+            fp_key = (bool(entry["is_refuted"]), str(entry["content_fingerprint"]))
+            entry_rank = (
+                -(_refutation_strength(entry) if entry["is_refuted"] else _verification_strength(entry)),
+                entry["asset_id"],
+            )
+            prev = winners.get(fp_key)
+            if prev is None:
+                winners[fp_key] = (idx, entry)
+            else:
+                prev_idx, prev_entry = prev
+                prev_rank = (
+                    -(
+                        _refutation_strength(prev_entry)
+                        if prev_entry["is_refuted"]
+                        else _verification_strength(prev_entry)
+                    ),
+                    prev_entry["asset_id"],
+                )
+                if entry_rank < prev_rank:
+                    winners[fp_key] = (prev_idx, entry)
+                stats["deduped_count"] += 1
+        classified = [item[1] for item in sorted(winners.values(), key=lambda pair: pair[0])]
 
     records: list[dict[str, Any]] = []
     if limit == 0:
@@ -508,61 +727,125 @@ def _collect_records(
         for entry in classified:
             by_tpl.setdefault(entry["template_family"].lower(), []).append(entry)
 
-        for entry in classified:
-            if entry["is_refuted"]:
-                stats["excluded_refuted"] += 1
-                continue
-            if not entry["is_verified"]:
-                stats["excluded_unverified"] += 1
-                continue
-            peers = by_tpl.get(entry["template_family"].lower(), [])
-            best_pair: tuple[int, float, dict[str, Any], float | None, str | None, str] | None = None
-            for cand in peers:
-                if cand["asset_id"] == entry["asset_id"]:
+        failure_mode_counts: Counter[str] = Counter()
+        if stratify_dpo:
+            buckets: dict[str, list[tuple[int, dict[str, Any], dict[str, Any], float | None, str | None, str]]] = {}
+            for entry_idx, entry in enumerate(classified):
+                if entry["is_refuted"]:
+                    stats["excluded_refuted"] += 1
                     continue
-                delta, metric_name = _margin_delta(entry, cand)
-                if cand["is_refuted"]:
-                    priority = 2
-                    sort_delta = delta if delta is not None else 0.0
-                    reason = cand["rejection_reason"] or "refuted"
-                elif delta is not None and delta > 0:
-                    priority = 1
-                    sort_delta = delta
-                    reason = "worse_margin"
-                else:
+                if not entry["is_verified"]:
+                    stats["excluded_unverified"] += 1
                     continue
-                candidate_tuple = (priority, sort_delta, cand, delta, metric_name, reason)
-                if best_pair is None or (candidate_tuple[0], candidate_tuple[1]) > (best_pair[0], best_pair[1]):
-                    best_pair = candidate_tuple
-            if best_pair is None:
-                continue
-            _prio, _sd, rej, delta, metric_name, reason = best_pair
-            pair_sources = list(dict.fromkeys([*entry["source_asset_ids"], *rej["source_asset_ids"]]))
-            records.append({
-                "prompt": _build_user_prompt(entry),
-                "chosen": _build_assistant_content(
-                    entry,
-                    notes=entry["notes"],
-                    include_notes=include_notes,
-                    status_label="verified",
-                ),
-                "rejected": _build_assistant_content(
-                    {**rej, "verification_basis": rej["verification_basis"] or ["rejected"]},
-                    notes=rej["notes"],
-                    include_notes=include_notes,
-                    status_label=f"rejected ({reason})",
-                ),
-                "margin_delta": delta,
-                "margin_metric": metric_name,
-                "rejection_reason": reason,
-                "template_family": entry["template_family"],
-                "verification_basis": list(entry["verification_basis"]),
-                "derived": True,
-                "not_a_solver_result": True,
-                "source_asset_ids": pair_sources,
-            })
-            if limit is not None and len(records) >= limit:
-                break
+                peers = by_tpl.get(entry["template_family"].lower(), [])
+                best_by_mode: dict[str, tuple[int, float, str, dict[str, Any], float | None, str | None, str]] = {}
+                for cand in peers:
+                    if cand["asset_id"] == entry["asset_id"]:
+                        continue
+                    delta, metric_name = _margin_delta(entry, cand)
+                    if cand["is_refuted"]:
+                        priority = 2
+                        sort_delta = delta if delta is not None else 0.0
+                        reason = cand["rejection_reason"] or "refuted"
+                    elif delta is not None and delta > 0:
+                        priority = 1
+                        sort_delta = delta
+                        reason = "worse_margin"
+                    else:
+                        continue
+                    mode = _classify_failure_mode({**cand, "rejection_reason": reason})
+                    cand_key = (priority, sort_delta, cand["asset_id"])
+                    prev = best_by_mode.get(mode)
+                    if prev is None or (cand_key[0], cand_key[1]) > (prev[0], prev[1]) or (
+                        (cand_key[0], cand_key[1]) == (prev[0], prev[1]) and cand_key[2] < prev[2]
+                    ):
+                        best_by_mode[mode] = (priority, sort_delta, cand["asset_id"], cand, delta, metric_name, reason)
+                for mode, (_prio, _sd, _cid, rej, delta, metric_name, reason) in best_by_mode.items():
+                    buckets.setdefault(mode, []).append((entry_idx, entry, rej, delta, metric_name, reason))
+
+            mode_order = [m for m in _FAILURE_MODE_ORDER if m in buckets]
+            mode_order.extend(sorted(m for m in buckets if m not in _FAILURE_MODE_ORDER))
+            cursors = {m: 0 for m in mode_order}
+            used_chosen_ids: set[str] = set()
+            active_modes = list(mode_order)
+            while active_modes and (limit is None or len(records) < limit):
+                next_active: list[str] = []
+                for mode in active_modes:
+                    if limit is not None and len(records) >= limit:
+                        break
+                    queue = buckets[mode]
+                    pos = cursors[mode]
+                    emitted_one = False
+                    while pos < len(queue):
+                        _eidx, entry, rej, delta, metric_name, reason = queue[pos]
+                        pos += 1
+                        if entry["asset_id"] in used_chosen_ids:
+                            continue
+                        used_chosen_ids.add(entry["asset_id"])
+                        records.append(
+                            _build_dpo_record(
+                                entry,
+                                rej,
+                                delta=delta,
+                                metric_name=metric_name,
+                                reason=reason,
+                                failure_mode=mode,
+                                include_notes=include_notes,
+                            )
+                        )
+                        failure_mode_counts[mode] += 1
+                        emitted_one = True
+                        break
+                    cursors[mode] = pos
+                    if emitted_one and pos < len(queue):
+                        next_active.append(mode)
+                active_modes = next_active
+        else:
+            for entry in classified:
+                if entry["is_refuted"]:
+                    stats["excluded_refuted"] += 1
+                    continue
+                if not entry["is_verified"]:
+                    stats["excluded_unverified"] += 1
+                    continue
+                peers = by_tpl.get(entry["template_family"].lower(), [])
+                best_pair: tuple[int, float, dict[str, Any], float | None, str | None, str, str] | None = None
+                for cand in peers:
+                    if cand["asset_id"] == entry["asset_id"]:
+                        continue
+                    delta, metric_name = _margin_delta(entry, cand)
+                    if cand["is_refuted"]:
+                        priority = 2
+                        sort_delta = delta if delta is not None else 0.0
+                        reason = cand["rejection_reason"] or "refuted"
+                    elif delta is not None and delta > 0:
+                        priority = 1
+                        sort_delta = delta
+                        reason = "worse_margin"
+                    else:
+                        continue
+                    mode = _classify_failure_mode({**cand, "rejection_reason": reason})
+                    candidate_tuple = (priority, sort_delta, cand, delta, metric_name, reason, mode)
+                    if best_pair is None or (candidate_tuple[0], candidate_tuple[1]) > (best_pair[0], best_pair[1]):
+                        best_pair = candidate_tuple
+                if best_pair is None:
+                    continue
+                _prio, _sd, rej, delta, metric_name, reason, mode = best_pair
+                records.append(
+                    _build_dpo_record(
+                        entry,
+                        rej,
+                        delta=delta,
+                        metric_name=metric_name,
+                        reason=reason,
+                        failure_mode=mode,
+                        include_notes=include_notes,
+                    )
+                )
+                failure_mode_counts[mode] += 1
+                if limit is not None and len(records) >= limit:
+                    break
+        stats["failure_mode_counts"] = dict(sorted(failure_mode_counts.items()))
 
     return records, stats
 
@@ -575,6 +858,8 @@ def preview_trajectories(
     template: str | None = None,
     limit: int = 10,
     include_notes: bool = True,
+    dedupe: bool = True,
+    stratify_dpo: bool = True,
 ) -> dict[str, Any]:
     """Return a sanitized read-only preview of exportable trajectories (writes nothing)."""
     fmt = format.strip().lower()
@@ -588,6 +873,8 @@ def preview_trajectories(
         template=template,
         limit=eff_limit,
         include_notes=include_notes,
+        dedupe=dedupe,
+        stratify_dpo=stratify_dpo,
     )
     cleaned, findings = clean_and_scan(records)
     if findings:
@@ -596,6 +883,8 @@ def preview_trajectories(
         "format": fmt,
         "verified_only": bool(verified_only),
         "template": template,
+        "dedupe": bool(dedupe),
+        "stratify_dpo": bool(stratify_dpo),
         "emitted": len(cleaned),
         "records": cleaned,
         **stats,
@@ -614,6 +903,8 @@ def export_trajectories(
     template: str | None = None,
     limit: int | None = None,
     include_notes: bool = True,
+    dedupe: bool = True,
+    stratify_dpo: bool = True,
 ) -> dict[str, Any]:
     """Export verified RF design trajectories to JSONL with mandatory sanitization."""
     fmt = format.strip().lower()
@@ -630,6 +921,8 @@ def export_trajectories(
         template=template,
         limit=eff_limit,
         include_notes=include_notes,
+        dedupe=dedupe,
+        stratify_dpo=stratify_dpo,
     )
 
     cleaned, findings = clean_and_scan(records)
@@ -661,6 +954,8 @@ def export_trajectories(
         "format": fmt,
         "verified_only": bool(verified_only),
         "template": template,
+        "dedupe": bool(dedupe),
+        "stratify_dpo": bool(stratify_dpo),
         "emitted": len(cleaned),
         "bytes_written": bytes_written,
         **stats,

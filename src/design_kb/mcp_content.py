@@ -430,6 +430,8 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "verified_only": (_BOOL_NULL, bool, False),
         "emitted": (_INT_NULL, int, False),
         "bytes_written": (_INT_NULL, int, False),
+        "deduped_count": (_INT_NULL, int, False),
+        "failure_mode_counts": (_OBJ_NULL, dict, False),
         "excluded_nda": (_INT_NULL, int, False),
         "excluded_unverified": (_INT_NULL, int, False),
         "excluded_refuted": (_INT_NULL, int, False),

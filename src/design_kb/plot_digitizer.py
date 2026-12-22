@@ -540,6 +540,18 @@ def digitize_svg_plot(
 
     grid_f = _linspace(float(f_min_ghz), float(f_max_ghz), n_points)
     grid_db = _interp_uniform(xs, ys, grid_f)
+    span_lo = max(float(f_min_ghz), xs[0])
+    span_hi = min(float(f_max_ghz), xs[-1])
+    coverage_frac = round(
+        min(1.0, max(0.0, (span_hi - span_lo) / (float(f_max_ghz) - float(f_min_ghz)))),
+        4,
+    )
+    confidence = {
+        "coverage_frac": coverage_frac,
+        "gap_bridged_cols": 0,
+        "gridline_suppression_ratio": 0.0,
+        "rms_smoothness_db": _compute_rms_smoothness_db(grid_db),
+    }
     return {
         "param": str(param),
         "freqs_ghz": [round(f, 6) for f in grid_f],
@@ -551,6 +563,7 @@ def digitize_svg_plot(
         "y_max_db": float(y_max_db),
         "plot_box_px": [round(px0, 2), round(py0, 2), round(px1, 2), round(py1, 2)],
         "raw_points": len(best_curve),
+        "confidence": confidence,
         "source": "svg_digitized",
         "derived": True,
         "not_a_solver_result": True,
@@ -765,6 +778,38 @@ def _build_gridline_mask(
     return grid_px
 
 
+def _compute_rms_smoothness_db(values_db: Sequence[float]) -> float:
+    """Return RMS second-difference (dB) along a curve (raw diagnostic; lower = smoother)."""
+    n = len(values_db)
+    if n < 3:
+        return 0.0
+    acc = 0.0
+    for i in range(1, n - 1):
+        d2 = float(values_db[i + 1]) - 2.0 * float(values_db[i]) + float(values_db[i - 1])
+        acc += d2 * d2
+    return round(math.sqrt(acc / (n - 2)), 4)
+
+
+def _gridline_suppression_ratio(
+    hsv_pixels: Sequence[tuple[float, float, float]],
+    w: int,
+    box: tuple[int, int, int, int],
+    grid_mask: set[tuple[int, int]],
+) -> float:
+    """Return fraction of raw low-saturation candidate pixels suppressed as gridlines."""
+    x0, y0, x1, y1 = box
+    raw_low_sat = 0
+    for y in range(y0, y1 + 1):
+        off = y * w
+        for x in range(x0, x1 + 1):
+            _hh, ss, vv = hsv_pixels[off + x]
+            if ss < 0.22 and vv < 0.90:
+                raw_low_sat += 1
+    if raw_low_sat == 0:
+        return 0.0
+    return round(min(1.0, max(0.0, len(grid_mask) / raw_low_sat)), 4)
+
+
 def _column_candidates(
     hsv_pixels: Sequence[tuple[float, float, float]],
     w: int,
@@ -970,6 +1015,7 @@ def _trace_single_curve(
     param: str,
     chosen_color: str,
     n_points: int,
+    gridline_suppression_ratio: float = 0.0,
 ) -> tuple[dict[str, Any], list[tuple[float, float]]]:
     x0, y0, x1, y1 = box
     pw = x1 - x0
@@ -992,6 +1038,20 @@ def _trace_single_curve(
     grid_f = _linspace(float(f_min_ghz), float(f_max_ghz), n_points)
     grid_db = _interp_uniform(mapped_f, mapped_db, grid_f)
 
+    total_cols = max(1, x1 - x0 + 1)
+    coverage_frac = round(min(1.0, max(0.0, len(path_px) / total_cols)), 4)
+    gap_bridged_cols = 0
+    for idx in range(1, len(path_px)):
+        dx = int(round(path_px[idx][0])) - int(round(path_px[idx - 1][0]))
+        if dx > 1:
+            gap_bridged_cols += dx - 1
+    confidence = {
+        "coverage_frac": coverage_frac,
+        "gap_bridged_cols": int(gap_bridged_cols),
+        "gridline_suppression_ratio": round(min(1.0, max(0.0, float(gridline_suppression_ratio))), 4),
+        "rms_smoothness_db": _compute_rms_smoothness_db(grid_db),
+    }
+
     result = {
         "param": str(param),
         "freqs_ghz": [round(f, 6) for f in grid_f],
@@ -1004,6 +1064,7 @@ def _trace_single_curve(
         "plot_box_px": [x0, y0, x1, y1],
         "trace_color_used": chosen_color,
         "columns_matched": len(path_px),
+        "confidence": confidence,
         "tracer": "viterbi_dp",
         "source": "image_digitized",
         "derived": True,
@@ -1045,6 +1106,7 @@ def digitize_image_plot(
         raise ValueError(f"degenerate detected plot box: {box}")
 
     grid_mask = _build_gridline_mask(hsv_pixels, w, h, box)
+    grid_ratio = _gridline_suppression_ratio(hsv_pixels, w, box, grid_mask)
     peeled: set[tuple[int, int]] = set()
     chosen_color = (
         _choose_auto_color(hsv_pixels, w, box, grid_mask, peeled)
@@ -1064,6 +1126,7 @@ def digitize_image_plot(
         param=param,
         chosen_color=chosen_color,
         n_points=n_points,
+        gridline_suppression_ratio=grid_ratio,
     )
     return result
 
@@ -1095,6 +1158,7 @@ def digitize_image_multitrace(
         raise ValueError(f"degenerate detected plot box: {box}")
 
     grid_mask = _build_gridline_mask(hsv_pixels, w, h, box)
+    grid_ratio = _gridline_suppression_ratio(hsv_pixels, w, box, grid_mask)
     peeled: set[tuple[int, int]] = set()
     used_colors: set[str] = set()
     traces: dict[str, dict[str, Any]] = {}
@@ -1129,6 +1193,7 @@ def digitize_image_multitrace(
             param=label,
             chosen_color=chosen,
             n_points=n_points,
+            gridline_suppression_ratio=grid_ratio,
         )
         traces[label] = result
         if chosen != "dark":
@@ -1198,6 +1263,40 @@ def export_digitized_touchstone(
         xs2, ys2 = _dedupe_sorted(list(zip(f2, v2, strict=True)))
         s21_aligned = _interp_uniform(xs2, ys2, freqs)
 
+    raw_conf = digitized.get("confidence") if isinstance(digitized.get("confidence"), Mapping) else {}
+    cov_raw = raw_conf.get("coverage_frac")
+    gap_raw = raw_conf.get("gap_bridged_cols")
+    grid_raw = raw_conf.get("gridline_suppression_ratio")
+    rms_raw = raw_conf.get("rms_smoothness_db")
+    if rms_raw is None:
+        rms_raw = _compute_rms_smoothness_db(s11_vals)
+
+    def _fmt_float(val: Any) -> str:
+        return f"{float(val):.4f}" if isinstance(val, (int, float)) and not isinstance(val, bool) else "unavailable"
+
+    def _fmt_int(val: Any) -> str:
+        return str(int(val)) if isinstance(val, (int, float)) and not isinstance(val, bool) else "unavailable"
+
+    cov_hdr = _fmt_float(cov_raw)
+    gap_hdr = _fmt_int(gap_raw)
+    grid_hdr = _fmt_float(grid_raw)
+    rms_hdr = _fmt_float(rms_raw)
+
+    confidence_out: dict[str, Any] = {
+        "coverage_frac": round(float(cov_raw), 4)
+        if isinstance(cov_raw, (int, float)) and not isinstance(cov_raw, bool)
+        else None,
+        "gap_bridged_cols": int(gap_raw)
+        if isinstance(gap_raw, (int, float)) and not isinstance(gap_raw, bool)
+        else None,
+        "gridline_suppression_ratio": round(float(grid_raw), 4)
+        if isinstance(grid_raw, (int, float)) and not isinstance(grid_raw, bool)
+        else None,
+        "rms_smoothness_db": round(float(rms_raw), 4)
+        if isinstance(rms_raw, (int, float)) and not isinstance(rms_raw, bool)
+        else None,
+    }
+
     z0_text = f"{z0_ohm:g}"
     lines = [
         "! Touchstone v1.1 draft exported by design-kb plot_digitizer",
@@ -1207,6 +1306,10 @@ def export_digitized_touchstone(
         f"! source_asset_id={source_asset_id}",
         f"! source_sha256={source_sha256}",
         "! phase_status=placeholder_zero_deg_magnitude_only",
+        f"! coverage_frac={cov_hdr}",
+        f"! gap_bridged_cols={gap_hdr}",
+        f"! gridline_suppression_ratio={grid_hdr}",
+        f"! rms_smoothness_db={rms_hdr}",
     ]
     if n_ports == 2:
         lines.append("! symmetry_assumption=S12_eq_S21_S22_eq_S11_from_magnitude_plot")
@@ -1240,6 +1343,7 @@ def export_digitized_touchstone(
         "source_asset_id": source_asset_id,
         "source_sha256": source_sha256,
         "phase_status": "placeholder_zero_deg_magnitude_only",
+        "confidence": confidence_out,
         "derived": True,
         "not_a_solver_result": True,
         "is_health_verdict": False,

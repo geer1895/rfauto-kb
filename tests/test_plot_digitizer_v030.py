@@ -210,9 +210,23 @@ def test_export_digitized_touchstone_s1p_and_s2p_headers(tmp_path: Path, monkeyp
         "! source_asset_id=asset_123",
         f"! source_sha256={sha}",
         "! phase_status=placeholder_zero_deg_magnitude_only",
+        "! coverage_frac=",
+        "! gap_bridged_cols=",
+        "! gridline_suppression_ratio=",
+        "! rms_smoothness_db=",
         "# GHz S DB R 50",
     ):
         assert expected in txt1
+    assert set(r1["confidence"]) == {
+        "coverage_frac",
+        "gap_bridged_cols",
+        "gridline_suppression_ratio",
+        "rms_smoothness_db",
+    }
+    assert f"! coverage_frac={r1['confidence']['coverage_frac']:.4f}" in txt1
+    assert f"! gap_bridged_cols={r1['confidence']['gap_bridged_cols']}" in txt1
+    assert f"! gridline_suppression_ratio={r1['confidence']['gridline_suppression_ratio']:.4f}" in txt1
+    assert f"! rms_smoothness_db={r1['confidence']['rms_smoothness_db']:.4f}" in txt1
     assert r1["derived"] is True and r1["not_a_solver_result"] is True
     assert r1["hygiene"] is not None
     assert isinstance(r1["hygiene"].get("available"), bool)
@@ -266,3 +280,67 @@ def test_export_digitized_touchstone_s1p_and_s2p_headers(tmp_path: Path, monkeyp
     assert cli_res.exit_code == 0, cli_res.output
     assert cli_s2p.is_file()
     assert "! source_asset_id=asset_cli" in cli_s2p.read_text(encoding="utf-8")
+
+
+def test_digitizer_confidence_metrics_clean_vs_dashed_grid_and_svg(tmp_path: Path) -> None:
+    pytest.importorskip("PIL")
+    clean_png = tmp_path / "clean.png"
+    noisy_png = tmp_path / "dashed_grid.png"
+    _render_synthetic_plot(clean_png, dashed_s21=False, with_legend=False, with_grid=False)
+    _render_synthetic_plot(noisy_png, dashed_s21=True, with_legend=True, with_grid=True)
+
+    clean_s11 = pd.digitize_image_plot(
+        clean_png,
+        f_min_ghz=1.0,
+        f_max_ghz=6.0,
+        y_min_db=-40.0,
+        y_max_db=0.0,
+        param="S11",
+        trace_color="blue",
+        n_points=101,
+    )
+    cc = clean_s11["confidence"]
+    assert 0.90 <= cc["coverage_frac"] <= 1.0
+    assert cc["gap_bridged_cols"] == 0
+    assert cc["gridline_suppression_ratio"] == 0.0
+    assert cc["rms_smoothness_db"] >= 0.0
+
+    dashed_s21 = pd.digitize_image_plot(
+        noisy_png,
+        f_min_ghz=1.0,
+        f_max_ghz=6.0,
+        y_min_db=-40.0,
+        y_max_db=0.0,
+        param="S21",
+        trace_color="red",
+        n_points=101,
+    )
+    dc = dashed_s21["confidence"]
+    assert 0.0 < dc["coverage_frac"] < cc["coverage_frac"]
+    assert dc["gap_bridged_cols"] > 0
+    assert 0.0 < dc["gridline_suppression_ratio"] <= 1.0
+    assert dc["rms_smoothness_db"] >= 0.0
+
+    # Smoothness diagnostic must be 0.0 for a straight line and higher for a jagged curve.
+    assert pd._compute_rms_smoothness_db([-10.0, -11.0, -12.0, -13.0, -14.0]) == 0.0
+    assert pd._compute_rms_smoothness_db([-10.0, -14.0, -10.0, -14.0, -10.0]) > 5.0
+
+    # SVG defaults.
+    svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <rect x="0" y="0" width="200" height="100" fill="none" stroke="black"/>
+      <polyline points="0,20 100,60 200,20" fill="none" stroke="blue"/>
+    </svg>"""
+    svg_res = pd.digitize_svg_plot(
+        svg,
+        f_min_ghz=1.0,
+        f_max_ghz=5.0,
+        y_min_db=-40.0,
+        y_max_db=0.0,
+        param="S11",
+        n_points=21,
+    )
+    sc = svg_res["confidence"]
+    assert sc["coverage_frac"] == 1.0
+    assert sc["gap_bridged_cols"] == 0
+    assert sc["gridline_suppression_ratio"] == 0.0
+    assert sc["rms_smoothness_db"] >= 0.0

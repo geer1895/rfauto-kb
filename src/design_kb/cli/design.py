@@ -1517,6 +1517,20 @@ def register(app: typer.Typer) -> None:
             bool,
             typer.Option("--include-notes/--no-notes", help="Include approved design notes as reasoning context."),
         ] = True,
+        dedupe: Annotated[
+            bool,
+            typer.Option(
+                "--dedupe/--no-dedupe",
+                help="Deduplicate identical parameter-metric evaluations by canonical SHA-256 fingerprint.",
+            ),
+        ] = True,
+        stratify_dpo: Annotated[
+            bool,
+            typer.Option(
+                "--stratify-dpo/--no-stratify-dpo",
+                help="Balance DPO pairs round-robin across physical failure modes.",
+            ),
+        ] = True,
         json_output: JsonFlag = False,
     ) -> None:
         """Export sanitized, provenance-cited SFT/DPO RF design trajectories to JSONL."""
@@ -1532,6 +1546,8 @@ def register(app: typer.Typer) -> None:
                 template=template,
                 limit=limit,
                 include_notes=include_notes,
+                dedupe=dedupe,
+                stratify_dpo=stratify_dpo,
             )
         except ValueError as exc:
             typer.secho(str(exc), err=True)
@@ -1546,6 +1562,7 @@ def register(app: typer.Typer) -> None:
             return
         typer.echo(
             f"export-trajectories ({res['format']}): emitted={res['emitted']}  "
+            f"deduped={res.get('deduped_count', 0)}  "
             f"excluded_nda={res['excluded_nda']}  excluded_unverified={res['excluded_unverified']}  "
             f"excluded_refuted={res['excluded_refuted']}  -> {res['out_path']}"
         )

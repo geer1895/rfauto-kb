@@ -2273,6 +2273,12 @@ def build_app(
                 include_notes = True
                 if "include_notes" in qs:
                     include_notes = _parse_bool((qs.get("include_notes") or ["1"])[0])
+                dedupe = True
+                if "dedupe" in qs:
+                    dedupe = _parse_bool((qs.get("dedupe") or ["1"])[0])
+                stratify_dpo = True
+                if "stratify_dpo" in qs:
+                    stratify_dpo = _parse_bool((qs.get("stratify_dpo") or ["1"])[0])
                 if _is_empty():
                     self._send_json(
                         HTTPStatus.OK,
@@ -2280,12 +2286,16 @@ def build_app(
                             "format": fmt,
                             "verified_only": verified_only,
                             "template": template,
+                            "dedupe": dedupe,
+                            "stratify_dpo": stratify_dpo,
                             "emitted": 0,
                             "records": [],
                             "candidates_scanned": 0,
                             "excluded_nda": 0,
                             "excluded_unverified": 0,
                             "excluded_refuted": 0,
+                            "deduped_count": 0,
+                            "failure_mode_counts": {},
                             "derived": True,
                             "not_a_solver_result": True,
                         },
@@ -2302,6 +2312,8 @@ def build_app(
                             template=template,
                             limit=limit,
                             include_notes=include_notes,
+                            dedupe=dedupe,
+                            stratify_dpo=stratify_dpo,
                         )
                 except TrajectoryExportRefused as exc:
                     self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
