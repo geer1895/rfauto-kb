@@ -27,7 +27,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 FACET_KINDS = frozenset({
     "design_run", "eval_point", "design_point", "s_param", "template",
@@ -390,6 +390,41 @@ CREATE TABLE IF NOT EXISTS pack_hypergraph (
     imported_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pack_hypergraph_tpl ON pack_hypergraph (template);
+-- Schema v13: materialized 9-D EM manifold index for fast bucket-pruned search.
+CREATE TABLE IF NOT EXISTS em_manifold_index (
+    asset_id TEXT PRIMARY KEY,
+    template_norm TEXT NOT NULL DEFAULT '',
+    template_raw TEXT NOT NULL DEFAULT '',
+    n_ports INTEGER,
+    fidelity_tier TEXT NOT NULL DEFAULT '',
+    bucket_key TEXT NOT NULL DEFAULT '',
+    theta_elec_rad REAL,
+    fbw_10db_pct REAL,
+    q_loaded REAL,
+    h_over_lambda_g REAL,
+    er REAL,
+    gd_ripple_norm REAL,
+    s11_min_db REAL,
+    s21_pass_db REAL,
+    band TEXT NOT NULL DEFAULT '',
+    substrate TEXT NOT NULL DEFAULT '',
+    solver TEXT NOT NULL DEFAULT '',
+    feature_hash TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_em_manifold_idx_lookup
+    ON em_manifold_index (template_norm, n_ports, bucket_key);
+CREATE INDEX IF NOT EXISTS idx_em_manifold_idx_bucket
+    ON em_manifold_index (bucket_key, n_ports);
+-- Schema v13: persistent federation / .rfkb-pack v3 incremental sync watermarks.
+CREATE TABLE IF NOT EXISTS pack_sync_cursors (
+    peer_id TEXT PRIMARY KEY,
+    last_exported_cursor TEXT NOT NULL DEFAULT '',
+    last_imported_cursor TEXT NOT NULL DEFAULT '',
+    last_sync_at TEXT NOT NULL DEFAULT '',
+    policy TEXT NOT NULL DEFAULT 'skip_existing',
+    stats_json TEXT NOT NULL DEFAULT '{}'
+);
 """
 
 
@@ -797,6 +832,13 @@ class Store:
                 ") "
                 "WHERE n_ports IS NULL"
             )
+        if version < 13:
+            try:
+                from .em_manifold import rebuild_em_manifold_index
+
+                rebuild_em_manifold_index(self)
+            except Exception:
+                pass
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 

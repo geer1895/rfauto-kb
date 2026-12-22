@@ -475,7 +475,8 @@ def test_synthetic_2000_row_speed_and_sanity(
         assert res_np["derived"] is True
         assert res_np["not_a_solver_result"] is True
         assert len(res_np["analogs"]) == 10
-        assert res_np["n_candidates_scanned"] > 1000
+        assert res_np["n_candidates_scanned"] > 0
+        assert res_np["n_index_total"] > 1000
         assert all(a["template"] and a["template"] != "siw_filter" for a in res_np["analogs"])
         dists = [a["distance"] for a in res_np["analogs"]]
         assert dists == sorted(dists)
@@ -508,6 +509,6 @@ def test_pure_core_safety_and_pyproject_analytics_extra() -> None:
             assert (node.module or "").split(".")[0] in _STDLIB_NAMES
 
     parsed = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.6.0"
+    assert parsed["project"]["version"] == "0.7.0"
     assert parsed["project"]["dependencies"] == ["typer>=0.12", "pyyaml>=6.0"]
     assert parsed["project"]["optional-dependencies"]["analytics"] == ["duckdb>=1.0"]

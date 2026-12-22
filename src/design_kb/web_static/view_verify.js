@@ -135,5 +135,145 @@ export function initVerifyView({ openAsset }) {
     trajBtnEl.addEventListener('click', runTrajPreview);
   }
 
-  return { runVerify, loadAndVerify, runTrajPreview };
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const svgEl = (tag, attrs) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, String(v));
+    return el;
+  };
+
+  const causalSymEl = document.getElementById('vCausalSym');
+  const causalTplEl = document.getElementById('vCausalTpl');
+  const causalMetaEl = document.getElementById('vCausalMeta');
+  const causalChartEl = document.getElementById('vCausalChart');
+  const causalBtnEl = document.getElementById('btnCausalLoad');
+
+  async function runCausalGraph() {
+    if (!causalMetaEl || !causalChartEl) return;
+    causalMetaEl.textContent = t('common.loading');
+    const params = { limit: '10' };
+    if (causalSymEl && causalSymEl.value.trim()) params.symptom = causalSymEl.value.trim();
+    if (causalTplEl && causalTplEl.value.trim()) params.template = causalTplEl.value.trim();
+    const { ok, data } = await api.causalGraph(params);
+    if (!ok || data.error) {
+      causalMetaEl.textContent = t('common.error', { msg: data.error || 'load failed' });
+      clearEl(causalChartEl);
+      return;
+    }
+    const edges = data.edges || [];
+    causalMetaEl.textContent = t('verify.causalSummary', {
+      n: edges.length,
+      nda: data.n_nda_excluded_assets || 0,
+      mode: data.demo ? 'DEMO' : 'LIVE',
+    });
+    clearEl(causalChartEl);
+    if (!edges.length) {
+      renderEmpty(causalChartEl, t('common.none'));
+      return;
+    }
+    const rowH = 34;
+    const width = 520;
+    const height = Math.max(96, edges.length * rowH + 28);
+    const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-label': 'Causal Remediation Graph Wilson LCB' });
+    svg.style.maxWidth = '100%';
+    svg.style.height = 'auto';
+    svg.appendChild(svgEl('rect', { x: 0, y: 0, width, height, fill: 'var(--bg-elevated, transparent)', rx: 6 }));
+    edges.forEach((edge, i) => {
+      const y = 14 + i * rowH;
+      const lcb = Math.max(0, Math.min(1, Number(edge.wilson_lcb || 0)));
+      const label = `${edge.action_key || '-'} (${edge.n_validated || 0}/${edge.n_total || 0})`;
+      const lbl = svgEl('text', { x: 8, y: y + 16, fill: 'var(--text, currentColor)', 'font-size': 11 });
+      lbl.textContent = label.slice(0, 32);
+      svg.appendChild(lbl);
+      const barX = 210;
+      const barW = 240;
+      svg.appendChild(svgEl('rect', { x: barX, y: y + 5, width: barW, height: 14, fill: 'var(--border, #444)', opacity: 0.35, rx: 3 }));
+      const fillColor = lcb >= 0.45 ? 'var(--ok, #22c55e)' : (lcb >= 0.2 ? 'var(--accent, #38bdf8)' : 'var(--warn, #f59e0b)');
+      svg.appendChild(svgEl('rect', { x: barX, y: y + 5, width: Math.max(2, barW * lcb), height: 14, fill: fillColor, rx: 3 }));
+      const valTxt = svgEl('text', { x: barX + barW + 8, y: y + 16, fill: 'var(--text-muted, currentColor)', 'font-size': 11 });
+      valTxt.textContent = lcb.toFixed(3);
+      svg.appendChild(valTxt);
+    });
+    causalChartEl.appendChild(svg);
+  }
+
+  const couplingOrderEl = document.getElementById('vCouplingOrder');
+  const couplingMetaEl = document.getElementById('vCouplingMeta');
+  const couplingChartEl = document.getElementById('vCouplingChart');
+  const couplingBtnEl = document.getElementById('btnCouplingLoad');
+
+  async function runCouplingCompare() {
+    if (!couplingMetaEl || !couplingChartEl) return;
+    couplingMetaEl.textContent = t('common.loading');
+    const order = couplingOrderEl ? couplingOrderEl.value : '2';
+    const { ok, data } = await api.couplingCompare({ order });
+    if (!ok || data.error) {
+      couplingMetaEl.textContent = t('common.error', { msg: data.error || 'load failed' });
+      clearEl(couplingChartEl);
+      return;
+    }
+    const cm = data.matrix_a || {};
+    const m = cm.m_matrix || [];
+    const vf = data.loewner_vf || {};
+    const sim = (data.comparison || {}).similarity;
+    couplingMetaEl.textContent = t('verify.couplingSummary', {
+      order: cm.order || order,
+      rmse: cm.reconstruction_rmse_db ?? '-',
+      sim: sim ?? '-',
+      poles: (vf.poles_hz || []).length,
+    });
+    clearEl(couplingChartEl);
+    if (!m.length) {
+      renderEmpty(couplingChartEl, t('common.none'));
+      return;
+    }
+    const dim = m.length;
+    const cell = dim <= 4 ? 46 : 36;
+    const pad = 28;
+    const size = pad + dim * cell + 16;
+    const svg = svgEl('svg', { viewBox: `0 0 ${size} ${size}`, width: '100%', role: 'img', 'aria-label': 'N+2 Coupling Matrix Heatmap' });
+    svg.style.maxWidth = `${Math.max(240, size)}px`;
+    svg.style.height = 'auto';
+    const maxAbs = Math.max(1e-6, ...m.flat().map((v) => Math.abs(Number(v) || 0)));
+    const names = ['S', ...Array.from({ length: dim - 2 }, (_, k) => `R${k + 1}`), 'L'];
+    for (let i = 0; i < dim; i++) {
+      const rl = svgEl('text', { x: 4, y: pad + i * cell + cell * 0.6, fill: 'var(--text-muted, currentColor)', 'font-size': 10 });
+      rl.textContent = names[i];
+      svg.appendChild(rl);
+      const cl = svgEl('text', { x: pad + i * cell + cell * 0.5, y: 16, 'text-anchor': 'middle', fill: 'var(--text-muted, currentColor)', 'font-size': 10 });
+      cl.textContent = names[i];
+      svg.appendChild(cl);
+      for (let j = 0; j < dim; j++) {
+        const val = Number(m[i][j]) || 0;
+        const mag = Math.min(1, Math.abs(val) / maxAbs);
+        const col = val < 0 ? 'var(--warn, #f59e0b)' : 'var(--accent, #38bdf8)';
+        svg.appendChild(svgEl('rect', {
+          x: pad + j * cell + 1,
+          y: pad + i * cell + 1,
+          width: cell - 2,
+          height: cell - 2,
+          rx: 4,
+          fill: mag > 0.01 ? col : 'var(--border, #444)',
+          opacity: mag > 0.01 ? (0.18 + 0.72 * mag).toFixed(2) : '0.18',
+        }));
+        const vt = svgEl('text', {
+          x: pad + j * cell + cell * 0.5,
+          y: pad + i * cell + cell * 0.58,
+          'text-anchor': 'middle',
+          fill: 'var(--text, currentColor)',
+          'font-size': 9,
+        });
+        vt.textContent = Math.abs(val) < 0.005 ? '0' : val.toFixed(2);
+        svg.appendChild(vt);
+      }
+    }
+    couplingChartEl.appendChild(svg);
+  }
+
+  if (causalBtnEl) causalBtnEl.addEventListener('click', runCausalGraph);
+  if (couplingBtnEl) couplingBtnEl.addEventListener('click', runCouplingCompare);
+  runCausalGraph();
+  runCouplingCompare();
+
+  return { runVerify, loadAndVerify, runTrajPreview, runCausalGraph, runCouplingCompare };
 }

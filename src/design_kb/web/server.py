@@ -1,4 +1,4 @@
-"""Read-only local loopback HTTP server for the Loop Bench v6.2 web workbench."""
+"""Read-only local loopback HTTP server for the Loop Bench v7.0 web workbench."""
 
 from __future__ import annotations
 
@@ -768,7 +768,7 @@ def _perf_stats_payload(store: Store, lock: threading.RLock, config: LibraryConf
         "counts": counts,
         "vector_index": config.models.vector_index or "auto",
         "schema_version": schema_version,
-        "ui_version": "6.2",
+        "ui_version": "7.0",
         "demo_fallback": False,
     }
 
@@ -879,8 +879,8 @@ def build_app(
                     data["templates"] = _known_templates(store)
                 is_demo = int(data.get("assets") or 0) == 0
                 data["demo_fallback"] = is_demo
-                data["ui_version"] = "6.2"
-                data["workbench"] = "Loop Bench v6.2"
+                data["ui_version"] = "7.0"
+                data["workbench"] = "Loop Bench v7.0"
                 data["models"] = {
                     "vector_encoder": config.models.vector_encoder,
                     "reranker": config.models.reranker,
@@ -2322,6 +2322,145 @@ def build_app(
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.OK, _sanitize_json(res))
+                return
+
+            if path == "/api/causal/graph":
+                tpl = (qs.get("template") or [""])[0].strip() or None
+                sym = (qs.get("symptom") or [""])[0].strip() or None
+                try:
+                    limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 50))
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
+                    return
+                if _is_empty():
+                    demo_edges = [
+                        {
+                            "symptom_code": "s11_high_freq_shift",
+                            "template": tpl or "wilkinson_power_divider",
+                            "action_key": "lengthen_arm",
+                            "delta_params": {"arm_len_mm": 0.6},
+                            "n_validated": 6,
+                            "n_refuted": 0,
+                            "n_total": 6,
+                            "success_rate": 1.0,
+                            "wilson_lcb": 0.6097,
+                            "median_margin_gain_db": 4.8,
+                            "source_asset_ids": ["demo-run-01"],
+                            "receipt_ids": ["demo-cr-01"],
+                            "edge_sources": ["causal_receipt"],
+                        },
+                        {
+                            "symptom_code": "poor_isolation",
+                            "template": tpl or "wilkinson_power_divider",
+                            "action_key": "tune_r_iso",
+                            "delta_params": {"r_iso_ohm": 10.0},
+                            "n_validated": 4,
+                            "n_refuted": 1,
+                            "n_total": 5,
+                            "success_rate": 0.8,
+                            "wilson_lcb": 0.3755,
+                            "median_margin_gain_db": 3.1,
+                            "source_asset_ids": ["demo-run-02"],
+                            "receipt_ids": ["demo-cr-02"],
+                            "edge_sources": ["outcome_receipt"],
+                        },
+                        {
+                            "symptom_code": "s11_high_freq_shift",
+                            "template": tpl or "wilkinson_power_divider",
+                            "action_key": "shorten_arm",
+                            "delta_params": {"arm_len_mm": -0.5},
+                            "n_validated": 1,
+                            "n_refuted": 3,
+                            "n_total": 4,
+                            "success_rate": 0.25,
+                            "wilson_lcb": 0.0456,
+                            "median_margin_gain_db": -1.8,
+                            "source_asset_ids": ["demo-run-03"],
+                            "receipt_ids": ["demo-cr-03"],
+                            "edge_sources": ["outcome_receipt"],
+                        },
+                    ]
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "schema": "dkb.causal_graph.v1",
+                            "demo": True,
+                            "n_edges": len(demo_edges),
+                            "n_nda_excluded_assets": 0,
+                            "edges": demo_edges[:limit],
+                            "derived": True,
+                            "not_a_solver_result": True,
+                            "is_health_verdict": False,
+                        },
+                    )
+                    return
+                from ..causal_graph import build_causal_remediation_graph
+
+                with lock:
+                    res = build_causal_remediation_graph(store, template=tpl, symptom=sym)
+                res["edges"] = res["edges"][:limit]
+                res["demo"] = False
+                self._send_json(HTTPStatus.OK, _sanitize_json(res))
+                return
+
+            if path == "/api/waveform/coupling-compare":
+                try:
+                    f0_ghz = float((qs.get("f0_ghz") or ["5.0"])[0])
+                    bw_ghz = float((qs.get("bw_ghz") or ["0.5"])[0])
+                    order = max(1, min(int((qs.get("order") or ["2"])[0]), 6))
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid numeric parameter"})
+                    return
+                from ..rational_fingerprint import (
+                    _eval_coupling_s_params,
+                    compare_coupling_matrices,
+                    extract_coupling_matrix_n2,
+                    fit_complex_loewner_vf,
+                )
+
+                f0_hz = max(1e6, f0_ghz * 1e9)
+                bw_hz = max(1e5, bw_ghz * 1e9)
+                freqs_hz = [f0_hz - 2.0 * bw_hz + (4.0 * bw_hz) * i / 64 for i in range(65)]
+                m_ref = (
+                    [[0.0, 1.0, 0.0, 0.0], [1.0, 0.0, 1.15, 0.0], [0.0, 1.15, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]]
+                    if order == 2
+                    else [
+                        [0.0, 1.03, 0.0, 0.0, 0.0, 0.0],
+                        [1.03, 0.0, 0.85, 0.0, -0.15, 0.0],
+                        [0.0, 0.85, 0.0, 0.72, 0.0, 0.0],
+                        [0.0, 0.0, 0.72, 0.0, 0.85, 0.0],
+                        [0.0, -0.15, 0.0, 0.85, 0.0, 1.03],
+                        [0.0, 0.0, 0.0, 0.0, 1.03, 0.0],
+                    ]
+                )
+                eff_order = len(m_ref) - 2
+                s11_a, s21_a = zip(
+                    *[_eval_coupling_s_params(m_ref, (f0_hz / bw_hz) * (f / f0_hz - f0_hz / f)) for f in freqs_hz],
+                    strict=True,
+                )
+                cm_a = extract_coupling_matrix_n2(freqs_hz, list(s11_a), list(s21_a), f0_hz=f0_hz, bw_hz=bw_hz, order=eff_order)
+                vf_a = fit_complex_loewner_vf(freqs_hz, list(s21_a), order=eff_order, num_order=max(0, eff_order - 1))
+                m_peer = [list(row) for row in m_ref]
+                m_peer[1][2] *= 1.04
+                m_peer[2][1] *= 1.04
+                s11_b, s21_b = zip(
+                    *[_eval_coupling_s_params(m_peer, (f0_hz / bw_hz) * (f / f0_hz - f0_hz / f)) for f in freqs_hz],
+                    strict=True,
+                )
+                cm_b = extract_coupling_matrix_n2(freqs_hz, list(s11_b), list(s21_b), f0_hz=f0_hz, bw_hz=bw_hz, order=eff_order)
+                sim = compare_coupling_matrices(cm_a, cm_b)
+                payload = {
+                    "schema": "dkb.coupling_compare.v1",
+                    "demo": True,
+                    "derived": True,
+                    "not_a_solver_result": True,
+                    "is_health_verdict": False,
+                    "matrix_a": cm_a,
+                    "matrix_b": cm_b,
+                    "loewner_vf": vf_a,
+                    "comparison": sim,
+                }
+                self._send_json(HTTPStatus.OK, _sanitize_json(payload))
                 return
 
             if path == "/api/models-doctor":

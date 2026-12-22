@@ -91,4 +91,8 @@ export const api = {
     }),
   trajectoriesPreview: (params) =>
     requestJson('/api/trajectories/preview?' + new URLSearchParams(params).toString()),
+  causalGraph: (params) =>
+    requestJson('/api/causal/graph?' + new URLSearchParams(params || {}).toString()),
+  couplingCompare: (params) =>
+    requestJson('/api/waveform/coupling-compare?' + new URLSearchParams(params || {}).toString()),
 };

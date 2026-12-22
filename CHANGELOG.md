@@ -4,6 +4,16 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.7.0 - 2026-12-23
+
+Upgrades SQLite schema to v13 with materialized `em_manifold_index` bucket-pruned 9-D retrieval (eliminating full-table JSON scans) and `pack_sync_cursors` persistent watermarks, adds `.rfkb-pack v3` `since_cursor` incremental export and 4 deterministic conflict resolution policies (`keep_local`, `prefer_incoming`, `prefer_verified_higher_lcb`, `merge_provenance`) with read-only federated sync (`sync_federated_pack`), and upgrades the web workbench to Loop Bench v7.0 with inline-SVG Causal Remediation Graph (Wilson 95% LCB) and Loewner / `N+2` Coupling Matrix comparison panels. Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **Schema v13 Materialized EM Manifold Index (`design_kb.store`, `design_kb.em_manifold`)**: adds `em_manifold_index` (9-D dimensionless scalars + coarse `bucket_key` + composite lookup index), `rebuild_em_manifold_index`, automatic v12->v13 backfill, and bucket-pruned `search_em_manifold(..., use_index=True)` delivering `>= 3x` speedup over full-table scan at `>= 500` records with preserved Top-K recall.
+- **Multi-Library Federation & `.rfkb-pack v3` Incremental Cursors (`design_kb.pack`, `design_kb.federation`)**: adds `pack_sync_cursors`, `since_cursor` / `sync_meta` incremental export, 4 deterministic conflict policies (`keep_local`, `prefer_incoming`, `prefer_verified_higher_lcb`, `merge_provenance`) returning structured `conflicts` audit reports, and read-only NDA-isolated `sync_federated_pack` (`?mode=ro&immutable=1`, `allow_nda=False` enforced).
+- **Loop Bench v7.0 (`design_kb.web.server`, `design_kb.web_static/*`)**: adds read-only `GET /api/causal/graph` and `GET /api/waveform/coupling-compare` with empty-library demo fallbacks, pure inline W3C `SVG_NS` Causal Remediation Graph Wilson-LCB bar chart and `N+2` Coupling Matrix matrix view, bilingual `ZH`/`EN` keys, dual themes, and `?` tooltips (zero CDN).
+
 ## 0.6.0 - 2026-12-22
 
 Adds a pure-stdlib Causal Remediation Graph (`design_kb.causal_graph`) ranked by exact 95% Wilson score lower confidence bound (LCB), adjoint-calibrated empirical Jacobians (`calibrate_jacobian_with_adjoint`), and a unified verifiable `diagnose_symptom` recommender combining `graph.py` PPR expansion, `em_manifold` similarity, Wilson-LCB causal ranking, and adjoint direction alignment while eliminating the legacy `LIMIT 300` substring scan. Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).

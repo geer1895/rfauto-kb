@@ -421,3 +421,126 @@ def federated_search(
         "federated": True,
         "errors": errors,
     }
+
+
+def get_sync_cursor(store: Store, peer_id: str) -> dict[str, Any] | None:
+    """Return the persisted ``pack_sync_cursors`` watermark row for ``peer_id``, if any."""
+    try:
+        row = store.conn.execute(
+            """
+            SELECT peer_id, last_exported_cursor, last_imported_cursor, last_sync_at, policy, stats_json
+            FROM pack_sync_cursors
+            WHERE peer_id = ?
+            """,
+            (str(peer_id).strip(),),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    import json
+
+    try:
+        stats = json.loads(row["stats_json"] or "{}")
+    except (ValueError, TypeError):
+        stats = {}
+    return {
+        "peer_id": str(row["peer_id"]),
+        "last_exported_cursor": str(row["last_exported_cursor"]),
+        "last_imported_cursor": str(row["last_imported_cursor"]),
+        "last_sync_at": str(row["last_sync_at"]),
+        "policy": str(row["policy"]),
+        "stats": stats,
+    }
+
+
+def sync_federated_pack(
+    primary_store: Store,
+    peer_path: str | Path,
+    *,
+    peer_id: str,
+    policy: str = "prefer_verified_higher_lcb",
+    dry_run: bool = False,
+    allow_nda: bool = False,
+    templates: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Incrementally sync a peer library into ``primary_store`` via ``.rfkb-pack v3``.
+
+    Opens the peer strictly read-only (``?mode=ro&immutable=1`` when no active WAL
+    exists), enforces ``allow_nda=False`` hard exclusion by default, exports an
+    incremental ``dkb.pack.v3`` bundle from the persisted ``pack_sync_cursors``
+    watermark, imports it with deterministic conflict resolution, and updates the
+    cursor watermark atomically.
+    """
+    import tempfile
+
+    from .pack import SCHEMA_V3, export_pack, import_pack
+
+    if allow_nda:
+        raise ValueError("federated pack sync forbids allow_nda=True; NDA roots remain isolated")
+
+    pid = str(peer_id).strip()
+    if not pid:
+        raise ValueError("peer_id must not be empty")
+
+    db_path = _resolve_db_path(Path(peer_path))
+    if not db_path.is_file():
+        raise FileNotFoundError(f"peer database not found: {db_path.name}")
+
+    prev = get_sync_cursor(primary_store, pid)
+    cursor_before = str(prev["last_imported_cursor"]) if prev else ""
+
+    peer_store = _open_readonly_store(db_path)
+    try:
+        _validate_library_schema(peer_store)
+        with tempfile.TemporaryDirectory(prefix="dkb_fedsync_") as tmpdir:
+            pack_file = Path(tmpdir) / "incremental.rfkb-pack"
+            exp = export_pack(
+                peer_store,
+                pack_file,
+                templates=templates,
+                schema=SCHEMA_V3,
+                since_cursor=cursor_before or None,
+                include_imported_projections=True,
+                nda_attestation=True,
+            )
+            imp = import_pack(
+                primary_store,
+                pack_file,
+                dry_run=dry_run,
+                merge_policy=policy,
+                peer_id=pid,
+            )
+    finally:
+        peer_store.close()
+
+    return {
+        "ok": True,
+        "peer_id": pid,
+        "policy": policy,
+        "dry_run": bool(dry_run),
+        "read_only_peer": True,
+        "nda_excluded": True,
+        "schema": SCHEMA_V3,
+        "cursor_before": cursor_before,
+        "cursor_after": imp["next_cursor"],
+        "exported_counts": exp["counts"],
+        "pack_sha256": imp["pack_sha256"],
+        "rules_imported": imp["rules_imported"],
+        "rules_skipped": imp["rules_skipped"],
+        "notes_imported": imp["notes_imported"],
+        "notes_skipped": imp["notes_skipped"],
+        "notes_superseded": imp["notes_superseded"],
+        "priors_imported": imp["priors_imported"],
+        "waveform_features_imported": imp["waveform_features_imported"],
+        "hypergraph_imported": imp["hypergraph_imported"],
+        "conflicts": imp["conflicts"],
+        "conflict_count": imp["conflict_count"],
+        "idempotent_replay": (
+            imp["rules_imported"] == 0
+            and imp["notes_imported"] == 0
+            and imp["priors_imported"] == 0
+            and imp["waveform_features_imported"] == 0
+            and imp["hypergraph_imported"] == 0
+        ),
+    }

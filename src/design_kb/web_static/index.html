@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>design-kb · Loop Bench v6.2</title>
+  <title>design-kb · Loop Bench v7.0</title>
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -17,7 +17,7 @@
         </svg>
       </div>
       <div class="brand-text">
-        <h1 class="brand-title">design-kb <span class="brand-ver">v6.2</span></h1>
+        <h1 class="brand-title">design-kb <span class="brand-ver">v7.0</span></h1>
         <span class="pill status-pill" id="stats" data-i18n="status.loading">加载中...</span>
       </div>
       <span class="pill demo-badge hidden" id="demoBadge" data-i18n="demo.badge">示例演示模式</span>
@@ -378,6 +378,32 @@
         </div>
         <div class="meta" id="vTrajMeta" data-i18n="verify.trajMetaIdle">只读预览符合脱敏与 NDA 隔离要求的轨迹条目；曲线数字化草案也会显式标注占位相位与来源哈希。</div>
         <div id="vTrajBody"></div>
+      </div>
+
+      <div class="grid-2 cockpit-grid">
+        <div class="rf-card">
+          <div class="bar wf-head">
+            <h4 class="grow"><span data-i18n="verify.causalTitle">因果修复图 (Wilson 95% LCB)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.wilsonLcb" title="95% Wilson 置信下界 (LCB)：用于小样本验证率稳健排序，使 5/5 稳定高于 1/1 并惩罚证伪记录。">?</span></h4>
+            <input id="vCausalSym" class="w-md" type="text" data-i18n-placeholder="verify.causalSymPlaceholder" placeholder="症状关键词 (可选)">
+            <input id="vCausalTpl" class="w-sm" type="text" data-i18n-placeholder="verify.causalTplPlaceholder" placeholder="template (可选)">
+            <button type="button" class="btn-sec" id="btnCausalLoad" data-i18n="verify.causalBtnLoad">刷新因果图</button>
+          </div>
+          <div class="meta" id="vCausalMeta" data-i18n="verify.causalMetaIdle">按 95% Wilson 置信下界排序（硬排除 NDA 根）；派生统计，非求解器结论。</div>
+          <div id="vCausalChart"></div>
+        </div>
+
+        <div class="rf-card">
+          <div class="bar wf-head">
+            <h4 class="grow"><span data-i18n="verify.couplingTitle">Loewner 极零点与 N+2 耦合矩阵对比</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.couplingMatrix" title="N+2 耦合矩阵 M_ij：从滤波 S 参数提取的归一化低通原型耦合系数，用于跨频段拓扑对比。">?</span></h4>
+            <select id="vCouplingOrder" class="w-sm" aria-label="Filter order">
+              <option value="2" selected>N=2</option>
+              <option value="4">N=4</option>
+            </select>
+            <button type="button" class="btn-sec" id="btnCouplingLoad" data-i18n="verify.couplingBtnLoad">渲染矩阵对比</button>
+          </div>
+          <div class="meta" id="vCouplingMeta" data-i18n="verify.couplingMetaIdle">展示归一化 N+2 折叠耦合矩阵 M_ij 矩阵图与 Frobenius 相似度（派生估算，非求解器结果）。</div>
+          <div id="vCouplingChart"></div>
+        </div>
       </div>
     </section>
 

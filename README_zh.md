@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了纯标准库因果修复图（`design_kb.causal_graph`，精确 95% Wilson 置信下界 LCB 排序）、伴随梯度校准经验雅可比（`calibrate_jacobian_with_adjoint`，`dkb jacobian --adjoint-gradients`），以及融合 `graph.py` PPR、`em_manifold` 流形相似度、Wilson-LCB 因果排序与伴随方向对齐的新版 `diagnose_symptom`（淘汰 `LIMIT 300` 子串扫描）；优化了历史故障修复方案召回并保持 `roots.nda = 1` 硬排除与核心必选依赖严格为 2 项（`typer`、`pyyaml`）；以及对于版本文档与元数据实现了更改（MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v0.6.0。
+更新日志：本次更新了 Schema v13 物化特征索引 `em_manifold_index` 与分桶剪枝检索（消除全表扫描）、持久化游标 `pack_sync_cursors` 与 `.rfkb-pack v3` `since_cursor` 增量同步（含 `keep_local` / `prefer_incoming` / `prefer_verified_higher_lcb` / `merge_provenance` 4 种确定性冲突消解策略与只读 NDA 隔离 `sync_federated_pack`），以及 Loop Bench v7.0 工作台（纯内联 SVG 因果修复图 Wilson 95% LCB 条形图与 Loewner / `N+2` 耦合矩阵比对视图）；优化了大规模相似设计检索与跨库同步并保持核心必选依赖严格为 2 项（`typer`、`pyyaml`）；以及对于版本文档与元数据实现了更改（MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v0.7.0。

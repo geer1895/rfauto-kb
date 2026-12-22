@@ -390,3 +390,22 @@ test('i18n Wave 1: 6-step spotlight, 3-step quickstart, 14-term glossary, toolti
     }
   }
 });
+
+test('i18n includes Loop Bench v7.0 causal graph and coupling matrix keys in both zh and en', () => {
+  const required = [
+    'verify.causalTitle',
+    'verify.causalBtnLoad',
+    'verify.causalMetaIdle',
+    'verify.causalSummary',
+    'verify.couplingTitle',
+    'verify.couplingBtnLoad',
+    'verify.couplingMetaIdle',
+    'verify.couplingSummary',
+    'tip.wilsonLcb',
+    'tip.couplingMatrix',
+  ];
+  for (const key of required) {
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
+  }
+});

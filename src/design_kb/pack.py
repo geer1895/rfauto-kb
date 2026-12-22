@@ -53,7 +53,15 @@ SCHEMA_V2 = "dkb.pack.v2"
 SCHEMA_V3 = "dkb.pack.v3"
 SUPPORTED_SCHEMAS: tuple[str, ...] = (SCHEMA, SCHEMA_V2, SCHEMA_V3)
 SIGNATURE_MEMBER = "signature.json"
-MERGE_POLICIES: tuple[str, ...] = ("skip_existing", "prefer_higher_fidelity", "keep_both")
+MERGE_POLICIES: tuple[str, ...] = (
+    "skip_existing",
+    "prefer_higher_fidelity",
+    "keep_both",
+    "keep_local",
+    "prefer_incoming",
+    "prefer_verified_higher_lcb",
+    "merge_provenance",
+)
 MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024  # 64 MiB safety limit
 _PACK_ROOT_NAME = "pack-imports"
 _PACK_ROOT_PATH = "virtual:pack-imports"
@@ -374,11 +382,16 @@ def _collect_notes(
     *,
     nda_blocked: set[str],
     wanted_templates: list[str],
+    since_cursor: str | None = None,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for note in store.list_notes(status="approved", retired=False, limit=100_000):
         if note.get("superseded_by") or note.get("valid_until"):
             continue
+        if since_cursor:
+            ts = str(note.get("event_time") or note.get("valid_from") or note.get("created_at") or "")
+            if ts and ts < since_cursor:
+                continue
         evidence = note.get("evidence") or []
         if any(str(item.get("asset_id") or "") in nda_blocked for item in evidence):
             continue
@@ -651,6 +664,7 @@ def export_pack(
     schema: str | None = None,
     include_imported_projections: bool = False,
     cursor_since: str | None = None,
+    since_cursor: str | None = None,
 ) -> dict[str, Any]:
     """Export an anonymized, leak-checked ``.dkbpack`` / ``.rfkb-pack`` zip archive atomically."""
     resolved_key = _resolve_sign_key(sign_key, sign_key_env)
@@ -670,7 +684,8 @@ def export_pack(
     nda_blocked = _nda_blocked_assets(store)
     fake_ids = set() if allow_fake else _fake_asset_ids(store)
     wanted_templates = [_normalize_tpl(t) for t in (templates or ()) if _normalize_tpl(t)]
-    since_filter = str(cursor_since).strip() if cursor_since else None
+    raw_since = since_cursor if since_cursor is not None else cursor_since
+    since_filter = str(raw_since).strip() if raw_since else None
 
     sections: dict[str, Any] = {}
     counts: dict[str, int] = {
@@ -686,12 +701,12 @@ def export_pack(
         sections["rules.json"] = items
         counts["rules"] = len(items)
     if include_notes:
-        items = _collect_notes(store, nda_blocked=nda_blocked, wanted_templates=wanted_templates)
-        if since_filter:
-            items = [
-                n for n in items
-                if str(n.get("event_time") or "") >= since_filter
-            ]
+        items = _collect_notes(
+            store,
+            nda_blocked=nda_blocked,
+            wanted_templates=wanted_templates,
+            since_cursor=since_filter,
+        )
         sections["notes.json"] = items
         counts["notes"] = len(items)
     if include_priors:
@@ -789,6 +804,12 @@ def export_pack(
             "until_utc": created_iso,
             "watermark_sha256": sha256_bytes(watermark_src),
         }
+        manifest["sync_meta"] = {
+            "since_cursor": since_filter,
+            "next_cursor": created_iso,
+            "watermark_sha256": sha256_bytes(watermark_src),
+            "schema_version": pack_schema,
+        }
     if scrubbed_publisher:
         manifest["publisher"] = scrubbed_publisher
     manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True)
@@ -834,6 +855,8 @@ def export_pack(
         "nda_attestation": bool(nda_attestation),
         "counts": counts,
         "files": files_meta,
+        "next_cursor": created_iso,
+        "since_cursor": since_filter,
     }
 
 
@@ -1214,7 +1237,7 @@ def _ensure_pack_file(store: Store, pack_sha: str) -> str:
 
 def _existing_active_notes(store: Store) -> list[dict[str, Any]]:
     cols = _note_columns(store)
-    select_cols = ["note_id", "claim", "scope_template", "scope_band"]
+    select_cols = ["note_id", "claim", "scope_template", "scope_band", "model"]
     if "fidelity_tier" in cols:
         select_cols.append("fidelity_tier")
     rows = store.conn.execute(
@@ -1230,6 +1253,7 @@ def _existing_active_notes(store: Store) -> list[dict[str, Any]]:
             "note_id": str(row["note_id"]),
             "claim": claim,
             "claim_key": claim.casefold(),
+            "model": str(row["model"] or ""),
             "norm_tpl": _normalize_tpl(str(row["scope_template"] or "")),
             "norm_band": str(row["scope_band"] or "").strip().casefold(),
             "tokens": set(meaningful(toks) or toks),
@@ -1272,24 +1296,46 @@ def _find_matching_active_note(
     return best
 
 
+def _item_lcb(item: dict[str, Any]) -> float:
+    """Compute a 95% Wilson LCB score from pack note verification fields when present."""
+    from .causal_graph import wilson_lcb
+
+    nv = item.get("n_validated")
+    if not (isinstance(nv, int) and not isinstance(nv, bool)):
+        nv = item.get("validated_count")
+    nr = item.get("n_refuted")
+    if not (isinstance(nr, int) and not isinstance(nr, bool)):
+        nr = item.get("refuted_count")
+    if isinstance(nv, int) and not isinstance(nv, bool):
+        ref = int(nr) if isinstance(nr, int) and not isinstance(nr, bool) else 0
+        if nv + ref > 0:
+            return wilson_lcb(nv, nv + ref)
+    ev = item.get("evidence")
+    if isinstance(ev, list) and ev:
+        return wilson_lcb(len(ev), len(ev))
+    return 0.0
+
+
 def import_pack(
     store: Store,
     pack_path: str | Path,
     *,
     dry_run: bool = False,
     merge_policy: str = "skip_existing",
+    peer_id: str | None = None,
 ) -> dict[str, Any]:
-    """Validate and idempotently import rules and design notes from a ``.dkbpack`` archive.
+    """Validate and idempotently import rules, notes, and projections from a ``.dkbpack`` archive.
 
     Never writes any file to disk; imported rules are attached to a virtual
     ``pack-imports`` root inside SQLite.
 
     Supported ``merge_policy`` values:
-    - ``"skip_existing"`` (default): exact idempotent skip on matching active note.
-    - ``"prefer_higher_fidelity"``: supersede an existing matching active note
-      when the incoming note carries a strictly higher ``fidelity_tier`` rank.
-    - ``"keep_both"``: keep existing notes active and import incoming notes with
-      distinct provenance tags.
+    - ``"skip_existing"`` / ``"keep_local"``: keep local entries untouched on conflict.
+    - ``"prefer_higher_fidelity"``: supersede matching active note when incoming ``fidelity_tier`` ranks higher.
+    - ``"prefer_incoming"``: incoming note supersedes matching active local note.
+    - ``"prefer_verified_higher_lcb"``: keep whichever entry has higher 95% Wilson LCB (tie-break: fidelity rank).
+    - ``"merge_provenance"``: merge evidence pairs and provenance tags from both entries.
+    - ``"keep_both"``: keep existing notes active and import incoming notes with distinct provenance tags.
     """
     if merge_policy not in MERGE_POLICIES:
         raise ValueError(
@@ -1339,7 +1385,15 @@ def import_pack(
 
     seen_rule_shas = _existing_rule_hashes(store)
     seen_note_keys = _existing_note_keys(store)
-    active_notes = _existing_active_notes(store) if merge_policy == "prefer_higher_fidelity" else []
+    need_active = merge_policy in (
+        "prefer_higher_fidelity",
+        "keep_local",
+        "prefer_incoming",
+        "prefer_verified_higher_lcb",
+        "merge_provenance",
+    )
+    active_notes = _existing_active_notes(store) if need_active else []
+    conflicts: list[dict[str, Any]] = []
 
     rules_to_add: list[tuple[str, dict[str, Any]]] = []
     rules_skipped = 0
@@ -1399,9 +1453,26 @@ def import_pack(
         note_model = f"pack:{short_sha}"
         note_reason = f"imported from pack {short_sha}"
 
-        if merge_policy == "skip_existing":
+        raw_ev = item.get("evidence") if isinstance(item.get("evidence"), list) else []
+        evidence_pairs = [
+            (f"pack:{short_sha}:{idx}", str(ev.get("quote") or ""))
+            for idx, ev in enumerate(raw_ev)
+            if isinstance(ev, dict)
+        ]
+        if not evidence_pairs:
+            evidence_pairs = [(f"pack:{short_sha}:0", "")]
+
+        if merge_policy in ("skip_existing", "keep_local"):
             if key in seen_note_keys:
                 notes_skipped += 1
+                if merge_policy == "keep_local":
+                    conflicts.append({
+                        "kind": "note",
+                        "claim": claim,
+                        "scope_template": scope_tpl,
+                        "policy": merge_policy,
+                        "resolution": "kept_local",
+                    })
                 continue
             seen_note_keys.add(key)
         elif merge_policy == "prefer_higher_fidelity":
@@ -1417,9 +1488,134 @@ def import_pack(
                         f"imported from pack {short_sha} "
                         f"(supersedes {supersedes_id}: {in_tier} > {match['fidelity_tier'] or 'unknown'})"
                     )
+                    conflicts.append({
+                        "kind": "note",
+                        "claim": claim,
+                        "scope_template": scope_tpl,
+                        "policy": merge_policy,
+                        "resolution": "took_higher_fidelity",
+                    })
                 else:
                     notes_skipped += 1
+                    conflicts.append({
+                        "kind": "note",
+                        "claim": claim,
+                        "scope_template": scope_tpl,
+                        "policy": merge_policy,
+                        "resolution": "kept_local",
+                    })
                     continue
+            elif key in seen_note_keys:
+                notes_skipped += 1
+                continue
+            seen_note_keys.add(key)
+        elif merge_policy == "prefer_incoming":
+            match = _find_matching_active_note(
+                active_notes, claim=claim, norm_tpl=norm_tpl, norm_band=norm_band
+            )
+            if match is not None:
+                # Skip exact idempotent replay from the same pack short_sha.
+                if str(match.get("model") or "") == f"pack:{short_sha}":
+                    notes_skipped += 1
+                    continue
+                supersedes_id = match["note_id"]
+                notes_superseded += 1
+                active_notes = [n for n in active_notes if n["note_id"] != supersedes_id]
+                note_reason = f"imported from pack {short_sha} (prefer_incoming supersedes {supersedes_id})"
+                conflicts.append({
+                    "kind": "note",
+                    "claim": claim,
+                    "scope_template": scope_tpl,
+                    "policy": merge_policy,
+                    "resolution": "took_incoming",
+                })
+            elif key in seen_note_keys:
+                notes_skipped += 1
+                continue
+            seen_note_keys.add(key)
+        elif merge_policy == "prefer_verified_higher_lcb":
+            match = _find_matching_active_note(
+                active_notes, claim=claim, norm_tpl=norm_tpl, norm_band=norm_band
+            )
+            if match is not None:
+                in_lcb = _item_lcb(item)
+                local_ev_cnt = int(
+                    store.conn.execute(
+                        "SELECT COUNT(*) FROM design_note_evidence WHERE note_id = ?", (match["note_id"],)
+                    ).fetchone()[0]
+                )
+                from .causal_graph import wilson_lcb
+
+                local_lcb = wilson_lcb(local_ev_cnt, local_ev_cnt) if local_ev_cnt > 0 else 0.0
+                if in_lcb > local_lcb or (in_lcb == local_lcb and in_rank > match["rank"]):
+                    supersedes_id = match["note_id"]
+                    notes_superseded += 1
+                    active_notes = [n for n in active_notes if n["note_id"] != supersedes_id]
+                    note_reason = (
+                        f"imported from pack {short_sha} "
+                        f"(higher_lcb {in_lcb:.4f} >= {local_lcb:.4f}, supersedes {supersedes_id})"
+                    )
+                    conflicts.append({
+                        "kind": "note",
+                        "claim": claim,
+                        "scope_template": scope_tpl,
+                        "policy": merge_policy,
+                        "resolution": "took_higher_lcb",
+                        "incoming_lcb": in_lcb,
+                        "local_lcb": local_lcb,
+                    })
+                else:
+                    notes_skipped += 1
+                    conflicts.append({
+                        "kind": "note",
+                        "claim": claim,
+                        "scope_template": scope_tpl,
+                        "policy": merge_policy,
+                        "resolution": "kept_higher_lcb",
+                        "incoming_lcb": in_lcb,
+                        "local_lcb": local_lcb,
+                    })
+                    continue
+            elif key in seen_note_keys:
+                notes_skipped += 1
+                continue
+            seen_note_keys.add(key)
+        elif merge_policy == "merge_provenance":
+            match = _find_matching_active_note(
+                active_notes, claim=claim, norm_tpl=norm_tpl, norm_band=norm_band
+            )
+            if match is not None:
+                if str(match.get("model") or "") == f"pack:{short_sha}":
+                    notes_skipped += 1
+                    continue
+                local_ev_rows = store.conn.execute(
+                    "SELECT asset_id, quote FROM design_note_evidence WHERE note_id = ? ORDER BY ordinal",
+                    (match["note_id"],),
+                ).fetchall()
+                merged_pairs: list[tuple[str, str]] = [
+                    (str(r[0]), str(r[1])) for r in local_ev_rows
+                ]
+                seen_pairs = set(merged_pairs)
+                for pair in evidence_pairs:
+                    if pair not in seen_pairs:
+                        merged_pairs.append(pair)
+                        seen_pairs.add(pair)
+                if len(merged_pairs) == len(local_ev_rows) and in_rank <= match["rank"]:
+                    notes_skipped += 1
+                    continue
+                evidence_pairs = merged_pairs
+                supersedes_id = match["note_id"]
+                notes_superseded += 1
+                active_notes = [n for n in active_notes if n["note_id"] != supersedes_id]
+                note_reason = f"imported from pack {short_sha} (merge_provenance with {supersedes_id})"
+                conflicts.append({
+                    "kind": "note",
+                    "claim": claim,
+                    "scope_template": scope_tpl,
+                    "policy": merge_policy,
+                    "resolution": "merged_provenance",
+                    "evidence_count": len(merged_pairs),
+                })
             elif key in seen_note_keys:
                 notes_skipped += 1
                 continue
@@ -1430,14 +1626,6 @@ def import_pack(
                 note_reason = f"imported from pack {short_sha} (keep_both #{idx_note})"
             seen_note_keys.add(key)
 
-        raw_ev = item.get("evidence") if isinstance(item.get("evidence"), list) else []
-        evidence_pairs = [
-            (f"pack:{short_sha}:{idx}", str(ev.get("quote") or ""))
-            for idx, ev in enumerate(raw_ev)
-            if isinstance(ev, dict)
-        ]
-        if not evidence_pairs:
-            evidence_pairs = [(f"pack:{short_sha}:0", "")]
         notes_to_add.append({
             "claim": claim,
             "scope_template": scope_tpl,
@@ -1609,6 +1797,46 @@ def import_pack(
                     ),
                 )
 
+    sync_meta = manifest.get("sync_meta") if isinstance(manifest.get("sync_meta"), dict) else {}
+    cursor_block = manifest.get("cursor") if isinstance(manifest.get("cursor"), dict) else {}
+    next_cursor = str(
+        sync_meta.get("next_cursor")
+        or cursor_block.get("until_utc")
+        or manifest.get("created_at")
+        or utcnow()
+    )
+    cursor_updated = False
+    if not dry_run and peer_id and _has_table(store, "pack_sync_cursors"):
+        stats_payload = {
+            "pack_sha256": pack_sha,
+            "rules_imported": len(rules_to_add),
+            "notes_imported": len(notes_to_add),
+            "notes_superseded": notes_superseded,
+            "priors_imported": len(priors_to_add),
+            "conflict_count": len(conflicts),
+        }
+        store.conn.execute(
+            """
+            INSERT INTO pack_sync_cursors (
+                peer_id, last_exported_cursor, last_imported_cursor, last_sync_at, policy, stats_json
+            ) VALUES (?, '', ?, ?, ?, ?)
+            ON CONFLICT(peer_id) DO UPDATE SET
+                last_imported_cursor = excluded.last_imported_cursor,
+                last_sync_at = excluded.last_sync_at,
+                policy = excluded.policy,
+                stats_json = excluded.stats_json
+            """,
+            (
+                str(peer_id).strip(),
+                next_cursor,
+                utcnow(),
+                merge_policy,
+                json.dumps(stats_payload, ensure_ascii=False, sort_keys=True),
+            ),
+        )
+        store.commit()
+        cursor_updated = True
+
     return {
         "ok": True,
         "dry_run": bool(dry_run),
@@ -1625,4 +1853,8 @@ def import_pack(
         "hypergraph_imported": len(hg_to_add),
         "hypergraph_skipped": hg_skipped,
         "merge_policy": merge_policy,
+        "conflicts": conflicts,
+        "conflict_count": len(conflicts),
+        "next_cursor": next_cursor,
+        "cursor_updated": cursor_updated,
     }

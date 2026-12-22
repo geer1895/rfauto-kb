@@ -1114,6 +1114,238 @@ def _score_candidates_numpy(
     ]
 
 
+def _has_manifold_index(store: Store) -> bool:
+    row = store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'em_manifold_index'"
+    ).fetchone()
+    return row is not None
+
+
+def _log_bin(val: float | None, *, base: float = 1.6, lo: float = 0.2, hi: float = 500.0) -> str:
+    if val is None or not _ISFINITE(val) or val <= 0.0:
+        return "*"
+    clamped = max(lo, min(hi, float(val)))
+    idx = int(math.floor(math.log(clamped / lo) / math.log(base)))
+    return str(idx)
+
+
+def _lin_bin(val: float | None, *, step: float = 1.5, lo: float = 1.0, hi: float = 20.0) -> str:
+    if val is None or not _ISFINITE(val):
+        return "*"
+    clamped = max(lo, min(hi, float(val)))
+    idx = int(math.floor((clamped - lo) / step))
+    return str(idx)
+
+
+def manifold_bucket_key(vec: Mapping[str, Any] | Sequence[float]) -> str:
+    """Compute a deterministic coarse 3-axis bucket key ``er|fbw|q`` for index pruning."""
+    if isinstance(vec, Mapping):
+        er = _finite_float(vec.get("er"))
+        fbw = _finite_float(vec.get("fbw_10db_pct"))
+        q_val = _finite_float(vec.get("q_loaded"))
+    else:
+        # Tuple order matches MANIFOLD_DIMS: (theta, fbw, q, h/lg, er, gd, s11, s21, n_ports)
+        fbw = float(vec[1]) if len(vec) > 1 and _ISFINITE(vec[1]) else None
+        q_val = float(vec[2]) if len(vec) > 2 and _ISFINITE(vec[2]) else None
+        er = float(vec[4]) if len(vec) > 4 and _ISFINITE(vec[4]) else None
+    return f"{_lin_bin(er, step=2.0)}|{_log_bin(fbw, base=2.0, lo=0.5, hi=200.0)}|{_log_bin(q_val, base=2.0, lo=0.5, hi=2000.0)}"
+
+
+def _neighbor_bucket_keys(target_vec: Mapping[str, float], *, radius: int = 1) -> list[str]:
+    """Generate target + 1-hop coarse neighbor bucket keys (plus ``er|*|*`` fallback)."""
+    b0 = manifold_bucket_key(target_vec)
+    parts = b0.split("|")
+    axes: list[list[str]] = []
+    for p in parts:
+        if p == "*":
+            axes.append(["*"])
+        else:
+            c = int(p)
+            vals = [str(c + d) for d in range(-radius, radius + 1) if c + d >= 0]
+            axes.append(vals)
+    keys: list[str] = []
+    seen: set[str] = set()
+    for a in axes[0]:
+        for b in axes[1]:
+            for c in axes[2]:
+                k = f"{a}|{b}|{c}"
+                if k not in seen:
+                    seen.add(k)
+                    keys.append(k)
+    # Include wildcard fbw/q buckets for facets stored without waveform_features.
+    if parts[0] != "*":
+        for a in axes[0]:
+            for k in (f"{a}|*|*", f"{a}|{parts[1]}|*" if parts[1] != "*" else f"{a}|*|*"):
+                if k not in seen:
+                    seen.add(k)
+                    keys.append(k)
+    return keys
+
+
+def rebuild_em_manifold_index(store: Store) -> int:
+    """Materialize 9-D dimensionless vectors into ``em_manifold_index`` (Schema v13)."""
+    import hashlib
+    from datetime import UTC, datetime
+
+    tables, cols = _schema_snapshot(store)
+    if "design_facets" not in tables or not _has_manifold_index(store):
+        return 0
+
+    df_cols = cols["design_facets"]
+    has_wf = "waveform_features" in tables
+    wf_cols = cols.get("waveform_features", set())
+    has_assets = "assets" in tables
+    asset_cols = cols.get("assets", set())
+    has_file_assets = "file_assets" in tables
+    has_run_id = "run_id" in df_cols
+    has_df_ripple = "s21_ripple_db" in df_cols
+    has_wf_ripple = has_wf and "s21_ripple_db" in wf_cols
+    has_wf_features = has_wf and "features_json" in wf_cols
+    has_asset_fields = has_assets and "fields_json" in asset_cols
+    has_json1 = _has_json1(store.conn) if has_asset_fields else False
+
+    select_parts = [
+        "df.asset_id",
+        "df.template",
+        "df.run_id" if has_run_id else "''",
+        "df.band",
+        "df.substrate",
+        "df.er",
+        "df.h_mm",
+        "df.f_min_ghz",
+        "df.f_max_ghz",
+        "df.s11_min_db",
+        "df.s21_min_db",
+        "df.s21_max_db",
+        "df.s21_ripple_db" if has_df_ripple else "NULL",
+        "df.solver",
+        "df.fidelity_tier",
+        "df.n_ports",
+        "df.params_json",
+        "df.dimensionless_json",
+    ]
+    joins: list[str] = []
+    if has_wf:
+        select_parts.extend([
+            "wf.f_res_ghz",
+            "wf.s11_min_db",
+            "wf.fbw_10db_pct",
+            "wf.q_loaded",
+            "wf.s21_min_db",
+            "wf.s21_ripple_db" if has_wf_ripple else "NULL",
+            "wf.gd_ripple_ns",
+            "wf.n_ports",
+            "wf.features_json" if has_wf_features else "'{}'",
+        ])
+        joins.append("LEFT JOIN waveform_features wf ON wf.asset_id = df.asset_id")
+    asset_tpl_idx = -1
+    if has_asset_fields:
+        asset_tpl_idx = len(select_parts)
+        select_parts.append(_sql_template_expr("a", guard_empty_col="df.template") if has_json1 else "a.fields_json")
+        joins.append("LEFT JOIN assets a ON a.asset_id = df.asset_id")
+
+    raw_rows = _fetch_all_tuples(
+        store.conn,
+        f"SELECT {', '.join(select_parts)} FROM design_facets df {' '.join(joins)} ORDER BY df.asset_id",
+    )
+
+    need_tpl_runs = {
+        str(r[2]).strip() for r in raw_rows if has_run_id and not (r[1] and str(r[1]).strip()) and str(r[2] or "").strip()
+    }
+    tpl_by_run = (
+        _load_sibling_templates_by_run(store, sorted(need_tpl_runs), has_run_id=has_run_id)
+        if need_tpl_runs
+        else {}
+    )
+    need_tpl_ids = sorted({
+        str(r[0]) for r in raw_rows
+        if r[0] and not (r[1] and str(r[1]).strip()) and not (has_run_id and tpl_by_run.get(str(r[2] or "").strip()))
+    })
+    tpl_by_file = (
+        _load_sibling_templates_by_file(
+            store, need_tpl_ids, has_file_assets=has_file_assets, has_asset_fields=has_asset_fields, has_json1=has_json1
+        )
+        if need_tpl_ids
+        else {}
+    )
+
+    now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+    batch: list[tuple[Any, ...]] = []
+    for row in raw_rows:
+        aid = str(row[0] or "")
+        if not aid:
+            continue
+        resolved_tpl = str(row[1] or "").strip()
+        if not resolved_tpl:
+            rid = str(row[2] or "").strip() if has_run_id else ""
+            resolved_tpl = tpl_by_run.get(rid, "") if rid else ""
+            if not resolved_tpl:
+                resolved_tpl = tpl_by_file.get(aid, "")
+            if not resolved_tpl and asset_tpl_idx >= 0 and row[asset_tpl_idx]:
+                resolved_tpl = (
+                    str(row[asset_tpl_idx]).strip()
+                    if has_json1
+                    else _extract_template_from_fields(_safe_json_dict(row[asset_tpl_idx]))
+                )
+        if has_wf:
+            vec = _project_candidate_tuple(
+                row[5], row[6], row[7], row[8], row[3],
+                row[9], row[10], row[11], row[15], row[16], row[17],
+                row[18], row[19], row[20], row[21], row[22], row[24], row[25],
+            )
+        else:
+            vec = _project_candidate_tuple(
+                row[5], row[6], row[7], row[8], row[3],
+                row[9], row[10], row[11], row[15], row[16], row[17],
+                None, None, None, None, None, None, None,
+            )
+        bkey = manifold_bucket_key(vec)
+        vals_db = tuple(float(v) if _ISFINITE(v) else None for v in vec)
+        n_ports_int = int(round(vals_db[8])) if vals_db[8] is not None and vals_db[8] > 0 else (
+            int(row[15]) if row[15] is not None else None
+        )
+        fhash = hashlib.sha256(
+            f"{resolved_tpl.lower()}|{bkey}|{vals_db[:8]}".encode()
+        ).hexdigest()[:16]
+        batch.append((
+            aid,
+            resolved_tpl.lower(),
+            resolved_tpl,
+            n_ports_int,
+            str(row[14] or "").strip().lower(),
+            bkey,
+            vals_db[0],
+            vals_db[1],
+            vals_db[2],
+            vals_db[3],
+            vals_db[4],
+            vals_db[5],
+            vals_db[6],
+            vals_db[7],
+            str(row[3] or ""),
+            str(row[4] or ""),
+            str(row[13] or ""),
+            fhash,
+            now_iso,
+        ))
+
+    store.conn.execute("DELETE FROM em_manifold_index")
+    if batch:
+        store.conn.executemany(
+            """
+            INSERT OR REPLACE INTO em_manifold_index (
+                asset_id, template_norm, template_raw, n_ports, fidelity_tier,
+                bucket_key, theta_elec_rad, fbw_10db_pct, q_loaded, h_over_lambda_g,
+                er, gd_ripple_norm, s11_min_db, s21_pass_db, band, substrate, solver,
+                feature_hash, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            batch,
+        )
+    store.conn.commit()
+    return len(batch)
+
+
 def search_em_manifold(
     store: Store,
     *,
@@ -1123,6 +1355,7 @@ def search_em_manifold(
     min_shared_dims: int = 2,
     allow_fake: bool = False,
     require_template: bool = False,
+    use_index: bool = True,
 ) -> dict[str, Any]:
     """Find cross-topology analogs nearest to ``target_features`` in the 9-D EM manifold."""
     exclude_clean = (exclude_template or "").strip()
@@ -1154,9 +1387,160 @@ def search_em_manifold(
             "min_shared_dims": min_dims,
             "allow_fake": bool(allow_fake),
             "require_template": bool(require_template),
+            "index_used": False,
+            "bucket_probes": 0,
             "derived": True,
             "not_a_solver_result": True,
         }
+
+    # Fast Schema v13 materialized-index bucket-pruned path (zero JSON parsing!).
+    if use_index and _has_manifold_index(store):
+        idx_cnt = int(store.conn.execute("SELECT COUNT(*) FROM em_manifold_index").fetchone()[0])
+        if idx_cnt == 0:
+            df_cnt = int(store.conn.execute("SELECT COUNT(*) FROM design_facets").fetchone()[0])
+            if df_cnt > 0:
+                idx_cnt = rebuild_em_manifold_index(store)
+        if idx_cnt > 0:
+            conds: list[str] = []
+            params: list[Any] = []
+            if not allow_fake:
+                conds.append("fidelity_tier != 'fake'")
+            if exclude_norm:
+                conds.append("template_norm != ?")
+                params.append(exclude_norm)
+            if require_template:
+                conds.append("template_norm != ''")
+            base_where = (" AND ".join(conds)) if conds else "1=1"
+            sel = (
+                "SELECT asset_id, template_raw, band, substrate, solver, "
+                "theta_elec_rad, fbw_10db_pct, q_loaded, h_over_lambda_g, er, "
+                "gd_ripple_norm, s11_min_db, s21_pass_db, n_ports "
+                "FROM em_manifold_index "
+            )
+            bucket_probes = 0
+            idx_rows: list[tuple[Any, ...]] = []
+            has_bucket_axes = any(k in target_vector for k in ("er", "fbw_10db_pct", "q_loaded"))
+            if has_bucket_axes:
+                for radius in (0, 1):
+                    keys = _neighbor_bucket_keys(target_vector, radius=radius)
+                    bucket_probes = len(keys)
+                    marks = ",".join("?" * len(keys))
+                    idx_rows = _fetch_all_tuples(
+                        store.conn,
+                        f"{sel} WHERE {base_where} AND bucket_key IN ({marks}) ORDER BY asset_id",
+                        (*params, *keys),
+                    )
+                    if len(idx_rows) >= max(limit, 8):
+                        break
+            if len(idx_rows) < limit:
+                idx_rows = _fetch_all_tuples(
+                    store.conn,
+                    f"{sel} WHERE {base_where} ORDER BY asset_id",
+                    tuple(params),
+                )
+            i_ids: list[str] = []
+            i_tpls: list[str] = []
+            i_vecs: list[tuple[float, ...]] = []
+            for r in idx_rows:
+                i_ids.append(str(r[0]))
+                i_tpls.append(str(r[1] or ""))
+                i_vecs.append(tuple(float(v) if v is not None else _NAN for v in r[5:14]))
+            np_mod = _try_numpy()
+            if np_mod is not None:
+                top_scored = _score_candidates_numpy(
+                    np_mod, target_vector, i_vecs, i_ids, min_dims, limit, ids_sorted=True
+                )
+            else:
+                top_scored = _score_candidates_python(
+                    target_vector, i_vecs, i_ids, min_dims, limit
+                )
+            t_present = [j for j, dim in enumerate(MANIFOLD_DIMS) if dim in target_vector]
+            top_items: list[dict[str, Any]] = []
+            for cand_idx, effective_dist, similarity in top_scored:
+                r = idx_rows[cand_idx]
+                vt = i_vecs[cand_idx]
+                top_items.append({
+                    "asset_id": i_ids[cand_idx],
+                    "template": i_tpls[cand_idx],
+                    "band": str(r[2] or ""),
+                    "substrate": str(r[3] or ""),
+                    "solver": str(r[4] or ""),
+                    "distance": round(effective_dist, 6),
+                    "similarity": round(similarity, 6),
+                    "shared_dims": [MANIFOLD_DIMS[j] for j in t_present if _ISFINITE(vt[j])],
+                    "vector": {MANIFOLD_DIMS[j]: vt[j] for j in range(_N_DIMS) if _ISFINITE(vt[j])},
+                })
+            has_assets = "assets" in tables
+            has_files = ("file_assets" in tables) and ("files" in tables)
+            top_ids = [it["asset_id"] for it in top_items]
+            meta_map = _load_asset_meta(store, top_ids, has_assets=has_assets, has_files=has_files)
+            rules = _load_rules(store, has_assets=has_assets, has_files=has_files)
+            # Attach shape_invariants strictly for the top_k winners (zero cost on pruned rows).
+            if top_ids:
+                has_wf = "waveform_features" in tables
+                df_cols = cols.get("design_facets", set())
+                wf_cols = cols.get("waveform_features", set())
+                marks_top = ",".join("?" * len(top_ids))
+                df_rip = "df.s21_ripple_db" if "s21_ripple_db" in df_cols else "NULL"
+                if has_wf:
+                    wf_rip = "wf.s21_ripple_db" if "s21_ripple_db" in wf_cols else "NULL"
+                    wf_fj = "wf.features_json" if "features_json" in wf_cols else "'{}'"
+                    inv_rows = _fetch_all_tuples(
+                        store.conn,
+                        f"SELECT df.asset_id, df.dimensionless_json, {df_rip}, "
+                        f"wf.q_loaded, wf.fbw_10db_pct, {wf_rip}, {wf_fj} "
+                        "FROM design_facets df "
+                        "LEFT JOIN waveform_features wf ON wf.asset_id = df.asset_id "
+                        f"WHERE df.asset_id IN ({marks_top})",
+                        top_ids,
+                    )
+                else:
+                    inv_rows = _fetch_all_tuples(
+                        store.conn,
+                        f"SELECT df.asset_id, df.dimensionless_json, {df_rip}, NULL, NULL, NULL, NULL "
+                        f"FROM design_facets df WHERE df.asset_id IN ({marks_top})",
+                        top_ids,
+                    )
+                inv_map: dict[str, dict[str, Any]] = {}
+                for ir in inv_rows:
+                    shape_inv = _compute_shape_invariants(
+                        {"dimensionless_json": ir[1], "s21_ripple_db": ir[2]},
+                        {"q_loaded": ir[3], "fbw_10db_pct": ir[4], "s21_ripple_db": ir[5], "features_json": ir[6]}
+                        if has_wf
+                        else {},
+                    )
+                    if shape_inv is not None:
+                        inv_map[str(ir[0])] = shape_inv
+                for it in top_items:
+                    if it["asset_id"] in inv_map:
+                        it["shape_invariants"] = inv_map[it["asset_id"]]
+            for it in top_items:
+                info = meta_map.get(it["asset_id"], {"title": "", "rel_path": ""})
+                it["rel_path"] = info["rel_path"]
+                it["title"] = info["title"]
+                it["linked_rules"] = _match_rules(rules, it["template"], it["substrate"], it["band"], limit=3)
+            # Count rows whose template was backfilled during index materialization.
+            bf_row = store.conn.execute(
+                "SELECT COUNT(*) FROM em_manifold_index emi "
+                "JOIN design_facets df ON df.asset_id = emi.asset_id "
+                "WHERE emi.template_norm != '' AND coalesce(trim(df.template), '') = ''"
+            ).fetchone()
+            n_tpl_bf = int(bf_row[0]) if bf_row else 0
+            return {
+                "analogs": top_items,
+                "n_candidates_scanned": len(i_ids),
+                "n_index_total": idx_cnt,
+                "n_template_backfilled": n_tpl_bf,
+                "target_vector": target_vector,
+                "exclude_template": exclude_clean,
+                "min_shared_dims": min_dims,
+                "allow_fake": bool(allow_fake),
+                "require_template": bool(require_template),
+                "index_used": True,
+                "bucket_probes": bucket_probes,
+                "derived": True,
+                "not_a_solver_result": True,
+            }
 
     df_cols = cols["design_facets"]
     has_wf = "waveform_features" in tables

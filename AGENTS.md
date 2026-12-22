@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.6.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.7.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
