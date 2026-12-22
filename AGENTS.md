@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.2.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.3.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -50,16 +50,18 @@ dkb --home /path/to/lib import-rfpack bundle.rfpack.zip --json
 dkb --home /path/to/lib export-rfpack ASSET_ID --out out.rfpack.zip --json
 dkb --home /path/to/lib diagnose-symptom --symptom passivity --json
 dkb --home /path/to/lib hygiene-audit --check-physics --json
+dkb --home /path/to/lib export-trajectories --format sft --out trajectories.jsonl --json
+dkb --home /path/to/lib digitize plot.png --f-min 1 --f-max 6 --y-min -40 --y-max 0 --out-snp draft.s1p --json
 dkb --home /path/to/lib eval --set FILE --json   # exits 1 if thresholds fail
 
-# Modular features & plugins (30 built-in: 18 Default ON, 12 Default OFF)
+# Modular features & plugins (31 built-in: 19 Default ON, 12 Default OFF)
 dkb --home /path/to/lib features list
 dkb --home /path/to/lib features enable multi_lib_federation
 dkb --home /path/to/lib features disable raptor_llm_tree
 
 # Interfaces
 dkb --home /path/to/lib mcp --profile compact   # 7-tool compact surface for local models
-dkb --home /path/to/lib mcp --profile full      # full 54-tool surface
+dkb --home /path/to/lib mcp --profile full      # full 55-tool surface
 dkb --home /path/to/lib serve --port 8766       # Loop Bench v6.2 local web UI
 ```
 
@@ -94,9 +96,9 @@ finally:
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`. Physically invalid records stay indexed with `physics_verified: false` and are excluded by default from priors/finder/dataset exports.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Key Modules (`v0.2.0`)
+## Key Modules (`v0.3.0`)
 
-- `family_exchange.py` (`solver_hints.json` / `spec_targets.json` v1.0, `.rfpack.zip` inspect/import/export, `diagnose_symptom`, `run_hygiene_audit`), `connectors/rfauto_helm.py` (`run.json`, `exact_adjoint_helm` `gradients.json`, `.rfpack.zip`), `orchestrator.py` (manifest, progressive MCP tool discovery, pre-simulation design brief), `bench.py` (read-only latency probes), `duckdb_bridge.py` (optional `[analytics]` DuckDB engine with SQLite fallback), `muvera.py` (MUVERA FDE encoding), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py` (HFSS/openEMS convergence telemetry), `datasheet_compare.py` (citation-locked compare matrix), and `rational_fingerprint.py` (poles/`Q`/transmission zeros).
+- `trajectory_export.py` (pure-stdlib SFT/DPO verified trajectory exporter with NDA exclusion and `clean_and_scan` firewall), `plot_digitizer.py` (HSV + gridline suppression + Viterbi DP multi-trace raster digitizer, subdivided SVG Béziers, Touchstone v1.1 provenance export), `family_exchange.py` (`solver_hints.json` / `spec_targets.json` v1.0, `.rfpack.zip` inspect/import/export, `diagnose_symptom`, `run_hygiene_audit`), `connectors/rfauto_helm.py` (`run.json`, `exact_adjoint_helm` `gradients.json`, `.rfpack.zip`), `orchestrator.py` (manifest, progressive MCP tool discovery, pre-simulation design brief), `bench.py` (read-only latency probes), `duckdb_bridge.py` (optional `[analytics]` DuckDB engine with SQLite fallback), `muvera.py` (MUVERA FDE encoding), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py` (HFSS/openEMS convergence telemetry), `datasheet_compare.py` (citation-locked compare matrix), and `rational_fingerprint.py` (poles/`Q`/transmission zeros).
 
 ## Repository Rules
 

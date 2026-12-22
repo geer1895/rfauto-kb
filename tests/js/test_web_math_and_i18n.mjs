@@ -292,7 +292,7 @@ test('i18n includes Loop Bench v6.0 keys in both zh and en', () => {
   }
 });
 
-test('i18n includes Loop Bench v6.2 keys and updated 30-feature copy in both zh and en', () => {
+test('i18n includes Loop Bench v6.2 keys and updated 31-feature copy in both zh and en', () => {
   const required = [
     'search.federated',
     'search.libPrimary',
@@ -355,12 +355,12 @@ test('i18n includes Loop Bench v6.2 keys and updated 30-feature copy in both zh 
   assert.match(DICT.en['guide.title'], /v6\.2/);
   assert.match(DICT.zh['lab.conceptTitle'], /v6\.2/);
   assert.match(DICT.en['lab.conceptTitle'], /v6\.2/);
-  assert.match(DICT.zh['lab.secFeatures'], /30/);
-  assert.match(DICT.en['lab.secFeatures'], /30/);
+  assert.match(DICT.zh['lab.secFeatures'], /31/);
+  assert.match(DICT.en['lab.secFeatures'], /31/);
   assert.match(DICT.en['curves.hygieneNorm'], /σ/);
 });
 
-test('i18n Wave 1: 6-step spotlight, 3-step quickstart, 12-term glossary, tooltips, and de-AI terms', () => {
+test('i18n Wave 1: 6-step spotlight, 3-step quickstart, 14-term glossary, tooltips, and de-AI terms', () => {
   const required = [
     'guide.tryIt', 'guide.skip', 'guide.escHint',
     'qs.summary', 'qs.s1Title', 'qs.s1Desc', 'qs.s1Btn',
@@ -369,12 +369,13 @@ test('i18n Wave 1: 6-step spotlight, 3-step quickstart, 12-term glossary, toolti
     'tip.hybrid', 'tip.federated', 'tip.caseSummary', 'tip.priorBounds',
     'tip.waveMask', 'tip.provenance', 'tip.dimensionless', 'tip.paramImpact',
     'tip.retrievalBreakdown', 'tip.failurePatterns', 'tip.versionHistory',
-    'tip.conflictCheck', 'tip.derived',
+    'tip.conflictCheck', 'tip.derived', 'tip.trajectories', 'tip.digitizedDraft',
+    'verify.trajTitle', 'verify.trajBtnPreview', 'verify.trajSummary',
   ];
   for (let i = 1; i <= 6; i += 1) {
     required.push(`guide.s${i}Title`, `guide.s${i}Body`);
   }
-  for (let i = 1; i <= 12; i += 1) {
+  for (let i = 1; i <= 14; i += 1) {
     required.push(`gloss.item${i}Term`, `gloss.item${i}Def`);
   }
   for (const key of required) {

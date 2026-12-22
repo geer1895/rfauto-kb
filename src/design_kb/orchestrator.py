@@ -91,6 +91,7 @@ _EXPLICIT_TOOL_CATEGORIES: dict[str, str] = {
     "dkb_diagnose_symptom": "rf_brain",
     "dkb_hygiene_audit": "library",
     "dkb_inspect_rfpack": "orchestration",
+    "dkb_export_trajectories": "orchestration",
 }
 
 _CATEGORY_TAGS: dict[str, tuple[str, ...]] = {

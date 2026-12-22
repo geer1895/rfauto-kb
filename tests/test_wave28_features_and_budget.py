@@ -38,12 +38,12 @@ def _unwrap_tool_result(result):
 
 # ------------------------------------------------------------ feature flags
 def test_wave28_features_24_total_and_duckdb_extra() -> None:
-    assert len(BUILTIN_FEATURES) == 30
-    assert len(FEATURE_BY_ID) == 30
+    assert len(BUILTIN_FEATURES) == 31
+    assert len(FEATURE_BY_ID) == 31
 
     default_on = {s.feature_id for s in BUILTIN_FEATURES if s.default_enabled}
     default_off = {s.feature_id for s in BUILTIN_FEATURES if not s.default_enabled}
-    assert len(default_on) == 18
+    assert len(default_on) == 19
     assert len(default_off) == 12
 
     assert {
@@ -249,7 +249,7 @@ def test_mcp_server_43_full_7_compact_and_budget(tmp_path: Path) -> None:
 
         full = build_server(home, profile="full")
         full_tools = {t.name for t in await full.list_tools()}
-        assert len(full_tools) == 54
+        assert len(full_tools) == 55
         assert full_tools == set(TOOL_META)
         assert {"dkb_robustness", "dkb_sparam_hygiene"}.issubset(full_tools)
         assert "dkb_robustness" in full.instructions

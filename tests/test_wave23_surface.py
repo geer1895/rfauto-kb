@@ -479,7 +479,7 @@ def test_wave23_mcp_surface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
         full = build_server(home, profile="full")
         full_tools = {t.name: t for t in await full.list_tools()}
-        assert len(full_tools) == 54
+        assert len(full_tools) == 55
 
         expected_new = {
             "dkb_features",

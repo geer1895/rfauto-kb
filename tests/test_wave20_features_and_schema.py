@@ -51,6 +51,7 @@ EXPECTED_DEFAULT_ON = {
     "solver_convergence",
     "datasheet_compare",
     "orchestrator_manifest",
+    "trajectory_export",
 }
 
 EXPECTED_DEFAULT_OFF = {
@@ -71,8 +72,8 @@ EXPECTED_DEFAULT_OFF = {
 
 # ------------------------------------------------------------ feature registry
 def test_builtin_features_exact_set_and_defaults() -> None:
-    assert len(BUILTIN_FEATURES) == 30
-    assert len(FEATURE_BY_ID) == 30
+    assert len(BUILTIN_FEATURES) == 31
+    assert len(FEATURE_BY_ID) == 31
     on_ids = {s.feature_id for s in BUILTIN_FEATURES if s.default_enabled}
     off_ids = {s.feature_id for s in BUILTIN_FEATURES if not s.default_enabled}
     assert on_ids == EXPECTED_DEFAULT_ON
@@ -87,7 +88,7 @@ def test_builtin_features_exact_set_and_defaults() -> None:
 def test_resolve_features_precedence_and_env_parsing() -> None:
     with patch("design_kb.plugins.registry.discover_plugin_features", return_value=[]):
         defaults = resolve_features(env={})
-        assert len(defaults) == 30
+        assert len(defaults) == 31
         assert defaults["retrieval_xray"] is True
         assert defaults["late_chunking"] is False
 
@@ -149,7 +150,7 @@ def test_list_features_structure_and_extras_check(tmp_path: Path) -> None:
     env = {"DKB_FEATURE_FILE_WATCHER": "1"}
     with patch("design_kb.plugins.registry.discover_plugin_features", return_value=[]):
         items = list_features(config=cfg, env=env)
-    assert len(items) == 30
+    assert len(items) == 31
     required_keys = {
         "feature_id",
         "category",
@@ -248,7 +249,7 @@ def test_plugins_discovery_handles_broken_and_valid_entries(tmp_path: Path) -> N
         ]
         listed = list_features(config=LibraryConfig(home=tmp_path / "lib"), env={})
         by_id = {item["feature_id"]: item for item in listed}
-        assert len(listed) == 32
+        assert len(listed) == 33
         assert by_id["vendor_smith_chart"]["third_party"] is True
         assert by_id["factory_helper"]["third_party"] is True
         # Built-in feature must NOT be overwritten by colliding plugin entry.

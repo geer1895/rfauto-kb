@@ -69,7 +69,7 @@ Think of **`rfauto-kb`** as **a private, offline library of your past RF designs
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # core: catalog, FTS5, structured facets, priors, waveforms, family exchange v1.0
-pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 54-tool profiles)
+pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 55-tool profiles)
 pip install -e ".[analytics]"          # + optional DuckDB engine for large analytical aggregations
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and local OCR
 pip install -e ".[all]"                # all permissively licensed optional extras (no AEDT license required)
@@ -93,6 +93,10 @@ dkb --home dkb-demo-library serve --port 8780
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
+## What's New in 0.3.0
+
+Adds offline verified SFT/DPO trajectory export (`dkb export-trajectories`, MCP `dkb_export_trajectories`, read-only `/api/trajectories/preview`) with hard NDA exclusion and `security.clean_and_scan` sanitization firewall, and upgrades `design_kb.plot_digitizer` with HSV color likelihoods, rectangular plot-box detection, run-length gridline suppression, Viterbi DP tracing, multi-trace peeling, subdivided SVG Bézier sampling, and Touchstone v1.1 (`.s1p`/`.s2p`) provenance export.
+
 ## What's New in 0.2.0
 
 Since `0.1.0`, `design-kb` has been significantly expanded into a full RF/EDA engineering memory plane while keeping a tiny two-dependency pure core (`typer`, `pyyaml`) and zero runtime downloads:
@@ -103,9 +107,9 @@ Since `0.1.0`, `design-kb` has been significantly expanded into a full RF/EDA en
 - **Loop Bench v6.2 Workbench & Guided Experience**: modular zero-CDN ES-module UI (`Bench Dark` / `Lab Paper`, `ZH`/`EN` parity, strict CSP), interactive Smith/Bode/Polar/TDR/Provenance views, plain-language terminology, **6-step interactive spotlight walkthrough**, collapsible **3-step quickstart card**, inline `?` tooltips, 12-term bilingual glossary, `POST /api/rfpack/inspect`, and empty-library demo fallback.
 - **Security, Packaging & GitHub-Only Releases**: unified `DETECTORS` redaction engine (`design_kb.security`), NDA root enforcement, singleton `realpath` write/subprocess guards, `.dkbpack` v2 integrity signing, `dkb models doctor`, `dkb compat`, `dkb bench`, and automated GitHub Release workflow (`.github/workflows/release.yml`, zero PyPI uploads).
 
-## Modular Plugins & Feature Toggles (30 Features: 18 Default ON, 12 Default OFF)
+## Modular Plugins & Feature Toggles (31 Features: 19 Default ON, 12 Default OFF)
 
-All 30 built-in capabilities are declared in `design_kb.features` with zero hidden optional imports. Third-party packages can extend this list via the `design_kb.plugins` entry point group.
+All 31 built-in capabilities are declared in `design_kb.features` with zero hidden optional imports. Third-party packages can extend this list via the `design_kb.plugins` entry point group.
 
 | Feature ID | Category | Default | Optional Extra / CLI | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
@@ -127,6 +131,7 @@ All 30 built-in capabilities are declared in `design_kb.features` with zero hidd
 | `solver_convergence` | rf_brain | **ON** | — | Parse HFSS adaptive pass and openEMS FDTD energy-decay convergence telemetry. |
 | `datasheet_compare` | rf_brain | **ON** | — | Compare indexed RF component datasheet specifications side by side. |
 | `orchestrator_manifest` | automation | **ON** | — | Expose capability manifest, progressive MCP tool discovery, and design briefs. |
+| `trajectory_export` | automation | **ON** | — | Export sanitized, NDA-filtered SFT/DPO verified RF design trajectories to JSONL. |
 | `late_chunking` | retrieval | OFF | — | Context-preserving late chunking before per-segment pooling. |
 | `bge_m3_multi_head` | retrieval | OFF | `vectors` | Dense + sparse lexical retrieval via local ONNX BGE-M3. |
 | `visual_page_index` | multimodal | OFF | `ocr`, `pillow` | Store multi-patch visual embeddings for PDF/report pages. |
@@ -186,4 +191,4 @@ See [docs/connectors.md](docs/connectors.md) for the generated registry table.
 
 ## Release Notes
 
-Release Notes: This release adds Schema v8–v11 RF design indexing (`design_facets`, `waveform_signatures`, `outcome_receipts`, `hyperedges`), 41 zero-license built-in connectors (including `rfauto-helm` / `.rfpack.zip` v1.0), 30 modular feature toggles (18 Default ON / 12 Default OFF), Case Summaries, optimization acceleration, waveform/convergence/datasheet telemetry, neutral family interchange (`solver-hints`, `export-targets`, `import-rfpack`, `export-rfpack`, `diagnose-symptom`, `hygiene-audit`), and MCP 54-tool `full` / 7-tool `compact` profiles; optimizes the Loop Bench v6.2 web UI with plain-language terminology, a 6-step interactive walkthrough, quickstart card, inline `?` tooltips, 12-term bilingual glossary, and strict CSP; and updates packaging to GitHub-only distribution with automated Release artifacts (zero PyPI uploads). Current version: `v0.2.0`.
+Release Notes: This release adds offline verified SFT/DPO trajectory export (`dkb export-trajectories`, MCP `dkb_export_trajectories`, read-only `/api/trajectories/preview`) with NDA hard exclusion and mandatory sanitization firewall, plus the `trajectory_export` feature flag (31 total: 19 ON / 12 OFF) and MCP 55-tool `full` / 7-tool `compact` surface; optimizes the S-parameter plot digitizer with `colorsys` HSV color scoring, interior rectangular frame detection, gridline suppression, Viterbi DP global curve tracing, multi-trace peeling, subdivided SVG Bézier sampling, and Touchstone v1.1 `.s1p`/`.s2p` provenance export; and updates Loop Bench v6.2 with trajectory preview and a 14-term bilingual glossary. Current version: `v0.3.0`.

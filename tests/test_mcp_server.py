@@ -29,7 +29,7 @@ TOOLS = {
     "dkb_auto_dossier", "dkb_bench_diagnose", "dkb_robustness", "dkb_sparam_hygiene", "dkb_compat",
     "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
     "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
-    "dkb_hygiene_audit", "dkb_inspect_rfpack",
+    "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories",
 }
 COMPACT_TOOLS = {
     "dkb_search", "dkb_get", "dkb_case", "dkb_accelerate",

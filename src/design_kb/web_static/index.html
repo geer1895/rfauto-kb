@@ -361,6 +361,24 @@
       </div>
       <div class="meta" id="vMeta" data-i18n="verify.metaIdle">粘贴引用列表 JSON，点击批量校验以核对真实出处。</div>
       <div id="vBody"></div>
+
+      <div class="rf-card cockpit-grid">
+        <div class="bar wf-head">
+          <h4 class="grow"><span data-i18n="verify.trajTitle">离线验真轨迹预览 (SFT / DPO)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.trajectories" title="SFT/DPO 验真轨迹：仅从非 NDA、已通过物理核验或人工批准的记录生成脱敏 JSONL 预览，不代表求解器结果。">?</span></h4>
+          <select id="vTrajFormat" class="w-sm" aria-label="Trajectory format">
+            <option value="sft">SFT</option>
+            <option value="dpo">DPO</option>
+          </select>
+          <input id="vTrajTpl" class="w-md" type="text" data-i18n-placeholder="verify.trajTplPlaceholder" placeholder="template (可选)">
+          <label class="chk-pill">
+            <input type="checkbox" id="vTrajVerified" checked>
+            <span data-i18n="verify.trajVerifiedOnly">仅已验真</span>
+          </label>
+          <button type="button" class="btn-sec" id="btnTrajPreview" data-i18n="verify.trajBtnPreview">预览轨迹</button>
+        </div>
+        <div class="meta" id="vTrajMeta" data-i18n="verify.trajMetaIdle">只读预览符合脱敏与 NDA 隔离要求的轨迹条目；曲线数字化草案也会显式标注占位相位与来源哈希。</div>
+        <div id="vTrajBody"></div>
+      </div>
     </section>
 
     <!-- 5: Interactive Provenance Graph Explorer -->
@@ -474,7 +492,7 @@
         <span class="c-badge accent">L</span>
         <div class="c-text">
           <strong data-i18n="lab.conceptTitle">射频分析工具集 (RF Analysis · v6.2)：</strong>
-          <span data-i18n="lab.conceptBody">整合检索打分拆解、手绘草图搜设计、常见失败模式汇总、历史数据盲区分析、版本演进与假设对比、带引文设计摘要、历史记录冲突核对、器件参数对比、求解器收敛汇总、模型自检、编排器清单与 30 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
+          <span data-i18n="lab.conceptBody">整合检索打分拆解、手绘草图搜设计、常见失败模式汇总、历史数据盲区分析、版本演进与假设对比、带引文设计摘要、历史记录冲突核对、器件参数对比、求解器收敛汇总、模型自检、编排器清单与 31 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
         </div>
       </div>
 
@@ -593,7 +611,7 @@
 
       <div class="rf-card cockpit-grid">
         <div class="bar wf-head">
-          <h4 class="grow" data-i18n="lab.secFeatures">模块化插件与功能开关矩阵 (30 Features)</h4>
+          <h4 class="grow" data-i18n="lab.secFeatures">模块化插件与功能开关矩阵 (31 Features)</h4>
           <button type="button" class="btn-sec" id="btnLabFeatures" data-i18n="lab.btnFeatures">刷新开关状态</button>
         </div>
         <div id="labFeaturesBody"></div>
@@ -656,7 +674,7 @@
   <!-- Glossary Dialog -->
   <dialog id="gloss" class="modal gloss-modal">
     <div class="modal-head">
-      <strong data-i18n="gloss.title">术语表 · Glossary (12)</strong>
+      <strong data-i18n="gloss.title">术语表 · Glossary (14)</strong>
       <button type="button" class="btn-sec" id="glossClose" data-i18n="common.close">关闭</button>
     </div>
     <div id="glossBody"></div>

@@ -89,4 +89,6 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ citations }),
     }),
+  trajectoriesPreview: (params) =>
+    requestJson('/api/trajectories/preview?' + new URLSearchParams(params).toString()),
 };

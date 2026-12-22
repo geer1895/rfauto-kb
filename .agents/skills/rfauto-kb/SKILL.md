@@ -3,7 +3,7 @@ name: rfauto-kb
 description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, build Case Summaries, generate optimization acceleration plans, search S-parameter waveforms, and verify citations over CLI or MCP.
 ---
 
-# `rfauto-kb` (`design-kb`) Agent Skill (v0.2.0)
+# `rfauto-kb` (`design-kb`) Agent Skill (v0.3.0)
 
 ## Core Rules
 
@@ -23,7 +23,7 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 
 ### Discovering capabilities & comparing parts
 1. `dkb_manifest` (`dkb manifest --json`) — inspect version, features, MCP tool counts, connectors, and library scale.
-2. `dkb_discover_tools` — progressively discover relevant MCP tools without loading all 54 schemas.
+2. `dkb_discover_tools` — progressively discover relevant MCP tools without loading all 55 schemas.
 3. `dkb_compare_parts` (`dkb compare-parts <part_a> <part_b> --json`) — citation-locked side-by-side datasheet/laminate comparison matrix.
 4. `dkb_convergence` (`dkb convergence --solver auto --json`) — inspect HFSS adaptive-pass and openEMS energy-decay convergence telemetry.
 
@@ -68,6 +68,8 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> export-rfpack <asset_id> --out <out.rfpack.zip> --json`
 - `dkb --home <lib> diagnose-symptom [--sparam <file.s2p>] [--symptom <txt>] [--root-cause <tag>] --json`
 - `dkb --home <lib> hygiene-audit [--check-physics] [--quarantine] --json`
-- `dkb --home <lib> features list` / `dkb --home <lib> features enable|disable <id>` (30 modular flags: 18 Default ON, 12 Default OFF)
-- `dkb --home <lib> mcp --profile compact` (7-tool surface for local models; `--profile full` for all 54 tools)
+- `dkb --home <lib> export-trajectories [--verified-only|--allow-unverified] [--format sft|dpo] [--template <name>] [--limit N] --out <file.jsonl> --json`
+- `dkb --home <lib> digitize <file> --f-min F1 --f-max F2 --y-min Y1 --y-max Y2 [--out-snp out.s1p|out.s2p] [--s21-color red] [--asset-id ID] [--check-hygiene|--no-check-hygiene] --json`
+- `dkb --home <lib> features list` / `dkb --home <lib> features enable|disable <id>` (31 modular flags: 19 Default ON, 12 Default OFF)
+- `dkb --home <lib> mcp --profile compact` (7-tool surface for local models; `--profile full` for all 55 tools)
 - `dkb --home <lib> serve --port 8766` (Loop Bench v6.2 web UI; 41 built-in connectors)

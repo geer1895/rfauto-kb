@@ -298,7 +298,7 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         _assert_security_headers(hdrs)
         man = json.loads(raw)
         assert code == 200 and man["derived"] is True and man["not_a_solver_result"] is True
-        assert man["features"]["total"] == 30
+        assert man["features"]["total"] == 31
 
         code, _, _ = _get(f"{base}/api/compare-parts")
         assert code == 400
@@ -1380,8 +1380,8 @@ def test_v62_manifest_compare_parts_convergence_port_map_and_duckdb(
         _assert_security_headers(hdrs)
         man = json.loads(raw)
         assert code == 200 and man["derived"] is True and man["not_a_solver_result"] is True
-        assert man["features"]["total"] == 30
-        assert man["features"]["default_on"] == 18
+        assert man["features"]["total"] == 31
+        assert man["features"]["default_on"] == 19
         assert man["features"]["default_off"] == 12
         assert man["mcp"]["full_tool_count"] >= man["mcp"]["compact_tool_count"]
         assert len(man["mcp"]["tools"]) == man["mcp"]["full_tool_count"]

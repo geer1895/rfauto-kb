@@ -163,11 +163,11 @@ def _make_synthetic_store(tmp_path: Path) -> tuple[Store, dict[str, str]]:
 
 
 def test_wave34_features_30_total_and_env_overrides() -> None:
-    assert len(BUILTIN_FEATURES) == 30
-    assert len(FEATURE_BY_ID) == 30
+    assert len(BUILTIN_FEATURES) == 31
+    assert len(FEATURE_BY_ID) == 31
     default_on = {s.feature_id for s in BUILTIN_FEATURES if s.default_enabled}
     default_off = {s.feature_id for s in BUILTIN_FEATURES if not s.default_enabled}
-    assert len(default_on) == 18
+    assert len(default_on) == 19
     assert len(default_off) == 12
     assert {
         "sibling_drilldown",
@@ -202,9 +202,9 @@ def test_orchestrator_manifest_without_and_with_store(tmp_path: Path) -> None:
     assert round_trip["zero_external_rfauto_import"] is True
     assert round_trip["entry_points"]["rfauto.hooks"] == "kb"
     assert round_trip["entry_points"]["rfauto.candidate_gates"] == "rfauto_kb"
-    assert round_trip["features"]["total"] == 30
-    assert round_trip["features"]["enabled_count"] == 18
-    assert round_trip["features"]["default_on"] == 18
+    assert round_trip["features"]["total"] == 31
+    assert round_trip["features"]["enabled_count"] == 19
+    assert round_trip["features"]["default_on"] == 19
     assert round_trip["features"]["default_off"] == 12
     assert round_trip["mcp"]["full_tool_count"] >= 44
     assert round_trip["mcp"]["compact_tool_count"] == 7

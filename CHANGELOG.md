@@ -4,6 +4,16 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.3.0 - 2026-12-22
+
+Adds offline verified SFT/DPO trajectory export with NDA exclusion and sanitization firewall, upgrades the S-parameter plot digitizer with HSV scoring, gridline suppression, Viterbi DP tracing, multi-trace peeling, subdivided SVG Bézier sampling, and Touchstone v1.1 provenance export, expands MCP to 55 full / 7 compact tools and 31 built-in features (19 Default ON / 12 Default OFF), and adds Loop Bench v6.2 trajectory preview and bilingual glossary entries.
+
+### Added
+
+- **Offline Verified Design Trajectory Exporter (`design_kb.trajectory_export`)**: pure-stdlib `export_trajectories(...)` and `preview_trajectories(...)` with `TrajectoryExportRefused`, hard exclusion of `roots.nda = 1` assets and NDA-linked notes, verification classification via `contract_bridge.is_contract_verified`, `promotions`, `reviews`, `design_notes`, and `outcome_receipts`, SFT/DPO JSONL formatting (with `margin_delta` and `rejection_reason`), atomic temp-file writes, and mandatory `security.clean_and_scan` firewall (all 13 `DETECTORS` + `learn_users`). Exposed via `dkb export-trajectories`, MCP `dkb_export_trajectories`, and read-only `GET /api/trajectories/preview`.
+- **S-Parameter Plot Digitizer Polish (`design_kb.plot_digitizer`)**: lazy-imported Pillow raster extraction upgraded to `colorsys.rgb_to_hsv` color likelihoods (`auto`, `blue`, `red`, `green`, `orange`, `purple`, `cyan`, `dark`), interior rectangular plot-box detection, run-length low-saturation gridline suppression, global Viterbi DP curve tracing, `digitize_image_multitrace(...)` sequential trace peeling, subdivided SVG cubic/quadratic Bézier sampling (`C/S/Q/T`), and `export_digitized_touchstone(...)` (Touchstone v1.1 `.s1p`/`.s2p` with mandatory `!` provenance headers, explicit `0.0` deg placeholder phase, and optional read-only `rfauto-contract` hygiene check). Extended `dkb digitize` with `--out-snp`, `--s21-color`, `--asset-id`, and `--check-hygiene/--no-check-hygiene`.
+- **Feature Registry, MCP & Loop Bench v6.2 Sync**: registered `trajectory_export` in `BUILTIN_FEATURES` (31 total: 19 Default ON / 12 Default OFF), added `dkb_export_trajectories` (55 full / 7 compact MCP tools with exact parity across `mcp_server.py`, `mcp_content.py`, and `orchestrator.py`), added the read-only trajectory preview card in Loop Bench Verify view, and expanded the bilingual glossary from 12 to 14 terms.
+
 ## 0.2.0 - 2026-12-22
 
 First major release after `0.1.0`: full RF/EDA engineering memory plane with Schema v8–v11 indexed facets and waveforms, 41 zero-license built-in connectors (including `rfauto-helm` / `.rfpack.zip` v1.0), 30 modular feature toggles (18 Default ON / 12 Default OFF), Loop Bench v6.2 Workbench with plain-language guided walkthrough, MCP 54-tool `full` / 7-tool `compact` profiles, neutral RFAuto family interchange, hardened security guards, and GitHub-only Release packaging (zero PyPI uploads).

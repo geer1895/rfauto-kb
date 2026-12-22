@@ -63,7 +63,8 @@ INSTRUCTIONS_FULL = (
     "dkb_solver_hints exports neutral solver_hints.json v1.0, dkb_export_targets exports neutral "
     "spec_targets.json v1.0, dkb_diagnose_symptom matches failure archetypes and refuted_by edges, "
     "dkb_hygiene_audit inspects library health and optional physics poison samples, "
-    "dkb_inspect_rfpack validates .rfpack.zip bundles read-only, and dkb_record_note "
+    "dkb_inspect_rfpack validates .rfpack.zip bundles read-only, dkb_export_trajectories exports "
+    "sanitized SFT/DPO verified design trajectories to JSONL, and dkb_record_note "
     "proposes an evidence-checked note for human review. Heavy read tools accept optional "
     "max_tokens to compact oversized responses within a caller budget. Use dkb_verify_citations to check verbatim "
     "quotes and parameter provenance before citing them. Clients invoking on-demand reads or large "
@@ -1805,6 +1806,33 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
                 return {"ok": False, "error": str(exc), "zip_path": zip_path}
 
+        @server.tool()
+        def dkb_export_trajectories(
+            out_path: str,
+            format: str = "sft",
+            verified_only: bool = True,
+            template: str | None = None,
+            limit: int | None = None,
+            include_notes: bool = True,
+        ) -> dict[str, Any]:
+            """Export sanitized, NDA-filtered SFT/DPO verified RF design trajectories to JSONL."""
+            from .trajectory_export import TrajectoryExportRefused, export_trajectories
+
+            with lock:
+                try:
+                    res = export_trajectories(
+                        store,
+                        Path(out_path),
+                        format=format,
+                        verified_only=verified_only,
+                        template=template,
+                        limit=limit,
+                        include_notes=include_notes,
+                    )
+                    return {"ok": True, **res}
+                except (TrajectoryExportRefused, ValueError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
     register(server, store, lock=lock, profile=profile)
     apply_tool_meta(server)  # before the first tools/list: the SDK caches what a tool publishes
@@ -1846,7 +1874,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1", help="http only. Loopback by default.")
     parser.add_argument("--port", type=int, default=8765, help="http only.")
     parser.add_argument("--profile", choices=("compact", "full"), default="full",
-                        help="Tool profile: compact (7 core tools) or full (all 49 tools).")
+                        help="Tool profile: compact (7 core tools) or full (all 55 tools).")
     parser.add_argument("--print-config", action="store_true",
                         help="Print a client registration snippet and exit.")
     args = parser.parse_args(argv)

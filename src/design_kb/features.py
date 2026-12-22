@@ -34,7 +34,7 @@ class FeatureSpec:
 
 
 BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
-    # ---- Default ON (18) ----
+    # ---- Default ON (19) ----
     FeatureSpec(
         feature_id="retrieval_xray",
         category="retrieval",
@@ -196,6 +196,15 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         module_path="design_kb.orchestrator",
         description_en="Expose capability manifest, progressive MCP tool discovery, and design briefs.",
         description_zh="暴露能力清单、渐进式 MCP 工具发现与仿真前设计简报。",
+    ),
+    FeatureSpec(
+        feature_id="trajectory_export",
+        category="automation",
+        default_enabled=True,
+        requires_extras=(),
+        module_path="design_kb.trajectory_export",
+        description_en="Export sanitized, NDA-filtered SFT/DPO verified RF design trajectories to JSONL.",
+        description_zh="导出经过脱敏与 NDA 过滤的 SFT/DPO 已验真射频设计轨迹 JSONL。",
     ),
     # ---- Default OFF (12) ----
     FeatureSpec(

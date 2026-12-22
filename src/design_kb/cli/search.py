@@ -1061,14 +1061,36 @@ def register(app: typer.Typer) -> None:
         y_min: Annotated[float, typer.Option("--y-min", help="Bottom axis magnitude in dB.")],
         y_max: Annotated[float, typer.Option("--y-max", help="Top axis magnitude in dB.")],
         param: Annotated[str, typer.Option("--param", help="S-parameter trace label (e.g. S11, S21).")] = "S11",
-        color: Annotated[str, typer.Option("--color", help="Trace color: auto | blue | red | green | dark.")] = "auto",
+        color: Annotated[
+            str,
+            typer.Option("--color", help="Trace color: auto | blue | red | green | orange | purple | cyan | dark."),
+        ] = "auto",
         search: Annotated[bool, typer.Option("--search", help="Also search indexed waveforms for matches.")] = False,
         limit: Annotated[int, typer.Option("--limit", help="Maximum waveform matches when --search is set.")] = 10,
+        out_snp: Annotated[
+            Path | None,
+            typer.Option("--out-snp", help="Optional Touchstone v1.1 (.s1p or .s2p) output path."),
+        ] = None,
+        s21_color: Annotated[
+            str | None,
+            typer.Option("--s21-color", help="Optional S21 trace color for 2-port raster multi-trace export."),
+        ] = None,
+        asset_id: Annotated[str, typer.Option("--asset-id", help="Optional source asset ID for .sNp headers.")] = "",
+        check_hygiene: Annotated[
+            bool,
+            typer.Option(
+                "--check-hygiene/--no-check-hygiene",
+                help="Run optional read-only rfauto-contract hygiene check on exported .sNp.",
+            ),
+        ] = True,
         json_output: JsonFlag = False,
     ) -> None:
-        """Digitize an SVG or raster S-parameter plot curve and optionally search the library."""
+        """Digitize an SVG or raster S-parameter plot curve and optionally search or export Touchstone."""
+        import hashlib
+
         session: Session = ctx.obj
         try:
+            s21_curve: dict[str, Any] | None = None
             if search:
                 from ..service import digitize_plot_and_search
 
@@ -1084,7 +1106,11 @@ def register(app: typer.Typer) -> None:
                     limit=limit,
                 )
             else:
-                from ..plot_digitizer import digitize_image_plot, digitize_svg_plot
+                from ..plot_digitizer import (
+                    digitize_image_multitrace,
+                    digitize_image_plot,
+                    digitize_svg_plot,
+                )
 
                 if not file.is_file():
                     raise FileNotFoundError(f"plot file not found: {file}")
@@ -1097,6 +1123,18 @@ def register(app: typer.Typer) -> None:
                         y_max_db=y_max,
                         param=param,
                     )
+                elif s21_color:
+                    mt = digitize_image_multitrace(
+                        file,
+                        f_min_ghz=f_min,
+                        f_max_ghz=f_max,
+                        y_min_db=y_min,
+                        y_max_db=y_max,
+                        params=("S11", "S21"),
+                        colors={"S11": color, "S21": s21_color},
+                    )
+                    report = mt["traces"]["S11"]
+                    s21_curve = mt["traces"]["S21"]
                 else:
                     report = digitize_image_plot(
                         file,
@@ -1107,6 +1145,34 @@ def register(app: typer.Typer) -> None:
                         param=param,
                         trace_color=color,
                     )
+            if out_snp is not None:
+                from ..plot_digitizer import digitize_image_multitrace, export_digitized_touchstone
+
+                dig_s11 = report.get("digitized") if search else report
+                if s21_color and s21_curve is None and file.suffix.lower() != ".svg":
+                    mt = digitize_image_multitrace(
+                        file,
+                        f_min_ghz=f_min,
+                        f_max_ghz=f_max,
+                        y_min_db=y_min,
+                        y_max_db=y_max,
+                        params=("S11", "S21"),
+                        colors={"S11": color, "S21": s21_color},
+                    )
+                    dig_s11 = mt["traces"]["S11"]
+                    s21_curve = mt["traces"]["S21"]
+                src_sha = hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else ""
+                n_ports = 2 if (s21_curve is not None or out_snp.suffix.lower() == ".s2p") else 1
+                snp_res = export_digitized_touchstone(
+                    dig_s11 or {},
+                    out_snp,
+                    n_ports=n_ports,
+                    s21_curve=s21_curve,
+                    source_asset_id=asset_id,
+                    source_sha256=src_sha,
+                    check_hygiene=check_hygiene,
+                )
+                report["touchstone_export"] = snp_res
         except (ValueError, FileNotFoundError, RuntimeError, OSError, ImportError) as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=1) from exc
@@ -1121,6 +1187,8 @@ def register(app: typer.Typer) -> None:
         if search:
             hits = (report.get("search") or {}).get("hits") or []
             typer.echo(f"matches: {len(hits)}")
+        if out_snp is not None and isinstance(report.get("touchstone_export"), dict):
+            typer.echo(f"touchstone exported: {report['touchstone_export']['out_path']}")
 
     visual_index_app = typer.Typer(
         no_args_is_help=True,

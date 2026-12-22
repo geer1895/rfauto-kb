@@ -69,7 +69,7 @@
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # 核心：目录、FTS5、结构化分面、先验、波形指纹、中性交换 v1.0
-pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 54 工具模式）
+pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 55 工具模式）
 pip install -e ".[analytics]"          # + 可选 DuckDB 引擎，用于大规模分析聚合
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与本地 OCR
 pip install -e ".[all]"                # 全部宽松许可证可选依赖（不含 AEDT 许可）
@@ -93,6 +93,10 @@ dkb --home dkb-demo-library serve --port 8780
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
 
+## 0.3.0 主要更新
+
+新增离线已验真 SFT/DPO 设计轨迹导出（`dkb export-trajectories`、MCP `dkb_export_trajectories`、只读 `/api/trajectories/preview`），内置 `roots.nda = 1` 强排除与 `security.clean_and_scan` 脱敏防火墙；升级 S 参数曲线数字化提取器（HSV 色彩似然、矩形图框检测、低饱和网格线抑制、Viterbi DP 全局追踪、多曲线剥离、SVG 贝塞尔曲线细分采样及带来源哈希与占位相位的 Touchstone v1.1 `.s1p`/`.s2p` 导出）。
+
 ## 0.2.0 主要更新
 
 相比 `0.1.0`，`design-kb` 在保留仅 2 个必选核心依赖（`typer`、`pyyaml`）与零运行时模型下载的前提下，全面扩展为完整的射频 / EDA 本地工程知识库：
@@ -103,9 +107,9 @@ dkb --home dkb-demo-library serve --port 8780
 - **Loop Bench v6.2 工作台与交互式新手导览**：模块化零外部 CDN ES 模块界面（`Bench Dark` / `Lab Paper` 双主题、中英双语一致、严格 CSP），集成 Smith/Bode/极坐标/TDR/溯源图视图、去 AI 味通俗术语、**6 步交互式聚光灯新手导览**、可折叠 **3 步快速开始卡片**、13 处行内 `?` 词条提示、12 条双语术语表、`POST /api/rfpack/inspect` 与空库内置演示回退。
 - **安全边界、打包与 GitHub-Only 发布**：统一 `DETECTORS` 脱敏扫描（`design_kb.security`）、NDA 目录强隔离、单例 `realpath` 写与子进程保护、`.dkbpack` v2 完整性签名、`dkb models doctor`、`dkb compat`、`dkb bench`，以及自动化 GitHub Release 发布工作流（`.github/workflows/release.yml`，永久不发 PyPI）。
 
-## 模块化插件与功能开关（30 项：18 默认开启，12 默认关闭）
+## 模块化插件与功能开关（31 项：19 默认开启，12 默认关闭）
 
-全部 30 项内置特性在 `design_kb.features` 中以纯元数据注册（零隐式可选依赖导入）。第三方扩展可通过 `design_kb.plugins` entry point 组挂载自定义特性。
+全部 31 项内置特性在 `design_kb.features` 中以纯元数据注册（零隐式可选依赖导入）。第三方扩展可通过 `design_kb.plugins` entry point 组挂载自定义特性。
 
 | Feature ID | 类别 | 默认状态 | 可选依赖 / CLI | 一句话用途 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -127,6 +131,7 @@ dkb --home dkb-demo-library serve --port 8780
 | `solver_convergence` | rf_brain | **开启** | — | 解析 HFSS 自适应网格迭代与 openEMS FDTD 能量衰减收敛遥测。 |
 | `datasheet_compare` | rf_brain | **开启** | — | 横向对比已入库射频器件数据手册的关键规格参数。 |
 | `orchestrator_manifest` | automation | **开启** | — | 暴露能力清单、渐进式 MCP 工具发现与仿真前设计简报。 |
+| `trajectory_export` | automation | **开启** | — | 导出经过脱敏与 NDA 过滤的 SFT/DPO 已验真射频设计轨迹 JSONL。 |
 | `late_chunking` | retrieval | 关闭 | — | 在分段池化前执行保留上下文语义的延迟分块。 |
 | `bge_m3_multi_head` | retrieval | 关闭 | `vectors` | 基于本地 ONNX BGE-M3 的稠密与稀疏多头混合检索。 |
 | `visual_page_index` | multimodal | 关闭 | `ocr`, `pillow` | 为 PDF 与报告页面建立多块视觉向量索引。 |
@@ -186,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 Schema v8–v11 射频设计分面与波形特征索引、41 个免许可内置连接器（含 `rfauto-helm` / `.rfpack.zip` v1.0）、30 项模块化功能开关（18 默认开启 / 12 默认关闭）、案例摘要与优化加速计划、波形/收敛/器件对比遥测、家族中性交换工具链及 MCP 54/7 工具面；优化了 Loop Bench v6.2 前端的通俗化术语、6 步交互式聚光灯导览、3 步快速开始卡片、行内 `?` 解释提示与 12 条中英双语术语表；以及对于安装与发布流程实现了更改（仅从 GitHub 源码/Release 安装，永久不上传 PyPI）。目前版本 v0.2.0。
+更新日志：本次更新了离线已验真 SFT/DPO 设计轨迹导出器（`dkb export-trajectories`、MCP `dkb_export_trajectories` 与只读 `/api/trajectories/preview`）、`trajectory_export` 功能开关（共 31 项：19 默认开启 / 12 默认关闭）以及 Loop Bench v6.2 轨迹预览与 14 条中英双语术语表；优化了 S 参数曲线数字化提取器（`colorsys` HSV 色彩似然、矩形图框检测、网格线抑制、Viterbi DP 全局追踪、多曲线剥离、SVG 贝塞尔细分采样及 Touchstone v1.1 `.s1p`/`.s2p` 溯源导出）；以及对于 MCP 工具面（full 55 / compact 7）和版本文档实现了更改。目前版本 v0.3.0。

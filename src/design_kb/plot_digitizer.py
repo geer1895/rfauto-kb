@@ -1,21 +1,26 @@
 """Plot-to-curve digitizer for paper/datasheet SVG and raster S-parameter figures.
 
 SVG digitization uses only the Python standard library (``xml.etree.ElementTree``
-with explicit entity/DOCTYPE rejection against XXE). Raster image digitization
-lazy-imports Pillow inside the function. Every returned curve is explicitly
-flagged with ``derived=True`` and ``not_a_solver_result=True``.
+with explicit entity/DOCTYPE rejection against XXE) with subdivided cubic and
+quadratic Bézier sampling. Raster image digitization lazy-imports Pillow inside
+the function, uses ``colorsys.rgb_to_hsv`` color likelihoods, suppresses
+low-saturation horizontal/vertical gridlines via run-length filtering, detects
+rectangular interior axis frames, and extracts curves globally with a Viterbi
+dynamic-programming tracer. Every returned curve and exported Touchstone file is
+explicitly flagged with ``derived=True`` and ``not_a_solver_result=True``.
 """
 
 from __future__ import annotations
 
+import colorsys
 import math
 import re
-import statistics
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from .contract_bridge import audit_touchstone
 from .store import Store
 
 _PATH_TOKEN_RE = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -28,7 +33,9 @@ _SCALE_RE = re.compile(
     r"scale\(\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
     r"(?:[\s,]+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?))?\s*\)"
 )
-_SUPPORTED_TRACE_COLORS = frozenset({"auto", "blue", "red", "green", "dark"})
+_CHROMATIC_COLORS: tuple[str, ...] = ("blue", "red", "green", "orange", "purple", "cyan")
+_SUPPORTED_TRACE_COLORS = frozenset({"auto", *_CHROMATIC_COLORS, "dark"})
+_BEZIER_STEPS = 8
 
 
 def _validate_axes(
@@ -157,12 +164,48 @@ def _parse_points_attr(raw: str) -> list[tuple[float, float]]:
     return [(nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2)]
 
 
+def _sample_cubic_bezier(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    steps: int = _BEZIER_STEPS,
+) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    for k in range(1, steps + 1):
+        t = k / steps
+        mt = 1.0 - t
+        bx = (mt**3) * p0[0] + 3.0 * (mt**2) * t * p1[0] + 3.0 * mt * (t**2) * p2[0] + (t**3) * p3[0]
+        by = (mt**3) * p0[1] + 3.0 * (mt**2) * t * p1[1] + 3.0 * mt * (t**2) * p2[1] + (t**3) * p3[1]
+        pts.append((bx, by))
+    return pts
+
+
+def _sample_quad_bezier(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    steps: int = _BEZIER_STEPS,
+) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    for k in range(1, steps + 1):
+        t = k / steps
+        mt = 1.0 - t
+        bx = (mt**2) * p0[0] + 2.0 * mt * t * p1[0] + (t**2) * p2[0]
+        by = (mt**2) * p0[1] + 2.0 * mt * t * p1[1] + (t**2) * p2[1]
+        pts.append((bx, by))
+    return pts
+
+
 def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
-    """Parse SVG ``<path d=...>`` supporting M/L/H/V (and curve endpoints) into subpaths."""
+    """Parse SVG ``<path d=...>`` supporting M/L/H/V and subdivided C/S/Q/T Béziers."""
     tokens = _PATH_TOKEN_RE.findall(d)
     subpaths: list[list[tuple[float, float]]] = []
     cur: list[tuple[float, float]] = []
     x = y = start_x = start_y = 0.0
+    prev_cmd = ""
+    prev_c2: tuple[float, float] = (0.0, 0.0)
+    prev_qc: tuple[float, float] = (0.0, 0.0)
     cmd = ""
     i = 0
 
@@ -194,7 +237,7 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
             cur = [(nx, ny)]
             x, y = nx, ny
             start_x, start_y = nx, ny
-            # Implicit subsequent coordinate pairs after M/m are L/l.
+            prev_cmd = cmd
             cmd = "L" if cmd == "M" else "l"
         elif cmd in ("L", "l"):
             if i + 1 >= len(tokens) or is_cmd(tokens[i]) or is_cmd(tokens[i + 1]):
@@ -205,6 +248,7 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
                 ny += y
             cur.append((nx, ny))
             x, y = nx, ny
+            prev_cmd = cmd
         elif cmd in ("H", "h"):
             if i >= len(tokens) or is_cmd(tokens[i]):
                 break
@@ -213,6 +257,7 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
                 nx += x
             cur.append((nx, y))
             x = nx
+            prev_cmd = cmd
         elif cmd in ("V", "v"):
             if i >= len(tokens) or is_cmd(tokens[i]):
                 break
@@ -221,24 +266,53 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
                 ny += y
             cur.append((x, ny))
             y = ny
+            prev_cmd = cmd
         elif cmd in ("C", "c"):
             if i + 5 >= len(tokens):
                 break
-            _c1x, _c1y, _c2x, _c2y, nx, ny = (read_num() for _ in range(6))
+            c1x, c1y, c2x, c2y, nx, ny = (read_num() for _ in range(6))
             if cmd == "c":
+                c1x += x
+                c1y += y
+                c2x += x
+                c2y += y
                 nx += x
                 ny += y
-            cur.append((nx, ny))
+            cur.extend(_sample_cubic_bezier((x, y), (c1x, c1y), (c2x, c2y), (nx, ny)))
+            prev_c2 = (c2x, c2y)
             x, y = nx, ny
-        elif cmd in ("S", "s", "Q", "q"):
+            prev_cmd = cmd
+        elif cmd in ("S", "s"):
             if i + 3 >= len(tokens):
                 break
-            _cx, _cy, nx, ny = (read_num() for _ in range(4))
-            if cmd in ("s", "q"):
+            c2x, c2y, nx, ny = (read_num() for _ in range(4))
+            if cmd == "s":
+                c2x += x
+                c2y += y
                 nx += x
                 ny += y
-            cur.append((nx, ny))
+            if prev_cmd in ("C", "c", "S", "s"):
+                c1x = 2.0 * x - prev_c2[0]
+                c1y = 2.0 * y - prev_c2[1]
+            else:
+                c1x, c1y = x, y
+            cur.extend(_sample_cubic_bezier((x, y), (c1x, c1y), (c2x, c2y), (nx, ny)))
+            prev_c2 = (c2x, c2y)
             x, y = nx, ny
+            prev_cmd = cmd
+        elif cmd in ("Q", "q"):
+            if i + 3 >= len(tokens):
+                break
+            cx, cy, nx, ny = (read_num() for _ in range(4))
+            if cmd == "q":
+                cx += x
+                cy += y
+                nx += x
+                ny += y
+            cur.extend(_sample_quad_bezier((x, y), (cx, cy), (nx, ny)))
+            prev_qc = (cx, cy)
+            x, y = nx, ny
+            prev_cmd = cmd
         elif cmd in ("T", "t"):
             if i + 1 >= len(tokens):
                 break
@@ -246,8 +320,15 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
             if cmd == "t":
                 nx += x
                 ny += y
-            cur.append((nx, ny))
+            if prev_cmd in ("Q", "q", "T", "t"):
+                cx = 2.0 * x - prev_qc[0]
+                cy = 2.0 * y - prev_qc[1]
+            else:
+                cx, cy = x, y
+            cur.extend(_sample_quad_bezier((x, y), (cx, cy), (nx, ny)))
+            prev_qc = (cx, cy)
             x, y = nx, ny
+            prev_cmd = cmd
         elif cmd in ("A", "a"):
             if i + 6 >= len(tokens):
                 break
@@ -257,12 +338,14 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
                 ny += y
             cur.append((nx, ny))
             x, y = nx, ny
+            prev_cmd = cmd
         elif cmd in ("Z", "z"):
             if cur:
                 cur.append((start_x, start_y))
                 x, y = start_x, start_y
                 subpaths.append(cur)
                 cur = []
+            prev_cmd = cmd
             cmd = ""
         else:
             break
@@ -335,7 +418,6 @@ def _detect_svg_plot_box(root: ET.Element) -> tuple[float, float, float, float] 
 
     if inner_rects:
         inner_rects.sort(key=lambda item: item[0], reverse=True)
-        # Prefer a stroked inner plot frame over an unstroked background rect.
         stroked_inner = [item for item in stroked_rects if canvas_area <= 0 or item[0] <= 0.95 * canvas_area]
         if stroked_inner:
             stroked_inner.sort(key=lambda item: item[0], reverse=True)
@@ -432,12 +514,10 @@ def digitize_svg_plot(
         ]
         if len(inside) < 2:
             continue
-        # Skip pure 2-point straight axis/grid lines unless they are diagonal.
         if len(inside) == 2 and (
             abs(inside[0][0] - inside[1][0]) < 1e-6 or abs(inside[0][1] - inside[1][1]) < 1e-6
         ):
             continue
-        # Prefer curves with >= 3 points over 2-point diagonals, then longest arc length.
         multi_bonus = 1e9 if len(inside) >= 3 else 0.0
         scored.append((multi_bonus + _polyline_length(inside), len(inside), inside))
 
@@ -475,54 +555,466 @@ def digitize_svg_plot(
         "derived": True,
         "not_a_solver_result": True,
         "uncertainty_note": (
-            "Curve values are linearly digitized from vector SVG coordinates and "
-            "depend on caller-supplied axis limits; not a solver result."
+            "Curve values are linearly digitized from vector SVG coordinates "
+            "(with subdivided Bézier sampling) and depend on caller-supplied axis "
+            "limits; not a solver result."
         ),
     }
 
 
-def _detect_raster_plot_box(
+def _rgb_to_hsv_grid(
     pixels: Sequence[tuple[int, int, int]],
+) -> list[tuple[float, float, float]]:
+    return [colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0) for r, g, b in pixels]
+
+
+def _hsv_likelihood(h: float, s: float, v: float, color: str) -> float:
+    """Return a color likelihood in ``[0.0, 1.0]`` for a pixel in HSV space."""
+    if color == "dark":
+        if v >= 0.42 or s >= 0.30:
+            return 0.0
+        v_score = max(0.0, min(1.0, (0.42 - v) / 0.42))
+        s_score = max(0.0, min(1.0, (0.30 - s) / 0.30))
+        return round(0.65 * v_score + 0.35 * s_score, 4)
+
+    if s < 0.24 or v < 0.20:
+        return 0.0
+
+    # Circular hue distance in [0, 0.5]
+    def hue_score(center: float, half_width: float) -> float:
+        d = abs(h - center)
+        if d > 0.5:
+            d = 1.0 - d
+        if d > half_width:
+            return 0.0
+        return 1.0 - 0.5 * (d / half_width)
+
+    hs = 0.0
+    if color == "red":
+        hs = hue_score(0.0, 0.06)
+    elif color == "orange":
+        hs = hue_score(0.09, 0.045)
+    elif color == "green":
+        hs = hue_score(0.33, 0.11)
+    elif color == "cyan":
+        hs = hue_score(0.50, 0.065)
+    elif color == "blue":
+        hs = hue_score(0.635, 0.085)
+    elif color == "purple":
+        hs = hue_score(0.81, 0.095)
+    if hs <= 0.0:
+        return 0.0
+    return max(0.0, min(1.0, hs * (0.45 + 0.55 * s) * (0.40 + 0.60 * v)))
+
+
+def _cluster_indices(indices: Sequence[int]) -> list[int]:
+    """Collapse contiguous line indices into their representative center index."""
+    if not indices:
+        return []
+    clusters: list[int] = []
+    start = prev = indices[0]
+    for idx in indices[1:]:
+        if idx <= prev + 1:
+            prev = idx
+        else:
+            clusters.append((start + prev) // 2)
+            start = prev = idx
+    clusters.append((start + prev) // 2)
+    return clusters
+
+
+def _detect_raster_plot_box(
+    hsv_pixels: Sequence[tuple[float, float, float]],
     w: int,
     h: int,
 ) -> tuple[int, int, int, int]:
-    """Detect a rectangular dark/gray plot border, or fall back to safe inset margins."""
-    def is_dark(r: int, g: int, b: int) -> bool:
-        return r < 110 and g < 110 and b < 110
+    """Detect the largest valid interior rectangular low-saturation axis frame."""
+    def is_frame_px(idx: int) -> bool:
+        _hh, ss, vv = hsv_pixels[idx]
+        return ss < 0.25 and vv < 0.55
 
     row_counts = [0] * h
     col_counts = [0] * w
     for y in range(h):
         off = y * w
         for x in range(w):
-            r, g, b = pixels[off + x]
-            if is_dark(r, g, b):
+            if is_frame_px(off + x):
                 row_counts[y] += 1
                 col_counts[x] += 1
 
-    h_lines = [y for y, c in enumerate(row_counts) if c >= int(0.45 * w)]
-    v_lines = [x for x, c in enumerate(col_counts) if c >= int(0.45 * h)]
+    h_cands = _cluster_indices([y for y, c in enumerate(row_counts) if c >= int(0.35 * w)])
+    v_cands = _cluster_indices([x for x, c in enumerate(col_counts) if c >= int(0.35 * h)])
 
-    if len(h_lines) >= 2 and len(v_lines) >= 2:
-        y0, y1 = h_lines[0], h_lines[-1]
-        x0, x1 = v_lines[0], v_lines[-1]
-        if (x1 - x0) >= int(0.30 * w) and (y1 - y0) >= int(0.30 * h):
-            # Inset past border stroke pixels.
-            return min(x0 + 2, x1 - 1), min(y0 + 2, y1 - 1), max(x1 - 2, x0 + 1), max(y1 - 2, y0 + 1)
+    # Check candidate rectangular frames formed by horizontal and vertical pairs.
+    best_frame: tuple[float, int, int, int, int] | None = None
+    min_w = max(8, int(0.28 * w))
+    min_h = max(8, int(0.28 * h))
+
+    # Cap combinations to stay fast on busy images.
+    h_use = h_cands[:12] if len(h_cands) > 12 else h_cands
+    v_use = v_cands[:12] if len(v_cands) > 12 else v_cands
+
+    for iy0 in range(len(h_use)):
+        y0 = h_use[iy0]
+        for iy1 in range(iy0 + 1, len(h_use)):
+            y1 = h_use[iy1]
+            bh = y1 - y0
+            if bh < min_h:
+                continue
+            for ix0 in range(len(v_use)):
+                x0 = v_use[ix0]
+                for ix1 in range(ix0 + 1, len(v_use)):
+                    x1 = v_use[ix1]
+                    bw = x1 - x0
+                    if bw < min_w:
+                        continue
+                    # Verify segment coverage along all 4 edges (allow 1px tolerance).
+                    top = sum(
+                        1
+                        for x in range(x0, x1 + 1)
+                        if is_frame_px(y0 * w + x)
+                        or (y0 + 1 < h and is_frame_px((y0 + 1) * w + x))
+                        or (y0 - 1 >= 0 and is_frame_px((y0 - 1) * w + x))
+                    ) / (bw + 1)
+                    bot = sum(
+                        1
+                        for x in range(x0, x1 + 1)
+                        if is_frame_px(y1 * w + x)
+                        or (y1 + 1 < h and is_frame_px((y1 + 1) * w + x))
+                        or (y1 - 1 >= 0 and is_frame_px((y1 - 1) * w + x))
+                    ) / (bw + 1)
+                    left = sum(
+                        1
+                        for y in range(y0, y1 + 1)
+                        if is_frame_px(y * w + x0)
+                        or (x0 + 1 < w and is_frame_px(y * w + x0 + 1))
+                        or (x0 - 1 >= 0 and is_frame_px(y * w + x0 - 1))
+                    ) / (bh + 1)
+                    right = sum(
+                        1
+                        for y in range(y0, y1 + 1)
+                        if is_frame_px(y * w + x1)
+                        or (x1 + 1 < w and is_frame_px(y * w + x1 + 1))
+                        or (x1 - 1 >= 0 and is_frame_px(y * w + x1 - 1))
+                    ) / (bh + 1)
+                    if min(top, bot, left, right) < 0.72:
+                        continue
+                    area = float(bw * bh)
+                    avg_cov = 0.25 * (top + bot + left + right)
+                    # Slightly prefer interior frames over full-canvas 1px borders.
+                    is_canvas_border = (x0 <= 1 and y0 <= 1 and x1 >= w - 2 and y1 >= h - 2)
+                    score = area * avg_cov * (0.5 if is_canvas_border else 1.0)
+                    if best_frame is None or score > best_frame[0]:
+                        best_frame = (score, x0, y0, x1, y1)
+
+    if best_frame is not None:
+        _sc, x0, y0, x1, y1 = best_frame
+        return min(x0 + 2, x1 - 1), min(y0 + 2, y1 - 1), max(x1 - 2, x0 + 1), max(y1 - 2, y0 + 1)
 
     return int(round(0.10 * w)), int(round(0.08 * h)), int(round(0.95 * w)), int(round(0.88 * h))
 
 
-def _matches_trace_color(r: int, g: int, b: int, color: str) -> bool:
-    if color == "blue":
-        return b > 100 and (b - r) > 35 and (b - g) > 20
-    if color == "red":
-        return r > 100 and (r - b) > 35 and (r - g) > 25
-    if color == "green":
-        return g > 90 and (g - r) > 25 and (g - b) > 20
-    if color == "dark":
-        return r < 90 and g < 90 and b < 90
-    return False
+def _build_gridline_mask(
+    hsv_pixels: Sequence[tuple[float, float, float]],
+    w: int,
+    h: int,
+    box: tuple[int, int, int, int],
+) -> set[tuple[int, int]]:
+    """Detect low-saturation horizontal and vertical gridlines inside ``box``."""
+    x0, y0, x1, y1 = box
+    pw = x1 - x0 + 1
+    ph = y1 - y0 + 1
+    grid_px: set[tuple[int, int]] = set()
+    min_h_run = max(12, int(0.35 * pw))
+    min_v_run = max(12, int(0.35 * ph))
+
+    def is_low_sat_ink(x: int, y: int) -> bool:
+        _hh, ss, vv = hsv_pixels[y * w + x]
+        return ss < 0.22 and vv < 0.90
+
+    # Horizontal runs.
+    for y in range(y0, y1 + 1):
+        run: list[int] = []
+        for x in range(x0, x1 + 1):
+            if is_low_sat_ink(x, y):
+                run.append(x)
+            else:
+                if len(run) >= min_h_run:
+                    for rx in run:
+                        grid_px.add((rx, y))
+                run = []
+        if len(run) >= min_h_run:
+            for rx in run:
+                grid_px.add((rx, y))
+
+    # Vertical runs.
+    for x in range(x0, x1 + 1):
+        run_y: list[int] = []
+        for y in range(y0, y1 + 1):
+            if is_low_sat_ink(x, y):
+                run_y.append(y)
+            else:
+                if len(run_y) >= min_v_run:
+                    for ry in run_y:
+                        grid_px.add((x, ry))
+                run_y = []
+        if len(run_y) >= min_v_run:
+            for ry in run_y:
+                grid_px.add((x, ry))
+
+    return grid_px
+
+
+def _column_candidates(
+    hsv_pixels: Sequence[tuple[float, float, float]],
+    w: int,
+    box: tuple[int, int, int, int],
+    grid_mask: set[tuple[int, int]],
+    peeled_mask: set[tuple[int, int]],
+    color: str,
+    *,
+    min_likelihood: float = 0.28,
+) -> list[tuple[int, list[tuple[float, float]]]]:
+    """Return per-column ``(x, [(centroid_y, data_cost), ...])`` for columns with hits."""
+    x0, y0, x1, y1 = box
+    active: list[tuple[int, list[tuple[float, float]]]] = []
+    for x in range(x0, x1 + 1):
+        scored_rows: list[tuple[int, float]] = []
+        for y in range(y0, y1 + 1):
+            if (x, y) in peeled_mask:
+                continue
+            hh, ss, vv = hsv_pixels[y * w + x]
+            # Suppress low-saturation gridline pixels so grids never bias curves.
+            if (x, y) in grid_mask and (color == "dark" or ss < 0.24):
+                continue
+            lik = _hsv_likelihood(hh, ss, vv, color)
+            if lik >= min_likelihood:
+                scored_rows.append((y, lik))
+        if not scored_rows:
+            continue
+        # Group vertically contiguous runs into weighted sub-pixel centroids.
+        groups: list[list[tuple[int, float]]] = [[scored_rows[0]]]
+        for item in scored_rows[1:]:
+            if item[0] <= groups[-1][-1][0] + 2:
+                groups[-1].append(item)
+            else:
+                groups.append([item])
+        cands: list[tuple[float, float]] = []
+        for grp in groups:
+            # Extremely tall vertical blobs (e.g. legend box border / text stroke block) are penalized.
+            w_sum = sum(lik for _y, lik in grp)
+            cy = sum(y * lik for y, lik in grp) / w_sum
+            peak_lik = max(lik for _y, lik in grp)
+            data_cost = max(0.0, 1.0 - peak_lik)
+            if len(grp) > 14:
+                data_cost += 0.6
+            cands.append((cy, data_cost))
+        if len(cands) > 12:
+            cands.sort(key=lambda item: item[1])
+            cands = cands[:12]
+        active.append((x, cands))
+    return active
+
+
+def _viterbi_trace(
+    active_cols: Sequence[tuple[int, Sequence[tuple[float, float]]]],
+    *,
+    lambda1: float = 0.08,
+    lambda2: float = 0.65,
+    delta: float = 10.0,
+    skip_cost: float = 1.15,
+    max_lookback: int = 35,
+) -> list[tuple[float, float]]:
+    """Trace the globally minimum-cost curve across ``active_cols`` via Viterbi DP.
+
+    Transition penalty between states ``(x_j, y_p)`` and ``(x_i, y_k)`` is:
+    ``skip_cost * (i - j - 1) + lambda1 * |dy| + lambda2 * max(0, |dy| - scaled_delta)``.
+    Allowing lookback skips lets the global optimum bridge dashed/dotted gaps
+    and completely ignore short stray legend swatches or text blobs above/below
+    the true curve.
+    """
+    n = len(active_cols)
+    if n == 0:
+        return []
+    if n == 1:
+        x, cands = active_cols[0]
+        best_y = min(cands, key=lambda c: c[1])[0]
+        return [(float(x), float(best_y))]
+
+    def trans_cost(y_prev: float, y_cur: float, dx: int) -> float:
+        dy = abs(y_cur - y_prev)
+        scaled_delta = delta * max(1.0, min(dx, 20) * 0.6)
+        return lambda1 * dy + lambda2 * max(0.0, dy - scaled_delta)
+
+    # dp_costs[i][k]: min cost ending at column i, candidate k (starting at any earlier col).
+    # dp_prev[i][k]: (prev_col j, prev_cand p) or None if starting here.
+    dp_costs: list[list[float]] = []
+    dp_prev: list[list[tuple[int, int] | None]] = []
+
+    for i in range(n):
+        x_cur, cur_cands = active_cols[i]
+        cur_row: list[float] = []
+        cur_back: list[tuple[int, int] | None] = []
+        j_start = max(0, i - max_lookback)
+        for cy, data_cost in cur_cands:
+            # Option 1: start the trajectory at column i (paying skip_cost for all prior cols).
+            best_c = skip_cost * i + data_cost
+            best_ptr: tuple[int, int] | None = None
+            # Option 2: transition from any earlier column j in [j_start, i-1].
+            for j in range(i - 1, j_start - 1, -1):
+                x_prev, prev_cands = active_cols[j]
+                dx = max(1, x_cur - x_prev)
+                skipped = skip_cost * (i - j - 1)
+                prev_row = dp_costs[j]
+                for k, (py, _pdata) in enumerate(prev_cands):
+                    c = prev_row[k] + skipped + trans_cost(py, cy, dx) + data_cost
+                    if c < best_c:
+                        best_c = c
+                        best_ptr = (j, k)
+            cur_row.append(best_c)
+            cur_back.append(best_ptr)
+        dp_costs.append(cur_row)
+        dp_prev.append(cur_back)
+
+    # Choose best terminal state including trailing skip penalties.
+    best_total = math.inf
+    end_state: tuple[int, int] = (n - 1, 0)
+    i_start = max(0, n - max_lookback)
+    for i in range(n - 1, i_start - 1, -1):
+        trail = skip_cost * (n - 1 - i)
+        for k, val in enumerate(dp_costs[i]):
+            total = val + trail
+            if total < best_total:
+                best_total = total
+                end_state = (i, k)
+
+    # Backtrack winning sequence.
+    path: list[tuple[float, float]] = []
+    cur: tuple[int, int] | None = end_state
+    while cur is not None:
+        ci, ck = cur
+        x_val = float(active_cols[ci][0])
+        y_val = float(active_cols[ci][1][ck][0])
+        path.append((x_val, y_val))
+        cur = dp_prev[ci][ck]
+    path.reverse()
+    return path
+
+
+def _load_raster_rgb(img_path: str | Path) -> tuple[list[tuple[int, int, int]], int, int]:
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError("Pillow is required for raster image plot digitization") from exc
+
+    path = Path(img_path)
+    with Image.open(path) as img:
+        rgb = img.convert("RGB")
+        w, h = rgb.size
+        raw_iter = rgb.get_flattened_data() if hasattr(rgb, "get_flattened_data") else rgb.getdata()
+        pixels = list(raw_iter)
+    if w < 10 or h < 10:
+        raise ValueError(f"image too small to digitize: {w}x{h}")
+    return pixels, w, h
+
+
+def _choose_auto_color(
+    hsv_pixels: Sequence[tuple[float, float, float]],
+    w: int,
+    box: tuple[int, int, int, int],
+    grid_mask: set[tuple[int, int]],
+    peeled_mask: set[tuple[int, int]],
+    *,
+    exclude: set[str] | None = None,
+) -> str:
+    x0, y0, x1, y1 = box
+    pw = x1 - x0 + 1
+    counts: dict[str, int] = {c: 0 for c in _CHROMATIC_COLORS if not exclude or c not in exclude}
+    for y in range(y0, y1 + 1):
+        off = y * w
+        for x in range(x0, x1 + 1):
+            if (x, y) in peeled_mask:
+                continue
+            hh, ss, vv = hsv_pixels[off + x]
+            if (x, y) in grid_mask and ss < 0.24:
+                continue
+            if ss < 0.24 or vv < 0.20:
+                continue
+            best_c = ""
+            best_s = 0.28
+            for cname in counts:
+                score = _hsv_likelihood(hh, ss, vv, cname)
+                if score > best_s:
+                    best_s = score
+                    best_c = cname
+            if best_c:
+                counts[best_c] += 1
+    if counts:
+        top_c = max(counts, key=lambda k: counts[k])
+        if counts[top_c] >= max(5, int(0.25 * pw)):
+            return top_c
+    return "dark"
+
+
+def _trace_single_curve(
+    hsv_pixels: Sequence[tuple[float, float, float]],
+    w: int,
+    box: tuple[int, int, int, int],
+    grid_mask: set[tuple[int, int]],
+    peeled_mask: set[tuple[int, int]],
+    *,
+    f_min_ghz: float,
+    f_max_ghz: float,
+    y_min_db: float,
+    y_max_db: float,
+    param: str,
+    chosen_color: str,
+    n_points: int,
+) -> tuple[dict[str, Any], list[tuple[float, float]]]:
+    x0, y0, x1, y1 = box
+    pw = x1 - x0
+    ph = y1 - y0
+    active = _column_candidates(hsv_pixels, w, box, grid_mask, peeled_mask, chosen_color)
+    if len(active) < 2:
+        raise ValueError(
+            f"could not detect sufficient {chosen_color!r} trace pixels inside plot box {box}"
+        )
+
+    delta_px = max(6.0, 0.03 * ph)
+    path_px = _viterbi_trace(active, lambda1=0.08, lambda2=0.65, delta=delta_px)
+    if len(path_px) < 2:
+        raise ValueError(
+            f"could not trace a valid {chosen_color!r} curve inside plot box {box}"
+        )
+
+    mapped_f = [f_min_ghz + ((x - x0) / pw) * (f_max_ghz - f_min_ghz) for x, _y in path_px]
+    mapped_db = [y_max_db - ((y - y0) / ph) * (y_max_db - y_min_db) for _x, y in path_px]
+    grid_f = _linspace(float(f_min_ghz), float(f_max_ghz), n_points)
+    grid_db = _interp_uniform(mapped_f, mapped_db, grid_f)
+
+    result = {
+        "param": str(param),
+        "freqs_ghz": [round(f, 6) for f in grid_f],
+        "values_db": [round(v, 4) for v in grid_db],
+        "n_points": len(grid_f),
+        "f_min_ghz": float(f_min_ghz),
+        "f_max_ghz": float(f_max_ghz),
+        "y_min_db": float(y_min_db),
+        "y_max_db": float(y_max_db),
+        "plot_box_px": [x0, y0, x1, y1],
+        "trace_color_used": chosen_color,
+        "columns_matched": len(path_px),
+        "tracer": "viterbi_dp",
+        "source": "image_digitized",
+        "derived": True,
+        "not_a_solver_result": True,
+        "uncertainty_note": (
+            "Curve values are derived from HSV-filtered raster pixels with gridline "
+            "suppression, Viterbi DP tracing, and caller-supplied axis bounds; "
+            "not a solver result."
+        ),
+    }
+    return result, path_px
 
 
 def digitize_image_plot(
@@ -543,82 +1035,215 @@ def digitize_image_plot(
         raise ValueError(
             f"unsupported trace_color {trace_color!r} (expected one of {sorted(_SUPPORTED_TRACE_COLORS)})"
         )
-    try:
-        from PIL import Image
-    except ImportError as exc:
-        raise RuntimeError("Pillow is required for raster image plot digitization") from exc
 
-    path = Path(img_path)
-    with Image.open(path) as img:
-        rgb = img.convert("RGB")
-        w, h = rgb.size
-        raw_iter = rgb.get_flattened_data() if hasattr(rgb, "get_flattened_data") else rgb.getdata()
-        pixels = list(raw_iter)
-
-    if w < 10 or h < 10:
-        raise ValueError(f"image too small to digitize: {w}x{h}")
-
-    x0, y0, x1, y1 = _detect_raster_plot_box(pixels, w, h)
-    pw = x1 - x0
-    ph = y1 - y0
+    pixels, w, h = _load_raster_rgb(img_path)
+    hsv_pixels = _rgb_to_hsv_grid(pixels)
+    box = _detect_raster_plot_box(hsv_pixels, w, h)
+    pw = box[2] - box[0]
+    ph = box[3] - box[1]
     if pw < 2 or ph < 2:
-        raise ValueError(f"degenerate detected plot box: {(x0, y0, x1, y1)}")
+        raise ValueError(f"degenerate detected plot box: {box}")
 
-    if color_mode == "auto":
-        counts: dict[str, int] = {"blue": 0, "red": 0, "green": 0}
-        for y in range(y0, y1 + 1):
-            off = y * w
-            for x in range(x0, x1 + 1):
-                r, g, b = pixels[off + x]
-                for cname in ("blue", "red", "green"):
-                    if _matches_trace_color(r, g, b, cname):
-                        counts[cname] += 1
-        best_c = max(counts, key=lambda k: counts[k])
-        chosen_color = best_c if counts[best_c] >= max(5, int(0.25 * pw)) else "dark"
-    else:
-        chosen_color = color_mode
+    grid_mask = _build_gridline_mask(hsv_pixels, w, h, box)
+    peeled: set[tuple[int, int]] = set()
+    chosen_color = (
+        _choose_auto_color(hsv_pixels, w, box, grid_mask, peeled)
+        if color_mode == "auto"
+        else color_mode
+    )
+    result, _path = _trace_single_curve(
+        hsv_pixels,
+        w,
+        box,
+        grid_mask,
+        peeled,
+        f_min_ghz=f_min_ghz,
+        f_max_ghz=f_max_ghz,
+        y_min_db=y_min_db,
+        y_max_db=y_max_db,
+        param=param,
+        chosen_color=chosen_color,
+        n_points=n_points,
+    )
+    return result
 
-    col_xs: list[float] = []
-    col_ys: list[float] = []
-    for x in range(x0, x1 + 1):
-        hits_y: list[int] = []
-        for y in range(y0, y1 + 1):
-            r, g, b = pixels[y * w + x]
-            if _matches_trace_color(r, g, b, chosen_color):
-                hits_y.append(y)
-        if hits_y:
-            col_xs.append(float(x))
-            col_ys.append(float(statistics.median(hits_y)))
 
-    if len(col_xs) < 2:
-        raise ValueError(
-            f"could not detect sufficient {chosen_color!r} trace pixels inside plot box {(x0, y0, x1, y1)}"
+def digitize_image_multitrace(
+    img_path: str | Path,
+    *,
+    f_min_ghz: float,
+    f_max_ghz: float,
+    y_min_db: float,
+    y_max_db: float,
+    params: Sequence[str] = ("S11", "S21"),
+    colors: Sequence[str] | Mapping[str, str] | None = None,
+    n_points: int = 101,
+    peel_radius_px: int = 3,
+) -> dict[str, Any]:
+    """Extract multiple S-parameter traces from a raster plot via color channels and peeling."""
+    _validate_axes(f_min_ghz, f_max_ghz, y_min_db, y_max_db, n_points)
+    param_list = [str(p).strip() for p in params if str(p).strip()]
+    if not param_list:
+        raise ValueError("params must contain at least one trace label")
+
+    pixels, w, h = _load_raster_rgb(img_path)
+    hsv_pixels = _rgb_to_hsv_grid(pixels)
+    box = _detect_raster_plot_box(hsv_pixels, w, h)
+    pw = box[2] - box[0]
+    ph = box[3] - box[1]
+    if pw < 2 or ph < 2:
+        raise ValueError(f"degenerate detected plot box: {box}")
+
+    grid_mask = _build_gridline_mask(hsv_pixels, w, h, box)
+    peeled: set[tuple[int, int]] = set()
+    used_colors: set[str] = set()
+    traces: dict[str, dict[str, Any]] = {}
+
+    for idx, label in enumerate(param_list):
+        if isinstance(colors, Mapping):
+            raw_color = colors.get(label) or colors.get(label.upper()) or "auto"
+        elif isinstance(colors, Sequence) and not isinstance(colors, (str, bytes)) and idx < len(colors):
+            raw_color = colors[idx]
+        else:
+            raw_color = "auto"
+        color_mode = str(raw_color).strip().lower()
+        if color_mode not in _SUPPORTED_TRACE_COLORS:
+            raise ValueError(
+                f"unsupported trace_color {raw_color!r} (expected one of {sorted(_SUPPORTED_TRACE_COLORS)})"
+            )
+        chosen = (
+            _choose_auto_color(hsv_pixels, w, box, grid_mask, peeled, exclude=used_colors)
+            if color_mode == "auto"
+            else color_mode
         )
-
-    mapped_f = [f_min_ghz + ((x - x0) / pw) * (f_max_ghz - f_min_ghz) for x in col_xs]
-    mapped_db = [y_max_db - ((y - y0) / ph) * (y_max_db - y_min_db) for y in col_ys]
-    grid_f = _linspace(float(f_min_ghz), float(f_max_ghz), n_points)
-    grid_db = _interp_uniform(mapped_f, mapped_db, grid_f)
+        result, path_px = _trace_single_curve(
+            hsv_pixels,
+            w,
+            box,
+            grid_mask,
+            peeled,
+            f_min_ghz=f_min_ghz,
+            f_max_ghz=f_max_ghz,
+            y_min_db=y_min_db,
+            y_max_db=y_max_db,
+            param=label,
+            chosen_color=chosen,
+            n_points=n_points,
+        )
+        traces[label] = result
+        if chosen != "dark":
+            used_colors.add(chosen)
+        # Peel extracted trace corridor so subsequent passes isolate remaining traces.
+        x0, y0, x1, y1 = box
+        r = max(0, int(peel_radius_px))
+        for fx, fy in path_px:
+            ix = int(round(fx))
+            iy = int(round(fy))
+            for dy in range(-r, r + 1):
+                ny = iy + dy
+                if y0 <= ny <= y1 and x0 <= ix <= x1:
+                    peeled.add((ix, ny))
 
     return {
-        "param": str(param),
-        "freqs_ghz": [round(f, 6) for f in grid_f],
-        "values_db": [round(v, 4) for v in grid_db],
-        "n_points": len(grid_f),
-        "f_min_ghz": float(f_min_ghz),
-        "f_max_ghz": float(f_max_ghz),
-        "y_min_db": float(y_min_db),
-        "y_max_db": float(y_max_db),
-        "plot_box_px": [x0, y0, x1, y1],
-        "trace_color_used": chosen_color,
-        "columns_matched": len(col_xs),
-        "source": "image_digitized",
+        "traces": traces,
+        "params": param_list,
+        "plot_box_px": [box[0], box[1], box[2], box[3]],
+        "source": "image_digitized_multitrace",
         "derived": True,
         "not_a_solver_result": True,
         "uncertainty_note": (
-            "Curve values are derived from raster pixel medians with linear gap "
-            "interpolation and caller-supplied axis bounds; not a solver result."
+            "Multi-trace curves are derived via HSV channel scoring, gridline suppression, "
+            "Viterbi DP tracing, and sequential trace peeling; not a solver result."
         ),
+    }
+
+
+def export_digitized_touchstone(
+    digitized: Mapping[str, Any],
+    out_path: str | Path,
+    *,
+    n_ports: int = 1,
+    z0_ohm: float = 50.0,
+    s21_curve: Mapping[str, Any] | None = None,
+    source_asset_id: str = "",
+    source_sha256: str = "",
+    check_hygiene: bool = True,
+) -> dict[str, Any]:
+    """Export a digitized magnitude curve to Touchstone v1.1 (``.s1p`` or ``.s2p``).
+
+    Never modifies the exported file or applies passivity enforcement. Phase is
+    explicitly written as ``0.0`` deg placeholder because raster/vector magnitude
+    plots do not contain phase data.
+    """
+    if n_ports not in (1, 2):
+        raise ValueError(f"n_ports must be 1 or 2, got {n_ports!r}")
+    if not math.isfinite(z0_ohm) or z0_ohm <= 0:
+        raise ValueError(f"z0_ohm must be finite and > 0, got {z0_ohm!r}")
+
+    freqs = [float(f) for f in (digitized.get("freqs_ghz") or ())]
+    s11_vals = [float(v) for v in (digitized.get("values_db") or ())]
+    if len(freqs) < 2 or len(freqs) != len(s11_vals):
+        raise ValueError("digitized curve must have matching freqs_ghz and values_db with >= 2 points")
+    if any(not (math.isfinite(f) and math.isfinite(v)) for f, v in zip(freqs, s11_vals, strict=True)):
+        raise ValueError("digitized curve contains non-finite values")
+
+    s21_aligned: list[float] | None = None
+    if n_ports == 2:
+        if s21_curve is None:
+            raise ValueError("s21_curve is required when n_ports=2")
+        f2 = [float(f) for f in (s21_curve.get("freqs_ghz") or ())]
+        v2 = [float(v) for v in (s21_curve.get("values_db") or ())]
+        if len(f2) < 2 or len(f2) != len(v2):
+            raise ValueError("s21_curve must have matching freqs_ghz and values_db with >= 2 points")
+        xs2, ys2 = _dedupe_sorted(list(zip(f2, v2, strict=True)))
+        s21_aligned = _interp_uniform(xs2, ys2, freqs)
+
+    z0_text = f"{z0_ohm:g}"
+    lines = [
+        "! Touchstone v1.1 draft exported by design-kb plot_digitizer",
+        "! derived=True",
+        "! not_a_solver_result=True",
+        "! is_health_verdict=False",
+        f"! source_asset_id={source_asset_id}",
+        f"! source_sha256={source_sha256}",
+        "! phase_status=placeholder_zero_deg_magnitude_only",
+    ]
+    if n_ports == 2:
+        lines.append("! symmetry_assumption=S12_eq_S21_S22_eq_S11_from_magnitude_plot")
+    lines.append(f"# GHz S DB R {z0_text}")
+
+    if n_ports == 1:
+        for f, s11 in zip(freqs, s11_vals, strict=True):
+            lines.append(f"{f:.6f} {s11:.4f} 0.0")
+    else:
+        assert s21_aligned is not None
+        for f, s11, s21 in zip(freqs, s11_vals, s21_aligned, strict=True):
+            lines.append(f"{f:.6f} {s11:.4f} 0.0 {s21:.4f} 0.0 {s21:.4f} 0.0 {s11:.4f} 0.0")
+
+    target = Path(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+    hygiene: dict[str, Any] | None = None
+    if check_hygiene:
+        hygiene = audit_touchstone(
+            target,
+            origin="digitized_plot",
+            allow_cli_fallback=False,
+        )
+
+    return {
+        "out_path": str(target),
+        "n_ports": n_ports,
+        "z0_ohm": float(z0_ohm),
+        "n_points": len(freqs),
+        "source_asset_id": source_asset_id,
+        "source_sha256": source_sha256,
+        "phase_status": "placeholder_zero_deg_magnitude_only",
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+        "hygiene": hygiene,
     }
 
 

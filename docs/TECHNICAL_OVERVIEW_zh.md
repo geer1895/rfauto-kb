@@ -28,11 +28,11 @@
 ## 3. 混合检索与确定性射频分析辅助
 
 - **零大模型检索栈**：`BM25F` 列加权、章节面包屑上下文、公式与单位归一化（`formula_normalizer`）、75 组中英双语射频同义词与两阶段高 IDF FTS5 加速。可选加装本地 ONNX 向量（`[vectors]`）、`muvera_fde` 多向量压缩与 DuckDB 分析引擎（`[analytics]`，小库自动路由回 SQLite）。
-- **分析与规划辅助工具**：`dkb case`（证据锁定案例摘要）、`dkb accelerate`（稳健参数范围、盆地聚类与 LORO 置信度）、`dkb sparam-hygiene --port-map 12_34|13_24`（因果性与混模遥测，显式标注 `is_health_verdict=False`）、`dkb convergence`、`dkb compare-parts` 与 `dkb design-brief`。
+- **分析与规划辅助工具**：`dkb case`（证据锁定案例摘要）、`dkb accelerate`（稳健参数范围、盆地聚类与 LORO 置信度）、`dkb sparam-hygiene --port-map 12_34|13_24`（因果性与混模遥测，显式标注 `is_health_verdict=False`）、`dkb convergence`、`dkb compare-parts`、`dkb design-brief`、`dkb export-trajectories`（NDA 隔离与脱敏防火墙校验的 SFT/DPO JSONL 导出），以及 `dkb digitize --out-snp`（HSV 滤波、网格线抑制、Viterbi 全局追踪与 Touchstone v1.1 溯源导出）。
 - **诚实性底线**：所有统计衍生指标一律附带 `derived=True` 与 `not_a_solver_result=True` 及源 `asset_id` 引文，绝不替代电磁求解器或 `rfauto-contract` 物理裁决。
 
 ## 4. 交付入口、交互式工作台与家族可选联动
 
-- **CLI 与渐进式 MCP**：`dkb --home <lib> ... --json`；MCP 提供 **`compact`（7 工具）**与 **`full`（54 工具）**两种模式，配合 `dkb_manifest` / `dkb_discover_tools` 按需发现工具。
-- **Loop Bench v6.2 工作台（`dkb serve`）**：零外部 CDN ES 模块界面，支持 `Bench Dark` / `Lab Paper` 双主题、完整中英切换、通俗化术语、**6 步交互式聚光灯新手导览**、可折叠 **3 步快速开始卡片**、行内 `?` 提示、12 条双语术语表与空库内置演示回退。
+- **CLI 与渐进式 MCP**：`dkb --home <lib> ... --json`；MCP 提供 **`compact`（7 工具）**与 **`full`（55 工具）**两种模式，配合 `dkb_manifest` / `dkb_discover_tools` 按需发现工具。
+- **Loop Bench v6.2 工作台（`dkb serve`）**：零外部 CDN ES 模块界面，支持 `Bench Dark` / `Lab Paper` 双主题、完整中英切换、通俗化术语、**6 步交互式聚光灯新手导览**、可折叠 **3 步快速开始卡片**、行内 `?` 提示、14 条双语术语表、只读轨迹导出预览与空库内置演示回退。
 - **零耦合家族插件**：导出预实例化无状态单例 `rfauto.hooks:kb`、`rfauto.candidate_gates:rfauto_kb` 与 `rfauto.priors:rfauto-kb`（严格只读 `?mode=ro`、冷启动安全、绝不静默创建 `~/.design-kb`）。

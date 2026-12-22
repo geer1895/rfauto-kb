@@ -2253,6 +2253,65 @@ def build_app(
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/trajectories/preview":
+                fmt = (qs.get("format") or ["sft"])[0].strip().lower() or "sft"
+                if fmt not in ("sft", "dpo"):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": f"invalid format: {fmt!r} (expected 'sft' or 'dpo')"},
+                    )
+                    return
+                verified_only = True
+                if "verified_only" in qs:
+                    verified_only = _parse_bool((qs.get("verified_only") or ["1"])[0])
+                template = (qs.get("template") or [""])[0].strip() or None
+                try:
+                    limit = max(1, min(int((qs.get("limit") or ["10"])[0]), 50))
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
+                    return
+                include_notes = True
+                if "include_notes" in qs:
+                    include_notes = _parse_bool((qs.get("include_notes") or ["1"])[0])
+                if _is_empty():
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "format": fmt,
+                            "verified_only": verified_only,
+                            "template": template,
+                            "emitted": 0,
+                            "records": [],
+                            "candidates_scanned": 0,
+                            "excluded_nda": 0,
+                            "excluded_unverified": 0,
+                            "excluded_refuted": 0,
+                            "derived": True,
+                            "not_a_solver_result": True,
+                        },
+                    )
+                    return
+                try:
+                    from ..trajectory_export import TrajectoryExportRefused, preview_trajectories
+
+                    with lock:
+                        res = preview_trajectories(
+                            store,
+                            format=fmt,
+                            verified_only=verified_only,
+                            template=template,
+                            limit=limit,
+                            include_notes=include_notes,
+                        )
+                except TrajectoryExportRefused as exc:
+                    self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, _sanitize_json(res))
+                return
+
             if path == "/api/models-doctor":
                 duck_avail, duck_ver = _probe_duckdb()
                 try:

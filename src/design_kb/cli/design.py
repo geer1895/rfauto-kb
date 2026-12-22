@@ -1498,3 +1498,54 @@ def register(app: typer.Typer) -> None:
             f"quarantined={len(res['quarantined_asset_ids'])}  "
             f"physics={res['physics_audit_status']}"
         )
+
+    @app.command("export-trajectories")
+    def export_trajectories_cmd(
+        ctx: typer.Context,
+        out: Annotated[Path, typer.Option("--out", help="Destination JSONL file path.")],
+        format: Annotated[str, typer.Option("--format", help="Dataset format: sft or dpo.")] = "sft",
+        verified_only: Annotated[
+            bool,
+            typer.Option(
+                "--verified-only/--allow-unverified",
+                help="Restrict SFT exports to verified/approved designs only.",
+            ),
+        ] = True,
+        template: Annotated[str | None, typer.Option("--template", help="Optional template_family filter.")] = None,
+        limit: Annotated[int | None, typer.Option("--limit", help="Maximum records to emit.")] = None,
+        include_notes: Annotated[
+            bool,
+            typer.Option("--include-notes/--no-notes", help="Include approved design notes as reasoning context."),
+        ] = True,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Export sanitized, provenance-cited SFT/DPO RF design trajectories to JSONL."""
+        from ..trajectory_export import TrajectoryExportRefused, export_trajectories
+
+        session: Session = ctx.obj
+        try:
+            res = export_trajectories(
+                session.store(),
+                out,
+                format=format,
+                verified_only=verified_only,
+                template=template,
+                limit=limit,
+                include_notes=include_notes,
+            )
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        except TrajectoryExportRefused as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(res, True)
+            return
+        typer.echo(
+            f"export-trajectories ({res['format']}): emitted={res['emitted']}  "
+            f"excluded_nda={res['excluded_nda']}  excluded_unverified={res['excluded_unverified']}  "
+            f"excluded_refuted={res['excluded_refuted']}  -> {res['out_path']}"
+        )

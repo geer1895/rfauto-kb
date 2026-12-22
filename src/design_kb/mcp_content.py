@@ -423,6 +423,20 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "present_files": (_ARR_NULL, list, False),
         "error": (_STR_NULL, str, False),
     },
+    "dkb_export_trajectories": {
+        "ok": (_BOOL, bool, True),
+        "out_path": (_STR_NULL, str, False),
+        "format": (_STR_NULL, str, False),
+        "verified_only": (_BOOL_NULL, bool, False),
+        "emitted": (_INT_NULL, int, False),
+        "bytes_written": (_INT_NULL, int, False),
+        "excluded_nda": (_INT_NULL, int, False),
+        "excluded_unverified": (_INT_NULL, int, False),
+        "excluded_refuted": (_INT_NULL, int, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "error": (_STR_NULL, str, False),
+    },
 }
 
 _OUTPUT_MODELS: dict[str, Any] = {}
@@ -442,7 +456,7 @@ def output_schema_for(tool_name: str) -> dict[str, Any] | None:
     }
 
 
-_WRITERS = ("dkb_scan", "dkb_record_note", "dkb_read_file", "dkb_hygiene_audit")
+_WRITERS = ("dkb_scan", "dkb_record_note", "dkb_read_file", "dkb_hygiene_audit", "dkb_export_trajectories")
 # A scan or single-file read repeated changes nothing; a note recorded twice is two notes.
 TOOL_META: dict[str, dict[str, Any]] = {
     name: {
@@ -464,7 +478,7 @@ TOOL_META: dict[str, dict[str, Any]] = {
         "dkb_manifest", "dkb_discover_tools", "dkb_design_brief",
         "dkb_convergence", "dkb_compare_parts",
         "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
-        "dkb_hygiene_audit", "dkb_inspect_rfpack",
+        "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories",
     )
 }
 TOOL_META["dkb_record_note"]["annotations"] = {**_WRITE, "idempotent_hint": False}

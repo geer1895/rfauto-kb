@@ -459,7 +459,7 @@ def test_mcp_wave13a_profiles_tools_and_path_guard(tmp_path: Path) -> None:
 
         full = build_server(home, profile="full")
         full_tools = {t.name: t for t in await full.list_tools()}
-        assert len(full_tools) == 54
+        assert len(full_tools) == 55
         assert set(full_tools) == set(TOOL_META)
         new_tools = {"dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves"}
         assert new_tools.issubset(full_tools)

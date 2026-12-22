@@ -264,7 +264,7 @@ export function renderGlossary() {
   if (!body) return;
   clearEl(body);
   const dl = makeEl('dl');
-  for (let i = 1; i <= 12; i += 1) {
+  for (let i = 1; i <= 14; i += 1) {
     dl.appendChild(makeEl('dt', '', t(`gloss.item${i}Term`)));
     dl.appendChild(makeEl('dd', '', t(`gloss.item${i}Def`)));
   }
