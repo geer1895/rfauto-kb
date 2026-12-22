@@ -33,9 +33,32 @@ class Session:
             setup_logging(self._config.home, "DEBUG" if self.verbose else "INFO", quiet=self.quiet)
         return self._config
 
+    def hint_if_missing_library(self) -> None:
+        """Emit a stderr hint when ``--home`` lacks ``dkb.sqlite3`` (never alters stdout)."""
+        if self.home is None:
+            return
+        db_path = self.home / "dkb.sqlite3"
+        if db_path.is_file():
+            return
+        candidates: list[Path] = [Path(f"{self.home}-library")]
+        if self.home.name.lower() == "library":
+            candidates.append(self.home.parent.parent / f"{self.home.parent.name}-library")
+        sibling = next((c for c in candidates if (c / "dkb.sqlite3").is_file()), None)
+        if sibling is not None:
+            typer.echo(
+                f"hint: no library found at {self.home}; did you mean {sibling}?",
+                err=True,
+            )
+        else:
+            typer.echo(
+                f"hint: no initialized library at {self.home} (missing dkb.sqlite3).",
+                err=True,
+            )
+
     def store(self) -> Store:
         if self._store is None:
             config = self.config()
+            self.hint_if_missing_library()
             config.home.mkdir(parents=True, exist_ok=True)
             self._store = Store.open(config.home / "dkb.sqlite3")
         return self._store

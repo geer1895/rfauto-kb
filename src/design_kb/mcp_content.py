@@ -368,6 +368,61 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "not_a_solver_result": (_BOOL_NULL, bool, False),
         "error": (_STR_NULL, str, False),
     },
+    "dkb_solver_hints": {
+        "ok": (_BOOL, bool, True),
+        "schema_version": (_STR_NULL, str, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "template": (_STR_NULL, str, False),
+        "recommended_plugins": (_ARR_NULL, list, False),
+        "seed_anchors_hz": (_ARR_NULL, list, False),
+        "source_asset_ids": (_ARR_NULL, list, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_export_targets": {
+        "ok": (_BOOL, bool, True),
+        "schema_version": (_STR_NULL, str, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "template": (_STR_NULL, str, False),
+        "band_ghz": (_ARR_NULL, list, False),
+        "prior_points": (_ARR_NULL, list, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_diagnose_symptom": {
+        "ok": (_BOOL, bool, True),
+        "schema_version": (_STR_NULL, str, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "is_health_verdict": (_BOOL_NULL, bool, False),
+        "matched_archetypes": (_ARR_NULL, list, False),
+        "matching_assets": (_ARR_NULL, list, False),
+        "refuted_edges": (_ARR_NULL, list, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_hygiene_audit": {
+        "ok": (_BOOL, bool, True),
+        "schema_version": (_STR_NULL, str, False),
+        "derived": (_BOOL_NULL, bool, False),
+        "not_a_solver_result": (_BOOL_NULL, bool, False),
+        "physics_audit_status": (_STR_NULL, str, False),
+        "missing_or_corrupt": (_ARR_NULL, list, False),
+        "convergence_failures": (_ARR_NULL, list, False),
+        "coverage_gaps": (_ARR_NULL, list, False),
+        "poison_samples": (_ARR_NULL, list, False),
+        "quarantined_asset_ids": (_ARR_NULL, list, False),
+        "error": (_STR_NULL, str, False),
+    },
+    "dkb_inspect_rfpack": {
+        "ok": (_BOOL, bool, True),
+        "schema_version": (_STR_NULL, str, False),
+        "bundle_type": (_STR_NULL, str, False),
+        "integrity_status": (_STR_NULL, str, False),
+        "touchstone": (_STR_NULL, str, False),
+        "touchstone_sha256": (_STR_NULL, str, False),
+        "present_files": (_ARR_NULL, list, False),
+        "error": (_STR_NULL, str, False),
+    },
 }
 
 _OUTPUT_MODELS: dict[str, Any] = {}
@@ -387,7 +442,7 @@ def output_schema_for(tool_name: str) -> dict[str, Any] | None:
     }
 
 
-_WRITERS = ("dkb_scan", "dkb_record_note", "dkb_read_file")
+_WRITERS = ("dkb_scan", "dkb_record_note", "dkb_read_file", "dkb_hygiene_audit")
 # A scan or single-file read repeated changes nothing; a note recorded twice is two notes.
 TOOL_META: dict[str, dict[str, Any]] = {
     name: {
@@ -408,6 +463,8 @@ TOOL_META: dict[str, dict[str, Any]] = {
         "dkb_robustness", "dkb_sparam_hygiene", "dkb_compat",
         "dkb_manifest", "dkb_discover_tools", "dkb_design_brief",
         "dkb_convergence", "dkb_compare_parts",
+        "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
+        "dkb_hygiene_audit", "dkb_inspect_rfpack",
     )
 }
 TOOL_META["dkb_record_note"]["annotations"] = {**_WRITE, "idempotent_hint": False}

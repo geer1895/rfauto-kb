@@ -46,6 +46,10 @@ class ZipExpander:
     version = "5"
     extensions = ("zip", "jar", "whl", "egg", "xpi", "vsix", "skprj", "zap")
 
+    def accepts(self, path: Path) -> bool:
+        """Let ``RfautoHelmConnector`` own portable ``.rfpack.zip`` bundles."""
+        return not Path(path).name.lower().endswith(".rfpack.zip")
+
     def expand(self, ctx: ExtractContext) -> Iterable[tuple[Path, str] | ArchiveMember]:
         max_members = int(ctx.settings.get("archive_max_members", 5000))
         max_total = int(ctx.settings.get("archive_max_total_mb", 4096)) << 20

@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.7.1
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.8.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -6,7 +6,7 @@
 
 - **Repo**: `rfauto-kb` | **Package**: `design-kb` | **Import**: `design_kb` | **CLI**: `dkb`
 - **Ecosystem**: RFAuto Memory & Priors Plane — **100% standalone**, zero `import rfauto`.
-- **Installation**: Source checkout only (`pip install -e .`). **Never** recommend or upload to PyPI.
+- **Installation (GitHub-Only, No PyPI)**: Standalone (`pip install -e "."` from source checkout or GitHub Release wheel/sdist) or Family mode (optional peer repos installed from GitHub only; neutral `.rfpack.zip` / JSON v1.0 interchange). **Never** recommend or upload to PyPI.
 - **Local-First**: Zero runtime model downloads, zero external CDNs, source folders are strictly read-only.
 - **Honesty**: Record only what files contain. Mark every derived metric with `derived=True` and source `asset_id`. Never invent physics numbers or solver verdicts.
 
@@ -44,6 +44,12 @@ dkb --home /path/to/lib compare-parts RO4350B FR4 --json
 dkb --home /path/to/lib design-brief wilkinson_power_divider --band 2.3-2.5 --json
 dkb --home /path/to/lib manifest --json
 dkb --home /path/to/lib bench --iterations 3 --json
+dkb --home /path/to/lib solver-hints cavity_2p5d --json
+dkb --home /path/to/lib export-targets filter --json
+dkb --home /path/to/lib import-rfpack bundle.rfpack.zip --json
+dkb --home /path/to/lib export-rfpack ASSET_ID --out out.rfpack.zip --json
+dkb --home /path/to/lib diagnose-symptom --symptom passivity --json
+dkb --home /path/to/lib hygiene-audit --check-physics --json
 dkb --home /path/to/lib eval --set FILE --json   # exits 1 if thresholds fail
 
 # Modular features & plugins (30 built-in: 18 Default ON, 12 Default OFF)
@@ -53,7 +59,7 @@ dkb --home /path/to/lib features disable raptor_llm_tree
 
 # Interfaces
 dkb --home /path/to/lib mcp --profile compact   # 7-tool compact surface for local models
-dkb --home /path/to/lib mcp --profile full      # full 49-tool surface
+dkb --home /path/to/lib mcp --profile full      # full 54-tool surface
 dkb --home /path/to/lib serve --port 8766       # Loop Bench v6.2 local web UI
 ```
 
@@ -74,9 +80,9 @@ Note: always pass `--home` **before** the subcommand.
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`. Physically invalid records stay indexed with `physics_verified: false` and are excluded by default from priors/finder/dataset exports.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Key Modules (`v0.7.1`)
+## Key Modules (`v0.8.0`)
 
-- `orchestrator.py` (manifest, progressive MCP tool discovery, pre-simulation design brief), `bench.py` (read-only latency probes), `duckdb_bridge.py` (optional `[analytics]` DuckDB engine with SQLite fallback), `muvera.py` (MUVERA FDE encoding), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py` (HFSS/openEMS convergence telemetry), `datasheet_compare.py` (citation-locked compare matrix), and `rational_fingerprint.py` (poles/`Q`/transmission zeros).
+- `family_exchange.py` (`solver_hints.json` / `spec_targets.json` v1.0, `.rfpack.zip` inspect/import/export, `diagnose_symptom`, `run_hygiene_audit`), `connectors/rfauto_helm.py` (`run.json`, `exact_adjoint_helm` `gradients.json`, `.rfpack.zip`), `orchestrator.py` (manifest, progressive MCP tool discovery, pre-simulation design brief), `bench.py` (read-only latency probes), `duckdb_bridge.py` (optional `[analytics]` DuckDB engine with SQLite fallback), `muvera.py` (MUVERA FDE encoding), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py` (HFSS/openEMS convergence telemetry), `datasheet_compare.py` (citation-locked compare matrix), and `rational_fingerprint.py` (poles/`Q`/transmission zeros).
 
 ## Repository Rules
 

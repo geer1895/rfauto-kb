@@ -25,6 +25,7 @@ from .office import DocxConnector, LegacyOfficeConnector, PptxConnector, XlsxCon
 from .pcb import EagleConnector, KicadConnector
 from .pcb_exchange import ExcellonConnector, GerberConnector, Ipc356Connector, OdbConnector
 from .pdf import PdfConnector
+from .rfauto_helm import RfautoHelmConnector
 from .rfauto_knowledge import RfautoKnowledgeConnector
 from .rfauto_point import RfautoPointConnector
 from .rfauto_run import RfautoRunConnector
@@ -50,6 +51,7 @@ BUILTIN = (
     RfautoRunConnector(),
     RfautoKnowledgeConnector(),
     RfautoPointConnector(),
+    RfautoHelmConnector(),
     PdfConnector(),
     EpubConnector(),
     HtmlConnector(),
@@ -126,6 +128,7 @@ __all__ = [
     "OdbConnector",
     "PdfConnector",
     "PptxConnector",
+    "RfautoHelmConnector",
     "RfautoKnowledgeConnector",
     "RfautoPointConnector",
     "RfautoRunConnector",

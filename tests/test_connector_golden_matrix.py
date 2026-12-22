@@ -444,6 +444,31 @@ GOLDEN_CASES: dict[str, GoldenCase] = {
         fuzz_name="sparams.csv",
         text_citation=True,
     ),
+    "rfauto_helm": GoldenCase(
+        connector_id="rfauto_helm",
+        token="gmxrfautohelm04",
+        build=lambda r: _write_text(
+            r / "run.json",
+            json.dumps(
+                {
+                    "schema_version": "3.0",
+                    "case": "gmxrfautohelm04",
+                    "adapter": "rfauto-helm",
+                    "backend": "rust_cpu",
+                    "active_plugins": ["fast_sparse_waveport"],
+                    "max_var_bound_db": -62.5,
+                    "amr_passes": 2,
+                    "accuracy_certificate": {
+                        "schema_version": "3.0",
+                        "case": "gmxrfautohelm04",
+                        "seed_anchors_hz": [1.0e10],
+                    },
+                }
+            ),
+        ),
+        fuzz_name="run.json",
+        text_citation=True,
+    ),
     "pdf": GoldenCase(
         connector_id="pdf",
         token="gmxpdf04",
@@ -952,7 +977,7 @@ def _extract_ctx(path: Path, home: Path, settings: dict[str, Any] | None = None)
 
 def test_golden_matrix_covers_all_builtin_connectors() -> None:
     builtin_ids = {c.id for c in BUILTIN}
-    assert len(builtin_ids) == 40
+    assert len(builtin_ids) == 41
     assert set(GOLDEN_CASES) == builtin_ids, (
         f"Missing: {sorted(builtin_ids - set(GOLDEN_CASES))}; "
         f"Extra: {sorted(set(GOLDEN_CASES) - builtin_ids)}"

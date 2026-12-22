@@ -86,6 +86,11 @@ _EXPLICIT_TOOL_CATEGORIES: dict[str, str] = {
     "dkb_manifest": "orchestration",
     "dkb_discover_tools": "orchestration",
     "dkb_design_brief": "orchestration",
+    "dkb_solver_hints": "priors",
+    "dkb_export_targets": "priors",
+    "dkb_diagnose_symptom": "rf_brain",
+    "dkb_hygiene_audit": "library",
+    "dkb_inspect_rfpack": "orchestration",
 }
 
 _CATEGORY_TAGS: dict[str, tuple[str, ...]] = {

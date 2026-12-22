@@ -42,19 +42,23 @@ Think of **`rfauto-kb`** as **a private, offline library of your past RF designs
 
 ---
 
-## Install (Source Checkout Only)
+## Install: Standalone vs Family (GitHub-Only, No PyPI)
 
-`design-kb` is installed **from a source checkout** (not published to PyPI by project policy):
+`design-kb` is distributed **only from GitHub** (source checkouts and GitHub Release wheels/sdists — permanently **no PyPI** upload).
+
+- **Standalone install** (zero `rfauto`, zero `rfauto-contract`, zero `rfauto-helm` required):
 
 ```bash
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
-pip install -e "."                     # core: catalog, FTS5, structured facets, priors, waveforms
-pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 49-tool profiles)
+pip install -e "."                     # core: catalog, FTS5, structured facets, priors, waveforms, family exchange v1.0
+pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 54-tool profiles)
 pip install -e ".[analytics]"          # + optional DuckDB engine for large analytical aggregations
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and local OCR
 pip install -e ".[all]"                # all permissively licensed optional extras (no AEDT license required)
 ```
+
+- **Family install** (optional peer integration via neutral `.rfpack.zip` / JSON v1.0 contracts or entry points — install peer repos from GitHub Releases or source checkouts only).
 
 Python 3.11+. No model weights are downloaded at runtime.
 
@@ -72,7 +76,11 @@ dkb --home dkb-demo-library serve --port 8780
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
-## What's New in 0.7.1
+## What's New in 0.8.0
+
+- **Neutral Family Interchange v1.0 & `rfauto-helm` Connector (41 built-in connectors)**: added `connectors/rfauto_helm.py` (recognizing `run.json`, `exact_adjoint_helm` `gradients.json`, and `.rfpack.zip` with strict path validation & SHA-256 verification), `family_exchange.py` (`solver_hints.json`, `spec_targets.json`, `.rfpack.zip` inspect/import/export, `diagnose_symptom`, `hygiene_audit`), `query_root_cause_notes` (`?mode=ro`), `POST /api/rfpack/inspect`, `examples/public_arena_60s.py`, GitHub Release workflow (no PyPI), 6 new CLI commands, and 5 new MCP tools (**54 full / 7 compact**).
+
+## Highlights from 0.7.1
 
 - **RFAuto Family Integration Alignment**: exported pre-instantiated `rfauto.priors:rfauto-kb` singleton (`RfAutoKbPrior`, strictly read-only `?mode=ro` over `prior_export.build_prior_spec`); kept cold-start templates unblocked by default in `RfAutoKbGate` (opt-in `require_kb_prior=True` restores strict prior gating); accepted `model_type` alias in `RfAutoKbHook`/`RfAutoKbGate`; updated `contract_bridge` to extract `CheckResult.rule_id`; preserved F-020 substrate/bounds metadata keys and recognized `helm` in `rfauto_common.fidelity_tier`.
 

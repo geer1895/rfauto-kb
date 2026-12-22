@@ -375,6 +375,51 @@ class RfAutoKbPrior:
         }
 
 
+def query_root_cause_notes(
+    kb_home: str | Path | None,
+    root_causes: list[str] | tuple[str, ...] | set[str],
+    *,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """Read-only lookup of approved notes matching ``rfauto-contract`` root causes.
+
+    Never creates ``~/.design-kb`` and returns ``[]`` when no library exists or nothing matches.
+    """
+    if not kb_home or not root_causes:
+        return []
+    home = Path(str(kb_home)).expanduser()
+    db_path = home / "dkb.sqlite3"
+    if not db_path.is_file():
+        return []
+    terms = [str(rc).strip().lower() for rc in root_causes if str(rc).strip()]
+    if not terms:
+        return []
+    cap = max(1, min(int(limit), 20))
+    store = _open_readonly_store(db_path)
+    try:
+        notes = store.list_notes(status="approved", limit=100)
+        matched: list[dict[str, Any]] = []
+        for note in notes:
+            blob = " ".join(
+                str(note.get(key) or "")
+                for key in ("claim", "scope_template", "scope_band", "scope_substrate")
+            ).lower()
+            if any(term in blob for term in terms):
+                matched.append(
+                    {
+                        "note_id": note.get("note_id"),
+                        "claim": note.get("claim"),
+                        "scope_template": note.get("scope_template"),
+                        "scope_band": note.get("scope_band"),
+                    }
+                )
+                if len(matched) >= cap:
+                    break
+        return matched
+    finally:
+        store.close()
+
+
 # Pre-instantiated stateless singletons exported via entry points.
 rfauto_kb_hook = RfAutoKbHook()
 rfauto_kb_gate = RfAutoKbGate()

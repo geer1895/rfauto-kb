@@ -28,6 +28,8 @@ TOOLS = {
     "dkb_failure_radar", "dkb_em_manifold", "dkb_knowledge_gap", "dkb_design_lineage",
     "dkb_auto_dossier", "dkb_bench_diagnose", "dkb_robustness", "dkb_sparam_hygiene", "dkb_compat",
     "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
+    "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
+    "dkb_hygiene_audit", "dkb_inspect_rfpack",
 }
 COMPACT_TOOLS = {
     "dkb_search", "dkb_get", "dkb_case", "dkb_accelerate",

@@ -32,6 +32,7 @@ script disagree.
 | `rfauto_run` | *(by trigger)* | -- | -- | `meta.json` | L1 | Full Parsed & Dialect-Tested | a tuning-run folder (its meta.json is the trigger) as a design run with its points and curves |
 | `rfauto_knowledge` | .yaml, .yml, .json | -- | -- | -- | L1 | Full Parsed & Dialect-Tested | knowledge files of the same tuning tool: templates, rules, verified designs, sensitivity rankings |
 | `rfauto_point` | .csv | -- | -- | `sparams.csv`, `sparameters.csv`, `s_params.csv` | L1 | Full Parsed & Dialect-Tested | an S-parameter table recorded next to such a run, as a curve plus its folder's points |
+| `rfauto_helm` | .zip | -- | -- | `run.json`, `gradients.json` | L1 | Full Parsed & Dialect-Tested | rfauto-helm run.json (v3.0 certificate/plugins), exact_adjoint_helm gradients.json, and portable .rfpack.zip bundles |
 | `pdf` | .pdf | `pypdfium2`, `pdfplumber`, `pypdf`, `rapidocr_onnxruntime`, `docling` | `ocr`, `ocr_max_pages`, `ocr_max_pixels`, `pdf_backend`, `docling_artifacts_dir`, `doc_budget_s` | -- | L1-L3 | Optional Extra | pages, headings, tables and figures; scanned pages go through text recognition (ocr extra); or read through IBM Docling when pdf_backend is "docling" and its artifacts folder exists (docling extra) |
 | `epub` | .epub | `bs4`, `lxml` | -- | -- | L3 | Optional Extra | chapters, headings, tables, figures (steps aside when beautifulsoup4 is missing) |
 | `html` | .html, .htm | `bs4`, `lxml` | -- | -- | L3 | Optional Extra | headings, paragraphs, tables and figures of a page (steps aside when beautifulsoup4 is missing) |

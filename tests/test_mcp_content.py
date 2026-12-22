@@ -27,6 +27,8 @@ TOOLS = {
     "dkb_auto_dossier", "dkb_bench_diagnose", "dkb_robustness", "dkb_sparam_hygiene",
     "dkb_compat",
     "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
+    "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
+    "dkb_hygiene_audit", "dkb_inspect_rfpack",
 }
 SCHEMAD_TOOLS = {
     "dkb_search", "dkb_get", "dkb_context", "dkb_prior_pack",
@@ -35,6 +37,8 @@ SCHEMAD_TOOLS = {
     "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_hypergraph_impact", "dkb_antenna_patterns",
     "dkb_robustness", "dkb_sparam_hygiene", "dkb_compat",
     "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
+    "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
+    "dkb_hygiene_audit", "dkb_inspect_rfpack",
 }
 
 
@@ -230,7 +234,7 @@ async def test_tool_meta_covers_exactly_the_tools_of_the_server(library: Path) -
     note = listed["dkb_record_note"]
     assert note.annotations.read_only_hint is False and note.annotations.destructive_hint is False
     assert note.annotations.idempotent_hint is False  # recorded twice is two notes
-    for name in TOOLS - {"dkb_scan", "dkb_record_note", "dkb_read_file"}:
+    for name in TOOLS - {"dkb_scan", "dkb_record_note", "dkb_read_file", "dkb_hygiene_audit"}:
         assert listed[name].annotations.read_only_hint is True, name
         assert listed[name].annotations.destructive_hint is False, name
     for name in SCHEMAD_TOOLS:
@@ -285,6 +289,11 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
         "dkb_design_brief": {"template": "wilkinson_power_divider"},
         "dkb_convergence": {"solver": "auto", "limit": 50},
         "dkb_compare_parts": {"names": ["RO4350B", "FR4"]},
+        "dkb_solver_hints": {"template": "wilkinson_power_divider"},
+        "dkb_export_targets": {"template": "wilkinson_power_divider"},
+        "dkb_diagnose_symptom": {"symptom": "passivity"},
+        "dkb_hygiene_audit": {"check_physics": False, "quarantine": False},
+        "dkb_inspect_rfpack": {"zip_path": str(library / "missing.rfpack.zip")},
     }
     assert set(arguments) == SCHEMAD_TOOLS
 

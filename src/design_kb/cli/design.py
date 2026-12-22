@@ -1337,3 +1337,164 @@ def register(app: typer.Typer) -> None:
             f"warnings={len(report.get('warnings') or [])}  "
             f"citations={len(report.get('citations') or [])}"
         )
+
+    @app.command("solver-hints")
+    def solver_hints_cmd(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family or case name.")],
+        out: Annotated[Path | None, typer.Option("--out", help="Optional JSON output path.")] = None,
+        limit: Annotated[int, typer.Option("--limit", help="Maximum source assets to list.")] = 10,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Export neutral solver_hints.json (v1.0) from recorded assets (never fabricates physics)."""
+        from ..family_exchange import build_solver_hints
+
+        session: Session = ctx.obj
+        hints = build_solver_hints(session.store(), template, limit=limit)
+        if out is not None:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(hints, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        if json_output or out is None:
+            _emit(hints, True if json_output else False)
+        else:
+            typer.echo(f"solver-hints written to {out}")
+
+    @app.command("export-targets")
+    def export_targets_cmd(
+        ctx: typer.Context,
+        template: Annotated[str, typer.Argument(help="Template family or case name.")],
+        out: Annotated[Path | None, typer.Option("--out", help="Optional JSON output path.")] = None,
+        limit: Annotated[int, typer.Option("--limit", help="Maximum prior points to include.")] = 50,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Export neutral spec_targets.json (v1.0) from recorded assets."""
+        from ..family_exchange import build_spec_targets
+
+        session: Session = ctx.obj
+        targets = build_spec_targets(session.store(), template, limit=limit)
+        if out is not None:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(targets, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        if json_output or out is None:
+            _emit(targets, True if json_output else False)
+        else:
+            typer.echo(f"spec-targets written to {out}")
+
+    @app.command("import-rfpack")
+    def import_rfpack_cmd(
+        ctx: typer.Context,
+        bundle: Annotated[Path, typer.Argument(help="Path to a .rfpack.zip bundle.")],
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Validate and import a neutral .rfpack.zip (v1.0) bundle into the library."""
+        from ..family_exchange import import_rfpack
+
+        session: Session = ctx.obj
+        try:
+            res = import_rfpack(session.store(), bundle)
+        except FileNotFoundError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        if json_output:
+            _emit(res, True)
+            return
+        typer.echo(
+            f"imported {res['source']}: integrity={res['integrity_status']}  assets={len(res['asset_ids'])}"
+        )
+
+    @app.command("export-rfpack")
+    def export_rfpack_cmd(
+        ctx: typer.Context,
+        asset_id: Annotated[str, typer.Argument(help="Library asset ID to export.")],
+        out: Annotated[Path, typer.Option("--out", help="Destination .rfpack.zip path.")],
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Export a library asset as a neutral .rfpack.zip (v1.0) bundle."""
+        from ..family_exchange import export_rfpack
+
+        session: Session = ctx.obj
+        try:
+            res = export_rfpack(session.store(), asset_id, out)
+        except FileNotFoundError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        except (ValueError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        if json_output:
+            _emit(res, True)
+            return
+        typer.echo(f"exported {asset_id} -> {res['out_path']} ({len(res['files'])} sidecars)")
+
+    @app.command("diagnose-symptom")
+    def diagnose_symptom_cmd(
+        ctx: typer.Context,
+        sparam: Annotated[Path | None, typer.Option("--sparam", help="Optional Touchstone file for anomaly cues.")] = None,
+        symptom: Annotated[str | None, typer.Option("--symptom", help="Symptom keywords.")] = None,
+        root_cause: Annotated[str | None, typer.Option("--root-cause", help="Root-cause tag filter.")] = None,
+        limit: Annotated[int, typer.Option("--limit", help="Max matched items.")] = 10,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Match failure archetypes, refuted_by edges, and stored root-cause tags."""
+        from ..family_exchange import diagnose_symptom
+
+        session: Session = ctx.obj
+        try:
+            res = diagnose_symptom(
+                session.store(),
+                sparam_path=sparam,
+                symptom=symptom,
+                root_cause=root_cause,
+                limit=limit,
+            )
+        except FileNotFoundError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        if json_output:
+            _emit(res, True)
+            return
+        typer.echo(
+            f"diagnose-symptom: archetypes={len(res['matched_archetypes'])}  "
+            f"assets={len(res['matching_assets'])}  refuted_edges={len(res['refuted_edges'])}"
+        )
+
+    @app.command("hygiene-audit")
+    def hygiene_audit_cmd(
+        ctx: typer.Context,
+        check_physics: Annotated[
+            bool,
+            typer.Option("--check-physics", help="Optionally audit Touchstone files via rfauto-contract if installed."),
+        ] = False,
+        quarantine: Annotated[
+            bool,
+            typer.Option("--quarantine", help="Tag poison samples in the library (never deletes source files)."),
+        ] = False,
+        limit: Annotated[int, typer.Option("--limit", help="Max rows per section.")] = 200,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Audit missing/corrupt files, convergence failures, coverage gaps, and optional physics checks."""
+        from ..family_exchange import run_hygiene_audit
+
+        session: Session = ctx.obj
+        res = run_hygiene_audit(
+            session.store(),
+            check_physics=check_physics,
+            quarantine=quarantine,
+            limit=limit,
+        )
+        if json_output:
+            _emit(res, True)
+            return
+        typer.echo(
+            f"hygiene-audit: missing_or_corrupt={len(res['missing_or_corrupt'])}  "
+            f"convergence_failures={len(res['convergence_failures'])}  "
+            f"poison={len(res['poison_samples'])}  "
+            f"quarantined={len(res['quarantined_asset_ids'])}  "
+            f"physics={res['physics_audit_status']}"
+        )

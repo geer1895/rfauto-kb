@@ -2306,6 +2306,9 @@ def build_app(
             if parsed.path == "/api/waveforms/sketch-search":
                 self._handle_sketch_search()
                 return
+            if parsed.path == "/api/rfpack/inspect":
+                self._handle_rfpack_inspect()
+                return
             if parsed.path != "/api/verify":
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {parsed.path}"})
                 return
@@ -2509,6 +2512,58 @@ def build_app(
                     "not_a_solver_result": True,
                 },
             )
+
+        def _handle_rfpack_inspect(self) -> None:
+            import base64
+
+            from ..family_exchange import inspect_rfpack, inspect_rfpack_bytes
+
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+                return
+            if length > MAX_POST_BYTES:
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {"error": f"rfpack request body exceeds limit ({MAX_POST_BYTES} bytes)"},
+                )
+                return
+            if length <= 0:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": f"request body must be 1..{MAX_POST_BYTES} bytes"},
+                )
+                return
+            raw = self.rfile.read(length)
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            try:
+                if "application/json" in ctype:
+                    payload = json.loads(raw.decode("utf-8"))
+                    if not isinstance(payload, dict):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "expected JSON object"})
+                        return
+                    if isinstance(payload.get("data_base64"), str):
+                        blob = base64.b64decode(payload["data_base64"], validate=True)
+                        name = str(payload.get("name") or "bundle.rfpack.zip")
+                        report = inspect_rfpack_bytes(blob, source_name=name)
+                    elif isinstance(payload.get("path"), str) and payload["path"].strip():
+                        report = inspect_rfpack(payload["path"].strip())
+                    else:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "expected 'data_base64' or 'path' in JSON body"},
+                        )
+                        return
+                else:
+                    report = inspect_rfpack_bytes(raw, source_name="upload.rfpack.zip")
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except (UnicodeDecodeError, ValueError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, _sanitize_json(report))
 
     server = ThreadingHTTPServer((host, int(port)), Handler)
     return server, store

@@ -17,11 +17,12 @@ from typing import Any
 from .config import DEFAULT_EXCLUDE_DIRS, LibraryConfig
 from .connectors import default_registry
 
-# Exact 40 built-in connector verification depth labels synced with docs/connector_table.py.
+# Exact 41 built-in connector verification depth labels synced with docs/connector_table.py.
 CONNECTOR_VERIFICATION_DEPTH: dict[str, str] = {
     "rfauto_run": "Full Parsed & Dialect-Tested",
     "rfauto_knowledge": "Full Parsed & Dialect-Tested",
     "rfauto_point": "Full Parsed & Dialect-Tested",
+    "rfauto_helm": "Full Parsed & Dialect-Tested",
     "pdf": "Optional Extra",
     "epub": "Optional Extra",
     "html": "Optional Extra",

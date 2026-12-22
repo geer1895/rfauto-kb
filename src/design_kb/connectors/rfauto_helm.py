@@ -1,0 +1,530 @@
+"""First-class connector for ``rfauto-helm`` outputs and portable ``.rfpack.zip`` bundles.
+
+Recognizes three neutral artifacts without importing ``rfauto`` or ``rfauto-helm``:
+
+1. ``run.json`` — ``rfauto-helm`` run manifest (``schema_version == "3.0"`` or
+   ``accuracy_certificate`` / ``active_plugins`` / ``max_var_bound_db`` / ``amr_passes``).
+2. ``gradients.json`` — exact adjoint sensitivity export (``provenance == "exact_adjoint_helm"``).
+3. ``*.rfpack.zip`` — RFAuto Portable Bundle v1 (``manifest.json`` with
+   ``bundle_type == "rfauto_rfpack"``). All ZIP entry paths are strictly validated
+   to reject traversal (``..``), absolute paths, and Windows drive prefixes.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import zipfile
+from collections.abc import Mapping
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from ..contracts import AssetDraft, ExtractContext, Level
+from .rfauto_common import fidelity_tier, load_json, redact
+
+_MAX_JSON_BYTES = 8 * 1024 * 1024
+_MAX_MEMBER_BYTES = 64 * 1024 * 1024
+_MAX_ZIP_MEMBERS = 256
+_HELM_RUN_MARKERS = ("accuracy_certificate", "active_plugins", "max_var_bound_db", "amr_passes")
+_OPTIONAL_RFPACK_FILES = (
+    "accuracy_certificate",
+    "contract_report",
+    "gradients",
+    "kb_provenance",
+    "contract_mask",
+    "corner_manifest",
+)
+
+
+def is_safe_rfpack_path(raw_name: str) -> str | None:
+    """Normalize a ZIP member name to POSIX and reject ``..`` or absolute/drive paths."""
+    if not isinstance(raw_name, str) or not raw_name or "\x00" in raw_name:
+        return None
+    normalized = raw_name.replace("\\", "/")
+    if not normalized.strip("/"):
+        return None
+    if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+        return None
+    pure = PurePosixPath(normalized)
+    if pure.is_absolute() or ".." in pure.parts:
+        return None
+    parts = [part for part in pure.parts if part not in ("", ".")]
+    if not parts or any(part == ".." for part in parts):
+        return None
+    return "/".join(parts)
+
+
+def _is_rfpack_name(path: Path) -> bool:
+    return path.name.lower().endswith(".rfpack.zip")
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, (bool, str, bytes)) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _read_bounded_json(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> tuple[Any, str | None]:
+    if info.file_size > _MAX_JSON_BYTES:
+        return None, f"member {info.filename!r} exceeds {_MAX_JSON_BYTES} bytes"
+    try:
+        raw = zf.read(info)
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    if len(raw) > _MAX_JSON_BYTES:
+        return None, f"member {info.filename!r} exceeds {_MAX_JSON_BYTES} bytes"
+    try:
+        return json.loads(raw.decode("utf-8")), None
+    except (UnicodeDecodeError, ValueError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _sha256_zip_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> str | None:
+    if info.file_size > _MAX_MEMBER_BYTES:
+        return None
+    digest = hashlib.sha256()
+    read_total = 0
+    with zf.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(1 << 20)
+            if not chunk:
+                break
+            read_total += len(chunk)
+            if read_total > _MAX_MEMBER_BYTES:
+                return None
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _extract_seed_anchors(payload: Mapping[str, Any]) -> list[float]:
+    anchors: list[float] = []
+    for source in (payload, payload.get("accuracy_certificate")):
+        if not isinstance(source, Mapping):
+            continue
+        for key in ("seed_anchors_hz", "anchor_freqs_hz", "anchors_hz"):
+            raw = source.get(key)
+            if isinstance(raw, (list, tuple)):
+                for item in raw:
+                    val = _finite_float(item)
+                    if val is not None and val > 0:
+                        anchors.append(val)
+    return sorted(set(anchors))
+
+
+def _band_ghz_from_freqs(freqs_hz: Any) -> list[float] | None:
+    if not isinstance(freqs_hz, (list, tuple)):
+        return None
+    vals = [f for item in freqs_hz if (f := _finite_float(item)) is not None and f > 0]
+    if not vals:
+        return None
+    return [round(min(vals) / 1e9, 6), round(max(vals) / 1e9, 6)]
+
+
+def _extract_ranking(params_block: Any) -> list[dict[str, Any]]:
+    if not isinstance(params_block, Mapping):
+        return []
+    ranked: list[dict[str, Any]] = []
+    for name, entry in params_block.items():
+        if not isinstance(entry, Mapping):
+            continue
+        max_ds = _finite_float(entry.get("max_abs_dS"))
+        mean_s21 = _finite_float(entry.get("mean_abs_dS21"))
+        mean_s11 = _finite_float(entry.get("mean_abs_dS11"))
+        ranked.append(
+            {
+                "param": str(name),
+                "max_abs_dS": max_ds,
+                "mean_abs_dS21": mean_s21,
+                "mean_abs_dS11": mean_s11,
+            }
+        )
+    ranked.sort(key=lambda item: (-(item["max_abs_dS"] if item["max_abs_dS"] is not None else -1.0), item["param"]))
+    return ranked
+
+
+def _is_helm_run_json(data: Any) -> bool:
+    if not isinstance(data, Mapping):
+        return False
+    schema = str(data.get("schema_version") or "").strip()
+    if schema == "3.0":
+        return True
+    return any(key in data for key in _HELM_RUN_MARKERS)
+
+
+def _is_helm_gradients_json(data: Any) -> bool:
+    return isinstance(data, Mapping) and str(data.get("provenance") or "").strip() == "exact_adjoint_helm"
+
+
+def _build_run_draft(
+    data: Mapping[str, Any],
+    *,
+    title: str,
+    locator: str,
+    source_name: str,
+) -> AssetDraft:
+    cert = data.get("accuracy_certificate") if isinstance(data.get("accuracy_certificate"), Mapping) else None
+    template = str(
+        data.get("case")
+        or data.get("template_family")
+        or data.get("template")
+        or data.get("model")
+        or (cert.get("case") if cert else "")
+        or ""
+    ).strip()
+    plugins_raw = data.get("active_plugins")
+    if plugins_raw is None and cert is not None:
+        plugins_raw = cert.get("active_plugins")
+    active_plugins = [str(p) for p in plugins_raw if isinstance(p, str) and p.strip()] if isinstance(plugins_raw, (list, tuple)) else []
+    backend = str(data.get("backend") or (cert.get("backend") if cert else "") or "").strip() or None
+    max_var_bound_db = _finite_float(
+        data.get("max_var_bound_db") if data.get("max_var_bound_db") is not None else (cert.get("max_var_bound_db") if cert else None)
+    )
+    amr_passes = data.get("amr_passes")
+    if amr_passes is None and cert is not None:
+        amr_passes = cert.get("amr_passes")
+    seed_anchors = _extract_seed_anchors(data)
+    band_ghz = data.get("band_ghz") or _band_ghz_from_freqs(data.get("freqs_hz"))
+    adapter = str(data.get("adapter") or data.get("engine") or "rfauto-helm")
+    tier = fidelity_tier(adapter)
+    if tier == "unknown":
+        tier = "helm"
+    run_id = str(data.get("run_id") or data.get("ir_hash") or source_name)
+    fields: dict[str, Any] = {
+        "run_id": run_id,
+        "run_shape": "rfauto_helm_run",
+        "template_family": template or None,
+        "channel": adapter,
+        "fidelity_tier": tier,
+        "real_solver": tier != "fake",
+        "schema_version": str(data.get("schema_version") or (cert.get("schema_version") if cert else "") or ""),
+        "backend": backend,
+        "active_plugins": active_plugins,
+        "max_var_bound_db": max_var_bound_db,
+        "amr_passes": redact(amr_passes) if amr_passes is not None else None,
+        "accuracy_certificate": redact(dict(cert)) if cert is not None else None,
+        "seed_anchors_hz": seed_anchors,
+        "band_ghz": redact(band_ghz) if band_ghz is not None else None,
+        "params": redact(data.get("params")) if isinstance(data.get("params"), Mapping) else None,
+        "outcome": redact(data.get("metrics")) if isinstance(data.get("metrics"), Mapping) else None,
+        "cost": _finite_float(data.get("cost")),
+        "status": str(data.get("status") or "done"),
+        "verdict": str(data.get("verdict") or "not_recorded"),
+    }
+    text_parts = [title, template, backend or "", "rfauto-helm", *active_plugins]
+    if max_var_bound_db is not None:
+        text_parts.append(f"max_var_bound_db {max_var_bound_db:g}")
+    if seed_anchors:
+        text_parts.append("anchors " + " ".join(f"{a:g}" for a in seed_anchors[:10]))
+    return AssetDraft(
+        kind="design_run",
+        title=title,
+        locator=locator,
+        text=" ".join(part for part in text_parts if part),
+        fields=fields,
+        tags=["rfauto", "rfauto_helm", tier, "run_json", *([template] if template else [])],
+        level=Level.PARSED,
+        evidence={"file": source_name},
+    )
+
+
+def _build_gradients_draft(
+    data: Mapping[str, Any],
+    *,
+    title: str,
+    locator: str,
+    source_name: str,
+) -> AssetDraft:
+    template = str(
+        data.get("case") or data.get("template_family") or data.get("template") or ""
+    ).strip()
+    ranking = _extract_ranking(data.get("params"))
+    freqs_hz = [
+        val for item in (data.get("freqs_hz") or ()) if (val := _finite_float(item)) is not None
+    ]
+    top_names = [item["param"] for item in ranking[:10]]
+    fields: dict[str, Any] = {
+        "template_family": template or None,
+        "schema_version": str(data.get("schema_version") or "1.0"),
+        "provenance": "exact_adjoint_helm",
+        "derived": False,
+        "not_a_solver_result": False,
+        "mode": str(data.get("mode") or ""),
+        "freqs_hz": freqs_hz,
+        "params": redact(dict(data.get("params") or {})) if isinstance(data.get("params"), Mapping) else {},
+        "ranking": ranking,
+        "fidelity_tier": "helm",
+        "real_solver": True,
+    }
+    text = " ".join(
+        part
+        for part in (
+            title,
+            template,
+            "exact_adjoint_helm",
+            str(data.get("mode") or ""),
+            *top_names,
+        )
+        if part
+    )
+    return AssetDraft(
+        kind="sensitivity_ranking",
+        title=title,
+        locator=locator,
+        text=text,
+        fields=fields,
+        tags=["rfauto", "rfauto_helm", "exact_adjoint_helm", "sensitivity_ranking"],
+        level=Level.PARSED,
+        evidence={"file": source_name},
+    )
+
+
+def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[str, Any], list[AssetDraft]]:
+    infos = zf.infolist()
+    if len(infos) > _MAX_ZIP_MEMBERS:
+        raise ValueError(f"rfpack contains too many members ({len(infos)} > {_MAX_ZIP_MEMBERS})")
+    member_map: dict[str, zipfile.ZipInfo] = {}
+    for info in infos:
+        if info.is_dir():
+            continue
+        safe = is_safe_rfpack_path(info.filename)
+        if safe is None:
+            raise ValueError(f"unsafe path in rfpack archive: {info.filename!r}")
+        if info.flag_bits & 0x1:
+            raise ValueError(f"encrypted member in rfpack archive: {safe!r}")
+        member_map[safe] = info
+
+    manifest_info = member_map.get("manifest.json")
+    if manifest_info is None:
+        raise ValueError("rfpack archive missing root manifest.json")
+    manifest, err = _read_bounded_json(zf, manifest_info)
+    if err or not isinstance(manifest, Mapping):
+        raise ValueError(f"invalid manifest.json in rfpack: {err or 'not an object'}")
+    if str(manifest.get("bundle_type") or "") != "rfauto_rfpack":
+        raise ValueError(
+            f"unexpected bundle_type in manifest.json: {manifest.get('bundle_type')!r}"
+        )
+
+    touchstone_rel_raw = manifest.get("touchstone")
+    touchstone_rel = is_safe_rfpack_path(touchstone_rel_raw) if isinstance(touchstone_rel_raw, str) and touchstone_rel_raw else None
+    if touchstone_rel_raw and touchstone_rel is None:
+        raise ValueError(f"unsafe touchstone path in manifest.json: {touchstone_rel_raw!r}")
+    expected_sha = str(manifest.get("touchstone_sha256") or "").strip().lower()
+    actual_sha: str | None = None
+    integrity_status = "not_recorded"
+    if touchstone_rel is not None:
+        ts_info = member_map.get(touchstone_rel)
+        if ts_info is None:
+            integrity_status = "missing"
+        else:
+            actual_sha = _sha256_zip_member(zf, ts_info)
+            if actual_sha is None:
+                integrity_status = "unreadable"
+            elif expected_sha:
+                integrity_status = "verified" if actual_sha == expected_sha else "mismatch"
+            else:
+                integrity_status = "unverified"
+
+    extracted_files: dict[str, Any] = {}
+    raw_files = manifest.get("files") if isinstance(manifest.get("files"), Mapping) else {}
+    for key in _OPTIONAL_RFPACK_FILES:
+        rel_raw = raw_files.get(key)
+        if not isinstance(rel_raw, str) or not rel_raw.strip():
+            continue
+        safe_rel = is_safe_rfpack_path(rel_raw)
+        if safe_rel is None:
+            raise ValueError(f"unsafe file path for {key!r} in manifest.json: {rel_raw!r}")
+        info = member_map.get(safe_rel)
+        if info is None:
+            continue
+        payload, jerr = _read_bounded_json(zf, info)
+        if not jerr and isinstance(payload, Mapping):
+            extracted_files[key] = payload
+
+    cert = extracted_files.get("accuracy_certificate")
+    contract_rep = extracted_files.get("contract_report")
+    gradients = extracted_files.get("gradients")
+    kb_prov = extracted_files.get("kb_provenance")
+
+    physics_verified: bool | None = None
+    contract_audit: dict[str, Any] | None = None
+    if isinstance(contract_rep, Mapping):
+        fc = contract_rep.get("forensics_clean")
+        pv = contract_rep.get("physics_verified")
+        if isinstance(pv, bool):
+            physics_verified = pv
+        elif isinstance(fc, bool):
+            physics_verified = fc
+        contract_audit = {
+            "physics_verified": physics_verified,
+            "overall_status": contract_rep.get("overall_status"),
+            "root_causes": list(contract_rep.get("root_causes") or [])
+            if isinstance(contract_rep.get("root_causes"), list)
+            else [],
+            "source": "rfpack",
+        }
+
+    template = str(
+        (cert.get("case") if isinstance(cert, Mapping) else "")
+        or (gradients.get("case") if isinstance(gradients, Mapping) else "")
+        or (kb_prov.get("template") if isinstance(kb_prov, Mapping) else "")
+        or manifest.get("template")
+        or manifest.get("case")
+        or ""
+    ).strip()
+
+    seed_anchors = _extract_seed_anchors(cert or {}) if isinstance(cert, Mapping) else []
+    plugins_raw = cert.get("active_plugins") if isinstance(cert, Mapping) else None
+    active_plugins = (
+        [str(p) for p in plugins_raw if isinstance(p, str) and p.strip()]
+        if isinstance(plugins_raw, (list, tuple))
+        else []
+    )
+    created_by = str(manifest.get("created_by") or "rfauto-helm")
+    tier = fidelity_tier(created_by)
+    if tier == "unknown":
+        tier = "helm" if "helm" in created_by.lower() else "unknown"
+
+    summary: dict[str, Any] = {
+        "schema_version": str(manifest.get("schema_version") or "1.0"),
+        "bundle_type": "rfauto_rfpack",
+        "created_by": created_by,
+        "created_at": manifest.get("created_at"),
+        "touchstone": touchstone_rel,
+        "touchstone_sha256": expected_sha or None,
+        "actual_touchstone_sha256": actual_sha,
+        "integrity_status": integrity_status,
+        "members": sorted(member_map),
+        "present_files": sorted(extracted_files),
+        "template_family": template or None,
+        "active_plugins": active_plugins,
+        "seed_anchors_hz": seed_anchors,
+        "physics_verified": physics_verified,
+        "manifest": redact(dict(manifest)),
+        "accuracy_certificate": redact(dict(cert)) if isinstance(cert, Mapping) else None,
+        "contract_report": redact(dict(contract_rep)) if isinstance(contract_rep, Mapping) else None,
+        "gradients": redact(dict(gradients)) if isinstance(gradients, Mapping) else None,
+        "kb_provenance": redact(dict(kb_prov)) if isinstance(kb_prov, Mapping) else None,
+        "contract_mask": redact(dict(extracted_files["contract_mask"])) if "contract_mask" in extracted_files else None,
+        "corner_manifest": redact(dict(extracted_files["corner_manifest"])) if "corner_manifest" in extracted_files else None,
+    }
+
+    fields: dict[str, Any] = {
+        "run_id": f"rfpack:{Path(source_name).stem}",
+        "run_shape": "rfpack_bundle",
+        "template_family": template or None,
+        "channel": created_by,
+        "fidelity_tier": tier,
+        "real_solver": tier != "fake",
+        "touchstone": touchstone_rel,
+        "touchstone_sha256": expected_sha or None,
+        "actual_touchstone_sha256": actual_sha,
+        "integrity": {"status": integrity_status},
+        "active_plugins": active_plugins,
+        "seed_anchors_hz": seed_anchors,
+        "accuracy_certificate": summary["accuracy_certificate"],
+        "contract_report": summary["contract_report"],
+        "contract_audit": contract_audit,
+        "kb_provenance": summary["kb_provenance"],
+        "rfpack_manifest": summary["manifest"],
+        "present_files": summary["present_files"],
+        "status": "done",
+        "verdict": "not_recorded",
+    }
+    text_parts = [
+        source_name,
+        "rfauto_rfpack",
+        created_by,
+        template,
+        touchstone_rel or "",
+        integrity_status,
+        *active_plugins,
+        *summary["present_files"],
+    ]
+    bundle_draft = AssetDraft(
+        kind="design_run",
+        title=f"{Path(source_name).name} · rfpack",
+        locator="rfpack",
+        text=" ".join(part for part in text_parts if part),
+        fields=fields,
+        tags=["rfauto", "rfauto_helm", "rfpack", "rfpack_bundle", *([template] if template else [])],
+        level=Level.PARSED,
+        evidence={"file": "manifest.json"},
+    )
+    drafts = [bundle_draft]
+    if isinstance(gradients, Mapping) and _is_helm_gradients_json(gradients):
+        drafts.append(
+            _build_gradients_draft(
+                gradients,
+                title=f"{Path(source_name).name} · gradients",
+                locator="rfpack:gradients",
+                source_name=str(raw_files.get("gradients") or "gradients.json"),
+            )
+        )
+    return summary, drafts
+
+
+class RfautoHelmConnector:
+    """Connector for ``rfauto-helm`` ``run.json``, ``gradients.json``, and ``.rfpack.zip``."""
+
+    id = "rfauto_helm"
+    version = "1"
+    extensions = ("zip",)
+    triggers = ("run.json", "gradients.json")
+
+    def accepts(self, path: Path) -> bool:
+        target = Path(path)
+        name = target.name.lower()
+        if _is_rfpack_name(target):
+            return True
+        if name == "run.json":
+            data, err = load_json(target)
+            return not err and _is_helm_run_json(data)
+        if name == "gradients.json":
+            data, err = load_json(target)
+            return not err and _is_helm_gradients_json(data)
+        return False
+
+    def extract(self, ctx: ExtractContext) -> list[AssetDraft]:
+        target = ctx.file.path
+        name = target.name.lower()
+        if _is_rfpack_name(target):
+            try:
+                with zipfile.ZipFile(target, "r") as zf:
+                    _summary, drafts = _parse_rfpack_archive(zf, ctx.file.rel_path or target.name)
+            except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+                raise ValueError(f"invalid rfpack archive {target.name}: {exc}") from exc
+            return drafts
+
+        data, err = load_json(target)
+        if err or not isinstance(data, Mapping):
+            raise ValueError(f"cannot read {target.name}: {err or 'not an object'}")
+        if name == "run.json":
+            if not _is_helm_run_json(data):
+                raise ValueError(f"{target.name} is not an rfauto-helm run.json")
+            folder_label = target.parent.name or target.name
+            return [
+                _build_run_draft(
+                    data,
+                    title=f"{folder_label} · rfauto-helm run",
+                    locator="helm_run",
+                    source_name=target.name,
+                )
+            ]
+        if name == "gradients.json":
+            if not _is_helm_gradients_json(data):
+                raise ValueError(f"{target.name} is not an exact_adjoint_helm gradients.json")
+            folder_label = target.parent.name or target.name
+            return [
+                _build_gradients_draft(
+                    data,
+                    title=f"{folder_label} · exact adjoint gradients",
+                    locator="helm_gradients",
+                    source_name=target.name,
+                )
+            ]
+        raise ValueError(f"unsupported file for rfauto_helm connector: {target.name}")

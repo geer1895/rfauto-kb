@@ -59,7 +59,11 @@ INSTRUCTIONS_FULL = (
     "recommendations read-only, dkb_manifest exposes the orchestrator capability manifest, "
     "dkb_discover_tools discovers MCP tools progressively, dkb_design_brief composes a one-shot "
     "pre-simulation brief, dkb_convergence summarizes HFSS/openEMS convergence telemetry, "
-    "dkb_compare_parts builds citation-locked datasheet comparison matrices, and dkb_record_note "
+    "dkb_compare_parts builds citation-locked datasheet comparison matrices, "
+    "dkb_solver_hints exports neutral solver_hints.json v1.0, dkb_export_targets exports neutral "
+    "spec_targets.json v1.0, dkb_diagnose_symptom matches failure archetypes and refuted_by edges, "
+    "dkb_hygiene_audit inspects library health and optional physics poison samples, "
+    "dkb_inspect_rfpack validates .rfpack.zip bundles read-only, and dkb_record_note "
     "proposes an evidence-checked note for human review. Heavy read tools accept optional "
     "max_tokens to compact oversized responses within a caller budget. Use dkb_verify_citations to check verbatim "
     "quotes and parameter provenance before citing them. Clients invoking on-demand reads or large "
@@ -1708,6 +1712,98 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                     return _apply_budget({"ok": True, **res}, max_tokens)
                 except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc), "parts": names}
+
+        @server.tool()
+        def dkb_solver_hints(
+            template: str,
+            limit: int = 10,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Export neutral solver_hints.json (v1.0) strictly from recorded assets."""
+            from .family_exchange import build_solver_hints
+
+            with lock:
+                try:
+                    res = build_solver_hints(store, template, limit=limit)
+                    return _apply_budget({"ok": True, **res}, max_tokens)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "template": template}
+
+        @server.tool()
+        def dkb_export_targets(
+            template: str,
+            limit: int = 50,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Export neutral spec_targets.json (v1.0) strictly from recorded assets."""
+            from .family_exchange import build_spec_targets
+
+            with lock:
+                try:
+                    res = build_spec_targets(store, template, limit=limit)
+                    return _apply_budget({"ok": True, **res}, max_tokens)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc), "template": template}
+
+        @server.tool()
+        def dkb_diagnose_symptom(
+            sparam_path: str | None = None,
+            symptom: str | None = None,
+            root_cause: str | None = None,
+            limit: int = 10,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Match failure archetypes, refuted_by edges, root-cause tags, and optional S-param cues."""
+            from .family_exchange import diagnose_symptom
+
+            with lock:
+                try:
+                    res = diagnose_symptom(
+                        store,
+                        sparam_path=sparam_path,
+                        symptom=symptom,
+                        root_cause=root_cause,
+                        limit=limit,
+                    )
+                    return _apply_budget({"ok": True, **res}, max_tokens)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_hygiene_audit(
+            check_physics: bool = False,
+            quarantine: bool = False,
+            limit: int = 200,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Audit missing/corrupt files, convergence failures, coverage gaps, and optional physics checks."""
+            from .family_exchange import run_hygiene_audit
+
+            with lock:
+                try:
+                    res = run_hygiene_audit(
+                        store,
+                        check_physics=check_physics,
+                        quarantine=quarantine,
+                        limit=limit,
+                    )
+                    return _apply_budget({"ok": True, **res}, max_tokens)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+
+        @server.tool()
+        def dkb_inspect_rfpack(
+            zip_path: str,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Validate and inspect a portable .rfpack.zip (v1.0) bundle without extracting it."""
+            from .family_exchange import inspect_rfpack
+
+            try:
+                res = inspect_rfpack(zip_path)
+                return _apply_budget(res, max_tokens)
+            except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                return {"ok": False, "error": str(exc), "zip_path": zip_path}
 
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
     register(server, store, lock=lock, profile=profile)

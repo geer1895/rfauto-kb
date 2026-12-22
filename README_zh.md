@@ -42,19 +42,23 @@
 
 ---
 
-## 安装（仅源码检出，不发 PyPI）
+## 安装：独立安装与家族共装（仅 GitHub，永不发 PyPI）
 
-按项目决定，`design-kb` 仅从 GitHub 源码检出安装（永久不向 PyPI 上传）：
+按项目决定，`design-kb` **仅通过 GitHub 分发**（源码检出或 GitHub Release 预编译 wheel/sdist，永久不向 PyPI 上传）。
+
+- **独立安装**（零 `rfauto`、零 `rfauto-contract`、零 `rfauto-helm` 依赖）：
 
 ```bash
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
-pip install -e "."                     # 核心：目录、FTS5、结构化分面、先验、波形指纹
-pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 49 工具模式）
+pip install -e "."                     # 核心：目录、FTS5、结构化分面、先验、波形指纹、中性交换 v1.0
+pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 54 工具模式）
 pip install -e ".[analytics]"          # + 可选 DuckDB 引擎，用于大规模分析聚合
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与本地 OCR
 pip install -e ".[all]"                # 全部宽松许可证可选依赖（不含 AEDT 许可）
 ```
+
+- **家族共装**（通过中性 `.rfpack.zip` / JSON v1.0 契约或可选 entry point 协同；兄弟仓同样仅从 GitHub Release 或源码检出安装）。
 
 要求 Python 3.11+，运行时不下载任何模型权重。
 
@@ -71,6 +75,10 @@ dkb --home dkb-demo-library serve --port 8780
 ```
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
+
+## 0.8.0 主要更新
+
+- **家族中性便携交换 v1.0 与 `rfauto-helm` 连接器（41 个内置连接器）**：新增 `connectors/rfauto_helm.py`（识别 `run.json`、`exact_adjoint_helm` `gradients.json` 与 `.rfpack.zip`，严格防路径穿越并校验 SHA-256）、`family_exchange.py`（`solver_hints.json`、`spec_targets.json`、`.rfpack.zip` 检查/导入/导出、`diagnose_symptom`、`hygiene_audit`）、只读 `query_root_cause_notes`（`?mode=ro`）、`POST /api/rfpack/inspect`、`examples/public_arena_60s.py`、GitHub Release 发布工作流（零 PyPI）、6 条新 CLI 命令与 5 个新 MCP 工具（**full 54 / compact 7**）。
 
 ## 0.7.1 主要更新
 

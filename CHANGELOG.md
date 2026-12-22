@@ -4,6 +4,25 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.8.0 - 2026-12-22
+
+Neutral RFAuto Portable Interchange v1.0, first-class `rfauto-helm` / `.rfpack.zip` connector, release CI workflow (GitHub-only, no PyPI), CLI uninitialized-library hint, root-cause note lookup for `rfauto-contract`, symptom diagnosis & hygiene audit, Loop Bench `POST /api/rfpack/inspect`, 41 built-in connectors, and 54/7 MCP tools.
+
+### Added
+
+- **GitHub Release Workflow (`.github/workflows/release.yml`)**: builds wheel + sdist, verifies wheel build from sdist, generates `SHA256SUMS.txt`, and publishes GitHub Release assets on `v*` tags (zero PyPI/twine upload).
+- **First-Class `rfauto-helm` & `.rfpack.zip` Connector (`connectors/rfauto_helm.py`)**: registered as the 41st built-in connector; recognizes `rfauto-helm` `run.json` (`schema_version == "3.0"` / `accuracy_certificate` / `active_plugins` / `max_var_bound_db` / `amr_passes`), `exact_adjoint_helm` `gradients.json`, and portable `.rfpack.zip` v1.0 bundles with strict path-traversal rejection and SHA-256 verification.
+- **Neutral Family Exchange (`family_exchange.py`)**: `build_solver_hints` (`solver_hints.json` v1.0), `build_spec_targets` (`spec_targets.json` v1.0), `inspect_rfpack`, `inspect_rfpack_bytes`, `import_rfpack`, `export_rfpack`, `diagnose_symptom` (reusing `failure_radar.py`, `refuted_by` edges, stored root-cause tags, and optional S-parameter cues), and `run_hygiene_audit` (missing/corrupt files, convergence failures, coverage gaps, optional `rfauto-contract` physics check, and non-destructive metadata quarantine).
+- **Contract Root-Cause Notes Helper (`plugins/rfauto.py`)**: added read-only `query_root_cause_notes(kb_home, root_causes, limit=3)` (`?mode=ro`, returns `[]` when missing, never creates `~/.design-kb`).
+- **CLI & MCP Expansion**: added `dkb solver-hints`, `dkb export-targets`, `dkb import-rfpack`, `dkb export-rfpack`, `dkb diagnose-symptom`, and `dkb hygiene-audit`; expanded MCP `full` profile from **49 → 54 tools** (`compact` stays **7 tools**) with `dkb_solver_hints`, `dkb_export_targets`, `dkb_diagnose_symptom`, `dkb_hygiene_audit`, and `dkb_inspect_rfpack`.
+- **Loop Bench Endpoint (`web/server.py`)**: added `POST /api/rfpack/inspect` with 16 MiB body cap (`413`), strict CSP, and `allow_nan=False`.
+- **Public 60-Second Arena (`examples/public_arena_60s.py`)**: reproducible synthetic cold-start vs KB-warm-start demo with zero private data.
+
+### Fixed
+
+- **CLI Uninitialized-Library Hint (`cli/common.py`)**: emits a stderr hint when `--home` lacks `dkb.sqlite3` (suggesting sibling `<home>-library` when present) without altering stdout JSON schema.
+- **`ZipExpander` `.rfpack.zip` Routing (`connectors/archive.py`)**: declines `.rfpack.zip` so `RfautoHelmConnector` owns portable bundles cleanly.
+
 ## 0.7.1 - 2026-12-22
 
 Cross-family contract alignment for `rfauto.priors`, cold-start candidate gating, `model_type` compatibility, `rule_id` extraction, and F-020 / `helm` solver recognition.

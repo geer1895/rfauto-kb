@@ -62,7 +62,7 @@ def test_compat_verification_depth_matches_connector_table() -> None:
         sys.path.insert(0, str(repo_root))
     from docs.connector_table import DETAILS
 
-    assert len(CONNECTOR_VERIFICATION_DEPTH) == 40
+    assert len(CONNECTOR_VERIFICATION_DEPTH) == 41
     assert set(CONNECTOR_VERIFICATION_DEPTH) == set(DETAILS)
     for cid, meta in DETAILS.items():
         assert CONNECTOR_VERIFICATION_DEPTH[cid] == meta["depth"], f"mismatch for {cid}"
@@ -382,7 +382,7 @@ def test_mcp_wave29_compat_and_full_count(tmp_path: Path) -> None:
 
         full = build_server(home, profile="full")
         full_tools = {t.name for t in await full.list_tools()}
-        assert len(full_tools) == 49
+        assert len(full_tools) == 54
         assert full_tools == set(TOOL_META)
         assert "dkb_compat" in full_tools
         assert "dkb_compat" in full.instructions

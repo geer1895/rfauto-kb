@@ -52,6 +52,11 @@ DETAILS: dict[str, dict[str, str]] = {
         "depth": "Full Parsed & Dialect-Tested",
         "about": "an S-parameter table recorded next to such a run, as a curve plus its folder's points",
     },
+    "rfauto_helm": {
+        "level": "L1",
+        "depth": "Full Parsed & Dialect-Tested",
+        "about": "rfauto-helm run.json (v3.0 certificate/plugins), exact_adjoint_helm gradients.json, and portable .rfpack.zip bundles",
+    },
     "pdf": {
         "level": "L1-L3",
         "depth": "Optional Extra",

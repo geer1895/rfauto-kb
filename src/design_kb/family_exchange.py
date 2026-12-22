@@ -1,0 +1,704 @@
+"""Neutral RFAuto family interchange contracts (v1.0) and hygiene/diagnosis helpers.
+
+Pure standard library at import time: zero hard dependencies on ``rfauto``,
+``rfauto-contract``, or ``rfauto-helm``. All derived outputs explicitly carry
+``derived=True`` and ``not_a_solver_result=True`` and never fabricate physics
+values or solver verdicts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import math
+import statistics
+import zipfile
+from collections import Counter
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from .connectors.rfauto_helm import _parse_rfpack_archive, is_safe_rfpack_path
+from .failure_radar import build_failure_radar
+from .store import Store
+
+SCHEMA_VERSION = "1.0"
+_MAX_RFPACK_BYTES = 16 * 1024 * 1024
+_DEFAULT_HELM_PLUGINS = ("fast_sparse_waveport",)
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, (bool, str, bytes)) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _norm_template(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _matches_template(fields: Mapping[str, Any], wanted_norm: str) -> bool:
+    if not wanted_norm:
+        return True
+    for key in ("template_family", "template", "case", "model", "model_type"):
+        cand = _norm_template(fields.get(key))
+        if cand and (cand == wanted_norm or wanted_norm in cand or cand in wanted_norm):
+            return True
+    return False
+
+
+def _extract_s11_s21_from_fields(fields: Mapping[str, Any]) -> tuple[float | None, float | None]:
+    outcome = fields.get("outcome") if isinstance(fields.get("outcome"), Mapping) else {}
+    metrics = fields.get("metrics_recorded") if isinstance(fields.get("metrics_recorded"), Mapping) else {}
+    s11: float | None = None
+    s21: float | None = None
+    for source in (fields, outcome, metrics):
+        for key, raw in source.items():
+            low = str(key).lower()
+            if s11 is None and ("s11_max_db" in low or "s11_db_max" in low):
+                s11 = _finite_float(raw)
+            if s21 is None and ("s21_min_db" in low or "s21_db_min" in low):
+                s21 = _finite_float(raw)
+    return s11, s21
+
+
+def _extract_band_ghz(fields: Mapping[str, Any]) -> list[float] | None:
+    raw = fields.get("band_ghz") or fields.get("freq_range_ghz")
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        lo, hi = _finite_float(raw[0]), _finite_float(raw[1])
+        if lo is not None and hi is not None and lo <= hi:
+            return [lo, hi]
+    return None
+
+
+def _extract_anchors_hz(fields: Mapping[str, Any]) -> list[float]:
+    out: list[float] = []
+    for source in (fields, fields.get("accuracy_certificate")):
+        if not isinstance(source, Mapping):
+            continue
+        for key in ("seed_anchors_hz", "anchor_freqs_hz", "anchors_hz"):
+            raw = source.get(key)
+            if isinstance(raw, (list, tuple)):
+                for item in raw:
+                    val = _finite_float(item)
+                    if val is not None and val > 0:
+                        out.append(val)
+    if not out:
+        band = _extract_band_ghz(fields)
+        if band is not None:
+            mid_hz = 0.5 * (band[0] + band[1]) * 1e9
+            if mid_hz > 0:
+                out.append(mid_hz)
+    return out
+
+
+def build_solver_hints(
+    store: Store,
+    template: str,
+    *,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Build neutral ``solver_hints.json`` v1.0 strictly from recorded assets (read-only safe)."""
+    tpl = str(template or "").strip()
+    tpl_norm = tpl.lower()
+    cap = max(1, min(int(limit), 100))
+
+    plugin_counts: Counter[str] = Counter()
+    anchors_hz: list[float] = []
+    source_asset_ids: list[str] = []
+
+    rows = store.conn.execute(
+        "SELECT asset_id, fields_json FROM assets WHERE kind IN ('design_run', 'design_point', 's_param') ORDER BY created_at DESC"
+    )
+    for row in rows:
+        fields = json.loads(row["fields_json"] or "{}")
+        if not isinstance(fields, Mapping) or not _matches_template(fields, tpl_norm):
+            continue
+        audit = fields.get("contract_audit")
+        if isinstance(audit, Mapping) and audit.get("physics_verified") is False:
+            continue
+        aid = str(row["asset_id"])
+        plugins_raw = fields.get("active_plugins")
+        if plugins_raw is None and isinstance(fields.get("accuracy_certificate"), Mapping):
+            plugins_raw = fields["accuracy_certificate"].get("active_plugins")
+        if isinstance(plugins_raw, (list, tuple)):
+            for p in plugins_raw:
+                if isinstance(p, str) and p.strip():
+                    plugin_counts[p.strip()] += 1
+        found_anchors = _extract_anchors_hz(fields)
+        for freq in found_anchors:
+            if len(anchors_hz) < 64:
+                anchors_hz.append(freq)
+        if (plugins_raw or found_anchors) and len(source_asset_ids) < cap:
+            source_asset_ids.append(aid)
+
+    recommended_plugins = (
+        [name for name, _cnt in plugin_counts.most_common(8)]
+        if plugin_counts
+        else list(_DEFAULT_HELM_PLUGINS)
+    )
+    # Deduplicate anchors while keeping deterministic sorted order.
+    dedup_anchors = sorted({round(val, 3) for val in anchors_hz if math.isfinite(val) and val > 0})[:16]
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "derived": True,
+        "not_a_solver_result": True,
+        "template": tpl,
+        "recommended_plugins": recommended_plugins,
+        "seed_anchors_hz": dedup_anchors,
+        "source_asset_ids": source_asset_ids,
+    }
+
+
+def build_spec_targets(
+    store: Store,
+    template: str,
+    *,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Build neutral ``spec_targets.json`` v1.0 strictly from recorded assets (read-only safe)."""
+    tpl = str(template or "").strip()
+    tpl_norm = tpl.lower()
+    cap = max(1, min(int(limit), 200))
+
+    s11_vals: list[float] = []
+    s21_vals: list[float] = []
+    band_lows: list[float] = []
+    band_highs: list[float] = []
+    prior_points: list[dict[str, Any]] = []
+
+    rows = store.conn.execute(
+        "SELECT asset_id, title, fields_json FROM assets WHERE kind IN ('design_run', 'design_point', 'verified_design') ORDER BY created_at DESC"
+    )
+    for row in rows:
+        fields = json.loads(row["fields_json"] or "{}")
+        if not isinstance(fields, Mapping) or not _matches_template(fields, tpl_norm):
+            continue
+        audit = fields.get("contract_audit")
+        pv: bool | None = None
+        if isinstance(audit, Mapping) and isinstance(audit.get("physics_verified"), bool):
+            pv = audit["physics_verified"]
+        elif isinstance(fields.get("physics_verified"), bool):
+            pv = fields["physics_verified"]
+        if pv is False:
+            continue
+
+        s11, s21 = _extract_s11_s21_from_fields(fields)
+        if s11 is not None:
+            s11_vals.append(s11)
+        if s21 is not None:
+            s21_vals.append(s21)
+
+        band = _extract_band_ghz(fields)
+        if band is not None:
+            band_lows.append(band[0])
+            band_highs.append(band[1])
+
+        if len(prior_points) < cap:
+            f_ghz: float | None = None
+            bw_frac: float | None = None
+            if band is not None:
+                f_mid = 0.5 * (band[0] + band[1])
+                f_ghz = round(f_mid, 6)
+                if f_mid > 0 and band[1] > band[0]:
+                    bw_frac = round((band[1] - band[0]) / f_mid, 6)
+            else:
+                params = fields.get("params")
+                if isinstance(params, Mapping):
+                    f_ghz = _finite_float(params.get("f0_ghz"))
+            q_loaded = _finite_float(fields.get("q_loaded"))
+            if f_ghz is not None or s11 is not None or s21 is not None:
+                prior_points.append(
+                    {
+                        "label": str(fields.get("run_id") or row["asset_id"]),
+                        "f_ghz": f_ghz,
+                        "bw_frac": bw_frac,
+                        "il_db": round(-s21, 4) if s21 is not None else None,
+                        "rl_db": round(-s11, 4) if s11 is not None else None,
+                        "q_loaded": q_loaded,
+                        "physics_verified": pv,
+                    }
+                )
+
+    band_out: list[float] | None = None
+    if band_lows and band_highs:
+        band_out = [round(statistics.median(band_lows), 6), round(statistics.median(band_highs), 6)]
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "derived": True,
+        "not_a_solver_result": True,
+        "template": tpl,
+        "band_ghz": band_out,
+        "s11_max_db_p50": round(statistics.median(s11_vals), 4) if s11_vals else None,
+        "s21_min_db_p50": round(statistics.median(s21_vals), 4) if s21_vals else None,
+        "prior_points": prior_points,
+    }
+
+
+def inspect_rfpack_bytes(data: bytes, *, source_name: str = "bundle.rfpack.zip") -> dict[str, Any]:
+    """Validate and inspect an ``.rfpack.zip`` bundle entirely in memory."""
+    if len(data) > _MAX_RFPACK_BYTES:
+        raise ValueError(f"rfpack exceeds limit ({_MAX_RFPACK_BYTES} bytes)")
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            summary, _drafts = _parse_rfpack_archive(zf, source_name)
+    except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+        raise ValueError(f"invalid rfpack zip archive: {exc}") from exc
+    return {
+        "ok": True,
+        "source": source_name,
+        **summary,
+    }
+
+
+def inspect_rfpack(zip_path: str | Path) -> dict[str, Any]:
+    """Validate and inspect an ``.rfpack.zip`` file on disk without extracting it."""
+    target = Path(zip_path)
+    if not target.is_file():
+        raise FileNotFoundError(f"rfpack file not found: {target}")
+    size = target.stat().st_size
+    if size > _MAX_RFPACK_BYTES:
+        raise ValueError(f"rfpack exceeds limit ({_MAX_RFPACK_BYTES} bytes)")
+    try:
+        with zipfile.ZipFile(target, "r") as zf:
+            summary, _drafts = _parse_rfpack_archive(zf, target.name)
+    except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+        raise ValueError(f"invalid rfpack zip archive: {exc}") from exc
+    return {
+        "ok": True,
+        "source": target.name,
+        **summary,
+    }
+
+
+def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
+    """Inspect and persist an ``.rfpack.zip`` bundle into ``store``."""
+    target = Path(zip_path)
+    if not target.is_file():
+        raise FileNotFoundError(f"rfpack file not found: {target}")
+    raw = target.read_bytes()
+    if len(raw) > _MAX_RFPACK_BYTES:
+        raise ValueError(f"rfpack exceeds limit ({_MAX_RFPACK_BYTES} bytes)")
+    sha = hashlib.sha256(raw).hexdigest()
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+            summary, drafts = _parse_rfpack_archive(zf, target.name)
+    except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+        raise ValueError(f"invalid rfpack zip archive: {exc}") from exc
+
+    file_key = f"rfpack:{sha[:16]}"
+    now = datetime.now(UTC).isoformat()
+    store.conn.execute(
+        "INSERT OR IGNORE INTO roots (id, name, path, nda, options_json, added_at) VALUES (?, ?, ?, 0, '{}', ?)",
+        ("__rfpack__", "__rfpack__", "virtual://rfpack", now),
+    )
+    store.conn.execute(
+        """
+        INSERT INTO files (
+            file_id, root_id, rel_path, name, ext, size, mtime_ns, content_sha256,
+            container, depth, connector_id, connector_version, level, status, n_assets,
+            scanned_at, extracted_at
+        ) VALUES (?, '__rfpack__', ?, ?, 'zip', ?, 0, ?, NULL, 0, 'rfauto_helm', '1', 1, 'ok', ?, ?, ?)
+        ON CONFLICT(root_id, rel_path) DO UPDATE SET
+            content_sha256 = excluded.content_sha256,
+            size = excluded.size,
+            n_assets = excluded.n_assets,
+            extracted_at = excluded.extracted_at
+        """,
+        (file_key, target.name, target.name, len(raw), sha, len(drafts), now, now),
+    )
+    asset_ids = store.replace_assets(
+        file_key,
+        drafts,
+        content_sha256=sha,
+        connector_id="rfauto_helm",
+        connector_version="1",
+    )
+    store.commit()
+    return {
+        "ok": True,
+        "source": target.name,
+        "bundle_sha256": sha,
+        "integrity_status": summary["integrity_status"],
+        "asset_ids": asset_ids,
+        "present_files": summary["present_files"],
+        "template_family": summary["template_family"],
+    }
+
+
+def _resolve_asset_touchstone(store: Store, asset: Mapping[str, Any]) -> Path | None:
+    for entry in asset.get("files") or ():
+        root_name = entry.get("root")
+        rel_path = entry.get("rel_path")
+        if not isinstance(root_name, str) or not isinstance(rel_path, str):
+            continue
+        if not rel_path.lower().endswith((".s1p", ".s2p", ".s3p", ".s4p", ".ts")):
+            continue
+        row = store.conn.execute("SELECT path FROM roots WHERE name = ?", (root_name,)).fetchone()
+        if row is None:
+            continue
+        candidate = (Path(row["path"]) / rel_path).resolve()
+        root_dir = Path(row["path"]).resolve()
+        if (root_dir in candidate.parents or candidate == root_dir) and candidate.is_file():
+            return candidate
+    return None
+
+
+def export_rfpack(
+    store: Store,
+    asset_id: str,
+    out_zip: str | Path,
+    *,
+    kb_provenance: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Export a library asset as a neutral ``.rfpack.zip`` v1.0 bundle."""
+    asset = store.get_asset(asset_id)
+    if asset is None:
+        raise FileNotFoundError(f"asset not found: {asset_id}")
+    fields = asset.get("fields") if isinstance(asset.get("fields"), Mapping) else {}
+    dest = Path(out_zip)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    touchstone_path = _resolve_asset_touchstone(store, asset)
+    ts_arcname: str | None = None
+    ts_sha: str | None = None
+    files_map: dict[str, str] = {}
+    payloads: dict[str, bytes] = {}
+
+    if touchstone_path is not None:
+        safe_ts = is_safe_rfpack_path(touchstone_path.name) or "nominal.s2p"
+        ts_bytes = touchstone_path.read_bytes()
+        ts_arcname = safe_ts
+        ts_sha = hashlib.sha256(ts_bytes).hexdigest()
+        payloads[safe_ts] = ts_bytes
+
+    def _attach_json(key: str, arcname: str, obj: Any) -> None:
+        if obj is None:
+            return
+        safe_name = is_safe_rfpack_path(arcname)
+        if safe_name is None:
+            raise ValueError(f"unsafe rfpack export path: {arcname!r}")
+        files_map[key] = safe_name
+        payloads[safe_name] = json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+
+    _attach_json("accuracy_certificate", "accuracy_certificate.json", fields.get("accuracy_certificate"))
+    _attach_json("contract_report", "contract_report.json", fields.get("contract_report") or fields.get("contract_audit"))
+    _attach_json("gradients", "gradients.json", fields.get("gradients"))
+    _attach_json("contract_mask", "contract_mask.json", fields.get("contract_mask"))
+    _attach_json("corner_manifest", "corner_manifest.json", fields.get("corner_manifest"))
+
+    prov: dict[str, Any] = {
+        "asset_id": asset_id,
+        "kind": asset.get("kind"),
+        "title": asset.get("title"),
+        "template": fields.get("template_family") or fields.get("template"),
+        "fidelity_tier": fields.get("fidelity_tier"),
+        "exported_at": datetime.now(UTC).isoformat(),
+    }
+    if isinstance(kb_provenance, Mapping):
+        prov.update(dict(kb_provenance))
+    _attach_json("kb_provenance", "kb_provenance.json", prov)
+
+    manifest: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "bundle_type": "rfauto_rfpack",
+        "created_by": "rfauto-kb",
+        "created_at": datetime.now(UTC).isoformat(),
+        "touchstone": ts_arcname,
+        "touchstone_sha256": ts_sha,
+        "files": files_map,
+    }
+    payloads["manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for arcname in sorted(payloads):
+            zf.writestr(arcname, payloads[arcname])
+
+    return {
+        "ok": True,
+        "asset_id": asset_id,
+        "out_path": str(dest),
+        "touchstone": ts_arcname,
+        "touchstone_sha256": ts_sha,
+        "files": files_map,
+        "schema_version": SCHEMA_VERSION,
+    }
+
+
+def diagnose_symptom(
+    store: Store,
+    *,
+    sparam_path: str | Path | None = None,
+    symptom: str | None = None,
+    root_cause: str | None = None,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Match symptoms, root-cause tags, ``refuted_by`` edges, and optional Touchstone cues."""
+    cap = max(1, min(int(limit), 50))
+    radar = build_failure_radar(store, max_clusters=cap)
+    terms: list[str] = []
+    for raw in (symptom, root_cause):
+        if isinstance(raw, str) and raw.strip():
+            terms.extend(t.strip().lower() for t in raw.replace(",", " ").split() if t.strip())
+
+    sparam_cues: dict[str, Any] | None = None
+    if sparam_path is not None:
+        target = Path(sparam_path)
+        if not target.is_file():
+            raise FileNotFoundError(f"S-parameter file not found: {target}")
+        from .sparam_hygiene import inspect_sparam_file
+
+        hygiene = inspect_sparam_file(target)
+        raw_flags = hygiene.get("flags")
+        flag_list: list[str] = []
+        if isinstance(raw_flags, Mapping):
+            flag_list = [str(k) for k, v in raw_flags.items() if v]
+        elif isinstance(raw_flags, (list, tuple)):
+            flag_list = [str(x) for x in raw_flags if x]
+        sparam_cues = {
+            "file": target.name,
+            "n_ports": hygiene.get("n_ports"),
+            "n_points": hygiene.get("n_points"),
+            "flags": flag_list,
+            "is_health_verdict": False,
+        }
+        for flag in flag_list:
+            if flag.strip():
+                terms.append(flag.strip().lower())
+
+    uniq_terms = list(dict.fromkeys(terms))
+
+    matched_archetypes: list[dict[str, Any]] = []
+    for arch in radar.get("archetypes") or ():
+        blob = json.dumps(arch, ensure_ascii=False).lower()
+        if not uniq_terms or any(term in blob for term in uniq_terms):
+            matched_archetypes.append(arch)
+
+    refuted_edges: list[dict[str, Any]] = []
+    try:
+        edge_rows = store.conn.execute(
+            "SELECT src_id, dst_id, rel, weight, source_method FROM asset_edges WHERE rel = 'refuted_by' LIMIT ?",
+            (cap,),
+        ).fetchall()
+        for row in edge_rows:
+            refuted_edges.append(
+                {
+                    "src_id": row["src_id"],
+                    "dst_id": row["dst_id"],
+                    "rel": row["rel"],
+                    "weight": row["weight"],
+                    "method": row["source_method"],
+                }
+            )
+    except Exception:
+        refuted_edges = []
+
+    matching_assets: list[dict[str, Any]] = []
+    rows = store.conn.execute(
+        "SELECT asset_id, kind, title, text, fields_json FROM assets ORDER BY created_at DESC LIMIT 300"
+    )
+    for row in rows:
+        fields = json.loads(row["fields_json"] or "{}")
+        audit = fields.get("contract_audit") if isinstance(fields.get("contract_audit"), Mapping) else {}
+        rc_list = audit.get("root_causes") if isinstance(audit.get("root_causes"), list) else []
+        failed_checks = audit.get("failed_checks") if isinstance(audit.get("failed_checks"), list) else []
+        if not rc_list and not failed_checks and audit.get("physics_verified") is not False:
+            continue
+        blob = " ".join([str(row["title"]), str(row["text"]), " ".join(map(str, rc_list)), " ".join(map(str, failed_checks))]).lower()
+        if not uniq_terms or any(term in blob for term in uniq_terms):
+            matching_assets.append(
+                {
+                    "asset_id": row["asset_id"],
+                    "kind": row["kind"],
+                    "title": row["title"],
+                    "root_causes": rc_list,
+                    "failed_checks": failed_checks,
+                }
+            )
+            if len(matching_assets) >= cap:
+                break
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+        "terms": uniq_terms,
+        "sparam_cues": sparam_cues,
+        "matched_archetypes": matched_archetypes[:cap],
+        "matching_assets": matching_assets,
+        "refuted_edges": refuted_edges,
+        "n_failures_scanned": radar.get("n_failures_scanned", 0),
+    }
+
+
+def run_hygiene_audit(
+    store: Store,
+    *,
+    check_physics: bool = False,
+    quarantine: bool = False,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Audit library files, convergence failures, coverage gaps, and optional physics checks."""
+    cap = max(1, min(int(limit), 1000))
+    missing_or_corrupt: list[dict[str, Any]] = []
+    convergence_failures: list[dict[str, Any]] = []
+    poison_samples: list[dict[str, Any]] = []
+    quarantined_ids: list[str] = []
+
+    file_rows = store.conn.execute(
+        "SELECT file_id, rel_path, status, error FROM files WHERE status IN ('missing', 'failed') LIMIT ?",
+        (cap,),
+    ).fetchall()
+    for row in file_rows:
+        missing_or_corrupt.append(
+            {
+                "file_id": row["file_id"],
+                "rel_path": row["rel_path"],
+                "status": row["status"],
+                "error": row["error"],
+            }
+        )
+
+    asset_rows = store.conn.execute(
+        "SELECT asset_id, kind, title, fields_json, tags_json FROM assets ORDER BY created_at DESC LIMIT ?",
+        (cap,),
+    ).fetchall()
+    templates_seen: Counter[str] = Counter()
+    for row in asset_rows:
+        aid = str(row["asset_id"])
+        fields = json.loads(row["fields_json"] or "{}")
+        if not isinstance(fields, Mapping):
+            continue
+        tpl = str(fields.get("template_family") or fields.get("template") or "").strip()
+        if tpl:
+            templates_seen[tpl] += 1
+        status = str(fields.get("status") or "").lower()
+        if status in ("diverged", "crash", "timeout", "error", "failed"):
+            convergence_failures.append(
+                {
+                    "asset_id": aid,
+                    "title": row["title"],
+                    "status": status,
+                    "template": tpl or None,
+                }
+            )
+        audit = fields.get("contract_audit") if isinstance(fields.get("contract_audit"), Mapping) else {}
+        if audit.get("physics_verified") is False:
+            poison_samples.append(
+                {
+                    "asset_id": aid,
+                    "title": row["title"],
+                    "source": "stored_audit",
+                    "failed_checks": list(audit.get("failed_checks") or []),
+                    "root_causes": list(audit.get("root_causes") or []),
+                }
+            )
+
+    physics_audit_status = "skipped"
+    if check_physics:
+        import importlib.util
+
+        if importlib.util.find_spec("rfauto_contract") is None:
+            physics_audit_status = "rfauto_contract_unavailable"
+        else:
+            from .contract_bridge import audit_touchstone
+
+            physics_audit_status = "ran"
+            seen_poison = {item["asset_id"] for item in poison_samples}
+            for row in asset_rows:
+                aid = str(row["asset_id"])
+                if aid in seen_poison or row["kind"] not in ("s_param", "design_run"):
+                    continue
+                asset = store.get_asset(aid)
+                if asset is None:
+                    continue
+                ts_path = _resolve_asset_touchstone(store, asset)
+                if ts_path is None:
+                    continue
+                verdict = audit_touchstone(ts_path, allow_cli_fallback=False)
+                if verdict.get("physics_verified") is False:
+                    poison_samples.append(
+                        {
+                            "asset_id": aid,
+                            "title": row["title"],
+                            "source": "rfauto_contract",
+                            "failed_checks": list(verdict.get("failed_checks") or []),
+                            "root_causes": list(verdict.get("root_causes") or []),
+                        }
+                    )
+                    seen_poison.add(aid)
+
+    if quarantine and poison_samples:
+        now = datetime.now(UTC).isoformat()
+        for sample in poison_samples:
+            aid = sample["asset_id"]
+            row = store.conn.execute(
+                "SELECT fields_json, tags_json FROM assets WHERE asset_id = ?", (aid,)
+            ).fetchone()
+            if row is None:
+                continue
+            fields = json.loads(row["fields_json"] or "{}")
+            tags = json.loads(row["tags_json"] or "[]")
+            if not isinstance(fields, dict):
+                fields = {}
+            if not isinstance(tags, list):
+                tags = []
+            fields["quarantine"] = {
+                "quarantined": True,
+                "reason": sample.get("failed_checks") or sample.get("root_causes") or ["physics_verified_false"],
+                "source": sample.get("source"),
+                "recorded_at": now,
+            }
+            if "quarantined" not in tags:
+                tags.append("quarantined")
+            store.conn.execute(
+                "UPDATE assets SET fields_json = ?, tags_json = ? WHERE asset_id = ?",
+                (
+                    json.dumps(fields, ensure_ascii=False),
+                    json.dumps(tags, ensure_ascii=False),
+                    aid,
+                ),
+            )
+            quarantined_ids.append(aid)
+        store.commit()
+
+    coverage_gaps = [
+        {"template": tpl, "count": cnt, "gap": "sparse_samples"}
+        for tpl, cnt in sorted(templates_seen.items())
+        if cnt < 3
+    ]
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "derived": True,
+        "not_a_solver_result": True,
+        "physics_audit_status": physics_audit_status,
+        "missing_or_corrupt": missing_or_corrupt,
+        "convergence_failures": convergence_failures,
+        "coverage_gaps": coverage_gaps,
+        "poison_samples": poison_samples,
+        "quarantined_asset_ids": quarantined_ids,
+        "source_files_deleted": False,
+    }
+
+
+__all__ = [
+    "SCHEMA_VERSION",
+    "build_solver_hints",
+    "build_spec_targets",
+    "diagnose_symptom",
+    "export_rfpack",
+    "import_rfpack",
+    "inspect_rfpack",
+    "inspect_rfpack_bytes",
+    "run_hygiene_audit",
+]
