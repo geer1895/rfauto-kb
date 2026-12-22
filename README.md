@@ -72,7 +72,11 @@ dkb --home dkb-demo-library serve --port 8780
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
-## What's New in 0.7.0
+## What's New in 0.7.1
+
+- **RFAuto Family Integration Alignment**: exported pre-instantiated `rfauto.priors:rfauto-kb` singleton (`RfAutoKbPrior`, strictly read-only `?mode=ro` over `prior_export.build_prior_spec`); kept cold-start templates unblocked by default in `RfAutoKbGate` (opt-in `require_kb_prior=True` restores strict prior gating); accepted `model_type` alias in `RfAutoKbHook`/`RfAutoKbGate`; updated `contract_bridge` to extract `CheckResult.rule_id`; preserved F-020 substrate/bounds metadata keys and recognized `helm` in `rfauto_common.fidelity_tier`.
+
+## Highlights from 0.7.0
 
 - **Optional DuckDB `[analytics]` & Vectorized EM Manifold**: opt-in `pip install -e ".[analytics]"` (`duckdb_bridge.py`) with threshold-based automatic routing, offline-safe `LOAD sqlite`, `duckdb_knowledge_gap_agg`, safe read-only external CSV/Parquet joins, and `benchmark_duckdb_vs_sqlite`; vectorized `em_manifold.py` (tuple fetching, `O(M)` sibling template backfill, JSON1 SQL extraction, top-K `shape_invariants`, lazy NumPy distance matrix).
 - **Multilingual, MUVERA FDE & Exact Sparse Retrieval**: cross-lingual anchor fusion, concise-CJK alias BM25, bounded `sibling_drilldown`, `LONG_EN` Stage-1 high-IDF FTS turbo, `muvera.py` (MUVERA FDE asymmetric sum-vs-mean encoding approximating ColBERT MaxSim), and `SparseInvertedIndex` with exact MaxScore/WAND early termination.

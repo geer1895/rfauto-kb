@@ -72,7 +72,11 @@ dkb --home dkb-demo-library serve --port 8780
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
 
-## 0.7.0 主要更新
+## 0.7.1 主要更新
+
+- **RFAuto 家族联调契约对齐**：新增导出 `rfauto.priors:rfauto-kb` 预实例化单例（`RfAutoKbPrior`，严格只读 `?mode=ro` 复用 `prior_export.build_prior_spec`）；修复 `RfAutoKbGate` 冷启动默认不误杀无先验新拓扑（仅 `require_kb_prior=True` 时严格要求历史先验）；`RfAutoKbHook`/`RfAutoKbGate` 兼容 `model_type` 键；`contract_bridge` 优先提取 `CheckResult.rule_id`；`rfauto_common` 保留 F-020 衬底/边界键并在 `fidelity_tier` 中识别 `helm`。
+
+## 0.7.0 亮点回顾
 
 - **可选 DuckDB `[analytics]` 与向量化电磁流形**：新增可选 `pip install -e ".[analytics]"`（`duckdb_bridge.py`），支持阈值自动路由、离线安全 `LOAD sqlite`、`duckdb_knowledge_gap_agg`、只读外部 CSV/Parquet 联合查询与 `benchmark_duckdb_vs_sqlite`；全面向量化 `em_manifold.py`（元组读取、`O(M)` 兄弟模板回填、JSON1 SQL 提取、top-K `shape_invariants` 与惰性 NumPy 距离矩阵）。
 - **跨语言、中文别名、MUVERA FDE 与精确稀疏检索**：加入跨语言锚点融合、精简中文别名 BM25、有界 `sibling_drilldown`、`LONG_EN` Stage-1 高 IDF FTS 加速、`muvera.py`（近似 ColBERT MaxSim 的 MUVERA FDE 非对称 sum-vs-mean 编码），以及带精确 MaxScore/WAND 提前终止的 `SparseInvertedIndex`。
