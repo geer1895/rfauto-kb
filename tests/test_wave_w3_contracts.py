@@ -79,7 +79,7 @@ def _add_asset_in_root(
 
 
 def test_version_is_060() -> None:
-    assert __version__ == "0.8.0"
+    assert __version__ == "1.0.0rc1"
 
 
 def test_wilson_lcb_math_and_ranking() -> None:

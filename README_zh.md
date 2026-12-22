@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了纯标准库 GRPO / RLVR 验证器加权多步闭环修复轨迹课程编译器（`design_kb.trajectory_export`，`format="grpo"` / `"rlvr"`，完整 6 步链 `spec -> solve -> root_cause -> kb_diagnosis -> fix -> verify`、Group Rollout 零均值标准化优势 `group_advantage`、连续裕量奖励与 `exit_code == 2` 硬惩罚 `-1.0`、`accuracy_certificate` 置信权重 `[0.25, 1.0]` 及 `difficulty_tier` 分级）；优化了 Loop Bench `4 Verify` 页面 `#vCausalSym` 输入框宽度（`960x800` / `1280x900` 下中英文占位符完整显示）并新增 `GRPO` 轨迹预览；以及对于版本文档与元数据实现了更改（保持 NDA 硬排除与 0 字节拒写防线、核心必选依赖严格为 2 项 `typer`/`pyyaml` 与 MCP 三路相等 `56` `full` / `7` `compact`）。目前版本 v0.8.0。
+更新日志：本次候选正式版（`v1.0.0rc1`）完成了 W1–W5 全波次收敛整合：`.rfkb-pack v3` 五表无损往返与只读联邦增量游标/4 策略冲突消解、Buckingham-Pi 色散尺度不变检索（`Hammerstad-Jensen` + `Kirschning-Jansen`）、纯标准库复数 Loewner/VF 与折叠 `N+2` 耦合矩阵 `M_ij`、Wilson 95% LCB 因果修复图与伴随校准雅可比、Schema v13 物化特征索引 `em_manifold_index`（600 条实测 `7.20x` 提速）、GRPO/RLVR 6 步闭环修复轨迹课程编译器，以及 Loop Bench v7.0 工作台；优化并刷新了全部 8 张双语双主题架构与生态 SVG（零外链，生态图三仓逐字节一致）；以及对于 `docs/TECHNICAL_OVERVIEW{,_zh}.md`、技能卡与版本元数据实现了更改（核心必选依赖严格为 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v1.0.0rc1。

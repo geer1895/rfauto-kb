@@ -4,6 +4,15 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 1.0.0rc1 - 2026-12-23
+
+Wave W6 release-candidate convergence consolidating Waves W1–W5 across `rfauto-kb`: refreshes all 8 ecosystem v2 and architecture SVGs (light/dark, EN/ZH, zero external URLs), synchronizes `docs/TECHNICAL_OVERVIEW{,_zh}.md`, `AGENTS.md`, `llms.txt`, `README{,_zh}.md`, and byte-identical dual `SKILL.md` mirrors to `Schema v13` / `56` full (`7` compact) MCP tools / `Loop Bench v7.0`, and verifies `1.0.0rc1` strictly keeps 2 mandatory core dependencies (`typer`, `pyyaml`).
+
+### Changed
+
+- **Documentation & Visual Assets Convergence (W1–W5)**: refreshed all 8 SVGs under `assets/` (`rfauto-ecosystem[-zh]-{light,dark}.svg` byte-identical across the family; `kb-architecture[-zh]-{light,dark}.svg` reflecting `.rfkb-pack v3`, Buckingham-Pi dispersive scaling, Loewner/`N+2` coupling matrix, causal remediation graph, materialized `em_manifold_index`, and GRPO/RLVR compiler). Updated `docs/TECHNICAL_OVERVIEW{,_zh}.md` from `Schema v11` / `55 tools` / `v6.2` to `Schema v13` / `56 tools` / `v7.0`.
+- **Release-Candidate Version Lock (`1.0.0rc1`)**: aligned package metadata, CLI/MCP docs, and contract tests to PEP 440 `1.0.0rc1` (zero PyPI uploads; GitHub source checkout / Release wheel only).
+
 ## 0.8.0 - 2026-12-23
 
 Upgrades `design_kb.trajectory_export` into a pure-stdlib GRPO / RLVR verifier-weighted multi-step closed-loop repair trajectory curriculum compiler (`format="grpo"` / `"rlvr"`, keeping `sft`/`dpo` backward-compatible), widens `#vCausalSym` on Loop Bench `4 Verify` so EN/ZH placeholders never truncate at `960x800` or `1280x900`, and adds `GRPO` preview support. Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
