@@ -87,6 +87,10 @@
     <filter id="pill_shadow_en_light" x="-12%" y="-30%" width="124%" height="170%">
       <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.06"/>
     </filter>
+    <linearGradient id="line_kb_ct_en_light" x1="1016" y1="308" x2="1016" y2="384" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
   </defs>
 
   <g clip-path="url(#frame_clip_en_light)">
@@ -152,7 +156,7 @@
     <g>
       <line x1="574" y1="474" x2="728" y2="474" stroke="url(#line_snp_en_light)" stroke-width="2" stroke-linecap="round"/>
       <path d="M723 469 L731 474 L723 479" fill="none" stroke="#059669" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-      <g filter="url(#pill_shadow_en_light)"><rect x="590.0" y="461.0" width="124" height="26" rx="13" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.15"/><circle cx="602.0" cy="474.0" r="3" fill="#059669"/><text x="657.0" y="478.0" text-anchor="middle" font-family="'Cascadia Mono', 'SF Mono', 'Consolas', ui-monospace, monospace" font-size="11" font-weight="600" fill="#1E293B">Touchstone .sNp</text></g>
+      <g filter="url(#pill_shadow_en_light)"><rect x="577.0" y="461.0" width="150" height="26" rx="13" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.15"/><circle cx="590.0" cy="474.0" r="3" fill="#059669"/><text x="657.0" y="478.0" text-anchor="middle" font-family="'Cascadia Mono', 'SF Mono', 'Consolas', ui-monospace, monospace" font-size="11" font-weight="600" fill="#1E293B">.sNp / .rfpack.zip</text></g>
     </g>
 
     <!-- 4. rfauto-contract -> rfauto (Smooth cubic Bezier closed-loop feedback) -->
@@ -160,6 +164,15 @@
       <path d="M 824 384 C 824 344, 768 344, 728 344 L 568 344 C 528 344, 472 344, 472 315" fill="none" stroke="url(#line_fb_en_light)" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>
       <path d="M467 319 L472 311 L477 319" fill="none" stroke="#4F46E5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
       <g filter="url(#pill_shadow_en_light)"><rect x="575.0" y="331.0" width="146" height="26" rx="13" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.15"/><circle cx="587.0" cy="344.0" r="3" fill="#4F46E5"/><text x="653.0" y="348.0" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600" fill="#1E293B">Pass / Margin / FSI</text></g>
+    </g>
+
+
+    <!-- 5. Direct peer link: rfauto-kb <-> rfauto-contract (standalone composable!) -->
+    <g>
+      <line x1="1016" y1="312" x2="1016" y2="380" stroke="url(#line_kb_ct_en_light)" stroke-width="2" stroke-linecap="round"/>
+      <path d="M1011 316 L1016 308 L1021 316" fill="none" stroke="#0D9488" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M1011 376 L1016 384 L1021 376" fill="none" stroke="#059669" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <g filter="url(#pill_shadow_en_light)"><rect x="950.0" y="333.0" width="132" height="26" rx="13" fill="#FFFFFF" stroke="#99F6E4" stroke-width="1.15"/><circle cx="962.0" cy="346.0" r="3" fill="#059669"/><text x="1021.0" y="350.0" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600" fill="#1E293B">Priors / .rfpack</text></g>
     </g>
 
     <!-- Card 1: rfauto (Top-Left) -->
@@ -193,8 +206,8 @@
       <text x="914" y="216" font-family="'Cascadia Mono', 'SF Mono', 'Consolas', ui-monospace, monospace" font-size="12.5" font-weight="500" fill="#64748B">(design-kb · dkb)</text>
       <text x="752" y="244" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="400" fill="#475569">Stores reusable RF designs &amp; warm-start priors offline</text>
       <g><rect x="752" y="264" width="89" height="24" rx="12" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/><text x="796.5" y="279.8" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="500" fill="#334155">Apache-2.0</text></g>
-<g><rect x="849" y="264" width="96" height="24" rx="12" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/><text x="897.0" y="279.8" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="500" fill="#334155">Local-First</text></g>
-<g><rect x="953" y="264" width="89" height="24" rx="12" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/><text x="997.5" y="279.8" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600" fill="#0D9488">MCP / JSON</text></g>
+<g><rect x="849" y="264" width="96" height="24" rx="12" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/><text x="897.0" y="279.8" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="500" fill="#334155">41 Conn.</text></g>
+<g><rect x="953" y="264" width="89" height="24" rx="12" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/><text x="997.5" y="279.8" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600" fill="#0D9488">MCP 54/7</text></g>
     </g>
 
     <!-- Card 3: rfauto-helm (Bottom-Left inside halo) -->
@@ -206,7 +219,7 @@
       <g><rect x="240" y="444" width="140" height="24" rx="12" fill="#FFF7ED" stroke="#FED7AA" stroke-width="1"/><circle cx="252" cy="456" r="3" fill="#EA580C"/><text x="316.0" y="459.8" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="600" fill="#EA580C">100% Standalone</text></g>
       <text x="70" y="468" font-family="'Cascadia Mono', 'SF Mono', 'Consolas', ui-monospace, monospace" font-size="22.5" font-weight="700" fill="#0F172A">rfauto-helm</text>
       <text x="70" y="498" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="400" fill="#475569">Fast open-source frequency-domain EM sweep engine</text>
-      <g><rect x="70" y="520" width="89" height="24" rx="12" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/><text x="114.5" y="535.8" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="500" fill="#334155">Apache-2.0</text></g>
+      <g><rect x="70" y="520" width="89" height="24" rx="12" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/><text x="114.5" y="535.8" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="500" fill="#334155">3D p=2 FEM</text></g>
 <g><rect x="167" y="520" width="110" height="24" rx="12" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/><text x="222.0" y="535.8" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="500" fill="#334155">Python + Rust</text></g>
 <g><rect x="285" y="520" width="75" height="24" rx="12" fill="#FFF7ED" stroke="#FED7AA" stroke-width="1"/><text x="322.5" y="535.8" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600" fill="#EA580C">Zero-LLM</text></g>
     </g>
@@ -244,7 +257,7 @@
     <line x1="48" y1="592" x2="1232" y2="592" stroke="url(#foot_div_en_light)" stroke-width="1"/>
     <g>
       <circle cx="54" cy="616" r="3.5" fill="#059669"/>
-      <text x="66" y="620" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#475569">Zero Circular Dependencies  ·  Every Package Installs Independently</text>
+      <text x="66" y="620" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#475569">Zero Circular Dependencies  ·  Standalone-First, Composable via .rfpack.zip &amp; Entry Points</text>
       <rect x="810" y="604" width="189" height="24" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
       <text x="904.5" y="620" text-anchor="middle" font-family="'Segoe UI', 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#64748B">Docs · RF-AI Tutorials</text>
       <rect x="1009" y="604" width="223" height="24" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>

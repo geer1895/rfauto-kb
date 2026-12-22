@@ -38,7 +38,24 @@
 - 想做 **S 参数体检、CI 门禁与物理极限预审** → 安装 `rfauto-contract`。
 - 想用 **开源高速频域电磁扫频引擎** → 安装 `rfauto-helm`。
 
-> **用 AI Coding Agent 操作本仓库？** 请先让 Agent 阅读仓库根目录的 [AGENTS.md](AGENTS.md) 与 [skills/rfauto-kb/SKILL.md](skills/rfauto-kb/SKILL.md) 以获取命令表、退出码和安全红线。
+> **用 AI Coding Agent 操作本仓库？** 请先让 Agent 阅读仓库根目录的 [AGENTS.md](AGENTS.md)、[skills/rfauto-kb/SKILL.md](skills/rfauto-kb/SKILL.md) 与 [llms.txt](llms.txt)，获取命令表、退出码和安全红线。
+
+---
+
+## 核心架构与技术实现
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/kb-architecture-zh-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/kb-architecture-zh-light.svg" />
+    <img alt="rfauto-kb 工程知识库架构" src="assets/kb-architecture-zh-light.svg" width="100%" />
+  </picture>
+</p>
+
+- **只读采集与 41 个连接器**：审计钩子强制保护源工程目录只读，免许可解析 `.sNp`、静态 `.aedt`、KiCad/Gerber/GDS、PDF/Office 以及 `rfauto-helm` / `.rfpack.zip` v1.0。
+- **单文件 SQLite WAL + FTS5（Schema v11）**：L0–L4 渐进式理解分级，结合 `design_facets`、`waveform_signatures`、持久化 `outcome_receipts` 与 `hyperedges`。
+- **零大模型混合检索与辅助分析**：`BM25F`、公式归一化、75 组双语同义词与可选本地 ONNX/DuckDB 扩展，输出案例摘要、加速建议与数据卫生遥测（一律标明 `derived=True`、`not_a_solver_result=True`）。
+- **延伸阅读**：查看图文版 [核心架构与技术细节概览](docs/TECHNICAL_OVERVIEW_zh.md)（完整设计见 [architecture.md](docs/architecture.md) 与 [privacy.md](docs/privacy.md)）。
 
 ---
 

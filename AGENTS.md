@@ -65,6 +65,20 @@ dkb --home /path/to/lib serve --port 8766       # Loop Bench v6.2 local web UI
 
 Note: always pass `--home` **before** the subcommand.
 
+## Minimal Python API Recipes
+
+```python
+from pathlib import Path
+from design_kb.store import Store
+from design_kb.search import search
+
+store = Store.open(Path("/path/to/lib/dkb.sqlite3"))
+try:
+    hits = search(store, "wilkinson 2.4GHz", limit=5)
+finally:
+    store.close()
+```
+
 ## Exit Codes
 
 - `0`: success (or eval thresholds met)
@@ -95,3 +109,10 @@ Note: always pass `--home` **before** the subcommand.
    pytest -p no:cacheprovider
    ```
 5. After editing connectors, regenerate `docs/connectors.md` with `python -m docs.connector_table`.
+
+## Progressive Reference Map
+
+- Machine-readable repo index for LLMs/Agents: [`llms.txt`](llms.txt)
+- Illustrated high-level architecture overview: [`docs/TECHNICAL_OVERVIEW.md`](docs/TECHNICAL_OVERVIEW.md) · [`docs/TECHNICAL_OVERVIEW_zh.md`](docs/TECHNICAL_OVERVIEW_zh.md)
+- Deep skill instructions: [`skills/rfauto-kb/SKILL.md`](skills/rfauto-kb/SKILL.md) (mirrored at `.agents/skills/rfauto-kb/`)
+- Detailed guides: [`docs/architecture.md`](docs/architecture.md) · [`docs/search.md`](docs/search.md) · [`docs/connectors.md`](docs/connectors.md) · [`docs/mcp.md`](docs/mcp.md) · [`docs/privacy.md`](docs/privacy.md) · [`docs/cli.md`](docs/cli.md)

@@ -38,7 +38,24 @@ Think of **`rfauto-kb`** as **a private, offline library of your past RF designs
 - Want **solver-agnostic S-parameter checks and physics bounds** → install `rfauto-contract`.
 - Want **open-source frequency-domain EM sweep acceleration** → install `rfauto-helm`.
 
-> **Using an AI coding agent?** Point it to [AGENTS.md](AGENTS.md) and [skills/rfauto-kb/SKILL.md](skills/rfauto-kb/SKILL.md) for commands, exit codes, and guardrails.
+> **Using an AI coding agent?** Point it to [AGENTS.md](AGENTS.md), [skills/rfauto-kb/SKILL.md](skills/rfauto-kb/SKILL.md), and [llms.txt](llms.txt) for commands, exit codes, and guardrails.
+
+---
+
+## How It Works
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/kb-architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/kb-architecture-light.svg" />
+    <img alt="rfauto-kb architecture" src="assets/kb-architecture-light.svg" width="100%" />
+  </picture>
+</p>
+
+- **Read-only ingest & 41 connectors**: write-guard audit hooks protect registered source folders while parsing `.sNp`, static `.aedt`, KiCad/Gerber/GDS, PDF/Office, and `rfauto-helm` / `.rfpack.zip` v1.0.
+- **Single-file SQLite WAL + FTS5 (Schema v11)**: L0–L4 progressive depth indexing with `design_facets`, `waveform_signatures`, durable `outcome_receipts`, and `hyperedges`.
+- **Zero-LLM hybrid search & RF helpers**: `BM25F`, formula normalization, 75 bilingual RF synonyms, optional local ONNX/DuckDB extras, plus Case Summaries, acceleration plans, and telemetry (always `derived=True`, `not_a_solver_result=True`).
+- **Deep dive**: read the illustrated [Technical Overview](docs/TECHNICAL_OVERVIEW.md) (or [architecture.md](docs/architecture.md) and [privacy.md](docs/privacy.md)).
 
 ---
 
