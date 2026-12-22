@@ -157,10 +157,15 @@ def test_facet_analytics_auto_route_threshold(tmp_path: Path) -> None:
             store, use_duckdb=True, min_rows_for_duckdb=100, auto_route=True
         )
         assert below["backend"] == "sqlite_fallback"
-        assert below["fallback_reason"] == "below_duckdb_threshold:8<100"
         assert below["total_facets"] == 8
         assert below["derived"] is True
         assert below["not_a_solver_result"] is True
+
+        if not duckdb_available():
+            assert below["fallback_reason"] == "duckdb not installed"
+            pytest.skip("duckdb not installed")
+
+        assert below["fallback_reason"] == "below_duckdb_threshold:8<100"
 
         # min_rows_for_duckdb > 0 implies threshold routing even if auto_route=False.
         below_implicit = facet_analytics_summary(
@@ -168,9 +173,6 @@ def test_facet_analytics_auto_route_threshold(tmp_path: Path) -> None:
         )
         assert below_implicit["backend"] == "sqlite_fallback"
         assert below_implicit["fallback_reason"] == "below_duckdb_threshold:8<20"
-
-        if not duckdb_available():
-            pytest.skip("duckdb not installed")
 
         above = facet_analytics_summary(
             store, use_duckdb=True, min_rows_for_duckdb=5, auto_route=True
