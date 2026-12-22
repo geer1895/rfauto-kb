@@ -11,15 +11,19 @@ explicitly configured via ``payload["dkb_home"]`` or the ``DKB_HOME`` environmen
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ..config import HOME_ENV, LibraryConfig
+from ..contracts import AssetDraft, Level
 from ..store import Store
 
 _RECEIPT_REL_VALID = "validated_by"
@@ -116,7 +120,89 @@ class RfAutoKbHook:
             return self._handle_pre_solve(home, ev, data)
         if ev in ("post_solve", "run_completed", "touchstone_exported"):
             return self._handle_post_solve(home, ev, data)
+        if ev == "calibration_profile_recorded":
+            return self._handle_calibration_profile(home, ev, data)
         return {"event": ev, "ok": True, "skipped": True, "reason": "unhandled_event"}
+
+    def _handle_calibration_profile(
+        self, home: Path, event: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        profile = payload.get("calibration_profile")
+        if not isinstance(profile, Mapping):
+            return {"event": event, "ok": True, "skipped": True, "reason": "missing_calibration_profile"}
+        profile_id = str(profile.get("profile_id") or "").strip() or "cal_profile"
+        profile_version = str(profile.get("profile_version") or "1.0.0").strip()
+        substrate_name = str(profile.get("substrate_name") or "").strip()
+        fields: dict[str, Any] = dict(profile)
+        fields.update({
+            "profile_id": profile_id,
+            "profile_version": profile_version,
+            "substrate_name": substrate_name,
+            "er_nominal": profile.get("er_nominal"),
+            "tan_delta_nominal": profile.get("tan_delta_nominal"),
+            "roughness_rq_um": profile.get("roughness_rq_um"),
+            "etch_bias_um": profile.get("etch_bias_um"),
+            "derived": True,
+            "not_a_solver_result": True,
+        })
+        canonical = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", profile_id).strip("_") or "cal_profile"
+        safe_ver = re.sub(r"[^A-Za-z0-9._-]+", "_", profile_version).strip("_") or "1.0.0"
+        rel_path = f"calibration_profiles/{safe_id}_v{safe_ver}.json"
+        file_key = f"calprof:{safe_id}:{safe_ver}"
+        now = datetime.now(UTC).isoformat()
+
+        store = Store.open(home / "dkb.sqlite3")
+        try:
+            store.conn.execute(
+                "INSERT OR IGNORE INTO roots (id, name, path, nda, options_json, added_at) "
+                "VALUES ('__calibration__', '__calibration__', 'virtual://calibration', 0, '{}', ?)",
+                (now,),
+            )
+            store.conn.execute(
+                """
+                INSERT INTO files (
+                    file_id, root_id, rel_path, name, ext, size, mtime_ns, content_sha256,
+                    container, depth, connector_id, connector_version, level, status, n_assets,
+                    scanned_at, extracted_at
+                ) VALUES (?, '__calibration__', ?, ?, 'json', ?, 0, ?, NULL, 0, 'rfauto_spi', '1', 1, 'ok', 1, ?, ?)
+                ON CONFLICT(root_id, rel_path) DO UPDATE SET
+                    content_sha256 = excluded.content_sha256,
+                    size = excluded.size,
+                    extracted_at = excluded.extracted_at
+                """,
+                (file_key, rel_path, Path(rel_path).name, len(canonical.encode("utf-8")), sha, now, now),
+            )
+            draft = AssetDraft(
+                kind="calibration_profile",
+                title=f"Calibration profile {profile_id} v{profile_version}" + (f" ({substrate_name})" if substrate_name else ""),
+                locator=f"{profile_id}@{profile_version}",
+                text=f"calibration_profile {profile_id} v{profile_version} {substrate_name}".strip(),
+                fields=fields,
+                tags=["calibration_profile", *(t for t in (substrate_name.lower(),) if t)],
+                level=Level.PARSED,
+                method="rfauto_spi",
+            )
+            aid = store.add_asset(
+                file_key,
+                draft,
+                connector_id="rfauto_spi",
+                connector_version="1",
+                content_sha256=sha,
+            )
+            store.commit()
+            return {
+                "event": event,
+                "ok": True,
+                "skipped": False,
+                "stored": True,
+                "asset_id": aid,
+                "profile_id": profile_id,
+                "profile_version": profile_version,
+            }
+        finally:
+            store.close()
 
     def _handle_pre_solve(
         self, home: Path, event: str, payload: Mapping[str, Any]

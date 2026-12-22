@@ -369,3 +369,55 @@ def test_zero_optional_deps_import_and_mcp_56_parity() -> None:
     t_orch = set(_EXPLICIT_TOOL_CATEGORIES.keys())
     assert len(t_srv) == 56
     assert t_srv == t_meta == t_orch
+
+
+def test_rfauto_kb_hook_persists_calibration_profile_recorded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from design_kb.plugins.rfauto import HOME_ENV, RfAutoKbHook
+
+    monkeypatch.delenv(HOME_ENV, raising=False)
+    hook = RfAutoKbHook()
+    prof = {
+        "schema_version": "1.0",
+        "profile_id": "ro4350b_fab_cal",
+        "profile_version": "2.0.0",
+        "substrate_name": "RO4350B",
+        "er_nominal": 3.52,
+        "er_sigma": 0.04,
+        "tan_delta_nominal": 0.0037,
+        "roughness_rq_um": 1.8,
+        "etch_bias_um": -15.0,
+        "etch_bias_sigma_um": 5.0,
+    }
+    # 1) No library configured -> honest skip without creating ~/.design-kb.
+    skipped = hook.on_event("calibration_profile_recorded", {"calibration_profile": prof})
+    assert skipped["ok"] is True and skipped["skipped"] is True and skipped["reason"] == "no_library_configured"
+
+    # 2) Valid library configured -> persists versioned calibration_profile asset to SQLite.
+    lib_dir = tmp_path / "lib_cal"
+    lib_dir.mkdir()
+    store = Store.open(lib_dir / "dkb.sqlite3")
+    store.close()
+
+    res = hook.on_event(
+        "calibration_profile_recorded",
+        {"dkb_home": str(lib_dir), "calibration_profile": prof},
+    )
+    assert res["ok"] is True and res["skipped"] is False and res["stored"] is True
+    assert res["profile_id"] == "ro4350b_fab_cal"
+    assert res["profile_version"] == "2.0.0"
+    aid = res["asset_id"]
+
+    store = Store.open(lib_dir / "dkb.sqlite3")
+    loaded = store.get_asset(aid)
+    store.close()
+    assert loaded is not None
+    assert loaded["kind"] == "calibration_profile"
+    assert loaded["fields"]["er_nominal"] == 3.52
+    assert loaded["fields"]["tan_delta_nominal"] == 0.0037
+    assert loaded["fields"]["roughness_rq_um"] == 1.8
+    assert loaded["fields"]["etch_bias_um"] == -15.0
+    assert loaded["fields"]["derived"] is True
+    assert loaded["fields"]["not_a_solver_result"] is True
