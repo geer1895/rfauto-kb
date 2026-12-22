@@ -76,21 +76,15 @@ dkb --home dkb-demo-library serve --port 8780
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
 
-## 0.8.0 主要更新
+## 0.2.0 主要更新
 
-- **家族中性便携交换 v1.0 与 `rfauto-helm` 连接器（41 个内置连接器）**：新增 `connectors/rfauto_helm.py`（识别 `run.json`、`exact_adjoint_helm` `gradients.json` 与 `.rfpack.zip`，严格防路径穿越并校验 SHA-256）、`family_exchange.py`（`solver_hints.json`、`spec_targets.json`、`.rfpack.zip` 检查/导入/导出、`diagnose_symptom`、`hygiene_audit`）、只读 `query_root_cause_notes`（`?mode=ro`）、`POST /api/rfpack/inspect`、`examples/public_arena_60s.py`、GitHub Release 发布工作流（零 PyPI）、6 条新 CLI 命令与 5 个新 MCP 工具（**full 54 / compact 7**）。
+相比 `0.1.0`，`design-kb` 在保留仅 2 个必选核心依赖（`typer`、`pyyaml`）与零运行时模型下载的前提下，全面扩展为完整的射频 / EDA 本地工程知识库：
 
-## 0.7.1 主要更新
-
-- **RFAuto 家族联调契约对齐**：新增导出 `rfauto.priors:rfauto-kb` 预实例化单例（`RfAutoKbPrior`，严格只读 `?mode=ro` 复用 `prior_export.build_prior_spec`）；修复 `RfAutoKbGate` 冷启动默认不误杀无先验新拓扑（仅 `require_kb_prior=True` 时严格要求历史先验）；`RfAutoKbHook`/`RfAutoKbGate` 兼容 `model_type` 键；`contract_bridge` 优先提取 `CheckResult.rule_id`；`rfauto_common` 保留 F-020 衬底/边界键并在 `fidelity_tier` 中识别 `helm`。
-
-## 0.7.0 亮点回顾
-
-- **可选 DuckDB `[analytics]` 与向量化电磁流形**：新增可选 `pip install -e ".[analytics]"`（`duckdb_bridge.py`），支持阈值自动路由、离线安全 `LOAD sqlite`、`duckdb_knowledge_gap_agg`、只读外部 CSV/Parquet 联合查询与 `benchmark_duckdb_vs_sqlite`；全面向量化 `em_manifold.py`（元组读取、`O(M)` 兄弟模板回填、JSON1 SQL 提取、top-K `shape_invariants` 与惰性 NumPy 距离矩阵）。
-- **跨语言、中文别名、MUVERA FDE 与精确稀疏检索**：加入跨语言锚点融合、精简中文别名 BM25、有界 `sibling_drilldown`、`LONG_EN` Stage-1 高 IDF FTS 加速、`muvera.py`（近似 ColBERT MaxSim 的 MUVERA FDE 非对称 sum-vs-mean 编码），以及带精确 MaxScore/WAND 提前终止的 `SparseInvertedIndex`。
-- **S 参数因果/混模遥测、求解器收敛与器件对比**：`sparam_hygiene.py` 新增 IFFT/Kramers-Kronig 因果遥测与四端口混模变换（`--port-map 12_34|13_24`，显式 `is_health_verdict=False`）；新增 HFSS 自适应网格与 openEMS 能量衰减收敛遥测（`dkb convergence`）、引文锁定且零编造的器件/板材横向对比矩阵（`dkb compare-parts`），以及可选有理极点/`Q`/有限传输零点指纹（`rational_fingerprint.py`）。
-- **主控编排就绪、新 CLI 与 MCP 49/7 工具面**：新增 `dkb manifest`、`dkb bench`、`dkb convergence`、`dkb compare-parts`、`dkb design-brief` 与 `dkb sparam-hygiene --port-map`；MCP `full` 模式由 **44 → 49 工具**（`compact` 保持 **7 工具**），新增 `dkb_manifest`、`dkb_discover_tools`、`dkb_design_brief`、`dkb_convergence` 与 `dkb_compare_parts`。
-- **Loop Bench v6.2 与 30 项特性开关**：新增因果与混模遥测条、30 项特性矩阵（**18 默认开启 / 12 默认关闭**）、Models Doctor 中的 DuckDB 状态、器件对比视图、求解器收敛卡片与编排清单浏览器。
+- **检索索引与 41 个内置连接器**：引入 Schema v11 `design_facets` 与 `waveform_signatures`（`dkb wave-search`）、`BM25F` 与标题面包屑上下文、75 组中英双语射频同义词与公式归一化（`formula_normalizer`）、高 IDF FTS5 加速、`SparseInvertedIndex`（MaxScore/WAND）、可选 `muvera_fde` 多向量压缩与 DuckDB `[analytics]` 扩展；内置 41 个免许可连接器（覆盖 Touchstone 1.0/2.0、静态 `.aedt`/`.aedtz`、`.son`、天线远场方向图、KiCad/Gerber/GDS/IPC-2581 及 `rfauto-helm` / `.rfpack.zip`），并新增安全 `TarExpander`。
+- **射频分析、遥测与规划辅助**：新增 `dkb case`（证据锁定的案例摘要）、`dkb accelerate`（稳健参数范围、盆地聚类与 LORO 置信度）、`dkb jacobian`、`dkb wave-features` / `dkb compare-curves`（谐振、Q、群时延、TDR）、`dkb sparam-hygiene --port-map 12_34|13_24`（因果性与混模遥测，显式标明 `is_health_verdict=False`）、`dkb convergence`、`dkb compare-parts`、`dkb dimensionless`、`dkb fidelity-bias`、`dkb robustness`、`dkb hypergraph`、`dkb consolidate` 与 `dkb design-brief`。
+- **家族中性便携交换 v1.0 与 MCP 54/7 工具**：原生支持 `rfauto-helm` 与 `.rfpack.zip` v1.0（`solver-hints`、`export-targets`、`import-rfpack`、`export-rfpack`、`diagnose-symptom`、`hygiene-audit`），导出预实例化可选单例 `rfauto.hooks:kb`、`rfauto.candidate_gates:rfauto_kb` 与 `rfauto.priors:rfauto-kb`（零 `import rfauto`、严格只读 `?mode=ro`、冷启动安全），提供渐进式工具发现（`dkb_manifest`、`dkb_discover_tools`）、**full 54 / compact 7 工具**与可选 `rfauto-contract` 物理审计桥接。
+- **Loop Bench v6.2 工作台与交互式新手导览**：模块化零外部 CDN ES 模块界面（`Bench Dark` / `Lab Paper` 双主题、中英双语一致、严格 CSP），集成 Smith/Bode/极坐标/TDR/溯源图视图、去 AI 味通俗术语、**6 步交互式聚光灯新手导览**、可折叠 **3 步快速开始卡片**、13 处行内 `?` 词条提示、12 条双语术语表、`POST /api/rfpack/inspect` 与空库内置演示回退。
+- **安全边界、打包与 GitHub-Only 发布**：统一 `DETECTORS` 脱敏扫描（`design_kb.security`）、NDA 目录强隔离、单例 `realpath` 写与子进程保护、`.dkbpack` v2 完整性签名、`dkb models doctor`、`dkb compat`、`dkb bench`，以及自动化 GitHub Release 发布工作流（`.github/workflows/release.yml`，永久不发 PyPI）。
 
 ## 模块化插件与功能开关（30 项：18 默认开启，12 默认关闭）
 
@@ -148,48 +142,6 @@ auto_dossier = false
 
 临时覆盖可使用环境变量 `DKB_FEATURE_<ID>=1` 或 `0`（例如 `DKB_FEATURE_MULTI_LIB_FEDERATION=1`）。优先级从低到高为：默认值 < `dkb.toml [features]` < `DKB_FEATURE_<ID>`。
 
-## 0.6.0 主要更新
-
-- **英文与中英双语 RF 检索增强（`formula_normalizer`、75 组同义词）**：词法索引前归一化射频公式、单位与英美拼写变体；新增零 NDA 的 42 问英文 RF 评测集（`examples/eval_english_rf.yaml`）与两阶段高 IDF FTS5 加速检索（`fts_stage`：`stage1_high_idf` / `stage2_full` / `full`）。
-- **40 连接器黄金端到端矩阵与深度分级**：加固 ADS、CAD、PCB、IPC-2581、仪表、Touchstone 与 VNA CSV 方言解析器，修复 ReDoS 正则隐患，并通过 40/40 黄金样例 + 模糊测试矩阵（解析深度分级见 [docs/connectors.md](docs/connectors.md)）。
-- **射频分析 v2、鲁棒性图谱与 S 参数遥测**：升级 `failure_radar` v2 与 `em_manifold` v2；新增经验邻域鲁棒性平坦度排行（`dkb robustness`，`plateau` / `moderate` / `cliff`）及纯事实 S 参数一致性遥测（`dkb sparam-hygiene`，`||S||₂`、互易偏差、频率单调性与单位提示，显式标注 `is_health_verdict=False`）。
-- **多库联邦、DuckDB 可选加速、令牌预算与兼容诊断**：支持严格 NDA 隔离的只读多库联邦检索（`multi_lib_federation`）、可选 `duckdb_analytics` 聚合加速、默认开启的 `mcp_token_budget` 响应压缩、**`dkb compat`**、**`dkb models doctor`** 以及 ONNX 执行后端（EP）配置与 P-114 空间守卫。
-- **Loop Bench v6.1 与 MCP 44/7 工具面**：工作台 `v6.1`，含 Pareto 鲁棒性平坦度徽章、曲线页 S 参数遥测条、检索页主库/挂载库来源标签、检索打分拆解的 FTS 阶段标签与 Models Doctor 自检卡片；MCP `full` 模式为 **44 工具**（`compact` 保持 **7 工具**）。
-
-## 0.5.0 主要更新
-
-- **模块化插件与功能开关架构（`dkb features`）**：首版 18 项内置特性注册表（10 默认开启 / 8 默认关闭）与 `design_kb.plugins` 扩展点。
-- **Loop Bench v6.0 射频分析工作台（`dkb serve`）**：检索打分拆解条、拖拽式 Sketch-to-Design S11 画布、常见失败模式汇总、历史数据盲区分析矩阵、版本演进与假设对比（What-If）、带引文设计摘要与历史记录冲突核对列表。
-- **MCP 41 工具完整面与签名 `.dkbpack` v2**：扩展 `full` 模式至 41 工具（`compact` 7 工具），并引入完整性签名 `.dkbpack` v2、可选 `dkb watch`、MinerU/Marker CLI 桥接、视觉页索引、位图曲线数字化与台架照片诊断。
-
-## 0.4.0 主要更新
-
-- **Schema v10 与大规模高速引擎**：新增 `hyperedges` 超边表与 `dimensionless_json` 分面列；`int8-mmap` 与 SQLite `binary-int8` 向量索引后端；常驻 `dkb daemon` 避免冷启动；多进程并行扫描入库与 Turbo FTS5 索引加速。
-- **40 个零许可内置连接器**：新增纯标准库 **`AntennaPatternConnector`**（`.ffd`、`.ffe`、`.msi`、`.pln`、`.pat` 远场方向图，提取峰值增益、HPBW-E/H、F/B、SLL、XPD 及 E/H 切面），并覆盖 IBIS、仪表迹线、IPC-2581 与 CST 静态元数据解析。
-- **无量纲跨频段不变量（`dkb dimensionless` / `dkb_dimensionless_search`）**：基于一阶 `L/lambda_g` 与 `W/h` 跨频段/基板投影初始尺寸区间，附显式求解器复核告警与 `asset_id` 出处（`derived=True`、`not_a_solver_result=True`）。
-- **多保真系统偏差（`dkb fidelity-bias`）与参数联动影响分析（`dkb hypergraph`）**：统计 `openems` / `hfss` / `ads` / `cst` / `meas` 中位偏移、置信度等级与预补偿提示；支持按基板/频段/求解器分组对比指标增量、失败簇变化与新增触发规则。
-- **`.dkbpack` 便携包、MCP 31 工具完整面与 Loop Bench v5.0 工作台（`dkb serve`）**：支持 NDA 强过滤离线分享包、31 工具 `full` MCP 模式（`compact` 保持 7 工具）、交互式 SVG **远场极坐标方向图**、跨频段缩放与参数联动分析面板及实时 `/api/perf-stats` 遥测条。
-
-## 0.3.0 主要更新
-
-- **Schema v9 增量底座**：持久化 `outcome_receipts`（全量重建图谱不丢失）、`waveform_features`、内容寻址 SQLite `inference_cache`（查询向量与重排打分缓存），以及 `design_notes` 时序生命周期字段（`confidence_state`：`active` / `validated` / `contested` / `superseded`）。
-- **物理感知 RF 波形特征引擎 2.0（`dkb wave-features` / `dkb compare-curves`）**：谐振谷底、`-10 dB` 带宽与相对带宽 `FBW%`、有载 `Q_L`、解卷绕群时延、3/4 端口幅相不平衡与隔离度、Hann 窗 IFFT TDR 前三反射峰（纯 Python Cooley-Tukey 回退）、特征筛选 `dkb wave-search` 及 Sim-vs-Meas 差分诊断（全部标注 `derived=True`、`not_a_solver_result=True`）。
-- **几何与梯度感知优化加速 2.0（`dkb jacobian` / `dkb_jacobian`）**：经验局部雅可比图谱（单变量差分 + 正则化岭回归斜率、符号一致性、步长建议）、相关可行域流形（正则化协方差、Cholesky、PCA 主轴、Spearman 耦合、马氏 OOD 评分）、留一法（`LORO`）防负迁移置信度、跨保真度 Space-Mapping 偏移表与无泄漏 `mahalanobis_ellipsoid` 回放臂。
-- **上下文检索与单机性能加速**：零 LLM 章节面包屑与短表 `context_preamble`、通用双语 RF 同义词、`BM25F` 列加权、同文档兄弟段落上下文加成、查询中心 `900` 字重排截窗、持久化 `inference_cache`、核心查询全面迁移 `design_facets` 以及 23× 加速的 MinHash 稠密化。
-- **确定性离线归并、图谱解释与零许可静态 EDA**：`dkb consolidate`、`dkb graph explain`、纯文本 **`SonnetConnector`（`.son`）**、KiCad `.kicad_sch` 元件符号与网络标签解析，以及增强版 `.aedt` 静态扫频/`MaxDeltaS`/叠层提取。
-- **Loop Bench v4.0 工作台与 MCP 2026（`compact` 7 / `full` 27 工具）**：专业交互史密斯圆图（`Z`、`Y`、`VSWR`、`RL`、等 `Q` 圆、导纳网、Sim-vs-Meas `ΔS11`）、群时延与 TDR 迷你图、经验雅可比表与防抖 What-If 滑块、交互式 SVG 来源与关联图谱，以及按实例拆分释放重 I/O 锁的 MCP 服务端。
-
-## 0.2.0 主要更新
-
-- **结构化分面索引与波形指纹表（Schema v8）**：新增 `design_facets` 与 float32 重采样 `waveform_signatures` 表（`dkb rebuild-facets`、`dkb rebuild-waveforms`、`dkb wave-search` 指标 Mask 检索与曲线相似/故障反查 `diagnose`）。
-- **典型案例卡（`dkb case` / `dkb_case`）**：按字符预算确定性组装最佳成功案例、灵敏度排行、调参轨迹、反面模式、适用规则、已批准笔记与去重 `asset_id` 引文。
-- **优化加速计划（`dkb accelerate` / `dkb_accelerate`）与近邻评估查找（`dkb nearest-eval` / `dkb_nearest_eval`）**：稳健分位范围、可行参数区间组聚类、维度冻结建议、失败警戒区、多保真度偏差统计以及归一化 k-NN 历史插值查询（均显式标注 `derived=True`、`not_a_solver_result=True`）。
-- **零许可 `.aedt` 静态 L1 解析与按需单文件读取（`dkb read` / `dkb_read_file`）**：默认无需启动 AEDT 即可从结构化文本 `.aedt`/`.aedtz` 提取工程名、设计类型、变量、材料、端口/边界与 Setup。可选 L2 PyAEDT 读取需同时满足 `ansys_read = true` 且（`ansys_agent_read = true` 或显式 `--allow-aedt`），并受单实例 PID/超时锁保护。
-- **精简 7 工具 MCP 模式（`dkb mcp --profile compact`）**：为本地 7B–32B 模型提供低 token 占用工具面，同时保留完整 23 工具模式（`--profile full`），附带 `resource_links`、持锁动态资源/prompt 与分页 `dkb_get`。
-- **Loop Bench v3.1 模块化 Web 工作台（`dkb serve`）**：零 CDN ES 模块前端，统一 `Bench Dark` / `Lab Paper` 双主题与青绿 `#0D9488`/`#2DD4BF` 主色、中英双语切换与快速导览；**修复史密斯圆图直接绘制复数 $\Gamma = S_{11}$** 并增加 VSWR 圆；严格 CSP、`allow_nan=False`、16 MB `413` 限制以及空库只读演示回退（Demo Fallback）。
-- **可选 RFAuto 家族集成**：导出预实例化无状态单例 `rfauto_kb_hook`（`rfauto.hooks`）与 `rfauto_kb_gate`（`rfauto.candidate_gates`），零 `import rfauto`，未配置时不静默创建 `~/.design-kb`；可选 `rfauto-contract` 物理体检桥接（`[ingest] contract_check` 默认 `false`），异常记录保留入库并标 `physics_verified: false`，默认从先验/检索/导出中过滤。
-- **安全、S 参数与物理核心加固**：`design_kb.security` 单源规则引擎、`dataset_export` NDA 根过滤、单例 `realpath` 写保护与 POSIX `dir_fd` 子进程守卫、`TarExpander` 安全解包、Touchstone 1.0/2.0 `DB` 复数相位与多端口续行解析，以及修复 `transfer.py` 线宽缩放物理错误。
-
 ## 五级文件理解
 
 | 级别 | 含义 | 示例 |
@@ -214,3 +166,7 @@ auto_dossier = false
 
 - **许可证**：Apache-2.0 —— 见 [LICENSE](LICENSE) 与 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
 - **文档索引**：[docs/cli.md](docs/cli.md) · [docs/mcp.md](docs/mcp.md) · [docs/agents.md](docs/agents.md) · [docs/configuration.md](docs/configuration.md) · [docs/connectors.md](docs/connectors.md) · [docs/search.md](docs/search.md) · [docs/models.md](docs/models.md) · [docs/limits.md](docs/limits.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)。
+
+## 更新日志
+
+更新日志：本次更新了 Schema v8–v11 射频设计分面与波形特征索引、41 个免许可内置连接器（含 `rfauto-helm` / `.rfpack.zip` v1.0）、30 项模块化功能开关（18 默认开启 / 12 默认关闭）、案例摘要与优化加速计划、波形/收敛/器件对比遥测、家族中性交换工具链及 MCP 54/7 工具面；优化了 Loop Bench v6.2 前端的通俗化术语、6 步交互式聚光灯导览、3 步快速开始卡片、行内 `?` 解释提示与 12 条中英双语术语表；以及对于安装与发布流程实现了更改（仅从 GitHub 源码/Release 安装，永久不上传 PyPI）。目前版本 v0.2.0。

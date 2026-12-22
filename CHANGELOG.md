@@ -4,145 +4,23 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
-## 0.8.0 - 2026-12-22
+## 0.2.0 - 2026-12-22
 
-Neutral RFAuto Portable Interchange v1.0, first-class `rfauto-helm` / `.rfpack.zip` connector, release CI workflow (GitHub-only, no PyPI), CLI uninitialized-library hint, root-cause note lookup for `rfauto-contract`, symptom diagnosis & hygiene audit, Loop Bench `POST /api/rfpack/inspect`, 41 built-in connectors, and 54/7 MCP tools.
-
-### Added
-
-- **GitHub Release Workflow (`.github/workflows/release.yml`)**: builds wheel + sdist, verifies wheel build from sdist, generates `SHA256SUMS.txt`, and publishes GitHub Release assets on `v*` tags (zero PyPI/twine upload).
-- **First-Class `rfauto-helm` & `.rfpack.zip` Connector (`connectors/rfauto_helm.py`)**: registered as the 41st built-in connector; recognizes `rfauto-helm` `run.json` (`schema_version == "3.0"` / `accuracy_certificate` / `active_plugins` / `max_var_bound_db` / `amr_passes`), `exact_adjoint_helm` `gradients.json`, and portable `.rfpack.zip` v1.0 bundles with strict path-traversal rejection and SHA-256 verification.
-- **Neutral Family Exchange (`family_exchange.py`)**: `build_solver_hints` (`solver_hints.json` v1.0), `build_spec_targets` (`spec_targets.json` v1.0), `inspect_rfpack`, `inspect_rfpack_bytes`, `import_rfpack`, `export_rfpack`, `diagnose_symptom` (reusing `failure_radar.py`, `refuted_by` edges, stored root-cause tags, and optional S-parameter cues), and `run_hygiene_audit` (missing/corrupt files, convergence failures, coverage gaps, optional `rfauto-contract` physics check, and non-destructive metadata quarantine).
-- **Contract Root-Cause Notes Helper (`plugins/rfauto.py`)**: added read-only `query_root_cause_notes(kb_home, root_causes, limit=3)` (`?mode=ro`, returns `[]` when missing, never creates `~/.design-kb`).
-- **CLI & MCP Expansion**: added `dkb solver-hints`, `dkb export-targets`, `dkb import-rfpack`, `dkb export-rfpack`, `dkb diagnose-symptom`, and `dkb hygiene-audit`; expanded MCP `full` profile from **49 → 54 tools** (`compact` stays **7 tools**) with `dkb_solver_hints`, `dkb_export_targets`, `dkb_diagnose_symptom`, `dkb_hygiene_audit`, and `dkb_inspect_rfpack`.
-- **Loop Bench Endpoint (`web/server.py`)**: added `POST /api/rfpack/inspect` with 16 MiB body cap (`413`), strict CSP, and `allow_nan=False`.
-- **Public 60-Second Arena (`examples/public_arena_60s.py`)**: reproducible synthetic cold-start vs KB-warm-start demo with zero private data.
-
-### Fixed
-
-- **CLI Uninitialized-Library Hint (`cli/common.py`)**: emits a stderr hint when `--home` lacks `dkb.sqlite3` (suggesting sibling `<home>-library` when present) without altering stdout JSON schema.
-- **`ZipExpander` `.rfpack.zip` Routing (`connectors/archive.py`)**: declines `.rfpack.zip` so `RfautoHelmConnector` owns portable bundles cleanly.
-
-## 0.7.1 - 2026-12-22
-
-Cross-family contract alignment for `rfauto.priors`, cold-start candidate gating, `model_type` compatibility, `rule_id` extraction, and F-020 / `helm` solver recognition.
+First major release after `0.1.0`: full RF/EDA engineering memory plane with Schema v8–v11 indexed facets and waveforms, 41 zero-license built-in connectors (including `rfauto-helm` / `.rfpack.zip` v1.0), 30 modular feature toggles (18 Default ON / 12 Default OFF), Loop Bench v6.2 Workbench with plain-language guided walkthrough, MCP 54-tool `full` / 7-tool `compact` profiles, neutral RFAuto family interchange, hardened security guards, and GitHub-only Release packaging (zero PyPI uploads).
 
 ### Added
 
-- **`rfauto.priors` Entry Point (`plugins/rfauto.py`, `plugins/__init__.py`, `pyproject.toml`)**: added stateless `RfAutoKbPrior` / `rfauto_kb_prior` singleton (`name="rfauto-kb"`) backed strictly by read-only (`?mode=ro`) `build_prior_spec`, never creating `~/.design-kb`, returning `recorded_bounds`, flattened `diverse_seeds`, and `pibo_prior_density` marked `derived=True` and `not_a_solver_result=True`.
-- **Structured Run Metadata & `helm` Recognition (`connectors/rfauto_common.py`)**: kept F-020 keys (`substrate_er`, `substrate_h_mm`, `substrate_structured`, `param_bounds`) in `META_KEYS_KEPT` and added `"helm"` to `_ENGINES` so `fidelity_tier("rfauto-helm") == "helm"`.
-
-### Fixed
-
-- **Cold-Start Candidate Gate (`plugins/rfauto.py`)**: `RfAutoKbGate.check` still rejects `physics_verified=False` (including `numpy.bool_`), keeps `rfauto_kb_has_prior: True` when prior exists, and allows cold starts by returning `rfauto_kb_cold_start_allowed: True` by default (returning `rfauto_kb_has_prior: False` only when `require_kb_prior=True`).
-- **`model_type` Alias Compatibility (`plugins/rfauto.py`)**: `RfAutoKbHook._handle_pre_solve` and `RfAutoKbGate.check` now resolve `template` / `template_family` / `model_type`.
-- **`rule_id` Extraction (`contract_bridge.py`)**: `_extract_summary` now reads `rule_id` first before falling back to `check_id`, `name`, or `"unknown"`.
-
-## 0.7.0 - 2026-12-21
-
-Orchestrator readiness, DuckDB `[analytics]` opt-in, vectorized EM manifold, MUVERA FDE & exact MaxScore/WAND sparse indexing, S-parameter causality & 4-port mixed-mode telemetry, solver convergence telemetry, citation-locked datasheet comparison, rational pole/`Q`/zero fingerprints, 30 built-in features (18 Default ON / 12 Default OFF), 49/7 MCP tools, and Loop Bench v6.2.
-
-### Added
-
-- **Optional `[analytics]` DuckDB Extra (`duckdb_bridge.py`)**: opt-in `duckdb>=1.0` (`pip install -e ".[analytics]"`) with threshold-based automatic routing to SQLite on smaller libraries, offline-safe `LOAD sqlite`, `duckdb_knowledge_gap_agg`, safe read-only external CSV/Parquet joins (`cross_query_external_table`), and reproducible `benchmark_duckdb_vs_sqlite`.
-- **Vectorized EM Manifold (`em_manifold.py`)**: tuple fetching, `O(M)` sibling template backfill, JSON1 SQL extraction, top-K `shape_invariants`, and lazy NumPy distance matrix construction.
-- **Cross-Lingual, CJK, MUVERA FDE & Exact Sparse Retrieval (`search.py`, `muvera.py`, `multi_head.py`)**: cross-lingual anchor fusion, concise-CJK alias BM25, bounded `sibling_drilldown` (P-112 safe), `LONG_EN` Stage-1 high-IDF FTS turbo, `muvera.py` (MUVERA FDE asymmetric sum-vs-mean encoding approximating ColBERT MaxSim), and `SparseInvertedIndex` with exact MaxScore/WAND early termination.
-- **S-Parameter Causality & Mixed-Mode Telemetry (`sparam_hygiene.py`)**: IFFT/Kramers-Kronig causality telemetry and 4-port mixed-mode (`12_34` / `13_24`) S-matrix transform telemetry (factual only, explicitly `is_health_verdict=False`).
-- **Solver Convergence, Datasheet Comparison & Rational Fingerprints (`solver_convergence.py`, `datasheet_compare.py`, `rational_fingerprint.py`)**: HFSS adaptive-pass and openEMS FDTD energy-decay convergence parsing linked with `failure_radar.py`; citation-locked, zero-fabrication side-by-side datasheet/laminate comparison matrices; dominant poles/`Q` and finite transmission zero fingerprints extracted from recorded complex S-parameter sweeps.
-- **Master Orchestrator Readiness & Reproducible Benchmarks (`orchestrator.py`, `bench.py`)**: `build_orchestrator_manifest`, progressive SEP-1821-style `discover_mcp_tools`, `build_design_brief` pre-simulation brief assembly, and read-only `bench.py` latency probes.
-- **30 Built-In Feature Flags (`features.py`)**: expanded from 24 to **30 declarative features** (**18 Default ON**, **12 Default OFF**), adding `sibling_drilldown`, `solver_convergence`, `datasheet_compare`, `orchestrator_manifest` (ON) and `muvera_fde`, `rational_fingerprint` (OFF).
-- **CLI & MCP Expansion (`cli/`, `mcp_server.py`)**: added `dkb manifest`, `dkb bench`, `dkb convergence`, `dkb compare-parts`, `dkb design-brief`, and `dkb sparam-hygiene --port-map`; expanded MCP `full` profile from **44 → 49 tools** (`compact` remains **7 tools**) with `dkb_manifest`, `dkb_discover_tools`, `dkb_design_brief`, `dkb_convergence`, and `dkb_compare_parts`.
-- **Loop Bench v6.2 (`web/` + `web_static/`)**: Causality & Mixed-Mode telemetry strip, 30-feature toggle matrix, DuckDB availability status in Models Doctor, Part Compare view, Solver Convergence card, and Orchestrator Manifest viewer.
-
-## 0.6.0 - 2026-12-21
-
-Major multilingual retrieval, 40-connector dialect hardening, empirical robustness & S-parameter telemetry, multi-library federation, DuckDB analytics opt-in, MCP token budgeting, CLI/model diagnostics, 24 built-in features (14 Default ON / 10 Default OFF), 44/7 MCP tools, and Loop Bench v6.1.
-
-### Added
-
-- **English & Bilingual RF Retrieval Engine (`formula_normalizer.py`, `synonyms.py`, `examples/eval_english_rf.yaml`)**: formula, unit, and UK/US spelling normalization before lexical indexing; expanded built-in synonyms to 75 bilingual RF/microwave groups; added 42-query zero-NDA `examples/eval_english_rf.yaml` evaluation suite across 7 categories.
-- **High-IDF FTS5 Turbo & ONNX Execution Provider Controls (`search.py`, `vectors.py`, `config.py`, `late_chunking.py`)**: two-stage high-IDF FTS5 narrowing (`fts_stage`: `stage1_high_idf` / `stage2_full` / `full`) with automatic fallback; configurable ONNX execution providers and P-114 space guard in local vector indexing; improved late-chunking integration.
-- **RF Brain v2, Robustness Atlas & S-Param Physical-Consistency Telemetry (`failure_radar.py`, `em_manifold.py`, `robustness.py`, `sparam_hygiene.py`)**: upgraded Failure Radar v2 and EM Manifold v2; added empirical neighbor robustness flatness ranking (`plateau` / `moderate` / `cliff`, `derived=True`, `not_a_solver_result=True`); added factual S-parameter physical-consistency telemetry (`||S||₂`, reciprocity deviation, frequency monotonicity, unit-mismatch hints, explicitly `is_health_verdict=False`).
-- **Read-Only Multi-Library Federation, DuckDB Analytics & MCP Token Budget (`federation.py`, `duckdb_bridge.py`, `mcp_budget.py`)**: opt-in read-only federated search across `[[attached_libraries]]` with strict NDA isolation and RRF merging; opt-in `duckdb_analytics` bridge for large library aggregations; default-on `mcp_token_budget` payload compaction; expanded MCP `full` profile to **44 tools** (keeping `compact` lean at **7 tools**).
-- **24 Built-In Feature Flags (`features.py`)**: expanded from 18 to **24 declarative features** (**14 Default ON**, **10 Default OFF**) adding `formula_normalizer`, `robustness_atlas`, `sparam_hygiene`, `mcp_token_budget` (ON) and `multi_lib_federation`, `duckdb_analytics` (OFF).
-- **Loop Bench v6.1 (`web/` + `web_static/`)**: bumped `ui_version` to `"6.1"`, added read-only `GET /api/robustness`, `GET /api/sparam-hygiene` (`asset_id` only, no raw filesystem path), `GET /api/models-doctor`, and optional `federated=1` on `GET /api/search`; added Pareto Robustness Flatness badge strip, Curves S-Param Telemetry strip (`"Telemetry (not a verdict)"`), Search library source pills & Retrieval X-Ray FTS Turbo stage pills, Models Doctor status card, and updated 24-feature matrix with full `ZH`/`EN` i18n parity and strict CSP.
-- **Compatibility & Diagnostics Surface**: wired `dkb compat`, `dkb models doctor`, `dkb robustness`, and `dkb sparam-hygiene` entry points in CLI/documentation for release verification.
+- **Retrieval, Indexing & 41 Built-In Connectors**: Schema v8–v11 additive tables (`design_facets`, `waveform_signatures`, `outcome_receipts`, `waveform_features`, `inference_cache`, `hyperedges`), `BM25F` + contextual heading breadcrumbs + 75 bilingual RF synonym groups + `formula_normalizer`, high-IDF FTS5 turbo search, `SparseInvertedIndex` (MaxScore/WAND), optional `muvera_fde` multi-vector compression, optional `[analytics]` DuckDB engine (`duckdb>=1.0`) with SQLite fallback, safe `TarExpander`, static `.aedt`/`.aedtz` L1 parser + gated L2 single-file read (`dkb read`), pure-text `SonnetConnector`, `AntennaPatternConnector`, `IbisConnector`, `InstrumentTraceConnector`, `Ipc2581Connector`, `CstConnector`, and 41st connector `RfautoHelmConnector` (`run.json`, `exact_adjoint_helm` `gradients.json`, `.rfpack.zip`).
+- **RF Analysis, Telemetry & Planning Helpers**: `dkb case`, `dkb accelerate`, `dkb nearest-eval`, `dkb jacobian`, `dkb wave-features`, `dkb compare-curves`, `dkb wave-search`, `dkb sparam-hygiene --port-map 12_34|13_24` (causality & mixed-mode telemetry, explicitly `is_health_verdict=False`), `dkb convergence`, `dkb compare-parts`, `dkb dimensionless`, `dkb fidelity-bias`, `dkb robustness`, `dkb hypergraph`, `dkb consolidate`, `dkb graph explain`, and `dkb design-brief`.
+- **Neutral RFAuto Family Interchange v1.0 & Optional Plugins**: `family_exchange.py` (`solver-hints`, `export-targets`, `import-rfpack`, `export-rfpack`, `diagnose-symptom`, `hygiene-audit`), read-only `query_root_cause_notes` (`?mode=ro`), pre-instantiated stateless entry points `rfauto.hooks:kb`, `rfauto.candidate_gates:rfauto_kb`, and `rfauto.priors:rfauto-kb` (zero `import rfauto`, cold-start safe, never silently creates `~/.design-kb`), and optional `rfauto-contract` audit bridge.
+- **Modular Features, MCP 54/7 Tools & Benchmarks**: 30 declarative feature flags (`dkb features`, `design_kb.plugins`), SEP-1821-style progressive tool discovery (`dkb manifest`, `dkb discover-tools`), `mcp_token_budget` compaction, **54 full / 7 compact MCP tools**, `dkb compat`, `dkb models doctor`, `dkb bench`, and `examples/public_arena_60s.py`.
+- **Loop Bench v6.2 Workbench & Guided Onboarding**: zero-CDN ES-module UI (`Bench Dark` / `Lab Paper`, `ZH`/`EN` parity, strict CSP, `POST /api/rfpack/inspect`, empty-library demo fallback), plain-language terminology, **6-step interactive spotlight walkthrough**, collapsible **3-step quickstart card**, inline `?` tooltips, and 12-term bilingual glossary.
+- **GitHub Release Workflow (`.github/workflows/release.yml`)**: builds wheel + sdist, verifies wheel build from sdist, generates `SHA256SUMS.txt`, and publishes GitHub Release assets on `v*` tags (zero PyPI/twine uploads).
 
 ### Fixed & Hardened
 
-- **40-Connector Dialect Hardening & Golden E2E Matrix (`docs/connectors.md`, `tests/test_connector_golden_matrix.py`)**: hardened Touchstone/VNA CSV, ADS, CAD, PCB, IPC-2581, and instrument dialect parsers; fixed ReDoS-prone regex patterns; verified a 40/40 golden E2E + fuzz matrix with documented depth tiers in `docs/connectors.md`.
-
-## 0.5.0 - 2026-12-21
-
-Modular feature-toggle plugin architecture (18 built-in features: 10 Default ON / 8 Default OFF), Loop Bench v6.0 RF Lab cockpit, MCP 41-tool full profile, Retrieval X-Ray & PageIndex tree navigation, BGE-M3 multi-head & late-chunking opt-ins, live file watcher, multimodal report/plot bridges, RF Physical Brain, and signed `.dkbpack` v2 packs.
-
-### Added
-
-- **Modular Plugin & Feature-Toggle Registry (`features.py`, `dkb features`, `design_kb.plugins`)**: 18 declarative built-in capabilities split into 10 Default ON and 8 Default OFF, configurable via `dkb features list/enable/disable`, `dkb.toml [features]`, or `DKB_FEATURE_<ID>=1/0` env overrides; third-party plugins register through `design_kb.plugins`.
-- **Retrieval Transparency & Navigation**: Retrieval X-Ray (`explain_search`, `GET /api/search/explain`) exposing per-candidate stage scores, alias expansion, sibling boosts, and timing breakdowns; deterministic PageIndex TOC tree skeleton (`browse_tree`, `GET /api/tree`).
-- **Opt-In Advanced Retrieval & Live Ingest**: late chunking (`late_chunking`), local ONNX BGE-M3 multi-head dense + sparse retrieval (`bge_m3_multi_head`), optional LLM-synthesized RAPTOR tree summaries (`raptor_llm_tree`), and watchdog-backed `dkb watch` (`file_watcher`).
-- **Opt-In Multimodal & Scientific Parsing**: multi-patch visual page indexing (`visual_page_index`), local MinerU/Marker CLI parser bridge (`mineru_marker_parser`), raster plot curve digitizer (`plot_digitizer`), and PCB/bench photo diagnostics (`bench_photo_diag`).
-- **RF Physical Brain & Bi-temporal Memory**: Failure Archetype Radar (`failure_radar`), cross-topology EM Manifold (`em_manifold`), Knowledge-Gap heatmap & recommended anchors (`knowledge_gap`), Design Lineage time-machine + What-If Jacobian preview (`lineage`), Evidence-Locked Auto-Dossier (`dossier`), and bi-temporal note conflict detection (`bitemporal`).
-- **Signed `.dkbpack` v2 Packs & MCP 41-Tool Profile**: integrity digests and verification (`pack_signing`), expanded 41-tool MCP `full` profile (while keeping 7-tool `compact` profile intact).
-- **Loop Bench v6.0 RF Lab Cockpit (`web/` + `web_static/view_lab.js`)**: new `RF Lab` tab with Retrieval X-Ray bars, pointer-drag Sketch-to-Design S11 canvas, Failure Archetype Radar, Knowledge-Gap SVG heatmap, Design Lineage scrubber + What-If preview, Auto-Dossier Markdown/LaTeX viewer with citation certificate, Bi-temporal Conflicts panel, live 18-feature toggle matrix, 10 new `/api/*` endpoints (`/api/features`, `/api/search/explain`, `/api/tree`, `POST /api/waveforms/sketch-search`, `/api/failure-radar`, `/api/em-manifold`, `/api/knowledge-gap`, `/api/lineage`, `/api/dossier`, `/api/note-conflicts`), and full `demo_fallback` payloads.
-
-## 0.4.0 - 2026-12-21
-
-Scale & speed architecture, 40 zero-license built-in connectors, dimensionless cross-band scaling, multi-fidelity bias profiling, deterministic RF hypergraph counterfactuals, portable `.dkbpack` knowledge packs, MCP 31-tool full profile, and Loop Bench v5.0 polar & cross-band cockpit.
-
-### Added
-
-- **Schema v10 & High-Scale Vector/Ingest Engine**: additive `hyperedges` table and `dimensionless_json` facet projection; memory-mapped `int8-mmap` and SQLite `binary-int8` vector index backends; warm-process `dkb daemon` (loopback RPC avoiding cold restarts); parallel multi-worker ingest; and Turbo FTS5 indexing upgrades.
-- **40 Zero-License Built-In Connectors**: added pure-stdlib far-field **`AntennaPatternConnector`** (`.ffd`, `.ffe`, `.msi`, `.pln`, `.pat` extracting peak gain, HPBW-E/H, F/B, SLL, XPD, and E/H cuts), plus `IbisConnector`, `InstrumentTraceConnector`, `Ipc2581Connector`, and `CstConnector` static metadata parsing.
-- **Dimensionless Cross-Band Invariants (`dimensionless.py`, `dkb dimensionless`, `dkb_dimensionless_search`)**: first-order `L/lambda_g` and `W/h` projections across frequencies and laminates with explicit solver-check warnings and `asset_id` citations (`derived=True`, `not_a_solver_result=True`).
-- **Multi-Fidelity Bias Profiling (`fidelity_bias.py`, `dkb fidelity-bias`, `dkb_fidelity_bias`)**: cross-tier median shifts (`openems` / `hfss` / `ads` / `cst` / `meas`), confidence grading, and pre-compensation hints.
-- **Deterministic RF Hypergraph & Counterfactual Impact (`hypergraph.py`, `dkb hypergraph`, `dkb_hypergraph_impact`)**: co-occurrence hyperedges over `(template, substrate, band_bucket, solver, fidelity_tier, verdict, failure_cluster)` enabling cohort delta comparisons, newly triggered rules, and failure-cluster tracking.
-- **Portable `.dkbpack` Knowledge Packs**: signed/checked portable export & import workflow for sharing curated RF libraries offline with strict NDA filtering.
-- **MCP 31-Tool Full Profile & Loop Bench v5.0 Cockpit (`web/` + `web_static/view_antenna.js`)**: expanded MCP `full` profile to 31 tools (keeping 7-tool `compact` profile intact); added interactive SVG **Polar Radiation Pattern** chart (E/H planes, `-3 dB` HPBW markers, peak dot, KPI strip), Cross-Band & Hypergraph Cockpit, live `/api/perf-stats` telemetry strip, 5 new `/api/*` endpoints (`/api/dimensionless`, `/api/fidelity-bias`, `/api/hypergraph/impact`, `/api/antenna-patterns`, `/api/perf-stats`), and full `demo_fallback` coverage.
-
-## 0.3.0 - 2026-12-21
-
-Major reliability hardening, physics-aware RF waveform intelligence, geometry/gradient acceleration, retrieval & inference caching, temporal cognitive memory, zero-license static EDA, and Loop Bench v4.0 cockpit release.
-
-### Added
-
-- **Schema v9 additive tables & temporal memory columns**: `outcome_receipts` (durable `validated_by`/`refuted_by` receipts surviving full `graph.build()`), `waveform_features`, `inference_cache` (persistent content-addressed query-vector & Cross-Encoder reranker score cache), and temporal lifecycle columns on `design_notes` (`valid_from`, `valid_until`, `superseded_by`, `validated_count`, `refuted_count`, derived `confidence_state`).
-- **Physics-aware RF Waveform Feature Engine 2.0 (`waveform_features.py`, `dkb wave-features`, `dkb_waveform_features`, `dkb compare-curves`, `dkb_compare_curves`)**: resonance dips (`f_res_ghz`, `s11_min_db`), `-10 dB` bandwidth & `FBW%`, loaded `Q_L` (only when well-defined), unwrapped phase group delay (`gd_mean_ns`, `gd_ripple_ns`), 3/4-port amplitude/phase balance & isolation, Hann-windowed IFFT TDR top-3 peaks with pure-Python Cooley-Tukey fallback, feature-based `dkb wave-search`, and Sim-vs-Meas differential diagnosis with symptom rule suggestions (all labeled `derived=True`, `not_a_solver_result=True`).
-- **Geometry- & Gradient-Aware Acceleration 2.0 (`jacobian.py`, `dkb jacobian`, `dkb_jacobian`, `acceleration.py`, `prior_export.py`)**: empirical local Jacobian atlas (single-param FD + regularized local ridge slopes, sign consistency, step hints, traceable citations), correlated basin manifolds (regularized covariance, Cholesky, PCA axes, Spearman coupling, Mahalanobis p90/p95 OOD scoring, pure-Python Jacobi eigendecomp), self-calibrated leave-one-run-out (`LORO`) negative-transfer confidence, Space-Mapping cross-fidelity offsets, and zero-leakage `mahalanobis_ellipsoid` replay arm in `benchmarks/range_prior/offline_3d.py`.
-- **Retrieval Precision & Performance Engine**: zero-LLM contextual heading breadcrumbs & short-table `context_preamble` across `docbuilder`/`markup`/`pdf`/`office`, universal bilingual RF textbook synonyms, `BM25F` column weighting, same-file sibling-document context boost, query-type adaptive routing, query-centered `900`-char rerank window, persistent SQLite `inference_cache`, `design_facets` migration across `prior_pack`/`find_by_spec`/`outcome_points_pack`/`transfer`/`context`/`diagnose`, and 23× faster precomputed MinHash densification in `dedup.py`.
-- **Deterministic Offline Consolidation (`consolidate.py`, `dkb consolidate`, `dkb_consolidate_summary`) & Graph Explanation Paths (`graph.explain_path`, `dkb graph explain`)**: zero-LLM per-template engineering snapshots, shortest multi-hop provenance paths.
-- **Zero-License Static EDA Upgrades**: pure-text **`SonnetConnector`** (`.son`), KiCad `.kicad_sch` component symbol & net label extraction, and enhanced static `.aedt`/`.aedtz` sweep/`MaxDeltaS`/stackup hints.
-- **Loop Bench v4.0 Cockpit (`web/` + `web_static/`)**: Pro interactive Smith chart (`Z`, `Y`, `VSWR`, `RL`, phase, constant-`Q` circles, admittance grid, Sim-vs-Meas `ΔS11` overlay), Group Delay & TDR mini-charts, Empirical Jacobian table & debounced What-If sliders, interactive SVG Provenance Graph Explorer tab (`view_graph.js`), full `demo_fallback` coverage, and 5 new `/api/*` endpoints (`/api/waveform-features`, `/api/compare-curves`, `/api/jacobian`, `/api/consolidate`, `/api/graph/<id>`).
-- **MCP 2026 upgrade**: lean 7-tool `compact` profile with strictly profile-aligned prompts/instructions, expanded 27-tool `full` profile, and per-server `RLock` releasing locks across heavy I/O and ONNX inference.
-
-### Fixed
-
-- Fixed ALL Wave 8 audit defects: host-safe `post_solve` (`guard=False`), durable `outcome_receipts`, unified `readers/touchstone.py` & `readers/sparams_csv.py` parsing across `waveforms.py`/`finder.py` (including run-bundled `meta.json` `s_param` assets, descending 1.x sweeps, partial-port & 150-element phased-array CSVs), complex-domain deduplication & phase unwrapping, strict mask `coverage_ratio`, linear-power IDW estimation in `nearest_eval_lookup`, consistent `contract_audit` & `fake` filtering across all physics/prior/case/acceleration modules, `replace_assets` `prev_content_sha256` & shared-asset protection, recursive `_claims_changed`, `expander_for` `accepts()`, `pareto.py` pure-Python core-only safety, `search.py` double-`offset` & `%`/`_` escape, FTS5-safe `neg_15_db` token, `eval_tasks.py` echo stripping & path anchoring, `viz.js` `null` coercion & `0 Hz`/`lo === hi` fixes, and `review.py` missing `commit()`.
-
-## 0.2.0 - 2026-12-21
-
-Major reliability, physics, security, local-model usability, and RFAuto ecosystem alignment release.
-
-### Added
-
-- **Schema v8 indexed projections**: `design_facets` for millisecond SQL filtering across RF design runs/points/templates/S-parameters and `waveform_signatures` for float32 resampled S-parameter mask and curve search (`dkb rebuild-facets`, `dkb rebuild-waveforms`, `dkb wave-search`).
-- **Worked-Case Cards (`dkb case` / `dkb_case`)**: deterministic, token-budgeted precedents, sensitivity rankings, tuning trajectories, anti-patterns, rules, approved notes, and deduplicated citations.
-- **Optimization Acceleration Plans (`dkb accelerate` / `dkb_accelerate`) & Nearest-Eval Lookup (`dkb nearest-eval` / `dkb_nearest_eval`)**: robust quantiles, multi-modal basin clustering, dimension-freezing hints, failure caution zones, multi-fidelity delta map, and normalized k-NN lookup (explicitly labeled `derived=True`, `not_a_solver_result=True`).
-- **Zero-AEDT static `.aedt`/`.aedtz` L1 parser** and **Phase 6 on-demand single-file read (`dkb read` / `dkb_read_file`)** with explicit L2 gate (`ansys_read` + `ansys_agent_read` / `--allow-aedt`) and PID/staleness single-instance lock (`tmp/ansys-read.lock`).
-- **RFAuto family plugin singletons**: `rfauto.hooks` (`rfauto_kb_hook`) and `rfauto.candidate_gates` (`rfauto_kb_gate`) with zero `import rfauto` and zero silent `~/.design-kb` creation; optional `rfauto-contract` bridge (`[ingest] contract_check = false` by default).
-- **Compact 7-tool MCP profile** (`dkb mcp --profile compact`) alongside full 23-tool profile (`--profile full`), with `resource_links`, locked dynamic resources/prompts, and paginated `dkb_get`.
-- **Loop Bench v3.1 modular Web UI**: zero-CDN ES modules (`web/` + `web_static/`), `Bench Dark` / `Lab Paper` themes with teal `#0D9488`/`#2DD4BF` accents, `ZH`/`EN` toggle, interactive quick guide, strict CSP, `allow_nan=False`, 16 MB request limit, and empty-library demo fallback.
-- **Safe `TarExpander`** (`.tar`, `.tgz`, `.tar.gz`, `.tar.bz2`, `.tar.xz`) rejecting symlinks, hardlinks, device nodes, and escaping paths.
-- **Family governance & assets**: bilingual ecosystem SVGs in `assets/`, `AGENTS.md`, mirrored `skills/rfauto-kb/` & `.agents/skills/rfauto-kb/`, `CONTRIBUTING.md`, `SECURITY.md`, `THIRD_PARTY_LICENSES.md`, `README_zh.md` (renamed from `README.zh-CN.md`), and `benchmarks/agent_ab/` 3-arm A/B harness.
-
-### Fixed
-
-- **Smith chart**: plot complex $\Gamma = S_{11}$ directly (removed erroneous Möbius `(z-1)/(z+1)` transform) and kept `xs`/`ys` synchronized on `null`.
-- **Touchstone & S-parameters**: complex `DB` (dB-Angle) magnitude/phase decoding, free-order `#` option line parsing, ≥3-port wrapped rows, Touchstone 2.0 matrix formats, MDIF column/value index alignment, CITIfile multi-segment matching, and arbitrary-port CSV column disambiguation.
-- **Transfer, Pareto, Priors, Finder**: removed `1/(f sqrt(er))` width scaling, removed RGPE `bisect_right` data leak, fixed `direction="max"` double negation and OOM broadcast in Pareto, prevented `low > high` bounds and negative `s11_db` as `cost`, separated `s11_max_db` from `s11_min_db`, and removed top-level `numpy` import in `finder.py`.
-- **Security & Guard**: single-source `DETECTORS` engine in `security.py` (no IPv6 false positives on RF ratios/versions/clocks, modern token/JWT/credential URL detection, three-platform user paths), NDA root filtering & clean-before-split in `dataset_export.py`, singleton `realpath` write guard, and POSIX `dir_fd` resolution in `process_guard/sitecustomize.py`.
-- **Storage & Pipeline**: fixed v1 migration order before `files_claimed_by` index, chunked deletes/queries, promotion & note-evidence migration across connector upgrades, `force=True` preserving `claim`/`ignore_dir`, full `asdict(settings)` forwarding (connecting Docling), `per_ext.count` increment, and `watch.py` excluding library `home` with rename-aware snapshots.
-- **CLI & Docs**: fixed `dkb eval --json` exit codes across all three modes, fixed `--encoder` precedence, split `cli.py` into `cli/` package, removed residual PyPI install commands, and fixed Windows drive path examples in `docs/agents.md`.
+- **Physics, S-Parameters & Security**: direct complex `Γ = S11` Smith chart plotting, Touchstone 1.0/2.0 complex `DB` phase & multi-port wrapped rows, unified `DETECTORS` redaction engine (`design_kb.security`), NDA root enforcement, singleton `realpath` write/subprocess guards, ReDoS fixes across 40-connector dialect hardening, `.rfpack.zip` path-traversal rejection + SHA-256 verification, and CLI uninitialized-library stderr hint.
+- **Cold-Start & Concurrent Safety**: `RfAutoKbGate` allows cold-start templates by default (`require_kb_prior=True` opt-in), `model_type` alias support, `CheckResult.rule_id` extraction, F-020 metadata preservation, `helm` recognition in `fidelity_tier`, and live-store lock safety across MCP tools.
 
 ## 0.1.0 - 2026-11-28
 
