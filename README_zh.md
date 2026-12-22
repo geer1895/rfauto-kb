@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了色散 Buckingham-Pi 无量纲尺度不变检索（`Hammerstad-Jensen` + `Kirschning-Jansen`，`dkb dimensionless --dispersive`）与 `RfAutoKbPrior.query_priors` 冷启动自动回退、纯标准库复数有理 Vector Fitting / Sanathanan-Koerner 极零点拟合与折叠 `N+2` 耦合矩阵 `M_ij` 提取（`dkb wave-fingerprint --vf --coupling-matrix`）、可选 OCR 自动坐标轴推断与 PDF 提图对接 `datasheet_compare`，以及完整只读 `contract_bridge`（`check`、`feasibility`、`rfpack-inspect`）；优化了 `2.4 GHz FR4` 至 `10 GHz / 28 GHz` 同构先验跨频段投影并保持核心必选依赖严格为 2 项（`typer`、`pyyaml`）；以及对于版本文档与元数据实现了更改（MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v0.5.0。
+更新日志：本次更新了纯标准库因果修复图（`design_kb.causal_graph`，精确 95% Wilson 置信下界 LCB 排序）、伴随梯度校准经验雅可比（`calibrate_jacobian_with_adjoint`，`dkb jacobian --adjoint-gradients`），以及融合 `graph.py` PPR、`em_manifold` 流形相似度、Wilson-LCB 因果排序与伴随方向对齐的新版 `diagnose_symptom`（淘汰 `LIMIT 300` 子串扫描）；优化了历史故障修复方案召回并保持 `roots.nda = 1` 硬排除与核心必选依赖严格为 2 项（`typer`、`pyyaml`）；以及对于版本文档与元数据实现了更改（MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v0.6.0。

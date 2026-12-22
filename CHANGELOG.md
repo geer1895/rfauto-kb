@@ -4,6 +4,16 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.6.0 - 2026-12-22
+
+Adds a pure-stdlib Causal Remediation Graph (`design_kb.causal_graph`) ranked by exact 95% Wilson score lower confidence bound (LCB), adjoint-calibrated empirical Jacobians (`calibrate_jacobian_with_adjoint`), and a unified verifiable `diagnose_symptom` recommender combining `graph.py` PPR expansion, `em_manifold` similarity, Wilson-LCB causal ranking, and adjoint direction alignment while eliminating the legacy `LIMIT 300` substring scan. Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **Causal Remediation Graph (`design_kb.causal_graph`)**: pure-stdlib `build_causal_remediation_graph`, `wilson_lcb` (`z=1.959964`), `evaluate_adjoint_alignment`, `rank_remediations_for_symptom`, and `nda_asset_ids`. Aggregates `(symptom_code, template) -> delta_params -> validated/refuted` from `causal_receipt` payloads, `outcome_receipts`, and approved remediation notes with hard `roots.nda = 1` exclusion and explicit `derived=True`, `not_a_solver_result=True`, `is_health_verdict=False` provenance.
+- **Adjoint-Calibrated Jacobian (`design_kb.jacobian`)**: adds `calibrate_jacobian_with_adjoint` parsing flexible `rfauto-helm` `gradients.json` layouts, preserving raw empirical slopes verbatim, computing scale ratio `gamma`, flagging explicit `sign_conflict`, and wired via `dkb jacobian --adjoint-gradients` and MCP `dkb_jacobian(..., adjoint_gradients=...)`.
+- **Upgraded `diagnose_symptom` (`design_kb.family_exchange`)**: removes the legacy `LIMIT 300` cap, fuses `ppr_expand` (`id`/`score`), `search_em_manifold` similarity, Wilson-LCB causal remediation ranking, and optional adjoint direction alignment into `recommended_remediations` while keeping all legacy keys backward-compatible. Exposed via `dkb diagnose-symptom --template --adjoint-gradients` and MCP `dkb_diagnose_symptom(..., template=..., adjoint_gradients=...)`.
+
 ## 0.5.0 - 2026-12-22
 
 Adds dispersive Buckingham-Pi scale-invariant retrieval (`Hammerstad-Jensen` + `Kirschning-Jansen`) with cold-start fallback in `RfAutoKbPrior.query_priors`, pure-stdlib complex rational Vector Fitting / Sanathanan-Koerner pole-zero fitting and canonical folded `N+2` coupling matrix `M_ij` extraction, optional OCR auto-axis inference & PDF figure digitization linked to `datasheet_compare`, and full read-only `contract_bridge` helpers (`check`, `feasibility`, `rfpack-inspect`). Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).

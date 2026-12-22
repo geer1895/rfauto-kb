@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.5.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.6.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -27,7 +27,7 @@ dkb --home /path/to/lib read ROOT REL_PATH [--force] [--allow-aedt]
 dkb --home /path/to/lib search "wilkinson 2.4GHz" --json
 dkb --home /path/to/lib case wilkinson_power_divider --json
 dkb --home /path/to/lib accelerate wilkinson_power_divider --json
-dkb --home /path/to/lib jacobian wilkinson_power_divider --json
+dkb --home /path/to/lib jacobian wilkinson_power_divider [--adjoint-gradients g.json] --json
 dkb --home /path/to/lib consolidate wilkinson_power_divider --json
 dkb --home /path/to/lib nearest-eval wilkinson_power_divider arm_len_mm=19.0 --json
 dkb --home /path/to/lib wave-search --f-min 2.3 --f-max 2.5 --s11-max=-15 --json
@@ -52,7 +52,7 @@ dkb --home /path/to/lib solver-hints cavity_2p5d --json
 dkb --home /path/to/lib export-targets filter --json
 dkb --home /path/to/lib import-rfpack bundle.rfpack.zip --json
 dkb --home /path/to/lib export-rfpack ASSET_ID --out out.rfpack.zip --json
-dkb --home /path/to/lib diagnose-symptom --symptom passivity --json
+dkb --home /path/to/lib diagnose-symptom --symptom passivity [--template tpl] [--adjoint-gradients g.json] --json
 dkb --home /path/to/lib hygiene-audit --check-physics --json
 dkb --home /path/to/lib export-trajectories --format sft --out trajectories.jsonl --json
 dkb --home /path/to/lib digitize plot.png --f-min 1 --f-max 6 --y-min -40 --y-max 0 --out-snp draft.s1p --json

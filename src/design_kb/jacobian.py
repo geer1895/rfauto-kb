@@ -462,3 +462,190 @@ def build_empirical_jacobian(
         "not_a_solver_result": True,
         "derived_method": "within_run_single_param_fd+standardized_local_ridge",
     }
+
+
+def _parse_adjoint_payload(
+    payload: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    *,
+    default_metric: str = "cost",
+) -> dict[tuple[str, str], float]:
+    """Normalize ``rfauto-helm`` ``gradients.json`` shapes into ``{(metric, param): val}``."""
+    out: dict[tuple[str, str], float] = {}
+    if isinstance(payload, Sequence) and not isinstance(payload, (str, bytes)):
+        for item in payload:
+            if not isinstance(item, Mapping):
+                continue
+            metric = str(item.get("metric") or default_metric).strip()
+            param = str(item.get("param") or "").strip()
+            val = _finite(item.get("value", item.get("gradient", item.get("slope"))))
+            if metric and param and val is not None:
+                out[(metric, param)] = val
+        return out
+
+    # Format 1: {"gradients": [{"metric": ..., "param": ..., "value": ...}]} or nested dict
+    grads = payload.get("gradients")
+    if isinstance(grads, Sequence) and not isinstance(grads, (str, bytes)):
+        for item in grads:
+            if not isinstance(item, Mapping):
+                continue
+            metric = str(item.get("metric") or default_metric).strip()
+            param = str(item.get("param") or "").strip()
+            val = _finite(item.get("value", item.get("gradient", item.get("slope"))))
+            if metric and param and val is not None:
+                out[(metric, param)] = val
+    elif isinstance(grads, Mapping):
+        for k, v in grads.items():
+            if isinstance(v, Mapping):
+                for pk, pv in v.items():
+                    fv = _finite(pv)
+                    if fv is not None:
+                        out[(str(k).strip(), str(pk).strip())] = fv
+            else:
+                fv = _finite(v)
+                if fv is not None:
+                    out[(default_metric, str(k).strip())] = fv
+
+    # Format 2: {"sensitivities": {metric: {param: float}}}
+    sens = payload.get("sensitivities")
+    if isinstance(sens, Mapping):
+        for mk, inner in sens.items():
+            if not isinstance(inner, Mapping):
+                continue
+            for pk, pv in inner.items():
+                fv = _finite(pv)
+                if fv is not None:
+                    out.setdefault((str(mk).strip(), str(pk).strip()), fv)
+
+    # Format 3: {"d_objective_d_params": {param: float}}
+    d_obj = payload.get("d_objective_d_params")
+    if isinstance(d_obj, Mapping):
+        obj_metric = str(payload.get("objective") or default_metric).strip()
+        for pk, pv in d_obj.items():
+            fv = _finite(pv)
+            if fv is not None:
+                out.setdefault((obj_metric, str(pk).strip()), fv)
+
+    # Format 4: {"entries": [{"metric": ..., "param": ..., "gradient"|"value"|"slope": ...}]}
+    entries = payload.get("entries")
+    if isinstance(entries, Sequence) and not isinstance(entries, (str, bytes)):
+        for item in entries:
+            if not isinstance(item, Mapping):
+                continue
+            metric = str(item.get("metric") or default_metric).strip()
+            param = str(item.get("param") or "").strip()
+            val = _finite(item.get("adjoint_slope", item.get("gradient", item.get("value"))))
+            if metric and param and val is not None:
+                out.setdefault((metric, param), val)
+    return out
+
+
+def calibrate_jacobian_with_adjoint(
+    empirical_jacobian: Mapping[str, Any],
+    adjoint_gradients: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    *,
+    metric_map: Mapping[str, str] | None = None,
+    default_metric: str = "cost",
+) -> dict[str, Any]:
+    """Calibrate an empirical Jacobian using exact ``rfauto-helm`` adjoint sensitivities.
+
+    Preserves every raw empirical slope verbatim, computes scale calibration
+    factor ``gamma = adjoint_slope / empirical_slope``, flags explicit
+    ``sign_conflict`` entries, and reports overall sign agreement and residuals.
+    """
+    adj_raw = _parse_adjoint_payload(adjoint_gradients, default_metric=default_metric)
+    adj_map: dict[tuple[str, str], float] = {}
+    for (metric, param), val in adj_raw.items():
+        mapped_metric = str(metric_map.get(metric, metric)) if metric_map else metric
+        adj_map[(mapped_metric, param)] = val
+
+    emp_entries = empirical_jacobian.get("entries") or []
+    calibrated_entries: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    n_matched = 0
+    n_sign_agree = 0
+    n_sign_conflict = 0
+    abs_gammas: list[float] = []
+    rel_residuals: list[float] = []
+
+    for raw in emp_entries:
+        if not isinstance(raw, Mapping):
+            continue
+        metric = str(raw.get("metric") or "").strip()
+        param = str(raw.get("param") or "").strip()
+        key = (metric, param)
+        seen_keys.add(key)
+        emp_slope = _finite(raw.get("median_slope"))
+        adj_slope = adj_map.get(key)
+        entry = dict(raw)
+        entry["empirical_slope"] = emp_slope
+        entry["adjoint_slope"] = round(adj_slope, 8) if adj_slope is not None else None
+        if emp_slope is not None and adj_slope is not None:
+            n_matched += 1
+            emp_nz = abs(emp_slope) > 1e-12
+            adj_nz = abs(adj_slope) > 1e-12
+            if emp_nz and adj_nz:
+                agree = (emp_slope > 0.0) == (adj_slope > 0.0)
+                sign_conflict = not agree
+                if agree:
+                    n_sign_agree += 1
+                else:
+                    n_sign_conflict += 1
+                gamma = adj_slope / emp_slope
+                abs_gammas.append(abs(gamma))
+                rel_res = abs(adj_slope - emp_slope) / max(abs(adj_slope), 1e-12)
+                rel_residuals.append(rel_res)
+                entry["sign_match"] = agree
+                entry["sign_conflict"] = sign_conflict
+                entry["gamma"] = round(gamma, 6)
+                entry["relative_residual"] = round(rel_res, 6)
+            else:
+                entry["sign_match"] = None
+                entry["sign_conflict"] = False
+                entry["gamma"] = None
+                entry["relative_residual"] = None
+            entry["calibrated_slope"] = round(adj_slope, 8)
+            entry["calibration_source"] = "adjoint_calibrated"
+        else:
+            entry["sign_match"] = None
+            entry["sign_conflict"] = False
+            entry["gamma"] = None
+            entry["relative_residual"] = None
+            entry["calibrated_slope"] = emp_slope
+            entry["calibration_source"] = "empirical_only"
+        calibrated_entries.append(entry)
+
+    # Append adjoint-only sensitivities not yet present in empirical Jacobian.
+    for (metric, param), adj_slope in sorted(adj_map.items()):
+        if (metric, param) in seen_keys:
+            continue
+        calibrated_entries.append({
+            "metric": metric,
+            "param": param,
+            "median_slope": None,
+            "empirical_slope": None,
+            "adjoint_slope": round(adj_slope, 8),
+            "calibrated_slope": round(adj_slope, 8),
+            "gamma": None,
+            "relative_residual": None,
+            "sign_match": None,
+            "sign_conflict": False,
+            "calibration_source": "adjoint_only",
+        })
+
+    n_compared = n_sign_agree + n_sign_conflict
+    return {
+        "schema": "dkb.jacobian_calibrated.v1",
+        "template": str(empirical_jacobian.get("template") or ""),
+        "n_empirical_entries": len(emp_entries),
+        "n_adjoint_entries": len(adj_map),
+        "n_matched": n_matched,
+        "n_sign_agree": n_sign_agree,
+        "n_sign_conflict": n_sign_conflict,
+        "sign_agreement_rate": round(n_sign_agree / n_compared, 6) if n_compared > 0 else None,
+        "median_abs_gamma": round(float(median(abs_gammas)), 6) if abs_gammas else None,
+        "median_relative_residual": round(float(median(rel_residuals)), 6) if rel_residuals else None,
+        "entries": calibrated_entries,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }

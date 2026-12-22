@@ -560,6 +560,10 @@ def register(app: typer.Typer) -> None:
         substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
         real_only: Annotated[bool, typer.Option("--real-only", help="Only real EM solver records.")] = False,
         allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
+        adjoint_gradients: Annotated[
+            Path | None,
+            typer.Option("--adjoint-gradients", help="Optional rfauto-helm gradients.json for calibration."),
+        ] = None,
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the Jacobian report as JSON.")] = True,
     ) -> None:
         """Compute empirical within-run Jacobian and gradient estimates for a template family."""
@@ -575,6 +579,11 @@ def register(app: typer.Typer) -> None:
                 real_solver_only=real_only,
                 allow_fake=allow_fake,
             )
+            if adjoint_gradients is not None:
+                from ..jacobian import calibrate_jacobian_with_adjoint
+
+                adj_payload = _read_json_file(adjoint_gradients)
+                report["adjoint_calibration"] = calibrate_jacobian_with_adjoint(report, adj_payload)
         except (ValueError, RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=1) from exc
@@ -1440,19 +1449,27 @@ def register(app: typer.Typer) -> None:
         sparam: Annotated[Path | None, typer.Option("--sparam", help="Optional Touchstone file for anomaly cues.")] = None,
         symptom: Annotated[str | None, typer.Option("--symptom", help="Symptom keywords.")] = None,
         root_cause: Annotated[str | None, typer.Option("--root-cause", help="Root-cause tag filter.")] = None,
+        template: Annotated[str | None, typer.Option("--template", help="Optional template family filter.")] = None,
+        adjoint_gradients: Annotated[
+            Path | None,
+            typer.Option("--adjoint-gradients", help="Optional rfauto-helm gradients.json for direction alignment."),
+        ] = None,
         limit: Annotated[int, typer.Option("--limit", help="Max matched items.")] = 10,
         json_output: JsonFlag = False,
     ) -> None:
-        """Match failure archetypes, refuted_by edges, and stored root-cause tags."""
+        """Match failure archetypes, refuted_by edges, and causal Wilson-LCB remediations."""
         from ..family_exchange import diagnose_symptom
 
         session: Session = ctx.obj
         try:
+            adj_payload = _read_json_file(adjoint_gradients) if adjoint_gradients is not None else None
             res = diagnose_symptom(
                 session.store(),
                 sparam_path=sparam,
                 symptom=symptom,
                 root_cause=root_cause,
+                template=template,
+                adjoint_gradients=adj_payload if isinstance(adj_payload, dict) else None,
                 limit=limit,
             )
         except FileNotFoundError as exc:
@@ -1466,7 +1483,8 @@ def register(app: typer.Typer) -> None:
             return
         typer.echo(
             f"diagnose-symptom: archetypes={len(res['matched_archetypes'])}  "
-            f"assets={len(res['matching_assets'])}  refuted_edges={len(res['refuted_edges'])}"
+            f"assets={len(res['matching_assets'])}  refuted_edges={len(res['refuted_edges'])}  "
+            f"remediations={len(res.get('recommended_remediations') or [])}"
         )
 
     @app.command("hygiene-audit")

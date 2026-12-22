@@ -1075,11 +1075,13 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             allow_fake: bool = False,
             include_unverified: bool = False,
             max_points: int = 5000,
+            adjoint_gradients: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
             """Compute empirical within-run Jacobian and gradient estimates for ``template``.
 
             Strictly derived from recorded evaluation groups (single-parameter finite
-            differences and standardized local ridge regression). Always flagged
+            differences and standardized local ridge regression). Optionally calibrates
+            slopes against exact ``rfauto-helm`` ``adjoint_gradients``. Always flagged
             ``derived=True`` and ``not_a_solver_result=True``.
             """
             with lock:
@@ -1094,6 +1096,10 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         include_unverified=include_unverified,
                         max_points=max_points,
                     )
+                    if adjoint_gradients is not None:
+                        from .jacobian import calibrate_jacobian_with_adjoint
+
+                        res["adjoint_calibration"] = calibrate_jacobian_with_adjoint(res, adjoint_gradients)
                     return {"ok": True, **res}
                 except (ValueError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc), "template": template}
@@ -1760,10 +1766,12 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             sparam_path: str | None = None,
             symptom: str | None = None,
             root_cause: str | None = None,
+            template: str | None = None,
+            adjoint_gradients: dict[str, Any] | None = None,
             limit: int = 10,
             max_tokens: int | None = None,
         ) -> dict[str, Any]:
-            """Match failure archetypes, refuted_by edges, root-cause tags, and optional S-param cues."""
+            """Match symptoms via PPR, EM manifold, Wilson-LCB Causal Remediation Graph, and adjoint sign."""
             from .family_exchange import diagnose_symptom
 
             with lock:
@@ -1773,6 +1781,8 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         sparam_path=sparam_path,
                         symptom=symptom,
                         root_cause=root_cause,
+                        template=template,
+                        adjoint_gradients=adjoint_gradients,
                         limit=limit,
                     )
                     return _apply_budget({"ok": True, **res}, max_tokens)
