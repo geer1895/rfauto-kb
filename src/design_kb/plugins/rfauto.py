@@ -11,6 +11,7 @@ explicitly configured via ``payload["dkb_home"]`` or the ``DKB_HOME`` environmen
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import sqlite3
@@ -174,7 +175,20 @@ class RfAutoKbHook:
         try:
             receipt = payload.get("outcome_receipt") or payload.get("prior_outcome")
             if isinstance(receipt, Mapping):
-                result["outcome_receipt"] = _record_outcome_receipt(store, receipt)
+                enriched_receipt: Mapping[str, Any] = receipt
+                causal_receipt = payload.get("causal_receipt")
+                if isinstance(causal_receipt, Mapping) and not str(receipt.get("notes") or "").strip():
+                    causal_blob = dict(causal_receipt)
+                    if (
+                        not causal_blob.get("template")
+                        and not causal_blob.get("template_family")
+                        and payload.get("template")
+                    ):
+                        causal_blob["template"] = payload["template"]
+                    enriched_dict = dict(receipt)
+                    enriched_dict["notes"] = json.dumps(causal_blob, ensure_ascii=False)
+                    enriched_receipt = enriched_dict
+                result["outcome_receipt"] = _record_outcome_receipt(store, enriched_receipt)
 
             if payload.get("ingest") is True:
                 root_name = str(payload.get("root") or "").strip()

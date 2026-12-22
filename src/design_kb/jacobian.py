@@ -536,6 +536,25 @@ def _parse_adjoint_payload(
             val = _finite(item.get("adjoint_slope", item.get("gradient", item.get("value"))))
             if metric and param and val is not None:
                 out.setdefault((metric, param), val)
+
+    # Format 5: canonical rfauto-helm gradients.json {"params": {name: {"max_abs_dS": ..., "mean_abs_dS11": ..., "mean_abs_dS21": ...}}}
+    params_map = payload.get("params")
+    if isinstance(params_map, Mapping):
+        for pk, pv in params_map.items():
+            param_name = str(pk).strip()
+            if not param_name or not isinstance(pv, Mapping):
+                continue
+            explicit_signed = _finite(pv.get("value", pv.get("slope", pv.get("dS_db"))))
+            if explicit_signed is not None:
+                out.setdefault((default_metric, param_name), explicit_signed)
+            for field_name, target_metric in (
+                ("mean_abs_dS11", "s11_max_db"),
+                ("mean_abs_dS21", "s21_min_db"),
+                ("max_abs_dS", default_metric),
+            ):
+                fv = _finite(pv.get(field_name))
+                if fv is not None:
+                    out.setdefault((target_metric, param_name), fv)
     return out
 
 

@@ -29,8 +29,12 @@ from .store import Store
 SCHEMA_VERSION = "dkb.causal_graph.v1"
 WILSON_Z_95 = 1.959964
 
-_VALIDATED_TOKENS = frozenset({"validated", "pass", "passed", "improved", "verified", "ok", "accepted"})
-_REFUTED_TOKENS = frozenset({"refuted", "fail", "failed", "blocked", "hard_violation", "rejected", "worse"})
+_VALIDATED_TOKENS = frozenset(
+    {"validated", "validated_by", "pass", "passed", "improved", "verified", "ok", "accepted"}
+)
+_REFUTED_TOKENS = frozenset(
+    {"refuted", "refuted_by", "fail", "failed", "blocked", "hard_violation", "rejected", "worse"}
+)
 
 # Default optimization direction per metric ("min" means lower is better).
 _METRIC_DIRECTIONS: dict[str, str] = {
@@ -346,12 +350,14 @@ def build_causal_remediation_graph(
         explicit_key = ""
         note_syms: list[str] = []
         m_gain: float | None = None
+        parsed_note_map: Mapping[str, Any] = {}
         if notes_raw.startswith("{"):
             try:
                 parsed_note = json.loads(notes_raw)
             except (ValueError, TypeError):
                 parsed_note = None
             if isinstance(parsed_note, Mapping):
+                parsed_note_map = parsed_note
                 if not delta:
                     delta = _numeric_dict(parsed_note.get("delta_params"))
                 if isinstance(parsed_note.get("action_key"), str):
@@ -368,7 +374,7 @@ def build_causal_remediation_graph(
             sym_list = [notes_raw.lower()]
         if not sym_list:
             sym_list = ["unspecified_symptom"]
-        tpl_rec = _extract_template(dst_fields) or _extract_template(src_fields)
+        tpl_rec = _extract_template(dst_fields) or _extract_template(src_fields) or _extract_template(parsed_note_map)
         if m_gain is None:
             s_m = _finite_float(src_fields.get("s11_max_db"))
             d_m = _finite_float(dst_fields.get("s11_max_db"))

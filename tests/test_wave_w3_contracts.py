@@ -496,3 +496,118 @@ def test_zero_optional_deps_import_and_mcp_56_parity() -> None:
     t_orch = set(_EXPLICIT_TOOL_CATEGORIES.keys())
     assert len(t_srv) == 56
     assert t_srv == t_meta == t_orch
+
+
+def test_helm_canonical_gradients_json_params_format() -> None:
+    emp = {
+        "template": "wr90_waveguide",
+        "entries": [
+            {"metric": "s11_max_db", "param": "iris_gap_mm", "median_slope": 2.0},
+            {"metric": "s21_min_db", "param": "iris_gap_mm", "median_slope": 1.0},
+        ],
+    }
+    helm_grads = {
+        "schema_version": "1.0",
+        "params": {
+            "iris_gap_mm": {
+                "max_abs_dS": 0.85,
+                "mean_abs_dS11": 0.42,
+                "mean_abs_dS21": 0.31,
+                "dS_real": [0.1, -0.2],
+                "dS_imag": [0.05, 0.15],
+            },
+            "post_r_mm": {
+                "dS_db": -1.5,
+                "max_abs_dS": 2.5,
+                "mean_abs_dS11": 0.9,
+            },
+        },
+    }
+    cal = calibrate_jacobian_with_adjoint(emp, helm_grads, default_metric="cost")
+    assert cal["derived"] is True and cal["not_a_solver_result"] is True
+    assert cal["n_matched"] == 2
+    by_key = {(e["metric"], e["param"]): e for e in cal["entries"]}
+    assert by_key[("s11_max_db", "iris_gap_mm")]["adjoint_slope"] == 0.42
+    assert by_key[("s11_max_db", "iris_gap_mm")]["empirical_slope"] == 2.0
+    assert by_key[("s21_min_db", "iris_gap_mm")]["adjoint_slope"] == 0.31
+    assert by_key[("cost", "iris_gap_mm")]["adjoint_slope"] == 0.85
+    # Explicit signed dS_db takes precedence over unsigned max_abs_dS.
+    assert by_key[("cost", "post_r_mm")]["adjoint_slope"] == -1.5
+    assert by_key[("s11_max_db", "post_r_mm")]["adjoint_slope"] == 0.9
+
+
+def test_rfauto_spi_causal_receipt_to_causal_graph_round_trip(tmp_path: Path) -> None:
+    from design_kb.plugins.rfauto import RfAutoKbHook
+
+    lib_dir = tmp_path / "lib_spi_cg"
+    lib_dir.mkdir()
+    store = Store.open(lib_dir / "dkb.sqlite3")
+    store.upsert_root("r_pub", "pub", "pub", False, {})
+    store.commit()
+    store.close()
+
+    hook = RfAutoKbHook()
+    ok_res = hook.on_event(
+        "run_completed",
+        {
+            "dkb_home": str(lib_dir),
+            "template": "cavity_filter",
+            "outcome_receipt": {
+                "prior_asset_id": "seed_fail_01",
+                "outcome_asset_id": "run_fix_01",
+                "validated": True,
+                "run_id": "run_fix_01",
+            },
+            "causal_receipt": {
+                "schema_version": "1.0",
+                "symptom_code": "s11_band_shift",
+                "action_key": "tune_iris",
+                "delta_params": {"iris_mm": 0.25},
+                "outcome": "validated",
+                "margin_before_db": -2.0,
+                "margin_after_db": 3.5,
+            },
+        },
+    )
+    bad_res = hook.on_event(
+        "run_completed",
+        {
+            "dkb_home": str(lib_dir),
+            "template": "cavity_filter",
+            "outcome_receipt": {
+                "prior_asset_id": "seed_fail_01",
+                "outcome_asset_id": "run_bad_01",
+                "validated": False,
+                "run_id": "run_bad_01",
+            },
+            "causal_receipt": {
+                "schema_version": "1.0",
+                "symptom_code": "s11_band_shift",
+                "action_key": "shrink_post",
+                "delta_params": {"post_mm": -0.3},
+                "outcome": "refuted",
+                "margin_before_db": -2.0,
+                "margin_after_db": -4.0,
+            },
+        },
+    )
+    assert ok_res["outcome_receipt"]["recorded"] is True
+    assert ok_res["outcome_receipt"]["rel"] == "validated_by"
+    assert bad_res["outcome_receipt"]["recorded"] is True
+    assert bad_res["outcome_receipt"]["rel"] == "refuted_by"
+
+    store = Store.open(lib_dir / "dkb.sqlite3")
+    graph = cg.build_causal_remediation_graph(store, template="cavity_filter", symptom="s11_band_shift")
+    store.close()
+    assert graph["n_edges"] == 2
+    by_act = {e["action_key"]: e for e in graph["edges"]}
+    assert by_act["tune_iris"]["n_validated"] == 1
+    assert by_act["tune_iris"]["n_refuted"] == 0
+    assert by_act["tune_iris"]["template"] == "cavity_filter"
+    assert by_act["tune_iris"]["delta_params"] == {"iris_mm": 0.25}
+    assert by_act["tune_iris"]["median_margin_gain_db"] == 5.5
+    assert by_act["tune_iris"]["wilson_lcb"] > 0.2
+    assert by_act["shrink_post"]["n_validated"] == 0
+    assert by_act["shrink_post"]["n_refuted"] == 1
+    assert by_act["shrink_post"]["median_margin_gain_db"] == -2.0
+    assert graph["edges"][0]["action_key"] == "tune_iris"
