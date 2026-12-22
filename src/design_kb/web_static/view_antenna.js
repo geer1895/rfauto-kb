@@ -1,4 +1,4 @@
-// View 6: Antenna Polar Radiation Pattern & Cross-Band / Hypergraph Cockpit (Loop Bench v5.0).
+// View 6: Antenna Polar Radiation Pattern & Frequency Scaling / Parameter Impact (Loop Bench v5.0).
 // Pure math helper polarToXY is safe to import in Node.js (no top-level DOM access).
 
 import { api } from './api.js';

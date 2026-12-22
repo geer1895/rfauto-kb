@@ -162,7 +162,7 @@ export function initChartsView({ openAsset }) {
     const unitVal = data.unit_mismatch_hint ? String(data.unit_mismatch_hint) : t('curves.hygieneOk');
     kpis.appendChild(makeMiniKpi(t('curves.hygieneUnit'), unitVal, data.unit_mismatch_hint ? 'fail' : ''));
 
-    // Holy Trinity Causality KPIs (alongside Passivity & Reciprocity)
+    // Causality Check KPIs (alongside Passivity & Reciprocity)
     if (data.causality && typeof data.causality === 'object') {
       const caus = data.causality;
       if (caus.checked) {

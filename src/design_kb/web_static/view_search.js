@@ -1,4 +1,4 @@
-// View 0: Search & Context Pack.
+// View 0: Search & Context.
 
 import { api } from './api.js';
 import { t } from './i18n.js';

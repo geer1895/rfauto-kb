@@ -1,4 +1,4 @@
-// Loop Bench v6.2 — RF Lab Cockpit (X-Ray, Sketch-to-Design, Failure Radar,
+// Loop Bench v6.2 — RF Analysis Suite (Retrieval Breakdown, Sketch-to-Design, Failure Patterns,
 // Knowledge-Gap Heatmap, Design Lineage + What-If, Auto-Dossier, Part Compare,
 // Solver Convergence, Models Doctor, Orchestrator Manifest, Feature Flags).
 // Pure vanilla ES module: zero CDN, zero unsafe DOM sinks, zero top-level DOM access.

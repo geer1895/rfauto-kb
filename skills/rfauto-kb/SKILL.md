@@ -1,6 +1,6 @@
 ---
 name: rfauto-kb
-description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, build Worked-Case Cards, generate optimization acceleration plans, search S-parameter waveforms, and verify citations over CLI or MCP.
+description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, build Case Summaries, generate optimization acceleration plans, search S-parameter waveforms, and verify citations over CLI or MCP.
 ---
 
 # `rfauto-kb` (`design-kb`) Agent Skill (v0.8.0)
@@ -16,7 +16,7 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 
 ### Starting a new RF design
 1. `dkb_design_brief` (`dkb design-brief <template> [--band LO-HI] --json`) — one-shot pre-simulation brief with warnings and citations.
-2. `dkb_case` (`dkb case <template> --json`) — fetch the token-budgeted Worked-Case Card (best examples, sensitivities, tuning trajectories, anti-patterns, rules, approved notes, citations).
+2. `dkb_case` (`dkb case <template> --json`) — fetch the token-budgeted Case Summary (best examples, sensitivities, tuning trajectories, anti-patterns, rules, approved notes, citations).
 3. `dkb_accelerate` (`dkb accelerate <template> --json`) — fetch robust parameter bounds, multi-modal basin clusters, dimension-freezing hints, caution zones, and multi-fidelity deltas.
 4. `dkb_prior_spec` / `dkb_nearest_eval` for optimizer warm-start priors and empirical k-NN lookup.
 5. `dkb_verify_citations` before reporting any numeric claim.

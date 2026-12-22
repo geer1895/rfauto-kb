@@ -50,35 +50,35 @@
   <nav class="main-nav" aria-label="Workbench Views">
     <button type="button" class="nav-tab active" data-tab="search">
       <span class="tab-key">0</span>
-      <span data-i18n="tab.search">检索 / Context</span>
+      <span data-i18n="tab.search">检索与上下文</span>
     </button>
     <button type="button" class="nav-tab" data-tab="case">
       <span class="tab-key">1</span>
-      <span data-i18n="tab.case">案例与加速 (Case)</span>
+      <span data-i18n="tab.case">案例与加速</span>
     </button>
     <button type="button" class="nav-tab" data-tab="design">
       <span class="tab-key">2</span>
-      <span data-i18n="tab.design">设计工作台 (Design)</span>
+      <span data-i18n="tab.design">设计工作台</span>
     </button>
     <button type="button" class="nav-tab" data-tab="charts">
       <span class="tab-key">3</span>
-      <span data-i18n="tab.charts">S参数与权衡 (Charts)</span>
+      <span data-i18n="tab.charts">曲线与权衡</span>
     </button>
     <button type="button" class="nav-tab" data-tab="verify">
       <span class="tab-key">4</span>
-      <span data-i18n="tab.verify">引文核验 (Verify)</span>
+      <span data-i18n="tab.verify">引文核验</span>
     </button>
     <button type="button" class="nav-tab" data-tab="graph">
       <span class="tab-key">5</span>
-      <span data-i18n="tab.graph">血缘图谱 (Graph)</span>
+      <span data-i18n="tab.graph">来源与关联</span>
     </button>
     <button type="button" class="nav-tab" data-tab="antenna">
       <span class="tab-key">6</span>
-      <span data-i18n="tab.antenna">天线与跨频段 (Antenna)</span>
+      <span data-i18n="tab.antenna">天线与缩放</span>
     </button>
     <button type="button" class="nav-tab" data-tab="lab">
       <span class="tab-key">7</span>
-      <span data-i18n="tab.lab">实验室外脑 (RF Lab)</span>
+      <span data-i18n="tab.lab">高级分析</span>
     </button>
   </nav>
 
@@ -93,6 +93,30 @@
         </div>
       </div>
 
+      <details class="rf-card qs-card" id="qsCard" open>
+        <summary class="qs-summary" data-i18n="qs.summary">3 步快速上手（点击展开 / 收起）</summary>
+        <div class="qs-grid">
+          <div class="qs-step">
+            <strong data-i18n="qs.s1Title">1. 搜一条关键词</strong>
+            <span class="qs-desc" data-i18n="qs.s1Desc">用 "isolation resistor" 体验中英文检索与出处展示。</span>
+            <button type="button" class="btn-sec qs-btn" id="qsTrySearch" data-i18n="qs.s1Btn">试一试检索</button>
+          </div>
+          <div class="qs-step">
+            <strong data-i18n="qs.s2Title">2. 打开完整案例卡</strong>
+            <span class="qs-desc" data-i18n="qs.s2Desc">汇总 Wilkinson 功分器的最佳先例、灵敏度与历史先验。</span>
+            <button type="button" class="btn-sec qs-btn" id="qsTryCase" data-i18n="qs.s2Btn">试一试案例卡</button>
+          </div>
+          <div class="qs-step">
+            <strong data-i18n="qs.s3Title">3. 查看曲线与关联图谱</strong>
+            <span class="qs-desc" data-i18n="qs.s3Desc">浏览 S 参数幅频/Smith 图，或查看资产间的来源与关联。</span>
+            <div class="qs-actions">
+              <button type="button" class="btn-sec qs-btn" id="qsTryCurves" data-i18n="qs.s3BtnCurves">查看曲线</button>
+              <button type="button" class="btn-sec qs-btn" id="qsTryGraph" data-i18n="qs.s3BtnGraph">查看图谱</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
       <div class="rf-card toolbar-card">
         <div class="bar">
           <input id="q" class="grow" type="search" data-i18n-placeholder="search.placeholder" placeholder="输入工程问题、参数或报错（支持中英文跨语言检索）...">
@@ -102,14 +126,16 @@
             <option value="vector">vector</option>
             <option value="word">word</option>
           </select>
+          <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.hybrid" title="混合检索：结合全文关键词索引 (FTS5) 与本地语义向量重排，无需联网下载模型。">?</span>
           <input id="kind" class="w-sm" type="text" data-i18n-placeholder="search.kindPlaceholder" placeholder="kind (可选)">
           <input id="root" class="w-sm" type="text" data-i18n-placeholder="search.rootPlaceholder" placeholder="root (可选)">
           <label class="chk-pill">
             <input type="checkbox" id="chkFederated">
             <span data-i18n="search.federated">联邦检索</span>
+            <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.federated" title="联邦检索：同时只读查询主库与 dkb.toml 中登记的挂载库，保留严格来源标签与 NDA 隔离。">?</span>
           </label>
           <button type="button" class="btn-primary" id="btnSearch" data-i18n="search.btnSearch">检索</button>
-          <button type="button" class="btn-sec" id="btnCtx" data-i18n="search.btnContext">Context Pack</button>
+          <button type="button" class="btn-sec" id="btnCtx" data-i18n="search.btnContext">上下文汇总</button>
         </div>
         <div class="chips" id="kindChips">
           <button type="button" class="chip active" data-kind="" data-i18n="search.kindAll">全部</button>
@@ -135,13 +161,14 @@
       <div id="results"></div>
     </section>
 
-    <!-- 1: Worked-Case Card & Acceleration Plan -->
+    <!-- 1: Case Summary & Acceleration Plan -->
     <section class="pane" id="pane-case">
       <div class="concept-bar">
         <span class="c-badge accent">★</span>
         <div class="c-text">
-          <strong data-i18n="case.conceptTitle">Worked-Case Card &amp; 加速计划：</strong>
-          <span data-i18n="case.conceptBody">汇总同模板族的最佳先例、灵敏度排行、调参轨迹、反面模式、多模态盆地、维度冻结建议与历史 k-NN 检索。所有派生数值均标注出处，不代表求解器结果。</span>
+          <strong data-i18n="case.conceptTitle">完整案例卡与加速计划：</strong><span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.caseSummary" title="完整案例卡：针对同一模板族汇总最佳先例、灵敏度排序、调参轨迹与引文出处。">?</span>
+          <span data-i18n="case.conceptBody">汇总同模板族的最佳先例、灵敏度排行、调参轨迹、反面模式、可行参数区间组、维度冻结建议与历史 k-NN 检索。所有派生数值均标注出处，不代表求解器结果。</span>
+          <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.derived" title="派生指标（非求解器结果）：由历史记录统计或插值得到的参考值，不替代电磁求解器仿真。">?</span>
         </div>
       </div>
 
@@ -161,16 +188,16 @@
         </div>
       </div>
 
-      <div class="meta" id="caseMeta" data-i18n="case.metaIdle">选择模板族以加载 Worked-Case Card 与优化加速计划。</div>
+      <div class="meta" id="caseMeta" data-i18n="case.metaIdle">选择模板族以加载完整案例卡与优化加速计划。</div>
       <div id="caseBody"></div>
     </section>
 
     <!-- 2: Design Workbench (Prior / Diagnose / Find & Compare) -->
     <section class="pane" id="pane-design">
       <div class="sub-tabs" role="tablist">
-        <button type="button" class="sub-tab active" data-subtab="prior" data-i18n="tab.prior">先验范围 (Prior Pack)</button>
-        <button type="button" class="sub-tab" data-subtab="diagnose" data-i18n="tab.diagnose">调参诊断 (Diagnose)</button>
-        <button type="button" class="sub-tab" data-subtab="find" data-i18n="tab.find">按指标找设计 (Find / Compare)</button>
+        <button type="button" class="sub-tab active" data-subtab="prior"><span data-i18n="tab.prior">历史先验范围</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.priorBounds" title="历史先验范围：根据已记录的达标运行统计参数推荐区间（IQR 或极值），并非求解器最优解。">?</span></button>
+        <button type="button" class="sub-tab" data-subtab="diagnose" data-i18n="tab.diagnose">调参诊断</button>
+        <button type="button" class="sub-tab" data-subtab="find" data-i18n="tab.find">按指标找设计</button>
       </div>
 
       <div class="sub-pane active" id="subpane-prior">
@@ -230,8 +257,8 @@
     <!-- 3: Charts (S-Params & Smith / Waveform Mask / Pareto) -->
     <section class="pane" id="pane-charts">
       <div class="sub-tabs" role="tablist">
-        <button type="button" class="sub-tab active" data-charttab="curves" data-i18n="tab.curves">S参数曲线 (Curves / Smith)</button>
-        <button type="button" class="sub-tab" data-charttab="wave" data-i18n="tab.wave">波形 Mask 搜索</button>
+        <button type="button" class="sub-tab active" data-charttab="curves" data-i18n="tab.curves">S参数曲线与 Smith</button>
+        <button type="button" class="sub-tab" data-charttab="wave"><span data-i18n="tab.wave">波形 Mask 搜索</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.waveMask" title="波形掩模搜索：按频段内的 S11 上限 / S21 下限指标筛选历史 S 参数曲线。">?</span></button>
         <button type="button" class="sub-tab" data-charttab="pareto" data-i18n="tab.pareto">权衡 (Pareto)</button>
       </div>
 
@@ -341,7 +368,7 @@
       <div class="concept-bar">
         <span class="c-badge">G</span>
         <div class="c-text">
-          <strong data-i18n="graph.conceptTitle">血缘图谱 (Provenance Graph)：</strong>
+          <strong data-i18n="graph.conceptTitle">来源与关联图谱 (Provenance Graph)：</strong><span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.provenance" title="来源与关联图谱：展示文件、运行、规则与笔记间的确定性关系，方便追溯每条结论依据。">?</span>
           <span data-i18n="graph.conceptBody">展示资产间的 1–2 跳确定性关联（uses_template / measured_by / triggered_rule / derived_from / supported_by）。点击任意节点重居中，再次点击中心节点打开详情。</span>
         </div>
       </div>
@@ -357,17 +384,17 @@
           <button type="button" class="btn-sec hidden" id="btnGraphOpenCenter" data-i18n="graph.openCenter">打开中心资产详情</button>
         </div>
       </div>
-      <div class="meta" id="graphMeta" data-i18n="graph.metaIdle">输入 asset_id 或在任意资产详情弹窗点击「查看血缘图谱」。</div>
+      <div class="meta" id="graphMeta" data-i18n="graph.metaIdle">输入 asset_id 或在任意资产详情弹窗点击「查看来源与关联图谱」。</div>
       <div id="graphBody"></div>
     </section>
 
-    <!-- 6: Antenna Polar Pattern & Cross-Band / Hypergraph Cockpit (v5.0) -->
+    <!-- 6: Antenna Patterns & Frequency Scaling -->
     <section class="pane" id="pane-antenna">
       <div class="concept-bar">
         <span class="c-badge accent">A</span>
         <div class="c-text">
-          <strong data-i18n="antenna.conceptTitle">天线方向图与跨频段驾驶舱 (Loop Bench v5.0)：</strong>
-          <span data-i18n="antenna.conceptBody">展示远场极坐标方向图（E/H 面与 -3 dB 波束宽度）、无量纲跨频段缩放建议、多保真偏差分布与超图反事实影响分析。所有派生结果均标注出处，不代表求解器仿真结论。</span>
+          <strong data-i18n="antenna.conceptTitle">天线方向图与频率缩放 (Antenna &amp; Scaling)：</strong>
+          <span data-i18n="antenna.conceptBody">展示远场极坐标方向图（E/H 面与 -3 dB 波束宽度）、无量纲跨频段缩放建议、多保真偏差分布与参数联动影响分析。所有派生结果均标注出处，不代表求解器仿真结论。</span>
         </div>
       </div>
 
@@ -386,7 +413,7 @@
 
       <div class="grid-2 cockpit-grid">
         <div class="rf-card">
-          <h4 data-i18n="dim.title">无量纲跨频段相似缩放 (Dimensionless Analogs)</h4>
+          <h4><span data-i18n="dim.title">无量纲跨频段相似缩放 (Dimensionless Analogs)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.dimensionless" title="无量纲跨频段缩放：按电尺寸和介电常数比例推算起始几何尺寸，结果必须经 EM 求解器复核。">?</span></h4>
           <div class="bar compact-bar">
             <select id="antDimTpl" class="w-md" aria-label="Dimensionless template">
               <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
@@ -420,7 +447,7 @@
       </div>
 
       <div class="rf-card">
-        <h4 data-i18n="hg.title">超图反事实影响分析 (Hypergraph Impact)</h4>
+        <h4><span data-i18n="hg.title">参数联动影响分析 (Parameter Impact)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.paramImpact" title="参数联动影响分析：对比不同基板、频段或求解器分组间的指标中位变化与新触发规则。">?</span></h4>
         <div class="bar compact-bar">
           <select id="antHgTpl" class="w-md" aria-label="Hypergraph template">
             <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
@@ -441,13 +468,13 @@
       </div>
     </section>
 
-    <!-- 7: RF Lab Cockpit (Loop Bench v6.2) -->
+    <!-- 7: RF Analysis Suite (Loop Bench v6.2) -->
     <section class="pane" id="pane-lab">
       <div class="concept-bar">
         <span class="c-badge accent">L</span>
         <div class="c-text">
-          <strong data-i18n="lab.conceptTitle">RF Lab 实验室外脑 (Loop Bench v6.2)：</strong>
-          <span data-i18n="lab.conceptBody">整合检索 X-Ray 拆解、手绘草图搜设计、失败原型雷达、知识盲区热图、设计血缘时间机与 What-If、证据锁定自动档案、双时态冲突检测、器件参数对比、求解器收敛汇总、模型自检、编排器清单与 30 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
+          <strong data-i18n="lab.conceptTitle">射频分析工具集 (RF Analysis · v6.2)：</strong>
+          <span data-i18n="lab.conceptBody">整合检索打分拆解、手绘草图搜设计、常见失败模式汇总、历史数据盲区分析、版本演进与假设对比、带引文设计摘要、历史记录冲突核对、器件参数对比、求解器收敛汇总、模型自检、编排器清单与 30 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
         </div>
       </div>
 
@@ -462,7 +489,7 @@
 
       <div class="grid-2 cockpit-grid">
         <div class="rf-card">
-          <h4 data-i18n="lab.secXray">检索 X-Ray 评分拆解</h4>
+          <h4><span data-i18n="lab.secXray">检索打分拆解 (Retrieval Breakdown)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.retrievalBreakdown" title="检索打分拆解：展示每条命中在词匹配、同义词扩展、FTS 阶段与重排中的具体得分。">?</span></h4>
           <div class="bar compact-bar">
             <input id="labXrayQ" class="grow" type="search" value="wilkinson isolation resistor" data-i18n-placeholder="lab.xrayPlaceholder" placeholder="输入检索词查看阶段得分拆解...">
             <button type="button" class="btn-primary" id="btnLabXray" data-i18n="lab.btnXray">拆解检索</button>
@@ -484,19 +511,19 @@
 
       <div class="grid-2 cockpit-grid">
         <div class="rf-card">
-          <h4 data-i18n="lab.secRadar">失败原型雷达 (Failure Archetype Radar)</h4>
+          <h4><span data-i18n="lab.secRadar">常见失败模式汇总 (Failure Patterns)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.failurePatterns" title="常见失败模式汇总：把历史失败运行按症状归类（如回波差、不收敛），提示高频风险。">?</span></h4>
           <div id="labRadarBody"></div>
         </div>
 
         <div class="rf-card">
-          <h4 data-i18n="lab.secGap">知识盲区热图 (Knowledge-Gap Heatmap)</h4>
+          <h4 data-i18n="lab.secGap">历史数据盲区分析 (Coverage Gaps)</h4>
           <div id="labGapBody"></div>
         </div>
       </div>
 
       <div class="rf-card cockpit-grid">
         <div class="bar wf-head">
-          <h4 class="grow" data-i18n="lab.secLineage">设计血缘时间机 &amp; What-If (Lineage)</h4>
+          <h4 class="grow"><span data-i18n="lab.secLineage">版本演进与假设对比 (Version History &amp; What-If)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.versionHistory" title="版本演进与假设对比：按时间线查看历史版本变化，并用经验雅可比斜率估算小幅改参趋势。">?</span></h4>
           <input id="labDeltaKey" class="w-md" type="text" value="arm_len_mm" data-i18n-placeholder="lab.deltaKeyPlaceholder" placeholder="参数名 (如 arm_len_mm)">
           <input id="labDeltaVal" class="w-sm" type="text" value="0.2" data-i18n-placeholder="lab.deltaValPlaceholder" placeholder="Δ 值">
           <button type="button" class="btn-primary" id="btnLabLineage" data-i18n="lab.btnLineage">刷新时间线</button>
@@ -507,14 +534,14 @@
       <div class="grid-2 cockpit-grid">
         <div class="rf-card">
           <div class="bar wf-head">
-            <h4 class="grow" data-i18n="lab.secDossier">证据锁定自动档案 (Auto-Dossier)</h4>
-            <button type="button" class="btn-sec" id="btnLabDossier" data-i18n="lab.btnDossier">生成档案</button>
+            <h4 class="grow" data-i18n="lab.secDossier">带引文设计摘要 (Cited Dossier)</h4>
+            <button type="button" class="btn-sec" id="btnLabDossier" data-i18n="lab.btnDossier">生成摘要</button>
           </div>
           <div id="labDossierBody"></div>
         </div>
 
         <div class="rf-card">
-          <h4 data-i18n="lab.secConflicts">双时态笔记冲突 (Bi-temporal Conflicts)</h4>
+          <h4><span data-i18n="lab.secConflicts">历史记录冲突核对 (Record Conflict Check)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.conflictCheck" title="历史记录冲突核对：识别不同时间或不同工况下结论相互矛盾的设计笔记候选。">?</span></h4>
           <div id="labConflictsBody"></div>
         </div>
       </div>
@@ -579,7 +606,7 @@
     <div class="modal-head">
       <strong id="dlgTitle"></strong>
       <div class="bar">
-        <button type="button" class="btn-sec" id="dlgExploreGraph" data-i18n="modal.exploreGraph">查看血缘图谱</button>
+        <button type="button" class="btn-sec" id="dlgExploreGraph" data-i18n="modal.exploreGraph">查看来源与关联图谱</button>
         <button type="button" class="btn-sec" id="dlgClose" data-i18n="common.close">关闭</button>
       </div>
     </div>
@@ -599,25 +626,37 @@
     <div class="cmd-list" id="cmdList"></div>
   </dialog>
 
-  <!-- Interactive 3-Step Guide Dialog -->
-  <dialog id="guideDlg" class="modal guide-modal">
-    <div class="modal-head">
-      <strong data-i18n="guide.title">Loop Bench v6.2 快速导览</strong>
-      <button type="button" class="btn-sec" id="guideClose" data-i18n="common.close">关闭</button>
+  <!-- Interactive 6-Step Spotlight Walkthrough -->
+  <div id="guideLayer" class="guide-layer hidden" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+    <div id="guideBackdrop" class="guide-backdrop"></div>
+    <div id="guideRing" class="guide-ring hidden" aria-hidden="true"></div>
+    <div id="guideCard" class="guide-card">
+      <div class="guide-card-head">
+        <span class="guide-progress" id="guideProgress"></span>
+        <div class="guide-head-actions">
+          <button type="button" class="guide-link-btn" id="guideSkip" data-i18n="guide.skip">跳过</button>
+          <button type="button" class="icon-btn" id="guideClose" aria-label="Close">×</button>
+        </div>
+      </div>
+      <div class="guide-bar-track"><div class="guide-bar-fill" id="guideProgressBar"></div></div>
+      <h4 id="guideTitle" class="guide-title"></h4>
+      <p id="guideBody" class="guide-card-body"></p>
+      <div class="guide-dots" id="guideDots"></div>
+      <div class="guide-foot">
+        <div class="guide-foot-left">
+          <button type="button" class="btn-sec" id="guidePrev" data-i18n="guide.prev">上一步</button>
+          <button type="button" class="btn-sec guide-try-btn" id="guideTry" data-i18n="guide.tryIt">试一试</button>
+        </div>
+        <span class="guide-esc" id="guideEscHint" data-i18n="guide.escHint">← / → 切换 · Esc 退出</span>
+        <button type="button" class="btn-primary" id="guideNext" data-i18n="guide.next">下一步</button>
+      </div>
     </div>
-    <div class="guide-steps" id="guideSteps"></div>
-    <div class="guide-body" id="guideBody"></div>
-    <div class="guide-foot">
-      <button type="button" class="btn-sec" id="guidePrev" data-i18n="guide.prev">上一步</button>
-      <div class="guide-progress" id="guideProgress"></div>
-      <button type="button" class="btn-primary" id="guideNext" data-i18n="guide.next">下一步</button>
-    </div>
-  </dialog>
+  </div>
 
   <!-- Glossary Dialog -->
   <dialog id="gloss" class="modal gloss-modal">
     <div class="modal-head">
-      <strong data-i18n="gloss.title">术语表 · Glossary</strong>
+      <strong data-i18n="gloss.title">术语表 · Glossary (12)</strong>
       <button type="button" class="btn-sec" id="glossClose" data-i18n="common.close">关闭</button>
     </div>
     <div id="glossBody"></div>

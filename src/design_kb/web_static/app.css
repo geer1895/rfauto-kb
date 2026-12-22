@@ -280,8 +280,8 @@ kbd {
 .main-nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 0 18px;
+  gap: 2px;
+  padding: 0 14px;
   background: var(--surface);
   border-bottom: 1px solid var(--bezel);
 }
@@ -290,16 +290,29 @@ kbd {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   background: transparent;
   color: var(--muted);
   border: none;
   border-bottom: 2px solid transparent;
   border-radius: 0;
-  padding: 9px 14px;
-  font-size: 13px;
+  padding: 9px 11px;
+  font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+@media (max-width: 1120px) {
+  .main-nav {
+    padding: 0 8px;
+    gap: 0;
+  }
+  .nav-tab {
+    padding: 8px 8px;
+    font-size: 12px;
+    gap: 4px;
+  }
 }
 
 .nav-tab:hover {
@@ -982,58 +995,244 @@ dialog.modal::backdrop {
   color: var(--faint);
 }
 
-/* Guide modal */
-.guide-modal {
-  max-width: 680px;
+/* Inline term tooltip badge */
+.term-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 4px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  cursor: help;
+  vertical-align: middle;
+  flex: none;
 }
 
-.guide-steps {
+.term-tip:hover,
+.term-tip:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  background: var(--accent);
+  color: #05201D;
+}
+
+[data-theme="light"] .term-tip:hover,
+[data-theme="light"] .term-tip:focus-visible {
+  color: #FFFFFF;
+}
+
+/* Collapsible 3-step quickstart card */
+.qs-card {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+}
+
+.qs-summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--accent);
+  user-select: none;
+}
+
+.qs-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  margin-bottom: 14px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
 }
 
-.guide-step-pill {
-  padding: 7px 10px;
+@media (max-width: 900px) {
+  .qs-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.qs-step {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
   border-radius: 8px;
+  border: 1px solid var(--bezel-soft);
+  background: var(--raised);
+}
+
+.qs-step strong {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.qs-desc {
+  font-size: 12px;
+  color: var(--muted);
+  flex: 1;
+}
+
+.qs-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.qs-btn {
+  align-self: flex-start;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+/* Interactive 6-step spotlight walkthrough */
+.guide-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+}
+
+.guide-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 8, 14, 0.56);
+}
+
+.guide-ring {
+  position: fixed;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 0 0 4px var(--accent-soft), 0 0 0 9999px rgba(4, 8, 14, 0.36);
+  pointer-events: none;
+  transition: left 0.16s ease, top 0.16s ease, width 0.16s ease, height 0.16s ease;
+}
+
+.guide-card {
+  position: fixed;
+  z-index: 95;
+  width: min(440px, calc(100vw - 24px));
+  background: var(--overlay);
+  color: var(--ink);
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  padding: 14px 16px;
+  box-shadow: var(--shadow-lg);
+}
+
+.guide-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.guide-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.guide-link-btn {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.guide-link-btn:hover {
+  color: var(--ink);
+}
+
+.guide-bar-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bezel-soft);
+  margin: 8px 0 12px;
+  overflow: hidden;
+}
+
+.guide-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  width: 16%;
+  transition: width 0.18s ease;
+}
+
+.guide-title {
+  margin: 0 0 6px;
+  font-size: 14px;
+  color: var(--copper);
+}
+
+.guide-card-body {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.guide-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.guide-dot {
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border-radius: 999px;
   border: 1px solid var(--bezel);
   background: var(--raised);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
   cursor: pointer;
 }
 
-.guide-step-pill.active {
-  border-color: var(--accent);
+.guide-dot.done {
   background: var(--accent-soft);
-  color: var(--accent);
+  border-color: var(--accent);
 }
 
-.guide-body {
-  background: var(--surface);
-  border: 1px solid var(--bezel-soft);
-  border-radius: 9px;
-  padding: 16px;
-  min-height: 150px;
-}
-
-.guide-body h4 {
-  margin: 0 0 8px;
-  color: var(--copper);
+.guide-dot.active {
+  width: 22px;
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .guide-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 14px;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.guide-foot-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.guide-try-btn {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.guide-esc {
+  font-size: 11px;
+  color: var(--faint);
 }
 
 .guide-progress {
   font-size: 12px;
-  color: var(--muted);
+  font-weight: 600;
+  color: var(--accent);
 }
 
 .gloss-modal dl {
@@ -1053,7 +1252,7 @@ dialog.modal::backdrop {
   color: var(--muted);
 }
 
-/* ---- Loop Bench v4.0 Cockpit Extensions ---- */
+/* ---- Loop Bench v4.0 Workbench Extensions ---- */
 
 .wf-head {
   margin-bottom: 10px;
@@ -1244,7 +1443,7 @@ select option {
   }
 }
 
-/* ---- Loop Bench v5.0 Polar Pattern & Cross-Band Cockpit ---- */
+/* ---- Loop Bench v5.0 Polar Pattern & Frequency Scaling ---- */
 
 .perf-strip {
   display: flex;
@@ -1312,7 +1511,7 @@ select option {
   padding: 0;
 }
 
-/* ---- Loop Bench v6.0 RF Lab Cockpit ---- */
+/* ---- Loop Bench v6.0 RF Analysis Suite ---- */
 
 .lab-badges {
   margin: 6px 0 8px;

@@ -1,4 +1,4 @@
-// View 1: Worked-Case Card, Acceleration Plan, Empirical Jacobian & What-If Cockpit (Loop Bench v4.0).
+// View 1: Case Summary, Acceleration Plan, Empirical Jacobian & What-If (Loop Bench v6.2).
 
 import { api } from './api.js';
 import { t } from './i18n.js';

@@ -359,3 +359,33 @@ test('i18n includes Loop Bench v6.2 keys and updated 30-feature copy in both zh 
   assert.match(DICT.en['lab.secFeatures'], /30/);
   assert.match(DICT.en['curves.hygieneNorm'], /σ/);
 });
+
+test('i18n Wave 1: 6-step spotlight, 3-step quickstart, 12-term glossary, tooltips, and de-AI terms', () => {
+  const required = [
+    'guide.tryIt', 'guide.skip', 'guide.escHint',
+    'qs.summary', 'qs.s1Title', 'qs.s1Desc', 'qs.s1Btn',
+    'qs.s2Title', 'qs.s2Desc', 'qs.s2Btn',
+    'qs.s3Title', 'qs.s3Desc', 'qs.s3BtnCurves', 'qs.s3BtnGraph',
+    'tip.hybrid', 'tip.federated', 'tip.caseSummary', 'tip.priorBounds',
+    'tip.waveMask', 'tip.provenance', 'tip.dimensionless', 'tip.paramImpact',
+    'tip.retrievalBreakdown', 'tip.failurePatterns', 'tip.versionHistory',
+    'tip.conflictCheck', 'tip.derived',
+  ];
+  for (let i = 1; i <= 6; i += 1) {
+    required.push(`guide.s${i}Title`, `guide.s${i}Body`);
+  }
+  for (let i = 1; i <= 12; i += 1) {
+    required.push(`gloss.item${i}Term`, `gloss.item${i}Def`);
+  }
+  for (const key of required) {
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
+  }
+
+  const banned = /赋能|一站式|全链路|颠覆|无缝|驾驶舱|外脑|时间机|血缘|超图|反事实|神谕|预言|X-Ray|雷达|盆地|热图|Worked-Case|Context Pack|Prior Pack|离线沉淀|双时态|证据锁定|Holy Trinity|Empower|Seamless|All-in-one|Time-Machine|Cockpit/i;
+  for (const lang of ['zh', 'en']) {
+    for (const [key, val] of Object.entries(DICT[lang])) {
+      assert.equal(banned.test(val), false, `banned/coined term in ${lang}.${key}: ${val}`);
+    }
+  }
+});

@@ -1,7 +1,7 @@
 // Loop Bench v6.2 Workbench Bootstrap: theme, i18n, shortcuts, Ctrl+K palette, views.
 
 import { api } from './api.js';
-import { initGuide, renderGlossary, renderGuide } from './guide.js';
+import { initGuide, isGuideOpen, renderGlossary, renderGuide } from './guide.js';
 import { applyDomTranslations, getLang, setLang, t } from './i18n.js';
 import { clearEl, loadPref, makeEl, savePref, state } from './state.js';
 import { initAntennaView } from './view_antenna.js';
@@ -16,6 +16,7 @@ import { initVerifyView } from './view_verify.js';
 const TAB_ORDER = ['search', 'case', 'design', 'charts', 'verify', 'graph', 'antenna', 'lab'];
 
 let chartsCtrl = null;
+let searchCtrl = null;
 let caseCtrl = null;
 let verifyCtrl = null;
 let graphCtrl = null;
@@ -72,7 +73,7 @@ function applyLanguage(lang) {
   applyDomTranslations(document);
   updateStatusText();
   renderGlossary();
-  if (document.getElementById('guideDlg')?.open) renderGuide();
+  if (isGuideOpen()) renderGuide();
   if (caseCtrl) caseCtrl.rerender();
   if (chartsCtrl) chartsCtrl.redrawChartsForTheme();
   if (graphCtrl) graphCtrl.rerender();
@@ -243,7 +244,7 @@ function bootstrap() {
   const savedTheme = loadPref('dkb-theme', 'dark');
   const savedLang = loadPref('dkb-lang', getLang());
 
-  initSearchView({ openAsset });
+  searchCtrl = initSearchView({ openAsset });
   caseCtrl = initCaseView({ openAsset, verifyCitations });
   initDesignView({ openAsset, verifyCitations });
   chartsCtrl = initChartsView({ openAsset });
@@ -251,7 +252,42 @@ function bootstrap() {
   graphCtrl = initGraphView({ openAsset });
   antennaCtrl = initAntennaView({ openAsset });
   labCtrl = initLabView({ openAsset });
-  initGuide();
+
+  function runSampleSearch() {
+    switchTab('search');
+    const qEl = document.getElementById('q');
+    if (qEl) qEl.value = 'isolation resistor';
+    if (searchCtrl) searchCtrl.doSearch();
+  }
+  function runSampleCase() {
+    switchTab('case');
+    const tpl = state.templates[0] || 'wilkinson_power_divider';
+    if (caseCtrl) caseCtrl.loadCase(tpl);
+  }
+  function runSampleCurves() {
+    switchTab('charts');
+    document.querySelector('[data-charttab="curves"]')?.click();
+    document.getElementById('btnCurveList')?.click();
+  }
+  function openGlossaryModal() {
+    renderGlossary();
+    document.getElementById('gloss')?.showModal();
+  }
+
+  document.getElementById('qsTrySearch')?.addEventListener('click', runSampleSearch);
+  document.getElementById('qsTryCase')?.addEventListener('click', runSampleCase);
+  document.getElementById('qsTryCurves')?.addEventListener('click', runSampleCurves);
+  document.getElementById('qsTryGraph')?.addEventListener('click', () => switchTab('graph'));
+
+  initGuide({
+    switchTab,
+    trySearch: runSampleSearch,
+    tryCase: runSampleCase,
+    tryCurves: runSampleCurves,
+    tryGraph: () => switchTab('graph'),
+    tryLab: () => switchTab('lab'),
+    tryGlossary: openGlossaryModal,
+  });
   const palette = initCommandPalette();
 
   document.querySelectorAll('.nav-tab').forEach((btn) => {
@@ -282,13 +318,14 @@ function bootstrap() {
   });
   document.getElementById('glossClose').addEventListener('click', () => document.getElementById('gloss').close());
 
-  // Global keyboard shortcuts: 0-6 switch views, t toggles theme, Ctrl+K opens palette
+  // Global keyboard shortcuts: 0-7 switch views, t toggles theme, Ctrl+K opens palette
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       palette.openPalette();
       return;
     }
+    if (isGuideOpen()) return;
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;

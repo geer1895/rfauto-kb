@@ -429,8 +429,11 @@ def test_local_web_ui_serves_search_prior_diagnose_verify_and_case(
         code, headers, html = _get(f"{base}/")
         _assert_security_headers(headers)
         assert code == 200 and "text/html" in headers.get("Content-Type", "")
-        for label in ("检索 / Context", "案例与加速 (Case)", "先验范围", "调参诊断", "引文核验"):
+        for label in ("检索与上下文", "案例与加速", "历史先验范围", "调参诊断", "引文核验", "来源与关联", "天线与缩放", "高级分析"):
             assert label in html
+        assert 'id="qsCard"' in html
+        assert 'id="guideLayer"' in html
+        assert 'class="term-tip"' in html
 
         code, headers, js = _get(f"{base}/static/viz.js")
         _assert_security_headers(headers)

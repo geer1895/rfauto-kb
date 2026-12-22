@@ -1,4 +1,4 @@
-// View 2: Design Workbench (Prior Pack, Diagnose, Find / Compare).
+// View 2: Design Workbench (Prior Bounds, Diagnose, Find / Compare).
 
 import { api } from './api.js';
 import { t } from './i18n.js';
@@ -17,7 +17,7 @@ export function initDesignView({ openAsset, verifyCitations }) {
     });
   });
 
-  // ---- Prior Pack
+  // ---- Prior Bounds
   const pTpl = document.getElementById('pTpl');
   const pF0 = document.getElementById('pF0');
   const pSub = document.getElementById('pSub');
