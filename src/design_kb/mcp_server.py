@@ -1835,8 +1835,9 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             include_notes: bool = True,
             dedupe: bool = True,
             stratify_dpo: bool = True,
+            group_size: int = 4,
         ) -> dict[str, Any]:
-            """Export sanitized, NDA-filtered SFT/DPO verified RF design trajectories to JSONL."""
+            """Export sanitized, NDA-filtered SFT/DPO/GRPO/RLVR RF design trajectories to JSONL."""
             from .trajectory_export import TrajectoryExportRefused, export_trajectories
 
             with lock:
@@ -1851,6 +1852,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         include_notes=include_notes,
                         dedupe=dedupe,
                         stratify_dpo=stratify_dpo,
+                        group_size=group_size,
                     )
                     return {"ok": True, **res}
                 except (TrajectoryExportRefused, ValueError, OSError) as exc:

@@ -1,3 +1,3 @@
 """design-kb: local-first, plugin-based knowledge base for engineering design files."""
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"

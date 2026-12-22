@@ -2255,10 +2255,10 @@ def build_app(
 
             if path == "/api/trajectories/preview":
                 fmt = (qs.get("format") or ["sft"])[0].strip().lower() or "sft"
-                if fmt not in ("sft", "dpo"):
+                if fmt not in ("sft", "dpo", "grpo", "rlvr"):
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
-                        {"error": f"invalid format: {fmt!r} (expected 'sft' or 'dpo')"},
+                        {"error": f"invalid format: {fmt!r} (expected 'sft', 'dpo', 'grpo', or 'rlvr')"},
                     )
                     return
                 verified_only = True

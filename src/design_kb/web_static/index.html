@@ -368,6 +368,7 @@
           <select id="vTrajFormat" class="w-sm" aria-label="Trajectory format">
             <option value="sft">SFT</option>
             <option value="dpo">DPO</option>
+            <option value="grpo">GRPO</option>
           </select>
           <input id="vTrajTpl" class="w-md" type="text" data-i18n-placeholder="verify.trajTplPlaceholder" placeholder="template (可选)">
           <label class="chk-pill">
@@ -384,7 +385,7 @@
         <div class="rf-card">
           <div class="bar wf-head">
             <h4 class="grow"><span data-i18n="verify.causalTitle">因果修复图 (Wilson 95% LCB)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.wilsonLcb" title="95% Wilson 置信下界 (LCB)：用于小样本验证率稳健排序，使 5/5 稳定高于 1/1 并惩罚证伪记录。">?</span></h4>
-            <input id="vCausalSym" class="w-md" type="text" data-i18n-placeholder="verify.causalSymPlaceholder" placeholder="症状关键词 (可选)">
+            <input id="vCausalSym" class="w-lg" type="text" data-i18n-placeholder="verify.causalSymPlaceholder" placeholder="症状关键词 (可选)">
             <input id="vCausalTpl" class="w-sm" type="text" data-i18n-placeholder="verify.causalTplPlaceholder" placeholder="template (可选)">
             <button type="button" class="btn-sec" id="btnCausalLoad" data-i18n="verify.causalBtnLoad">刷新因果图</button>
           </div>

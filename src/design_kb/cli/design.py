@@ -1526,7 +1526,7 @@ def register(app: typer.Typer) -> None:
     def export_trajectories_cmd(
         ctx: typer.Context,
         out: Annotated[Path, typer.Option("--out", help="Destination JSONL file path.")],
-        format: Annotated[str, typer.Option("--format", help="Dataset format: sft or dpo.")] = "sft",
+        format: Annotated[str, typer.Option("--format", help="Dataset format: sft, dpo, grpo, or rlvr.")] = "sft",
         verified_only: Annotated[
             bool,
             typer.Option(
@@ -1554,9 +1554,13 @@ def register(app: typer.Typer) -> None:
                 help="Balance DPO pairs round-robin across physical failure modes.",
             ),
         ] = True,
+        group_size: Annotated[
+            int,
+            typer.Option("--group-size", help="Rollouts per prompt group for grpo/rlvr format."),
+        ] = 4,
         json_output: JsonFlag = False,
     ) -> None:
-        """Export sanitized, provenance-cited SFT/DPO RF design trajectories to JSONL."""
+        """Export sanitized, provenance-cited SFT/DPO/GRPO/RLVR RF design trajectories to JSONL."""
         from ..trajectory_export import TrajectoryExportRefused, export_trajectories
 
         session: Session = ctx.obj
@@ -1571,6 +1575,7 @@ def register(app: typer.Typer) -> None:
                 include_notes=include_notes,
                 dedupe=dedupe,
                 stratify_dpo=stratify_dpo,
+                group_size=group_size,
             )
         except ValueError as exc:
             typer.secho(str(exc), err=True)

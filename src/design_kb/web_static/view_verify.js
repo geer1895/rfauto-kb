@@ -112,18 +112,24 @@ export function initVerifyView({ openAsset }) {
       const left = makeEl('div', 'hit-left');
       const badge = data.format === 'dpo'
         ? (rec.rejection_reason || 'DPO')
-        : (rec.verification_basis || []).join(', ');
+        : (data.format === 'grpo' || data.format === 'rlvr'
+          ? `${rec.difficulty_tier || 'easy'} (n=${rec.group_size || 0})`
+          : (rec.verification_basis || []).join(', '));
       left.appendChild(makeEl('span', 'badge-ok', badge || 'DERIVED'));
       left.appendChild(makeEl('span', 'title', rec.template_family || '-'));
       head.appendChild(left);
       const meta = rec.margin_delta !== undefined && rec.margin_delta !== null
         ? `Δ=${rec.margin_delta}`
-        : ((rec.source_asset_ids || []).slice(0, 3).join(', '));
+        : (data.format === 'grpo' || data.format === 'rlvr'
+          ? `mean_r=${rec.mean_reward ?? 0}`
+          : ((rec.source_asset_ids || []).slice(0, 3).join(', ')));
       head.appendChild(makeEl('span', 'scores', meta));
       card.appendChild(head);
       const preview = data.format === 'dpo'
         ? `${rec.prompt || ''}\n---\nCHOSEN: ${rec.chosen || ''}\n---\nREJECTED: ${rec.rejected || ''}`
-        : ((rec.messages || [])[2]?.content || '');
+        : (data.format === 'grpo' || data.format === 'rlvr'
+          ? `${rec.prompt || ''}\n---\nROLLOUTS: ${(rec.rollouts || []).map((r) => `r=${r.reward}, A=${r.group_advantage}, exit=${r.exit_code}`).join(' | ')}`
+          : ((rec.messages || [])[2]?.content || ''));
       card.appendChild(makeEl('div', 'snip', preview));
       const firstId = (rec.source_asset_ids || [])[0];
       if (firstId) card.addEventListener('click', () => openAsset(firstId));

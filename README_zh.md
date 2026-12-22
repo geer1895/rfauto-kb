@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 Schema v13 物化特征索引 `em_manifold_index` 与分桶剪枝检索（消除全表扫描）、持久化游标 `pack_sync_cursors` 与 `.rfkb-pack v3` `since_cursor` 增量同步（含 `keep_local` / `prefer_incoming` / `prefer_verified_higher_lcb` / `merge_provenance` 4 种确定性冲突消解策略与只读 NDA 隔离 `sync_federated_pack`），以及 Loop Bench v7.0 工作台（纯内联 SVG 因果修复图 Wilson 95% LCB 条形图与 Loewner / `N+2` 耦合矩阵比对视图）；优化了大规模相似设计检索与跨库同步并保持核心必选依赖严格为 2 项（`typer`、`pyyaml`）；以及对于版本文档与元数据实现了更改（MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v0.7.0。
+更新日志：本次更新了纯标准库 GRPO / RLVR 验证器加权多步闭环修复轨迹课程编译器（`design_kb.trajectory_export`，`format="grpo"` / `"rlvr"`，完整 6 步链 `spec -> solve -> root_cause -> kb_diagnosis -> fix -> verify`、Group Rollout 零均值标准化优势 `group_advantage`、连续裕量奖励与 `exit_code == 2` 硬惩罚 `-1.0`、`accuracy_certificate` 置信权重 `[0.25, 1.0]` 及 `difficulty_tier` 分级）；优化了 Loop Bench `4 Verify` 页面 `#vCausalSym` 输入框宽度（`960x800` / `1280x900` 下中英文占位符完整显示）并新增 `GRPO` 轨迹预览；以及对于版本文档与元数据实现了更改（保持 NDA 硬排除与 0 字节拒写防线、核心必选依赖严格为 2 项 `typer`/`pyyaml` 与 MCP 三路相等 `56` `full` / `7` `compact`）。目前版本 v0.8.0。

@@ -1855,3 +1855,7 @@ select option {
 .lab-compare-table td {
   vertical-align: middle;
 }
+
+#vCausalSym {
+  min-width: 220px;
+}

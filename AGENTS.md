@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.7.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.8.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -54,7 +54,7 @@ dkb --home /path/to/lib import-rfpack bundle.rfpack.zip --json
 dkb --home /path/to/lib export-rfpack ASSET_ID --out out.rfpack.zip --json
 dkb --home /path/to/lib diagnose-symptom --symptom passivity [--template tpl] [--adjoint-gradients g.json] --json
 dkb --home /path/to/lib hygiene-audit --check-physics --json
-dkb --home /path/to/lib export-trajectories --format sft --out trajectories.jsonl --json
+dkb --home /path/to/lib export-trajectories --format sft|dpo|grpo --out trajectories.jsonl --json
 dkb --home /path/to/lib digitize plot.png --f-min 1 --f-max 6 --y-min -40 --y-max 0 --out-snp draft.s1p --json
 dkb --home /path/to/lib eval --set FILE --json   # exits 1 if thresholds fail
 

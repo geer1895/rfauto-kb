@@ -4,6 +4,15 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.8.0 - 2026-12-23
+
+Upgrades `design_kb.trajectory_export` into a pure-stdlib GRPO / RLVR verifier-weighted multi-step closed-loop repair trajectory curriculum compiler (`format="grpo"` / `"rlvr"`, keeping `sft`/`dpo` backward-compatible), widens `#vCausalSym` on Loop Bench `4 Verify` so EN/ZH placeholders never truncate at `960x800` or `1280x900`, and adds `GRPO` preview support. Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **GRPO / RLVR Multi-Step Repair Curriculum Compiler (`design_kb.trajectory_export`)**: adds `format="grpo"` (alias `"rlvr"`) emitting ordered 6-stage closed-loop repair chains (`spec -> solve -> root_cause -> kb_diagnosis -> fix -> verify`), Group Rollout zero-mean standardized `group_advantage`, continuous `rfauto-contract` margin reward with hard penalty `-1.0` on `exit_code == 2` / refuted / passivity violation, `rfauto-helm` `accuracy_certificate` confidence weight `w_cert` in `[0.25, 1.0]`, and deterministic `difficulty_tier` (`easy`/`medium`/`hard`). Wired through `dkb export-trajectories --format grpo --group-size`, MCP `dkb_export_trajectories`, and `GET /api/trajectories/preview?format=grpo`. Preserves `roots.nda = 1` hard exclusion, `clean_and_scan` 0-byte atomic refusal, SHA-256 dedupe, and `derived=True`/`not_a_solver_result=True`/`is_health_verdict=False`.
+- **Loop Bench Verify UI Polish (`web_static/index.html`, `web_static/view_verify.js`)**: widened `#vCausalSym` (`w-lg`, `min-width: 220px`) for untruncated EN/ZH placeholders across `960x800` and `1280x900`, and added `GRPO` to `#vTrajFormat`.
+
 ## 0.7.0 - 2026-12-23
 
 Upgrades SQLite schema to v13 with materialized `em_manifold_index` bucket-pruned 9-D retrieval (eliminating full-table JSON scans) and `pack_sync_cursors` persistent watermarks, adds `.rfkb-pack v3` `since_cursor` incremental export and 4 deterministic conflict resolution policies (`keep_local`, `prefer_incoming`, `prefer_verified_higher_lcb`, `merge_provenance`) with read-only federated sync (`sync_federated_pack`), and upgrades the web workbench to Loop Bench v7.0 with inline-SVG Causal Remediation Graph (Wilson 95% LCB) and Loewner / `N+2` Coupling Matrix comparison panels. Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
