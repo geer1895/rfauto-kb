@@ -1560,3 +1560,246 @@ def digitize_image_auto(
     res["ocr_axes"] = inferred
     res["is_health_verdict"] = False
     return res
+
+
+# ---------------------------------------------------------------------------
+# Wave W8: Log-frequency axis, dual-Y axis, multi-panel SVG & substrate match
+# ---------------------------------------------------------------------------
+
+
+def _map_x_to_freq(
+    x: float,
+    x0: float,
+    pw: float,
+    f_min_ghz: float,
+    f_max_ghz: float,
+    x_scale: str = "linear",
+) -> float:
+    frac = (x - x0) / pw
+    if x_scale == "log":
+        if f_min_ghz <= 0.0 or f_max_ghz <= f_min_ghz:
+            raise ValueError("log x_scale requires 0 < f_min_ghz < f_max_ghz")
+        log_lo = math.log10(f_min_ghz)
+        log_hi = math.log10(f_max_ghz)
+        return 10.0 ** (log_lo + frac * (log_hi - log_lo))
+    return f_min_ghz + frac * (f_max_ghz - f_min_ghz)
+
+
+def _freq_grid(f_min_ghz: float, f_max_ghz: float, n_points: int, x_scale: str = "linear") -> list[float]:
+    if x_scale == "log":
+        if f_min_ghz <= 0.0 or f_max_ghz <= f_min_ghz:
+            raise ValueError("log x_scale requires 0 < f_min_ghz < f_max_ghz")
+        log_lo = math.log10(f_min_ghz)
+        log_hi = math.log10(f_max_ghz)
+        return [10.0 ** v for v in _linspace(log_lo, log_hi, n_points)]
+    return _linspace(float(f_min_ghz), float(f_max_ghz), n_points)
+
+
+def digitize_svg_advanced(
+    svg_path_or_text: str | Path,
+    *,
+    f_min_ghz: float,
+    f_max_ghz: float,
+    y_min_left: float,
+    y_max_left: float,
+    x_scale: str = "linear",
+    y_axis_right: tuple[float, float] | None = None,
+    left_label: str = "S11",
+    right_label: str = "S21_or_Phase",
+    n_points: int = 101,
+) -> dict[str, Any]:
+    """Digitize SVG plot supporting log-frequency X axis, dual-Y scales, and multiple panels."""
+    scale = str(x_scale or "linear").strip().lower()
+    if scale not in ("linear", "log"):
+        raise ValueError(f"unsupported x_scale {x_scale!r}; expected 'linear' or 'log'")
+    if scale == "log" and float(f_min_ghz) <= 0.0:
+        raise ValueError("log x_scale requires f_min_ghz > 0")
+    _validate_axes(f_min_ghz, f_max_ghz, y_min_left, y_max_left, n_points)
+    if y_axis_right is not None:
+        if len(y_axis_right) != 2 or float(y_axis_right[1]) <= float(y_axis_right[0]):
+            raise ValueError("y_axis_right must be (min_val, max_val) with max_val > min_val")
+
+    if isinstance(svg_path_or_text, Path):
+        svg_text = svg_path_or_text.read_text(encoding="utf-8")
+    else:
+        raw_str = str(svg_path_or_text)
+        svg_text = raw_str if (raw_str.lstrip().startswith("<") or "<svg" in raw_str.lower()) else Path(raw_str).read_text(encoding="utf-8")
+
+    upper_svg = svg_text.upper()
+    if "<!ENTITY" in upper_svg or "<!DOCTYPE" in upper_svg:
+        raise ValueError("SVG rejected: DTD/ENTITY declarations are not allowed")
+    try:
+        root = ET.fromstring(svg_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"invalid SVG XML: {exc}") from exc
+
+    # Detect explicit panel groups (<g id="panel..."> or groups owning a <rect> frame + curve).
+    panel_elems: list[tuple[str, ET.Element, tuple[float, float, float, float]]] = []
+
+    def _collect_panels(elem: ET.Element, xf: tuple[float, float, float, float]) -> None:
+        cur_xf = _compose_transform(xf, _parse_transform(elem.attrib.get("transform")))
+        tag = _local_tag(elem.tag)
+        gid = str(elem.attrib.get("id") or "")
+        if tag == "g" and gid.lower().startswith("panel"):
+            panel_elems.append((gid, elem, cur_xf))
+            return
+        for ch in elem:
+            _collect_panels(ch, cur_xf)
+
+    _collect_panels(root, (1.0, 1.0, 0.0, 0.0))
+    if not panel_elems:
+        panel_elems = [("panel_0", root, (1.0, 1.0, 0.0, 0.0))]
+
+    grid_f = _freq_grid(float(f_min_ghz), float(f_max_ghz), n_points, x_scale=scale)
+    panels_out: list[dict[str, Any]] = []
+
+    for pid, pelem, base_xf in panel_elems:
+        curves: list[tuple[str, list[tuple[float, float]]]] = []
+        rects: list[tuple[float, float, float, float]] = []
+
+        def _walk_panel(
+            node: ET.Element,
+            xf: tuple[float, float, float, float],
+            _rects: list[tuple[float, float, float, float]] = rects,
+            _curves: list[tuple[str, list[tuple[float, float]]]] = curves,
+        ) -> None:
+            cur_xf = _compose_transform(xf, _parse_transform(node.attrib.get("transform")))
+            tag = _local_tag(node.tag)
+            axis_hint = str(node.attrib.get("data-axis") or node.attrib.get("class") or "").lower()
+            if tag == "rect":
+                try:
+                    rx = float(node.attrib.get("x") or 0.0)
+                    ry = float(node.attrib.get("y") or 0.0)
+                    rw = float(node.attrib.get("width") or 0.0)
+                    rh = float(node.attrib.get("height") or 0.0)
+                except ValueError:
+                    rw = rh = 0.0
+                if rw > 0.0 and rh > 0.0:
+                    p0 = _apply_transform([(rx, ry)], cur_xf)[0]
+                    p1 = _apply_transform([(rx + rw, ry + rh)], cur_xf)[0]
+                    _rects.append((min(p0[0], p1[0]), min(p0[1], p1[1]), max(p0[0], p1[0]), max(p0[1], p1[1])))
+            elif tag in ("polyline", "polygon"):
+                pts = _parse_points_attr(node.attrib.get("points") or "")
+                if len(pts) >= 2:
+                    _curves.append((axis_hint, _apply_transform(pts, cur_xf)))
+            elif tag == "path":
+                for sub in _parse_svg_path(node.attrib.get("d") or ""):
+                    if len(sub) >= 2:
+                        _curves.append((axis_hint, _apply_transform(sub, cur_xf)))
+            for ch in node:
+                _walk_panel(ch, cur_xf, _rects, _curves)
+
+        _walk_panel(pelem, base_xf)
+        if not curves:
+            continue
+        if rects:
+            rects.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
+            box = rects[0]
+        else:
+            all_pts = [p for _h, c in curves for p in c]
+            box = (
+                min(p[0] for p in all_pts),
+                min(p[1] for p in all_pts),
+                max(p[0] for p in all_pts),
+                max(p[1] for p in all_pts),
+            )
+        px0, py0, px1, py1 = box
+        pw = px1 - px0
+        ph = py1 - py0
+        if pw <= 0.0 or ph <= 0.0:
+            continue
+
+        extracted_traces: list[dict[str, Any]] = []
+        for idx, (hint, raw_pts) in enumerate(curves):
+            if _is_frame_polygon(raw_pts, box):
+                continue
+            use_right = y_axis_right is not None and ("right" in hint or "secondary" in hint or (idx == 1 and "left" not in hint))
+            y_lo, y_hi = (float(y_axis_right[0]), float(y_axis_right[1])) if (use_right and y_axis_right is not None) else (float(y_min_left), float(y_max_left))
+            mapped = [
+                (
+                    _map_x_to_freq(x, px0, pw, float(f_min_ghz), float(f_max_ghz), x_scale=scale),
+                    y_hi - ((y - py0) / ph) * (y_hi - y_lo),
+                )
+                for x, y in raw_pts
+            ]
+            xs, ys = _dedupe_sorted(mapped)
+            if len(xs) < 2:
+                continue
+            if scale == "log":
+                log_xs = [math.log10(max(1e-12, v)) for v in xs]
+                log_grid = [math.log10(max(1e-12, v)) for v in grid_f]
+                vals = _interp_uniform(log_xs, ys, log_grid)
+            else:
+                vals = _interp_uniform(xs, ys, grid_f)
+            extracted_traces.append({
+                "label": right_label if use_right else left_label,
+                "axis": "right" if use_right else "left",
+                "freqs_ghz": [round(f, 6) for f in grid_f],
+                "values": [round(v, 4) for v in vals],
+                "n_points": len(grid_f),
+                "raw_points": len(raw_pts),
+            })
+        if extracted_traces:
+            panels_out.append({
+                "panel_id": pid,
+                "plot_box_px": [round(px0, 2), round(py0, 2), round(px1, 2), round(py1, 2)],
+                "x_scale": scale,
+                "dual_y": y_axis_right is not None,
+                "traces": extracted_traces,
+            })
+
+    if not panels_out:
+        raise ValueError("no usable curve panels detected in SVG")
+    return {
+        "n_panels": len(panels_out),
+        "x_scale": scale,
+        "dual_y": y_axis_right is not None,
+        "panels": panels_out,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def match_substrate_from_curve_or_meta(
+    store: Any,
+    *,
+    er_est: float | None = None,
+    tan_delta_est: float | None = None,
+    name_hint: str | None = None,
+    tolerance_er: float = 1.0,
+    limit: int = 5,
+) -> dict[str, Any]:
+    """Match public/synthetic substrates in Schema v14 ``substrates_dispersion``."""
+    from .engineering_assets import query_substrates
+
+    res = query_substrates(store, name=name_hint, limit=100)
+    rows = res.get("rows") or []
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for row in rows:
+        score = 0.0
+        er_nom = row.get("er_nominal")
+        td_nom = row.get("tan_delta_nominal")
+        if er_est is not None and isinstance(er_nom, (int, float)):
+            diff = abs(float(er_nom) - float(er_est))
+            if diff > max(0.05, float(tolerance_er)) and not name_hint:
+                continue
+            score += 1.0 / (1.0 + diff)
+        if tan_delta_est is not None and isinstance(td_nom, (int, float)):
+            rel = abs(float(td_nom) - float(tan_delta_est)) / max(1e-4, float(tan_delta_est))
+            score += 0.5 / (1.0 + rel)
+        if name_hint and name_hint.strip().lower() in str(row.get("name") or "").lower():
+            score += 1.0
+        scored.append((score, {**row, "match_score": round(score, 4)}))
+    scored.sort(key=lambda pair: (-pair[0], str(pair[1].get("name") or "")))
+    matches = [item for _s, item in scored[: max(1, min(int(limit), 50))]]
+    return {
+        "count": len(matches),
+        "matches": matches,
+        "er_est": er_est,
+        "tan_delta_est": tan_delta_est,
+        "name_hint": name_hint,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }

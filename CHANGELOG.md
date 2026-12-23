@@ -4,6 +4,17 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 1.4.0 - 2026-12-23
+
+Wave W8 (Contract `C-140KB-1`) adds clean-room PAA/SAX lower-bound pruning and lightweight IVF-PQ approximate waveform search (`design_kb.waveforms`), chunked `RoaringBitmap` + in-graph `FilteredHnswBackend` (`design_kb.vector_index`), O(Delta) `incremental_update_manifold_index` (`design_kb.em_manifold`), and multi-panel / dual-Y / log-frequency SVG digitization with Schema v14 `substrates_dispersion` linkage (`design_kb.plot_digitizer`). Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **PAA / SAX & IVF-PQ Approximate Waveform Search (`design_kb.waveforms`)**: adds `compute_paa`, `compute_sax` (Gaussian breakpoints), exact lower-bound `sax_mindist`, and `IvfPqWaveformIndex` (deterministic k-means coarse inverted lists + PQ ADC lookup + exact RMSE rerank), achieving high Recall@10 on 2,000+ curves with `derived=True`, `not_a_solver_result=True`, `is_health_verdict=False`.
+- **Clean-Room `RoaringBitmap` & `FilteredHnswBackend` (`design_kb.vector_index`)**: adds 16-bit chunked array/bitset `RoaringBitmap` (`&`/`|`/`-`/binary serde) and stdlib `FilteredHnswBackend` supporting in-graph predicate filtering without recall collapse under high selectivity (registered as `"filtered-hnsw"`, zero extra mandatory deps).
+- **O(Delta) Incremental EM Manifold Index (`design_kb.em_manifold`)**: adds `incremental_update_manifold_index` sharing `_build_manifold_index_rows` with `rebuild_em_manifold_index` for exact (`<= 1e-12`) parity.
+- **Log-Frequency, Dual-Y & Multi-Panel Digitization (`design_kb.plot_digitizer`)**: adds `digitize_svg_advanced` (`x_scale="log"`, `y_axis_right`, `<g id="panel...">` splitting) and `match_substrate_from_curve_or_meta` linked to Schema v14 `substrates_dispersion`.
+
 ## 1.2.0 - 2026-12-23
 
 Wave W7 (Contract `C-120KB-1`) upgrades SQLite to **Schema v14** with materialized `causal_remediation_edges` (eliminating the legacy `LIMIT 20000` silent truncation) and 4 standardized public/synthetic engineering asset tables (`substrates_dispersion`, `stackups`, `vendor_components`, `pdk_tech_nodes`), adds optional persistent on-disk DuckDB/Parquet analytics sync with fingerprint skip (`design_kb.duckdb_bridge`), eliminates global `RLock` read contention in `design_kb.web.server` via SQLite WAL + writer-preference reader-reentrant RWLock + thread-local read-only connection pool, and registers all 10 `.rfpack.zip v3` optional payload keys (§15.1, backward-compatible `manifest.schema_version = "1.0"`). Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).

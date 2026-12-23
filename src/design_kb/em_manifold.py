@@ -1182,14 +1182,20 @@ def _neighbor_bucket_keys(target_vec: Mapping[str, float], *, radius: int = 1) -
     return keys
 
 
-def rebuild_em_manifold_index(store: Store) -> int:
-    """Materialize 9-D dimensionless vectors into ``em_manifold_index`` (Schema v13)."""
+def _build_manifold_index_rows(
+    store: Store,
+    *,
+    asset_ids: Sequence[str] | None = None,
+) -> list[tuple[Any, ...]]:
+    """Build exact materialized ``em_manifold_index`` row tuples for all or selected assets."""
     import hashlib
     from datetime import UTC, datetime
 
     tables, cols = _schema_snapshot(store)
     if "design_facets" not in tables or not _has_manifold_index(store):
-        return 0
+        return []
+    if asset_ids is not None and len(asset_ids) == 0:
+        return []
 
     df_cols = cols["design_facets"]
     has_wf = "waveform_features" in tables
@@ -1244,10 +1250,21 @@ def rebuild_em_manifold_index(store: Store) -> int:
         select_parts.append(_sql_template_expr("a", guard_empty_col="df.template") if has_json1 else "a.fields_json")
         joins.append("LEFT JOIN assets a ON a.asset_id = df.asset_id")
 
-    raw_rows = _fetch_all_tuples(
-        store.conn,
-        f"SELECT {', '.join(select_parts)} FROM design_facets df {' '.join(joins)} ORDER BY df.asset_id",
-    )
+    where_sql = ""
+    params: list[Any] = []
+    if asset_ids is not None:
+        unique_ids = sorted({str(a) for a in asset_ids if a})
+        if not unique_ids:
+            return []
+        marks = ",".join("?" * len(unique_ids))
+        where_sql = f"WHERE df.asset_id IN ({marks})"
+        params = unique_ids
+
+    sql = f"SELECT {', '.join(select_parts)} FROM design_facets df {' '.join(joins)} {where_sql} ORDER BY df.asset_id"
+    if params:
+        raw_rows = store.conn.execute(sql, params).fetchall()
+    else:
+        raw_rows = _fetch_all_tuples(store.conn, sql)
 
     need_tpl_runs = {
         str(r[2]).strip() for r in raw_rows if has_run_id and not (r[1] and str(r[1]).strip()) and str(r[2] or "").strip()
@@ -1328,7 +1345,15 @@ def rebuild_em_manifold_index(store: Store) -> int:
             fhash,
             now_iso,
         ))
+    return batch
 
+
+def rebuild_em_manifold_index(store: Store) -> int:
+    """Materialize 9-D dimensionless vectors into ``em_manifold_index`` (Schema v13+)."""
+    tables, _ = _schema_snapshot(store)
+    if "design_facets" not in tables or not _has_manifold_index(store):
+        return 0
+    batch = _build_manifold_index_rows(store, asset_ids=None)
     store.conn.execute("DELETE FROM em_manifold_index")
     if batch:
         store.conn.executemany(
@@ -1344,6 +1369,74 @@ def rebuild_em_manifold_index(store: Store) -> int:
         )
     store.conn.commit()
     return len(batch)
+
+
+def incremental_update_manifold_index(
+    store: Store,
+    *,
+    upsert_asset_ids: Sequence[str] | None = None,
+    delete_asset_ids: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """O(Delta) incremental update for ``em_manifold_index`` matching full rebuild exactly."""
+    tables, _ = _schema_snapshot(store)
+    if "design_facets" not in tables or not _has_manifold_index(store):
+        return {
+            "ok": False,
+            "n_upserted": 0,
+            "n_deleted": 0,
+            "n_total": 0,
+            "derived": True,
+            "not_a_solver_result": True,
+            "is_health_verdict": False,
+        }
+
+    del_ids = sorted({str(a) for a in (delete_asset_ids or ()) if a})
+    up_ids = sorted({str(a) for a in (upsert_asset_ids or ()) if a and str(a) not in set(del_ids)})
+
+    n_deleted = 0
+    if del_ids:
+        for i in range(0, len(del_ids), 500):
+            chunk = del_ids[i : i + 500]
+            marks = ",".join("?" * len(chunk))
+            cur = store.conn.execute(f"DELETE FROM em_manifold_index WHERE asset_id IN ({marks})", chunk)
+            n_deleted += max(0, cur.rowcount)
+
+    n_upserted = 0
+    if up_ids:
+        batch = _build_manifold_index_rows(store, asset_ids=up_ids)
+        present_ids = {str(row[0]) for row in batch}
+        stale_ids = [aid for aid in up_ids if aid not in present_ids]
+        if stale_ids:
+            for i in range(0, len(stale_ids), 500):
+                chunk = stale_ids[i : i + 500]
+                marks = ",".join("?" * len(chunk))
+                cur = store.conn.execute(f"DELETE FROM em_manifold_index WHERE asset_id IN ({marks})", chunk)
+                n_deleted += max(0, cur.rowcount)
+        if batch:
+            store.conn.executemany(
+                """
+                INSERT OR REPLACE INTO em_manifold_index (
+                    asset_id, template_norm, template_raw, n_ports, fidelity_tier,
+                    bucket_key, theta_elec_rad, fbw_10db_pct, q_loaded, h_over_lambda_g,
+                    er, gd_ripple_norm, s11_min_db, s21_pass_db, band, substrate, solver,
+                    feature_hash, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                batch,
+            )
+            n_upserted = len(batch)
+
+    store.conn.commit()
+    total_row = store.conn.execute("SELECT COUNT(*) FROM em_manifold_index").fetchone()
+    return {
+        "ok": True,
+        "n_upserted": n_upserted,
+        "n_deleted": n_deleted,
+        "n_total": int(total_row[0]) if total_row else 0,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
 
 
 def search_em_manifold(
