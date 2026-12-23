@@ -197,3 +197,30 @@ export.py  security.py     scrubbed exports; the machine-detail scanner
 guard.py                   the write guard (audit hook)
 benchmarks/                the warm-start benchmark (see docs/benchmarks.md)
 ```
+
+## Loop Bench v8.0, Cross-Session Lineage & SvS / GRPO / RLVR Architecture (`v2.9.0`)
+
+`rfauto-kb` keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2**
+(`typer`, `pyyaml`), and MCP 3-way parity exact (**`56 == 56 == 56`**, `compact = 7`):
+
+- **Loop Bench v8.0 (`design_kb.web.server`, `design_kb.web_static/*`)**: pure-stdlib
+  `BoundedConcurrentHTTPServer` with thread-local read-only WAL pooling (`_ReaderStorePool`,
+  zero leaked handles on shutdown), zero-CDN inline W3C `SVG_NS` visualizations, `ZH`/`EN`
+  i18n, `Bench Dark`/`Lab Paper` themes, `?` glossary tooltips, and empty-library demo
+  fallbacks:
+  - `GET/POST /api/causal/scm-counterfactual` (`causal_scm.StructuralCausalModel`, explicit
+    integer `tier` + string `tier_name`, topological fallback layout `layoutScmDagNodes`).
+  - `GET /api/papers/graph` (`citations.extract_and_link_paper_graph`:
+    `Paper -> Equation -> Curve -> Reproduction`).
+  - `GET /api/selfplay/review` (strictly read-only `rf_selfplay_factory.SelfPlayCurriculumEngine`
+    audit: tier distribution, `[0.25, 0.75]` sweet spot, `exit_code == 2` traps, `-1.0` hard veto).
+- **SvS / GRPO / RLVR Curriculum & Trajectory Pipeline (`rf_selfplay_factory.py`, `step_prm.py`, `trajectory_export.py`)**:
+  deterministic 5-signal Step-Level PRM (`agent_episodes` + `episode_steps` tables), dual-layer
+  `roots.nda = 1` exclusion, deduplicated curriculum mutation, hard `-1.0` veto on
+  `exit_code == 2` or silent passivity clamping, and atomic 0-byte sanitization refusal.
+- **Federated Exchange & Privacy (`federated_privacy.py`, `physics_factory_index.py`, `lineage_calibration_bridge.py`)**:
+  Ed25519-signed `.rfkb-pack v4` (`k_min >= 5`, `(epsilon, delta)`-DP budget ledger, zip-slip
+  and duplicate-member rejection), `rfauto.physics_factory.v1` Zarr/Parquet meta-indexing, and
+  cross-session `hil_measurement -> calibration_profile -> merkle_lineage -> tapeout_certificate`
+  tracing. All derived outputs carry `derived=True`, `not_a_solver_result=True`, and
+  `is_health_verdict=False`.

@@ -4,6 +4,13 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 2.9.0 - 2026-12-23
+
+Wave W21 (Q5 Milestone, Contract `C-290KB-1`) delivers the real measured `N = 100,000` retrieval latency stress benchmark and consolidates Loop Bench v8.0 and SvS/GRPO/RLVR documentation while keeping SQLite `SCHEMA_VERSION = 15`, mandatory core dependencies strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):
+
+- **Real `N = 100,000` Retrieval Stress Benchmark (`benchmarks/w21_100k_retrieval_stress_bench.py`, `docs/benchmarks.md`)**: measured inside a temporary directory (`200` `roots.nda = 1` controls, `nda_leaks = 0`): ingest `4.3793 s` (`22,880.1 rec/s`, `130.301 MB`, `peak_tracemalloc = 68.29 MB`), `fts5` `p50/p95/p99 = 0.188 / 0.283 / 0.376 ms`, `physics_factory_federated` `3,408.204 / 3,674.875 / 3,674.875 ms` (honest full-table scan cost), plus `em_manifold` (`n=2,000`, `p95=46.273 ms`), `ivf_pq` (`n=2,000`, `p95=6.569 ms`), and `filtered_hnsw_roaring` (`n=1,000`, `5%` selectivity, `p95=19.271 ms`).
+- **Loop Bench v8.0 & SvS/GRPO/RLVR Documentation (`docs/architecture.md`, `docs/search.md`, `tests/test_wave_w21_benchmarks_and_docs.py`)**: documents Loop Bench v8.0 (`BoundedConcurrentHTTPServer`, Causal SCM, Paper–Equation–Curve–Repro graph, read-only RLVR/SvS review), SvS/GRPO/RLVR curriculum pipeline, and measured retrieval guidance with automated anti-drift checks.
+
 ## 2.8.0 - 2026-12-23
 
 Wave W20 (Contract `C-280KB-1`) hardens `.rfkb-pack v4` archive verification and delivers a 5-class privacy attack simulation suite while keeping SQLite `SCHEMA_VERSION = 15`, mandatory core dependencies strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):

@@ -1,4 +1,4 @@
-"""Wave W17 (Q4 Wave 2) contract tests for rfauto-kb 2.8.0 (Contract C-250KB-1).
+"""Wave W17 (Q4 Wave 2) contract tests for rfauto-kb 2.9.0 (Contract C-250KB-1).
 
 Covers:
 1. Loop Bench v8.0 ``GET/POST /api/causal/scm-counterfactual``: physics-tiered
@@ -12,7 +12,7 @@ Covers:
    curriculum review (difficulty tier distribution, ``[0.25, 0.75]`` sweet spot,
    ``exit_code == 2`` axiom trap count, ``-1.0`` hard veto, zero DB mutation,
    and hard ``roots.nda = 1`` exclusion).
-4. Version ``2.8.0``, ``ui_version = "8.0"``, ``SCHEMA_VERSION = 15``,
+4. Version ``2.9.0``, ``ui_version = "8.0"``, ``SCHEMA_VERSION = 15``,
    mandatory core deps strictly 2 (``typer``, ``pyyaml``), MCP 3-way parity
    (``56 == 56 == 56``), zero-optional-dep import isolation, and clean
    OS-level SQLite handle release on close.
@@ -84,10 +84,10 @@ def _seed_asset(
 
 
 def test_w17_version_schema_deps_and_mcp_parity() -> None:
-    assert __version__ == "2.8.0"
+    assert __version__ == "2.9.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "2.8.0"
+    assert parsed["project"]["version"] == "2.9.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}

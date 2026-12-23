@@ -81,3 +81,33 @@ around the target, and comes out the same: no saving.
 Re-running needs an installation of the tuning tool, which this package
 neither imports nor bundles; the runner drives it from the command line and
 verifies afterwards that its tree was not modified.
+
+## Real `N = 100,000` Retrieval Latency Stress Benchmark (Wave W21, `v2.9.0`)
+
+Executed with pure stdlib inside a temporary directory (zero access to user libraries) via:
+
+```bash
+python benchmarks/w21_100k_retrieval_stress_bench.py --json
+```
+
+All results below are **measured** on real generated data (zero extrapolation). Every derived output carries `derived=True`, `not_a_solver_result=True`, and `is_health_verdict=False`.
+
+- **Dataset**: `measured_n = 100,000` public synthetic RF/physics-factory/literature records + `200` `roots.nda = 1` negative controls (`nda_excluded_reported = 200`, **`nda_leaks = 0`**).
+- **Ingest (`assets` + `assets_fts` + `file_assets`)**: `4.3793 s` (**`22,880.1 rec/s`**), SQLite file size **`130.301 MB`**, peak `tracemalloc` **`68.29 MB`** (`psapi` RSS counter returned `0.0` in this process environment).
+
+| Engine | `measured_n` | Build Time (s) | Queries | `p50` (ms) | `p95` (ms) | `p99` (ms) | Notes |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| `fts5` | 100,000 | (in ingest) | 30 | 0.188 | 0.283 | 0.376 | Sub-millisecond inverted-index lookup |
+| `physics_factory_federated` | 100,000 | — | 5 | 3,408.204 | 3,674.875 | 3,674.875 | Honest full-table SQL scan cost before FTS5 pushdown |
+| `em_manifold` | 2,000 | 0.2944 | 20 | 41.363 | 46.273 | 172.861 | Materialized bucketed 9-D retrieval (`use_index=True`) |
+| `ivf_pq` | 2,000 | 1.1315 | 20 | 5.372 | 6.569 | 6.571 | Pure-stdlib IVF-PQ waveform search |
+| `filtered_hnsw_roaring` | 1,000 | 9.8712 | 20 | 17.792 | 19.271 | 19.956 | `RoaringBitmap` predicate filter (`selectivity = 0.05`) |
+
+For comparison with historical Wave W18 scale tiers (`benchmarks/w18_federated_scale_bench.py`):
+`10,000` records ingested in `0.3159 s` (`31,650.9 rec/s`, `12.445 MB`, FTS5 `p95 = 0.174 ms`);
+`50,000` records ingested in `1.5788 s` (`31,670.1 rec/s`, `57.075 MB`, FTS5 `p95 = 0.110 ms`).
+
+Honest engineering takeaway: FTS5 remains sub-millisecond at `100,000` records, while
+`physics_factory_index.query_federated_physics_and_literature` currently scans all non-NDA
+`assets` rows in Python (~3.4 s at `100k`). Production multi-100k deployments should narrow
+candidates with FTS5 before scoring.

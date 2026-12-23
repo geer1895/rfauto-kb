@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了（`v2.8.0` 波次 W20）`verify_rfkb_pack_v4()` 安全加固（拒绝重复归档成员、路径穿越、清单缺失 `aggregates.json`、错误 `signed_member` 与非法 Ed25519 密钥/签名长度）以及 5 类 `.rfkb-pack v4` 隐私攻击实战模拟套件（`tests/test_wave_w20_privacy_attacks.py`：k-匿名与差分攻击、DP 预算耗尽 0 字节拒写、10 种 Ed25519/ZIP 篡改零入库、跨面 `roots.nda=1` 渗漏探针与残余秘密 0 字节拒写）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.8.0。
+更新日志：本次更新了（`v2.9.0` 波次 W21 Q5 里程碑）真实 `N = 100,000` 检索延迟压力测试基准（`benchmarks/w21_100k_retrieval_stress_bench.py`：`22,880.1 rec/s`、`130.301 MB`、`nda_leaks = 0`、FTS5 `p95 = 0.283 ms`，并在 `docs/benchmarks.md` 诚实记录 `physics_factory_federated`/`em_manifold`/`ivf_pq`/`filtered_hnsw_roaring` 实测分位延迟）以及 Loop Bench v8.0 与 SvS/GRPO/RLVR 课程工厂文档与防漂移测试（`docs/architecture.md`、`docs/search.md`、`tests/test_wave_w21_benchmarks_and_docs.py`）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.9.0。

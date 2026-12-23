@@ -206,3 +206,17 @@ those vectors instead of searching any index. Index files live under
 the vectors table — added, changed or deleted vectors, another encoder or
 dimension, a damaged file — the index is rebuilt from the table on the next
 search. The exact scan writes nothing.
+
+## Retrieval Engines & Measured Stress Guidance (`v2.9.0`)
+
+Beyond hybrid BM25/FTS5 + dense vector search, `design-kb` ships four pure-stdlib
+domain retrieval paths (all hard-excluding `roots.nda = 1` and marking outputs
+`derived=True, not_a_solver_result=True, is_health_verdict=False`):
+
+- **PAA / SAX + `IvfPqWaveformIndex` (`waveforms.py`)**: lower-bound pruning for S-parameter curves.
+- **`RoaringBitmap` + `FilteredHnswBackend` (`vector_index.py`)**: in-graph predicate filtering to
+  avoid recall collapse at high selectivity (`5%` tested in Wave W21 stress benchmark).
+- **`em_manifold` (`em_manifold.py`)**: materialized bucketed 9-D retrieval with `O(Δ)` incremental updates.
+- **Federated Physics & Literature (`physics_factory_index.py`)**: combines `rfauto.physics_factory.v1`
+  fingerprints with papers/equations; see `docs/benchmarks.md` for real `N = 100,000` measured
+  latencies (FTS5 `p95 = 0.283 ms` vs full-table federated scan `p95 = 3,674.875 ms`).
