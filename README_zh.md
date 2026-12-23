@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了（`v1.6.0` Q1 里程碑）纯标准库只读 mmap-CSR 磁盘图存储（`graph.py`，与内存版 PPR 误差 `<= 1e-12`，Windows 句柄安全释放）、BibTeX/arXiv 论文-方程-数字化曲线-复现结果四段溯源图谱与严格 opt-in 的 GROBID 离线降级客户端（`citations.py`、`formula_normalizer.py`）以及 Smith 圆图/极坐标/幅相配对 Touchstone v1.1 与 datasheet 表格提取（`plot_digitizer.py`）；优化了模态对话框关闭流程并修复了 `dialog#gloss` 点击穿透遮挡 `EN`/`Bench Dark` 瑕疵（`app.css`、`app.js`）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v14`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v1.6.0。
+更新日志：本次更新了（`v1.8.0` Q2 开篇）`muvera.py` 双阶段 `MuveraTwoStageIndex` 多向量检索（FDE 粗召回 + 精确 ColBERT MaxSim 重排，硬隔离 NDA）、纯标准库 `.xnp`/Load-Pull 入库与 Smith 圆图等高线查询（`xparam_loadpull.py`）以及物理约束时序结构因果模型 `causal_scm.py`（拒绝同时间步逆物理边与环路，`do_intervene` 干预 ATE 与 Pearl 三步反事实归因）；优化了多向量重排开销；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v14`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v1.8.0。

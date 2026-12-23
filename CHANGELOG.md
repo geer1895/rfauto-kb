@@ -4,6 +4,16 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 1.8.0 - 2026-12-23
+
+Wave W10 (Q2 Kickoff, Contract `C-180KB-1`) upgrades `design_kb.muvera` with two-stage FDE + exact ColBERT MaxSim retrieval (`MuveraTwoStageIndex`), adds pure-stdlib `.xnp` / Load-Pull ingestion and Smith chart contour queries (`design_kb.xparam_loadpull`), and adds a physics-constrained temporal Structural Causal Model with do-calculus intervention and 3-step Pearl counterfactual attribution (`design_kb.causal_scm`). Schema stays at `v14`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **MUVERA Two-Stage MaxSim (`design_kb.muvera`)**: preserves existing `MUVERAConfig`/`encode_*_fde` APIs and adds `maxsim_score`, `slice_waveform_multivectors`, and `MuveraTwoStageIndex` (Stage 1 FDE dot-product recall strictly excluding `nda=True` -> Stage 2 exact ColBERT MaxSim rerank). Verified high `Recall@10 >= 0.90` on 512 multi-vector docs with Stage-2 pruning.
+- **`.xnp` / Load-Pull Ingestion & Contour Queries (`design_kb.xparam_loadpull`)**: pure-stdlib `parse_xnp_text`, `parse_loadpull_text`, `ingest_xparam_or_loadpull` (Schema v14 reuse, hard `roots.nda = 1` isolation), and `query_loadpull_contours` (`Gamma_opt`/`Z_opt` and constant-PAE/Pout/gain contour envelopes).
+- **Physics-Constrained Temporal SCM (`design_kb.causal_scm`)**: adds `StructuralCausalModel` enforcing physics tier order (rejects same-timestep reverse-physics edges and cycles, permits lagged `t -> t+1` edges), `do_intervene` graph-mutilated ATE estimation, and 3-step Pearl `counterfactual_attribute` (Abduction -> Action -> Prediction) with non-NDA `fit_from_store`.
+
 ## 1.6.0 - 2026-12-23
 
 Wave W9 (Q1 Milestone, Contract `C-160KB-1`) adds a pure-stdlib read-only mmap-CSR disk graph store (`design_kb.graph`), BibTeX / arXiv paper-equation-curve-reproduction provenance graph with strictly opt-in GROBID client (`design_kb.citations`, `design_kb.formula_normalizer`), Smith chart / polar pattern / paired mag+phase Touchstone v1.1 / datasheet table extraction (`design_kb.plot_digitizer`), and resolves the W7 browser UI `dialog#gloss` close/backdrop click-through defect (`web_static/app.js`, `web_static/app.css`). Schema stays at `v14`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
