@@ -734,7 +734,161 @@ def _probe_duckdb() -> tuple[bool, str | None]:
         return True, None
 
 
-def _perf_stats_payload(store: Store, lock: threading.RLock, config: LibraryConfig) -> dict[str, Any]:
+class _ReaderWriterLock:
+    """Writer-preference, reader-reentrant lock enabling true parallel HTTP GET reads."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition(threading.Lock())
+        self._readers = 0
+        self._writer = False
+        self._waiting_writers = 0
+        self._active_readers_peak = 0
+        self._local = threading.local()
+
+    @property
+    def active_readers_peak(self) -> int:
+        with self._cond:
+            return self._active_readers_peak
+
+    def acquire_read(self) -> None:
+        depth = int(getattr(self._local, "read_depth", 0))
+        if depth > 0:
+            self._local.read_depth = depth + 1
+            return
+        with self._cond:
+            while self._writer or self._waiting_writers > 0:
+                self._cond.wait()
+            self._readers += 1
+            if self._readers > self._active_readers_peak:
+                self._active_readers_peak = self._readers
+        self._local.read_depth = 1
+
+    def release_read(self) -> None:
+        depth = int(getattr(self._local, "read_depth", 0))
+        if depth > 1:
+            self._local.read_depth = depth - 1
+            return
+        self._local.read_depth = 0
+        with self._cond:
+            self._readers -= 1
+            if self._readers == 0:
+                self._cond.notify_all()
+
+    def acquire_write(self) -> None:
+        with self._cond:
+            self._waiting_writers += 1
+            try:
+                while self._writer or self._readers > 0:
+                    self._cond.wait()
+                self._writer = True
+            finally:
+                self._waiting_writers -= 1
+
+    def release_write(self) -> None:
+        with self._cond:
+            self._writer = False
+            self._cond.notify_all()
+
+    def read_lock(self) -> _ReadLockGuard:
+        return _ReadLockGuard(self)
+
+    def write_lock(self) -> _WriteLockGuard:
+        return _WriteLockGuard(self)
+
+
+class _ReadLockGuard:
+    """Context manager / lock-protocol adapter for shared concurrent read access."""
+
+    def __init__(self, rwlock: _ReaderWriterLock) -> None:
+        self._rwlock = rwlock
+
+    def __enter__(self) -> _ReadLockGuard:
+        self._rwlock.acquire_read()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._rwlock.release_read()
+
+    def acquire(self) -> None:
+        self._rwlock.acquire_read()
+
+    def release(self) -> None:
+        self._rwlock.release_read()
+
+
+class _WriteLockGuard:
+    """Context manager / lock-protocol adapter for exclusive write access."""
+
+    def __init__(self, rwlock: _ReaderWriterLock) -> None:
+        self._rwlock = rwlock
+
+    def __enter__(self) -> _WriteLockGuard:
+        self._rwlock.acquire_write()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._rwlock.release_write()
+
+
+class _ReaderStorePool:
+    """Thread-local pool of read-only WAL SQLite ``Store`` connections."""
+
+    def __init__(self, main_store: Store) -> None:
+        self._main = main_store
+        self._db_path = getattr(main_store, "db_path", None)
+        self._use_pool = bool(self._db_path is not None and Path(self._db_path).is_file())
+        self._local = threading.local()
+        self._lock = threading.Lock()
+        self._opened: list[Store] = []
+        self._closed = False
+        self._fallback_lock = threading.RLock()
+
+    @property
+    def pooled(self) -> bool:
+        return self._use_pool
+
+    @property
+    def open_connections(self) -> int:
+        with self._lock:
+            return len(self._opened)
+
+    def get_reader(self) -> Store:
+        if not self._use_pool or self._db_path is None:
+            return self._main
+        existing = getattr(self._local, "store", None)
+        if existing is not None:
+            return existing
+        with self._lock:
+            if self._closed:
+                return self._main
+            reader = Store.open(self._db_path, threaded=False, readonly=True)
+            self._opened.append(reader)
+            self._local.store = reader
+            return reader
+
+    def close_all(self) -> None:
+        with self._lock:
+            self._closed = True
+            opened = list(self._opened)
+            self._opened.clear()
+        for reader in opened:
+            try:
+                reader.close()
+            except Exception:
+                pass
+
+
+class _PooledStoreProxy:
+    """Delegates every read attribute access to the calling thread's read-only ``Store``."""
+
+    def __init__(self, pool: _ReaderStorePool) -> None:
+        self._pool = pool
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._pool.get_reader(), name)
+
+
+def _perf_stats_payload(store: Any, lock: Any, config: LibraryConfig) -> dict[str, Any]:
     db_path = config.home / "dkb.sqlite3"
     db_bytes = 0
     for candidate in (db_path, Path(f"{db_path}-wal")):
@@ -779,10 +933,20 @@ def build_app(
     host: str = "127.0.0.1",
     port: int = 8780,
 ) -> tuple[ThreadingHTTPServer, Store]:
-    """Create the local HTTP web UI server and return ``(server, store)``."""
+    """Create the local HTTP web UI server and return ``(server, store)``.
+
+    Uses SQLite WAL mode with a writer-preference reader-writer lock and a
+    thread-local read-only connection pool so concurrent GET requests execute
+    in parallel without blocking on a single global ``RLock``.
+    """
     config = LibraryConfig.load(home)
-    store = Store.open(config.home / "dkb.sqlite3", threaded=True)
-    lock = threading.RLock()
+    main_store = Store.open(config.home / "dkb.sqlite3", threaded=True)
+    rwlock = _ReaderWriterLock()
+    reader_pool = _ReaderStorePool(main_store)
+    store: Any = _PooledStoreProxy(reader_pool) if reader_pool.pooled else main_store
+    # For file-backed WAL databases, concurrent reads execute truly in parallel under rwlock.read_lock().
+    # For :memory: / non-file fallback, preserve strict serialization via RLock on the single connection.
+    lock: Any = rwlock.read_lock() if reader_pool.pooled else reader_pool._fallback_lock
 
     def _encoder() -> Any:
         spec = config.models.vector_encoder
@@ -2776,7 +2940,16 @@ def build_app(
             self._send_json(HTTPStatus.OK, _sanitize_json(report))
 
     server = ThreadingHTTPServer((host, int(port)), Handler)
-    return server, store
+    orig_close = server.server_close
+
+    def _close_with_pool() -> None:
+        reader_pool.close_all()
+        orig_close()
+
+    server.server_close = _close_with_pool  # type: ignore[method-assign]
+    server._kb_rwlock = rwlock  # type: ignore[attr-defined]
+    server._kb_reader_pool = reader_pool  # type: ignore[attr-defined]
+    return server, main_store
 
 
 def serve_http(

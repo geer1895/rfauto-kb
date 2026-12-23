@@ -20,7 +20,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .connectors.rfauto_helm import _parse_rfpack_archive, is_safe_rfpack_path
+from .connectors.rfauto_helm import (
+    _RFPACK_V2_OPTIONAL_KEYS,
+    _RFPACK_V3_OPTIONAL_KEYS,
+    _parse_rfpack_archive,
+    is_safe_rfpack_path,
+)
 from .failure_radar import build_failure_radar
 from .store import Store
 
@@ -505,6 +510,7 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         "asset_ids": asset_ids,
         "present_files": summary["present_files"],
         "v2_keys_present": summary.get("v2_keys_present") or [],
+        "v3_keys_present": summary.get("v3_keys_present") or [],
         "template_family": summary["template_family"],
         "waveform_materialized": waveform_materialized,
         "features_materialized": features_materialized,
@@ -576,8 +582,10 @@ def export_rfpack(
     _attach_json("solver_hints", "solver_hints.json", fields.get("solver_hints"))
     _attach_json("mesh_quality", "mesh_quality.json", fields.get("mesh_quality"))
     _attach_json("geometry_spec", "geometry_spec.json", fields.get("geometry_spec"))
-    for v2_key in ("farfield", "budget_context", "thermal_drift", "calibration_profile", "causal_receipt"):
+    for v2_key in _RFPACK_V2_OPTIONAL_KEYS:
         _attach_json(v2_key, f"{v2_key}.json", fields.get(v2_key))
+    for v3_key in _RFPACK_V3_OPTIONAL_KEYS:
+        _attach_json(v3_key, f"{v3_key}.json", fields.get(v3_key))
 
     prov: dict[str, Any] = {
         "asset_id": asset_id,

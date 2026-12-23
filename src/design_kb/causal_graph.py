@@ -17,10 +17,12 @@ All outputs explicitly mark ``derived=True``, ``not_a_solver_result=True``, and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from statistics import median
 from typing import Any
 
@@ -170,15 +172,33 @@ def _symptom_matches(symptom_code: str, terms: Sequence[str]) -> bool:
     return any(term in low or low in term for term in terms if term)
 
 
-def build_causal_remediation_graph(
+def _causal_edge_id(symptom_code: str, template_family: str, action_key: str) -> str:
+    digest = hashlib.sha256(
+        f"{symptom_code.strip().lower()}\x00{template_family.strip()}\x00{action_key.strip().lower()}".encode()
+    ).hexdigest()
+    return f"ce_{digest[:20]}"
+
+
+def _table_exists(store: Store, name: str) -> bool:
+    try:
+        row = store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (name,),
+        ).fetchone()
+    except Exception:
+        return False
+    return row is not None
+
+
+def _aggregate_causal_edges_unbounded(
     store: Store,
     *,
     template: str | None = None,
     symptom: str | None = None,
     include_notes: bool = True,
-    max_rows: int = 20000,
-) -> dict[str, Any]:
-    """Build a deterministic Causal Remediation Graph strictly excluding NDA roots."""
+    page_size: int = 1000,
+) -> tuple[list[dict[str, Any]], set[str], int, int]:
+    """Aggregate causal remediation edges across ALL rows using rowid pagination (zero LIMIT 20000 cap)."""
     tpl_norm = str(template or "").strip().lower()
     sym_terms = [
         t.strip().lower()
@@ -186,10 +206,11 @@ def build_causal_remediation_graph(
         if t.strip()
     ]
     blocked_ids = nda_asset_ids(store)
-    row_cap = max(100, min(int(max_rows), 100000))
+    batch = max(1, min(int(page_size), 5000))
 
-    # Map bucket key -> aggregated evidence lists.
     buckets: dict[tuple[str, str, str], dict[str, Any]] = {}
+    n_assets_scanned = 0
+    n_receipts_scanned = 0
 
     def _record_event(
         *,
@@ -246,152 +267,171 @@ def build_causal_remediation_graph(
             entry["receipt_ids"].append(receipt_id)
         entry["edge_sources"].add(source)
 
-    # Load assets once (skipping NDA ids) into a compact lookup for receipt resolution.
+    # 1) Keyset-paginated scan of ALL non-NDA assets.
     asset_fields: dict[str, tuple[str, str, dict[str, Any]]] = {}
-    asset_rows = store.conn.execute(
-        "SELECT asset_id, kind, title, fields_json FROM assets ORDER BY created_at DESC LIMIT ?",
-        (row_cap,),
-    ).fetchall()
-    for row in asset_rows:
-        aid = str(row["asset_id"])
-        if aid in blocked_ids:
-            continue
-        try:
-            fields = json.loads(row["fields_json"] or "{}")
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(fields, dict):
-            continue
-        kind = str(row["kind"] or "")
-        title = str(row["title"] or "")
-        asset_fields[aid] = (kind, title, fields)
-
-        # 1) Direct causal_receipt payloads (single dict or list).
-        raw_cr = fields.get("causal_receipt")
-        receipts: list[Mapping[str, Any]] = []
-        if isinstance(raw_cr, Mapping):
-            receipts = [raw_cr]
-        elif isinstance(raw_cr, list):
-            receipts = [item for item in raw_cr if isinstance(item, Mapping)]
-        if include_notes and kind in ("note", "finding", "lesson"):
-            rem = fields.get("remediation")
-            if isinstance(rem, Mapping):
-                receipts.append(rem)
-
-        tpl_default = _extract_template(fields)
-        for idx, rec in enumerate(receipts):
-            outcome = _normalize_outcome(rec.get("outcome") or rec.get("status"))
-            if outcome is None:
-                continue
-            delta = _numeric_dict(rec.get("delta_params"))
-            m_before = _finite_float(rec.get("margin_before_db"))
-            m_after = _finite_float(rec.get("margin_after_db"))
-            m_gain = _finite_float(rec.get("margin_gain_db"))
-            if m_gain is None and m_before is not None and m_after is not None:
-                m_gain = m_after - m_before
-            sym_list = _extract_symptoms_from_fields(rec) or _extract_symptoms_from_fields(fields)
-            if not sym_list:
-                sym_list = ["unspecified_symptom"]
-            tpl_rec = _extract_template(rec) or tpl_default
-            rid = str(rec.get("receipt_id") or f"{aid}:cr:{idx}")
-            explicit_key = rec.get("action_key") if isinstance(rec.get("action_key"), str) else None
-            src_tag = "note_remediation" if kind in ("note", "finding", "lesson") else "causal_receipt"
-            for sym_code in sym_list:
-                _record_event(
-                    symptom_code=sym_code,
-                    template_family=tpl_rec,
-                    action_key=explicit_key or "",
-                    delta_params=delta,
-                    outcome=outcome,
-                    margin_gain_db=m_gain,
-                    asset_id=aid,
-                    receipt_id=rid,
-                    source=src_tag,
-                )
-
-    # 2) outcome_receipts table linking source_asset_id -> target_asset_id.
-    try:
-        rec_rows = store.conn.execute(
-            """
-            SELECT receipt_id, source_asset_id, target_asset_id, outcome, run_id, notes
-            FROM outcome_receipts
-            ORDER BY created_at DESC
-            LIMIT ?
-            """,
-            (row_cap,),
+    last_asset_rowid = 0
+    while True:
+        asset_rows = store.conn.execute(
+            "SELECT rowid, asset_id, kind, title, fields_json FROM assets "
+            "WHERE rowid > ? ORDER BY rowid ASC LIMIT ?",
+            (last_asset_rowid, batch),
         ).fetchall()
-    except Exception:
-        rec_rows = []
-
-    for row in rec_rows:
-        rid = str(row["receipt_id"] or "")
-        src_id = str(row["source_asset_id"] or "")
-        dst_id = str(row["target_asset_id"] or "")
-        if src_id in blocked_ids or dst_id in blocked_ids:
-            continue
-        outcome = _normalize_outcome(row["outcome"])
-        if outcome is None:
-            continue
-        src_info = asset_fields.get(src_id)
-        dst_info = asset_fields.get(dst_id)
-        src_fields = src_info[2] if src_info is not None else {}
-        dst_fields = dst_info[2] if dst_info is not None else {}
-        # Derive delta_params from source -> target numeric params if not stored explicitly.
-        src_params = _numeric_dict(src_fields.get("params"))
-        dst_params = _numeric_dict(dst_fields.get("params"))
-        delta: dict[str, float] = {}
-        if src_params and dst_params:
-            for k in sorted(set(src_params) & set(dst_params)):
-                diff = dst_params[k] - src_params[k]
-                if abs(diff) > 1e-12:
-                    delta[k] = round(diff, 6)
-        # Check optional JSON payload embedded in notes? Only accept clean JSON dicts.
-        notes_raw = str(row["notes"] or "").strip()
-        explicit_key = ""
-        note_syms: list[str] = []
-        m_gain: float | None = None
-        parsed_note_map: Mapping[str, Any] = {}
-        if notes_raw.startswith("{"):
+        if not asset_rows:
+            break
+        last_asset_rowid = int(asset_rows[-1]["rowid"])
+        for row in asset_rows:
+            n_assets_scanned += 1
+            aid = str(row["asset_id"])
+            if aid in blocked_ids:
+                continue
             try:
-                parsed_note = json.loads(notes_raw)
+                fields = json.loads(row["fields_json"] or "{}")
             except (ValueError, TypeError):
-                parsed_note = None
-            if isinstance(parsed_note, Mapping):
-                parsed_note_map = parsed_note
-                if not delta:
-                    delta = _numeric_dict(parsed_note.get("delta_params"))
-                if isinstance(parsed_note.get("action_key"), str):
-                    explicit_key = parsed_note["action_key"]
-                note_syms = _extract_symptoms_from_fields(parsed_note)
-                m_gain = _finite_float(parsed_note.get("margin_gain_db"))
+                continue
+            if not isinstance(fields, dict):
+                continue
+            kind = str(row["kind"] or "")
+            title = str(row["title"] or "")
+            asset_fields[aid] = (kind, title, fields)
+
+            raw_cr = fields.get("causal_receipt")
+            receipts: list[Mapping[str, Any]] = []
+            if isinstance(raw_cr, Mapping):
+                receipts = [raw_cr]
+            elif isinstance(raw_cr, list):
+                receipts = [item for item in raw_cr if isinstance(item, Mapping)]
+            if include_notes and kind in ("note", "finding", "lesson"):
+                rem = fields.get("remediation")
+                if isinstance(rem, Mapping):
+                    receipts.append(rem)
+
+            tpl_default = _extract_template(fields)
+            for idx, rec in enumerate(receipts):
+                outcome = _normalize_outcome(rec.get("outcome") or rec.get("status"))
+                if outcome is None:
+                    continue
+                delta = _numeric_dict(rec.get("delta_params"))
+                m_before = _finite_float(rec.get("margin_before_db"))
+                m_after = _finite_float(rec.get("margin_after_db"))
+                m_gain = _finite_float(rec.get("margin_gain_db"))
+                if m_gain is None and m_before is not None and m_after is not None:
+                    m_gain = m_after - m_before
+                sym_list = _extract_symptoms_from_fields(rec) or _extract_symptoms_from_fields(fields)
+                if not sym_list:
+                    sym_list = ["unspecified_symptom"]
+                tpl_rec = _extract_template(rec) or tpl_default
+                rid = str(rec.get("receipt_id") or f"{aid}:cr:{idx}")
+                explicit_key = rec.get("action_key") if isinstance(rec.get("action_key"), str) else None
+                src_tag = "note_remediation" if kind in ("note", "finding", "lesson") else "causal_receipt"
+                for sym_code in sym_list:
+                    _record_event(
+                        symptom_code=sym_code,
+                        template_family=tpl_rec,
+                        action_key=explicit_key or "",
+                        delta_params=delta,
+                        outcome=outcome,
+                        margin_gain_db=m_gain,
+                        asset_id=aid,
+                        receipt_id=rid,
+                        source=src_tag,
+                    )
+
+    # 2) Keyset-paginated scan of ALL outcome_receipts rows.
+    if _table_exists(store, "outcome_receipts"):
+        last_rec_rowid = 0
+        while True:
+            try:
+                rec_rows = store.conn.execute(
+                    """
+                    SELECT rowid, receipt_id, source_asset_id, target_asset_id, outcome, run_id, notes
+                    FROM outcome_receipts
+                    WHERE rowid > ?
+                    ORDER BY rowid ASC
+                    LIMIT ?
+                    """,
+                    (last_rec_rowid, batch),
+                ).fetchall()
+            except Exception:
+                break
+            if not rec_rows:
+                break
+            last_rec_rowid = int(rec_rows[-1]["rowid"])
+            for row in rec_rows:
+                n_receipts_scanned += 1
+                rid = str(row["receipt_id"] or "")
+                src_id = str(row["source_asset_id"] or "")
+                dst_id = str(row["target_asset_id"] or "")
+                if src_id in blocked_ids or dst_id in blocked_ids:
+                    continue
+                outcome = _normalize_outcome(row["outcome"])
+                if outcome is None:
+                    continue
+                src_info = asset_fields.get(src_id)
+                dst_info = asset_fields.get(dst_id)
+                src_fields = src_info[2] if src_info is not None else {}
+                dst_fields = dst_info[2] if dst_info is not None else {}
+                src_params = _numeric_dict(src_fields.get("params"))
+                dst_params = _numeric_dict(dst_fields.get("params"))
+                delta: dict[str, float] = {}
+                if src_params and dst_params:
+                    for k in sorted(set(src_params) & set(dst_params)):
+                        diff = dst_params[k] - src_params[k]
+                        if abs(diff) > 1e-12:
+                            delta[k] = round(diff, 6)
+                notes_raw = str(row["notes"] or "").strip()
+                explicit_key = ""
+                note_syms: list[str] = []
+                m_gain: float | None = None
+                parsed_note_map: Mapping[str, Any] = {}
+                if notes_raw.startswith("{"):
+                    try:
+                        parsed_note = json.loads(notes_raw)
+                    except (ValueError, TypeError):
+                        parsed_note = None
+                    if isinstance(parsed_note, Mapping):
+                        parsed_note_map = parsed_note
+                        if not delta:
+                            delta = _numeric_dict(parsed_note.get("delta_params"))
+                        if isinstance(parsed_note.get("action_key"), str):
+                            explicit_key = parsed_note["action_key"]
+                        note_syms = _extract_symptoms_from_fields(parsed_note)
+                        m_gain = _finite_float(parsed_note.get("margin_gain_db"))
+                        if m_gain is None:
+                            mb = _finite_float(parsed_note.get("margin_before_db"))
+                            ma = _finite_float(parsed_note.get("margin_after_db"))
+                            if mb is not None and ma is not None:
+                                m_gain = ma - mb
+                sym_list = (
+                    note_syms
+                    or _extract_symptoms_from_fields(src_fields)
+                    or _extract_symptoms_from_fields(dst_fields)
+                )
+                if not sym_list and notes_raw and not notes_raw.startswith("{"):
+                    sym_list = [notes_raw.lower()]
+                if not sym_list:
+                    sym_list = ["unspecified_symptom"]
+                tpl_rec = (
+                    _extract_template(dst_fields)
+                    or _extract_template(src_fields)
+                    or _extract_template(parsed_note_map)
+                )
                 if m_gain is None:
-                    mb = _finite_float(parsed_note.get("margin_before_db"))
-                    ma = _finite_float(parsed_note.get("margin_after_db"))
-                    if mb is not None and ma is not None:
-                        m_gain = ma - mb
-        sym_list = note_syms or _extract_symptoms_from_fields(src_fields) or _extract_symptoms_from_fields(dst_fields)
-        if not sym_list and notes_raw and not notes_raw.startswith("{"):
-            sym_list = [notes_raw.lower()]
-        if not sym_list:
-            sym_list = ["unspecified_symptom"]
-        tpl_rec = _extract_template(dst_fields) or _extract_template(src_fields) or _extract_template(parsed_note_map)
-        if m_gain is None:
-            s_m = _finite_float(src_fields.get("s11_max_db"))
-            d_m = _finite_float(dst_fields.get("s11_max_db"))
-            if s_m is not None and d_m is not None:
-                m_gain = s_m - d_m  # lower S11_max_db is positive gain
-        for sym_code in sym_list:
-            _record_event(
-                symptom_code=sym_code,
-                template_family=tpl_rec,
-                action_key=explicit_key,
-                delta_params=delta,
-                outcome=outcome,
-                margin_gain_db=m_gain,
-                asset_id=src_id or dst_id,
-                receipt_id=rid,
-                source="outcome_receipt",
-            )
+                    s_m = _finite_float(src_fields.get("s11_max_db"))
+                    d_m = _finite_float(dst_fields.get("s11_max_db"))
+                    if s_m is not None and d_m is not None:
+                        m_gain = s_m - d_m
+                for sym_code in sym_list:
+                    _record_event(
+                        symptom_code=sym_code,
+                        template_family=tpl_rec,
+                        action_key=explicit_key,
+                        delta_params=delta,
+                        outcome=outcome,
+                        margin_gain_db=m_gain,
+                        asset_id=src_id or dst_id,
+                        receipt_id=rid,
+                        source="outcome_receipt",
+                    )
 
     edges: list[dict[str, Any]] = []
     for entry in buckets.values():
@@ -406,6 +446,7 @@ def build_causal_remediation_graph(
             for pk, vals in sorted(entry["deltas_by_param"].items())
         }
         edges.append({
+            "edge_id": _causal_edge_id(entry["symptom_code"], entry["template"], entry["action_key"]),
             "symptom_code": entry["symptom_code"],
             "template": entry["template"],
             "action_key": entry["action_key"],
@@ -431,12 +472,209 @@ def build_causal_remediation_graph(
             str(e["action_key"]),
         )
     )
+    return edges, blocked_ids, n_assets_scanned, n_receipts_scanned
+
+
+def rebuild_causal_remediation_edges(
+    store: Store,
+    *,
+    page_size: int = 1000,
+    include_notes: bool = True,
+) -> dict[str, Any]:
+    """Rebuild materialized ``causal_remediation_edges`` with zero ``LIMIT 20000`` truncation."""
+    if not _table_exists(store, "causal_remediation_edges"):
+        return {
+            "ok": False,
+            "reason": "missing_causal_remediation_edges_table",
+            "n_edges": 0,
+            "n_assets_scanned": 0,
+            "n_receipts_scanned": 0,
+            "n_nda_excluded_assets": 0,
+            "derived": True,
+            "not_a_solver_result": True,
+            "is_health_verdict": False,
+        }
+    edges, blocked_ids, n_assets, n_receipts = _aggregate_causal_edges_unbounded(
+        store,
+        template=None,
+        symptom=None,
+        include_notes=include_notes,
+        page_size=page_size,
+    )
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    store.conn.execute("DELETE FROM causal_remediation_edges")
+    store.conn.executemany(
+        """
+        INSERT OR REPLACE INTO causal_remediation_edges (
+            edge_id, symptom_code, template_family, action_key, delta_params_json,
+            n_validated, n_refuted, n_total, wilson_lcb, median_margin_gain_db,
+            source_asset_ids_json, receipt_ids_json, edge_sources_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                str(e["edge_id"]),
+                str(e["symptom_code"]),
+                str(e["template"]),
+                str(e["action_key"]),
+                json.dumps(e["delta_params"], ensure_ascii=False),
+                int(e["n_validated"]),
+                int(e["n_refuted"]),
+                int(e["n_total"]),
+                float(e["wilson_lcb"]),
+                e["median_margin_gain_db"],
+                json.dumps(e["source_asset_ids"], ensure_ascii=False),
+                json.dumps(e["receipt_ids"], ensure_ascii=False),
+                json.dumps(e["edge_sources"], ensure_ascii=False),
+                now,
+            )
+            for e in edges
+        ],
+    )
+    store.conn.commit()
+    return {
+        "ok": True,
+        "n_edges": len(edges),
+        "n_assets_scanned": n_assets,
+        "n_receipts_scanned": n_receipts,
+        "n_nda_excluded_assets": len(blocked_ids),
+        "truncated": False,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def _read_materialized_edges(
+    store: Store,
+    *,
+    tpl_norm: str,
+    sym_terms: Sequence[str],
+    blocked_ids: set[str],
+) -> list[dict[str, Any]] | None:
+    """Read edges from materialized ``causal_remediation_edges`` if populated; else return ``None``."""
+    if not _table_exists(store, "causal_remediation_edges"):
+        return None
+    count_row = store.conn.execute("SELECT COUNT(*) FROM causal_remediation_edges").fetchone()
+    if not count_row or int(count_row[0]) == 0:
+        return None
+    rows = store.conn.execute(
+        """
+        SELECT edge_id, symptom_code, template_family, action_key, delta_params_json,
+               n_validated, n_refuted, n_total, wilson_lcb, median_margin_gain_db,
+               source_asset_ids_json, receipt_ids_json, edge_sources_json
+        FROM causal_remediation_edges
+        ORDER BY wilson_lcb DESC, n_validated DESC, n_refuted ASC, symptom_code ASC, action_key ASC
+        """
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        sym_code = str(row["symptom_code"] or "")
+        tpl_val = str(row["template_family"] or "")
+        if not _template_matches(tpl_val, tpl_norm):
+            continue
+        if not _symptom_matches(sym_code, sym_terms):
+            continue
+        try:
+            source_ids = [
+                str(aid)
+                for aid in json.loads(row["source_asset_ids_json"] or "[]")
+                if str(aid) not in blocked_ids
+            ]
+        except (ValueError, TypeError):
+            source_ids = []
+        # Defense-in-depth: skip an edge if all its source assets are now NDA-blocked.
+        try:
+            raw_source_ids = json.loads(row["source_asset_ids_json"] or "[]")
+        except (ValueError, TypeError):
+            raw_source_ids = []
+        if raw_source_ids and not source_ids:
+            continue
+        nv = int(row["n_validated"] or 0)
+        nr = int(row["n_refuted"] or 0)
+        nt = int(row["n_total"] or (nv + nr))
+        try:
+            delta_params = json.loads(row["delta_params_json"] or "{}")
+        except (ValueError, TypeError):
+            delta_params = {}
+        try:
+            receipt_ids = json.loads(row["receipt_ids_json"] or "[]")
+        except (ValueError, TypeError):
+            receipt_ids = []
+        try:
+            edge_sources = json.loads(row["edge_sources_json"] or "[]")
+        except (ValueError, TypeError):
+            edge_sources = []
+        out.append({
+            "edge_id": str(row["edge_id"]),
+            "symptom_code": sym_code,
+            "template": tpl_val,
+            "action_key": str(row["action_key"]),
+            "delta_params": delta_params if isinstance(delta_params, dict) else {},
+            "n_validated": nv,
+            "n_refuted": nr,
+            "n_total": nt,
+            "success_rate": round(nv / nt, 6) if nt > 0 else 0.0,
+            "wilson_lcb": float(row["wilson_lcb"] or 0.0),
+            "median_margin_gain_db": row["median_margin_gain_db"],
+            "source_asset_ids": source_ids[:20],
+            "receipt_ids": receipt_ids[:20] if isinstance(receipt_ids, list) else [],
+            "edge_sources": edge_sources if isinstance(edge_sources, list) else [],
+        })
+    return out
+
+
+def build_causal_remediation_graph(
+    store: Store,
+    *,
+    template: str | None = None,
+    symptom: str | None = None,
+    include_notes: bool = True,
+    max_rows: int | None = None,
+    use_materialized: bool = True,
+    page_size: int = 1000,
+) -> dict[str, Any]:
+    """Build a deterministic Causal Remediation Graph strictly excluding NDA roots.
+
+    Reads directly from Schema v14 materialized ``causal_remediation_edges`` when
+    populated; otherwise falls back seamlessly to unbounded keyset-paginated
+    aggregation (eliminating the legacy ``LIMIT 20000`` silent truncation).
+    """
+    _ = max_rows  # Kept for signature backward compatibility; never silently truncates.
+    tpl_norm = str(template or "").strip().lower()
+    sym_terms = [
+        t.strip().lower()
+        for t in str(symptom or "").replace(",", " ").split()
+        if t.strip()
+    ]
+    blocked_ids = nda_asset_ids(store)
+    materialized_edges: list[dict[str, Any]] | None = None
+    if use_materialized and include_notes:
+        materialized_edges = _read_materialized_edges(
+            store, tpl_norm=tpl_norm, sym_terms=sym_terms, blocked_ids=blocked_ids
+        )
+    if materialized_edges is not None:
+        edges = materialized_edges
+        source_mode = "materialized"
+    else:
+        edges, blocked_ids, _n_assets, _n_receipts = _aggregate_causal_edges_unbounded(
+            store,
+            template=template,
+            symptom=symptom,
+            include_notes=include_notes,
+            page_size=page_size,
+        )
+        source_mode = "paginated_live"
+
     return {
         "schema": SCHEMA_VERSION,
         "template_filter": tpl_norm,
         "symptom_filter": sym_terms,
         "n_edges": len(edges),
         "n_nda_excluded_assets": len(blocked_ids),
+        "source": source_mode,
+        "materialized": source_mode == "materialized",
+        "truncated": False,
         "edges": edges,
         "derived": True,
         "not_a_solver_result": True,
@@ -570,5 +808,6 @@ __all__ = [
     "evaluate_adjoint_alignment",
     "nda_asset_ids",
     "rank_remediations_for_symptom",
+    "rebuild_causal_remediation_edges",
     "wilson_lcb",
 ]

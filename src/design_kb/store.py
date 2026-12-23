@@ -27,7 +27,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 FACET_KINDS = frozenset({
     "design_run", "eval_point", "design_point", "s_param", "template",
@@ -425,6 +425,100 @@ CREATE TABLE IF NOT EXISTS pack_sync_cursors (
     policy TEXT NOT NULL DEFAULT 'skip_existing',
     stats_json TEXT NOT NULL DEFAULT '{}'
 );
+-- Schema v14: materialized Causal Remediation Graph edges (eliminates LIMIT 20000 truncation).
+CREATE TABLE IF NOT EXISTS causal_remediation_edges (
+    edge_id TEXT PRIMARY KEY,
+    symptom_code TEXT NOT NULL,
+    template_family TEXT NOT NULL DEFAULT '',
+    action_key TEXT NOT NULL,
+    delta_params_json TEXT NOT NULL DEFAULT '{}',
+    n_validated INTEGER NOT NULL DEFAULT 0,
+    n_refuted INTEGER NOT NULL DEFAULT 0,
+    n_total INTEGER NOT NULL DEFAULT 0,
+    wilson_lcb REAL NOT NULL DEFAULT 0.0,
+    median_margin_gain_db REAL,
+    source_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+    receipt_ids_json TEXT NOT NULL DEFAULT '[]',
+    edge_sources_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_causal_rem_edges_lookup
+    ON causal_remediation_edges (symptom_code, template_family, wilson_lcb DESC);
+CREATE INDEX IF NOT EXISTS idx_causal_rem_edges_tpl
+    ON causal_remediation_edges (template_family, wilson_lcb DESC);
+-- Schema v14: 4 standardized public/synthetic engineering asset tables (zero private/NDA data).
+CREATE TABLE IF NOT EXISTS substrates_dispersion (
+    substrate_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    vendor TEXT NOT NULL DEFAULT '',
+    er_nominal REAL,
+    tan_delta_nominal REAL,
+    ref_freq_ghz REAL,
+    dispersion_model TEXT NOT NULL DEFAULT 'constant',
+    roughness_rq_um REAL,
+    thickness_min_mm REAL,
+    thickness_max_mm REAL,
+    notes TEXT NOT NULL DEFAULT '',
+    source_ref TEXT NOT NULL DEFAULT '',
+    license_or_origin TEXT NOT NULL DEFAULT '',
+    is_synthetic INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_substrates_disp_model
+    ON substrates_dispersion (dispersion_model, er_nominal);
+CREATE TABLE IF NOT EXISTS stackups (
+    stackup_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    layer_count INTEGER NOT NULL DEFAULT 0,
+    total_thickness_mm REAL,
+    layers_json TEXT NOT NULL DEFAULT '[]',
+    freq_min_ghz REAL,
+    freq_max_ghz REAL,
+    notes TEXT NOT NULL DEFAULT '',
+    source_ref TEXT NOT NULL DEFAULT '',
+    license_or_origin TEXT NOT NULL DEFAULT '',
+    is_synthetic INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stackups_layers
+    ON stackups (layer_count, freq_max_ghz);
+CREATE TABLE IF NOT EXISTS vendor_components (
+    component_id TEXT PRIMARY KEY,
+    part_number TEXT NOT NULL,
+    vendor TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    package TEXT NOT NULL DEFAULT '',
+    nominal_value REAL,
+    nominal_unit TEXT NOT NULL DEFAULT '',
+    srf_ghz REAL,
+    parasitics_json TEXT NOT NULL DEFAULT '{}',
+    sparam_summary_json TEXT NOT NULL DEFAULT '{}',
+    notes TEXT NOT NULL DEFAULT '',
+    source_ref TEXT NOT NULL DEFAULT '',
+    license_or_origin TEXT NOT NULL DEFAULT '',
+    is_synthetic INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vendor_components_cat
+    ON vendor_components (category, vendor);
+CREATE TABLE IF NOT EXISTS pdk_tech_nodes (
+    node_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    foundry TEXT NOT NULL DEFAULT '',
+    process_family TEXT NOT NULL DEFAULT '',
+    top_metal_thickness_um REAL,
+    top_metal_sigma_s_m REAL,
+    min_line_width_um REAL,
+    min_spacing_um REAL,
+    beol_stack_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    source_ref TEXT NOT NULL DEFAULT '',
+    license_or_origin TEXT NOT NULL DEFAULT '',
+    is_synthetic INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pdk_tech_nodes_foundry
+    ON pdk_tech_nodes (foundry, process_family);
 """
 
 
@@ -688,9 +782,11 @@ def asset_id_for(
 class Store:
     """Thin, explicit data access. All SQL lives here."""
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection, *, db_path: Path | None = None, readonly: bool = False) -> None:
         conn.row_factory = sqlite3.Row
         self.conn = conn
+        self.db_path = db_path
+        self.readonly = bool(readonly)
         self._vec_cache: dict[str, tuple[list[str], Any]] = {}
         # Counts the changes made to the relations through this connection, so that a walk over
         # them (graph.py) can keep its adjacency lists until the edges change.
@@ -702,8 +798,27 @@ class Store:
         return self._edge_generation
 
     @classmethod
-    def open(cls, db_path: str | Path, *, threaded: bool = False) -> Store:
+    def open(
+        cls,
+        db_path: str | Path,
+        *,
+        threaded: bool = False,
+        readonly: bool = False,
+    ) -> Store:
         path = Path(db_path)
+        if readonly:
+            resolved = path.resolve()
+            # Build a proper file URI with mode=ro so SQLite never mutates the DB or creates WAL/SHM on RO mounts.
+            uri = resolved.as_uri() + "?mode=ro"
+            conn = sqlite3.connect(
+                uri,
+                uri=True,
+                isolation_level="DEFERRED",
+                check_same_thread=not threaded,
+                timeout=30,
+            )
+            conn.execute("PRAGMA busy_timeout = 5000")
+            return cls(conn, db_path=resolved, readonly=True)
         path.parent.mkdir(parents=True, exist_ok=True)
         # A server answers calls from worker threads, so it shares one connection
         # and serialises access itself. The timeout is long because a scan may
@@ -711,8 +826,11 @@ class Store:
         conn = sqlite3.connect(
             str(path), isolation_level="DEFERRED", check_same_thread=not threaded, timeout=30
         )
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.OperationalError:
+            pass
         conn.execute("PRAGMA temp_store = MEMORY")
         conn.execute("PRAGMA cache_size = -65536")
         conn.execute("PRAGMA busy_timeout = 5000")
@@ -720,7 +838,7 @@ class Store:
             conn.execute("PRAGMA mmap_size = 268435456")
         except sqlite3.Error:
             pass
-        store = cls(conn)
+        store = cls(conn, db_path=path.resolve(), readonly=False)
         store._migrate()
         return store
 
@@ -839,6 +957,13 @@ class Store:
                 rebuild_em_manifold_index(self)
             except Exception:
                 pass
+        if version < 14:
+            try:
+                from .causal_graph import rebuild_causal_remediation_edges
+
+                rebuild_causal_remediation_edges(self)
+            except Exception:
+                pass
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 
@@ -868,7 +993,11 @@ class Store:
         self.conn.commit()
 
     def close(self) -> None:
-        self.conn.commit()
+        if not self.readonly:
+            try:
+                self.conn.commit()
+            except sqlite3.Error:
+                pass
         self.conn.close()
 
     # ------------------------------------------------------------------ roots

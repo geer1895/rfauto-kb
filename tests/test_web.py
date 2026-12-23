@@ -1180,7 +1180,7 @@ def test_v5_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
         ps = json.loads(raw)
         assert code == 200 and ps["demo_fallback"] is False and ps["db_bytes"] > 0
         assert ps["counts"]["antenna_patterns"] == 1 and ps["counts"]["hyperedges"] >= 2
-        assert ps["ui_version"] == "7.0" and ps["schema_version"] == 13
+        assert ps["ui_version"] == "7.0" and ps["schema_version"] == 14
     finally:
         server.shutdown()
         server.server_close()

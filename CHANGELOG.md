@@ -4,6 +4,17 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 1.2.0 - 2026-12-23
+
+Wave W7 (Contract `C-120KB-1`) upgrades SQLite to **Schema v14** with materialized `causal_remediation_edges` (eliminating the legacy `LIMIT 20000` silent truncation) and 4 standardized public/synthetic engineering asset tables (`substrates_dispersion`, `stackups`, `vendor_components`, `pdk_tech_nodes`), adds optional persistent on-disk DuckDB/Parquet analytics sync with fingerprint skip (`design_kb.duckdb_bridge`), eliminates global `RLock` read contention in `design_kb.web.server` via SQLite WAL + writer-preference reader-reentrant RWLock + thread-local read-only connection pool, and registers all 10 `.rfpack.zip v3` optional payload keys (§15.1, backward-compatible `manifest.schema_version = "1.0"`). Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **Schema v14 Materialized Causal Graph & 4 Engineering Asset Tables (`design_kb.store`, `design_kb.causal_graph`, `design_kb.engineering_assets`)**: adds idempotent `v13 -> v14` migration, `causal_remediation_edges` with keyset-paginated `rebuild_causal_remediation_edges` (zero `LIMIT 20000` truncation, hard `roots.nda = 1` exclusion, 95% Wilson LCB ordering), and 4 public/synthetic reference tables (`substrates_dispersion`, `stackups`, `vendor_components`, `pdk_tech_nodes`) with idempotent seeding and read-only filter helpers (all outputs tagged `derived=True`, `not_a_solver_result=True`, `is_health_verdict=False`).
+- **Persistent DuckDB/Parquet Analytics Sync (`design_kb.duckdb_bridge`)**: adds `sync_persistent_analytics` (fingerprint-based unchanged skip, optional Parquet export) and persistent DuckDB read path in `facet_analytics_summary`, preserving strictly optional `[analytics]` extra and honest `sqlite_fallback`.
+- **Web Server WAL + Reader-Writer Lock + Read-Only Pool (`design_kb.web.server`)**: replaces global read serialization with `_ReaderWriterLock` (writer-preference, reader-reentrant) and thread-local `?mode=ro` WAL connections (`_ReaderStorePool`) closed cleanly on `server_close()` (zero Windows file-handle leaks).
+- **`.rfpack.zip v3` 10 Optional Keys (`design_kb.connectors.rfauto_helm`, `design_kb.family_exchange`)**: registers and round-trips `formal_proof`, `si_pi_com`, `pdn_signoff`, `xparam_nonlinear`, `quantum_epr`, `multiphysics_stress`, `multipactor_margin`, `hil_measurement`, `merkle_lineage`, and `tapeout_certificate` while maintaining `manifest.schema_version = "1.0"`.
+
 ## 1.0.0rc1 - 2026-12-23
 
 Wave W6 release-candidate convergence consolidating Waves W1–W5 across `rfauto-kb`: refreshes all 8 ecosystem v2 and architecture SVGs (light/dark, EN/ZH, zero external URLs), synchronizes `docs/TECHNICAL_OVERVIEW{,_zh}.md`, `AGENTS.md`, `llms.txt`, `README{,_zh}.md`, and byte-identical dual `SKILL.md` mirrors to `Schema v13` / `56` full (`7` compact) MCP tools / `Loop Bench v7.0`, and verifies `1.0.0rc1` strictly keeps 2 mandatory core dependencies (`typer`, `pyyaml`).

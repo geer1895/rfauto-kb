@@ -231,7 +231,7 @@ def test_a_library_from_schema_5_gets_the_relation_and_note_tables_and_keeps_its
     store.close()
 
     store = Store.open(path)
-    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 13
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 14
     tables = {row[0] for row in store.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {
         "asset_edges", "asset_duplicates", "design_notes", "design_note_evidence",

@@ -102,8 +102,8 @@ def _add_design_asset(
 
 
 def test_version_and_schema_v13_tables(tmp_path: Path) -> None:
-    assert __version__ == "1.0.0rc1"
-    assert SCHEMA_VERSION == 13
+    assert __version__ == "1.2.0"
+    assert SCHEMA_VERSION == 14
     store = Store.open(tmp_path / "dkb.sqlite3")
     tables = {
         str(r[0])
@@ -111,7 +111,7 @@ def test_version_and_schema_v13_tables(tmp_path: Path) -> None:
     }
     assert "em_manifold_index" in tables
     assert "pack_sync_cursors" in tables
-    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 13
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 14
     store.close()
 
 

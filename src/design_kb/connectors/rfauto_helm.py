@@ -34,6 +34,18 @@ _RFPACK_V2_OPTIONAL_KEYS = (
     "calibration_profile",
     "causal_receipt",
 )
+_RFPACK_V3_OPTIONAL_KEYS = (
+    "formal_proof",
+    "si_pi_com",
+    "pdn_signoff",
+    "xparam_nonlinear",
+    "quantum_epr",
+    "multiphysics_stress",
+    "multipactor_margin",
+    "hil_measurement",
+    "merkle_lineage",
+    "tapeout_certificate",
+)
 _OPTIONAL_RFPACK_FILES = (
     "accuracy_certificate",
     "contract_report",
@@ -45,6 +57,7 @@ _OPTIONAL_RFPACK_FILES = (
     "mesh_quality",
     "geometry_spec",
     *_RFPACK_V2_OPTIONAL_KEYS,
+    *_RFPACK_V3_OPTIONAL_KEYS,
 )
 
 
@@ -431,7 +444,12 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "calibration_profile": redact(dict(extracted_files["calibration_profile"])) if "calibration_profile" in extracted_files else None,
         "causal_receipt": redact(dict(extracted_files["causal_receipt"])) if "causal_receipt" in extracted_files else None,
         "v2_keys_present": [k for k in _RFPACK_V2_OPTIONAL_KEYS if k in extracted_files],
+        "v3_keys_present": [k for k in _RFPACK_V3_OPTIONAL_KEYS if k in extracted_files],
     }
+    for v3_key in _RFPACK_V3_OPTIONAL_KEYS:
+        summary[v3_key] = (
+            redact(dict(extracted_files[v3_key])) if v3_key in extracted_files else None
+        )
 
     fields: dict[str, Any] = {
         "run_id": f"rfpack:{Path(source_name).stem}",
@@ -462,6 +480,7 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "mesh_quality",
         "geometry_spec",
         *_RFPACK_V2_OPTIONAL_KEYS,
+        *_RFPACK_V3_OPTIONAL_KEYS,
     ):
         if summary.get(extra_key) is not None:
             fields[extra_key] = summary[extra_key]

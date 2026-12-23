@@ -12,11 +12,14 @@ Every summary explicitly carries ``derived=True`` and
 from __future__ import annotations
 
 import csv
+import hashlib
 import importlib.util
+import json
 import math
 import re
 import statistics
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -142,11 +145,12 @@ def _open_duckdb_with_sqlite(db_path: Path, *, allow_install: bool = False) -> A
 
 
 def _resolve_store_db_path(store: Store) -> Path | None:
-    attr = getattr(store, "path", None)
-    if attr:
-        p = Path(str(attr))
-        if str(p) != ":memory:" and p.is_file():
-            return p
+    for attr_name in ("db_path", "path"):
+        attr = getattr(store, attr_name, None)
+        if attr:
+            p = Path(str(attr))
+            if str(p) != ":memory:" and p.is_file():
+                return p
     try:
         rows = store.conn.execute("PRAGMA database_list").fetchall()
     except Exception:
@@ -159,6 +163,183 @@ def _resolve_store_db_path(store: Store) -> Path | None:
             if p.is_file():
                 return p
     return None
+
+
+def _source_db_fingerprint(db_path: Path, facet_count: int) -> dict[str, Any]:
+    st = db_path.stat()
+    raw = f"{db_path.resolve().as_posix()}|{st.st_size}|{st.st_mtime_ns}|{int(facet_count)}"
+    return {
+        "db_size": int(st.st_size),
+        "db_mtime_ns": int(st.st_mtime_ns),
+        "facet_count": int(facet_count),
+        "fingerprint": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+    }
+
+
+def _resolve_persistent_duckdb_path(
+    store: Store,
+    *,
+    analytics_dir: str | Path | None = None,
+    persistent_path: str | Path | None = None,
+) -> Path | None:
+    if persistent_path is not None:
+        return Path(persistent_path)
+    if analytics_dir is not None:
+        return Path(analytics_dir) / "facets.duckdb"
+    db_path = _resolve_store_db_path(store)
+    if db_path is None:
+        return None
+    return db_path.parent / "analytics" / "facets.duckdb"
+
+
+def sync_persistent_analytics(
+    store: Store,
+    analytics_dir: str | Path | None = None,
+    *,
+    persistent_path: str | Path | None = None,
+    export_parquet: bool = True,
+    force: bool = False,
+    allow_install: bool = False,
+) -> dict[str, Any]:
+    """Materialize ``design_facets`` into an optional persistent DuckDB file + Parquet snapshot.
+
+    Uses a deterministic source fingerprint (``db_size``, ``db_mtime_ns``, ``facet_count``)
+    so repeated calls skip redundant rebuilds when the SQLite library has not changed.
+    Falls back honestly with ``backend="sqlite_fallback"`` when ``duckdb`` is absent,
+    the store is in-memory, or the target directory is not writable.
+    """
+    if not _table_exists(store, "design_facets"):
+        return {
+            "synced": False,
+            "skipped_unchanged": False,
+            "backend": "sqlite_fallback",
+            "fallback_reason": "missing design_facets table",
+            "persistent_path": None,
+            "parquet_path": None,
+            "row_count": 0,
+            "derived": True,
+            "not_a_solver_result": True,
+        }
+    row_count = _count_facets(store)
+    if not duckdb_available():
+        return {
+            "synced": False,
+            "skipped_unchanged": False,
+            "backend": "sqlite_fallback",
+            "fallback_reason": "duckdb not installed",
+            "persistent_path": None,
+            "parquet_path": None,
+            "row_count": row_count,
+            "derived": True,
+            "not_a_solver_result": True,
+        }
+    db_path = _resolve_store_db_path(store)
+    if db_path is None:
+        return {
+            "synced": False,
+            "skipped_unchanged": False,
+            "backend": "sqlite_fallback",
+            "fallback_reason": "in-memory or unavailable database path",
+            "persistent_path": None,
+            "parquet_path": None,
+            "row_count": row_count,
+            "derived": True,
+            "not_a_solver_result": True,
+        }
+    target_duck = _resolve_persistent_duckdb_path(
+        store, analytics_dir=analytics_dir, persistent_path=persistent_path
+    )
+    if target_duck is None:
+        return {
+            "synced": False,
+            "skipped_unchanged": False,
+            "backend": "sqlite_fallback",
+            "fallback_reason": "unable to resolve persistent analytics path",
+            "persistent_path": None,
+            "parquet_path": None,
+            "row_count": row_count,
+            "derived": True,
+            "not_a_solver_result": True,
+        }
+    state_path = target_duck.parent / "sync_state.json"
+    parquet_path = target_duck.parent / "design_facets.parquet"
+    fp_info = _source_db_fingerprint(db_path, row_count)
+    if not force and target_duck.is_file() and state_path.is_file():
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        if isinstance(state, dict) and state.get("fingerprint") == fp_info["fingerprint"]:
+            pq_ok = (not export_parquet) or parquet_path.is_file()
+            if pq_ok:
+                return {
+                    "synced": False,
+                    "skipped_unchanged": True,
+                    "backend": "duckdb_persistent",
+                    "fallback_reason": None,
+                    "persistent_path": str(target_duck),
+                    "parquet_path": str(parquet_path) if parquet_path.is_file() else None,
+                    "row_count": row_count,
+                    "fingerprint": fp_info["fingerprint"],
+                    "derived": True,
+                    "not_a_solver_result": True,
+                }
+    try:
+        import duckdb  # type: ignore[import-not-found]
+
+        target_duck.parent.mkdir(parents=True, exist_ok=True)
+        conn = duckdb.connect(str(target_duck))
+        try:
+            try:
+                conn.execute("LOAD sqlite")
+            except Exception:
+                if not allow_install:
+                    raise
+                conn.execute("INSTALL sqlite")
+                conn.execute("LOAD sqlite")
+            escaped_sqlite = _escape_sql_literal(db_path.resolve().as_posix())
+            conn.execute(f"ATTACH '{escaped_sqlite}' AS dkb (TYPE SQLITE, READ_ONLY)")
+            conn.execute("CREATE OR REPLACE TABLE design_facets AS SELECT * FROM dkb.design_facets")
+            pq_written: str | None = None
+            if export_parquet:
+                escaped_pq = _escape_sql_literal(parquet_path.resolve().as_posix())
+                conn.execute(f"COPY design_facets TO '{escaped_pq}' (FORMAT PARQUET)")
+                pq_written = str(parquet_path)
+            conn.execute("DETACH dkb")
+        finally:
+            conn.close()
+        state_payload = {
+            **fp_info,
+            "row_count": row_count,
+            "persistent_path": str(target_duck),
+            "parquet_path": pq_written,
+            "synced_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        state_path.write_text(json.dumps(state_payload, indent=2), encoding="utf-8")
+        return {
+            "synced": True,
+            "skipped_unchanged": False,
+            "backend": "duckdb_persistent",
+            "fallback_reason": None,
+            "persistent_path": str(target_duck),
+            "parquet_path": pq_written,
+            "row_count": row_count,
+            "fingerprint": fp_info["fingerprint"],
+            "derived": True,
+            "not_a_solver_result": True,
+        }
+    except Exception as exc:
+        return {
+            "synced": False,
+            "skipped_unchanged": False,
+            "backend": "sqlite_fallback",
+            "fallback_reason": str(exc),
+            "persistent_path": None,
+            "parquet_path": None,
+            "row_count": row_count,
+            "derived": True,
+            "not_a_solver_result": True,
+        }
 
 
 def _summary_stats(values: list[float]) -> dict[str, Any]:
@@ -273,53 +454,50 @@ def _sqlite_facet_analytics(
     }
 
 
-def _duckdb_facet_analytics(
-    db_path: Path,
+def _duckdb_facet_analytics_from_conn(
+    conn: Any,
     *,
+    table_ref: str,
+    backend_name: str,
     template: str | None = None,
-    allow_install: bool = False,
 ) -> dict[str, Any]:
-    conn = _open_duckdb_with_sqlite(db_path, allow_install=allow_install)
-    try:
-        params: list[Any] = []
-        where_sql = ""
-        if template is not None:
-            where_sql = "WHERE template = ?"
-            params.append(template)
+    params: list[Any] = []
+    where_sql = ""
+    if template is not None:
+        where_sql = "WHERE template = ?"
+        params.append(template)
 
-        agg_rows = conn.execute(
-            "SELECT "
-            "  COALESCE(template, '') AS tpl, "
-            "  COUNT(*) AS cnt, "
-            "  COUNT(feasible) AS eval_cnt, "
-            "  COALESCE(SUM(CASE WHEN feasible IS NOT NULL AND feasible != 0 THEN 1 ELSE 0 END), 0) AS feas_cnt, "
-            "  MIN(s11_min_db) AS s11_min, "
-            "  MEDIAN(s11_min_db) AS s11_med, "
-            "  MAX(s11_min_db) AS s11_max, "
-            "  COUNT(s11_min_db) AS s11_cnt, "
-            "  MIN(s21_min_db) AS s21_min, "
-            "  MEDIAN(s21_min_db) AS s21_med, "
-            "  MAX(s21_min_db) AS s21_max, "
-            "  COUNT(s21_min_db) AS s21_cnt "
-            f"FROM dkb.design_facets {where_sql} "
-            "GROUP BY tpl "
-            "ORDER BY cnt DESC, tpl ASC",
-            params,
-        ).fetchall()
+    agg_rows = conn.execute(
+        "SELECT "
+        "  COALESCE(template, '') AS tpl, "
+        "  COUNT(*) AS cnt, "
+        "  COUNT(feasible) AS eval_cnt, "
+        "  COALESCE(SUM(CASE WHEN feasible IS NOT NULL AND feasible != 0 THEN 1 ELSE 0 END), 0) AS feas_cnt, "
+        "  MIN(s11_min_db) AS s11_min, "
+        "  MEDIAN(s11_min_db) AS s11_med, "
+        "  MAX(s11_min_db) AS s11_max, "
+        "  COUNT(s11_min_db) AS s11_cnt, "
+        "  MIN(s21_min_db) AS s21_min, "
+        "  MEDIAN(s21_min_db) AS s21_med, "
+        "  MAX(s21_min_db) AS s21_max, "
+        "  COUNT(s21_min_db) AS s21_cnt "
+        f"FROM {table_ref} {where_sql} "
+        "GROUP BY tpl "
+        "ORDER BY cnt DESC, tpl ASC",
+        params,
+    ).fetchall()
 
-        tier_rows = conn.execute(
-            "SELECT "
-            "  COALESCE(template, '') AS tpl, "
-            "  CASE WHEN fidelity_tier IS NULL OR TRIM(fidelity_tier) = '' "
-            "       THEN 'unspecified' ELSE TRIM(fidelity_tier) END AS tier, "
-            "  COUNT(*) AS cnt "
-            f"FROM dkb.design_facets {where_sql} "
-            "GROUP BY tpl, tier "
-            "ORDER BY tpl ASC, tier ASC",
-            params,
-        ).fetchall()
-    finally:
-        conn.close()
+    tier_rows = conn.execute(
+        "SELECT "
+        "  COALESCE(template, '') AS tpl, "
+        "  CASE WHEN fidelity_tier IS NULL OR TRIM(fidelity_tier) = '' "
+        "       THEN 'unspecified' ELSE TRIM(fidelity_tier) END AS tier, "
+        "  COUNT(*) AS cnt "
+        f"FROM {table_ref} {where_sql} "
+        "GROUP BY tpl, tier "
+        "ORDER BY tpl ASC, tier ASC",
+        params,
+    ).fetchall()
 
     tiers_by_tpl: dict[str, dict[str, int]] = {}
     overall_tiers: dict[str, int] = {}
@@ -374,7 +552,7 @@ def _duckdb_facet_analytics(
         })
 
     return {
-        "backend": "duckdb",
+        "backend": backend_name,
         "fallback_reason": None,
         "template_filter": template,
         "total_facets": total_facets,
@@ -385,6 +563,43 @@ def _duckdb_facet_analytics(
     }
 
 
+def _duckdb_persistent_facet_analytics(
+    duck_path: Path,
+    *,
+    template: str | None = None,
+) -> dict[str, Any]:
+    import duckdb  # type: ignore[import-not-found]
+
+    conn = duckdb.connect(str(duck_path), read_only=True)
+    try:
+        return _duckdb_facet_analytics_from_conn(
+            conn,
+            table_ref="design_facets",
+            backend_name="duckdb_persistent",
+            template=template,
+        )
+    finally:
+        conn.close()
+
+
+def _duckdb_facet_analytics(
+    db_path: Path,
+    *,
+    template: str | None = None,
+    allow_install: bool = False,
+) -> dict[str, Any]:
+    conn = _open_duckdb_with_sqlite(db_path, allow_install=allow_install)
+    try:
+        return _duckdb_facet_analytics_from_conn(
+            conn,
+            table_ref="dkb.design_facets",
+            backend_name="duckdb",
+            template=template,
+        )
+    finally:
+        conn.close()
+
+
 def facet_analytics_summary(
     store: Store,
     *,
@@ -393,16 +608,14 @@ def facet_analytics_summary(
     min_rows_for_duckdb: int = 0,
     auto_route: bool = False,
     allow_install: bool = False,
+    analytics_dir: str | Path | None = None,
+    persistent_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Compute per-template facet counts, feasibility rates, quantiles, and tiers.
 
-    Uses an in-memory DuckDB read-only SQLite attach when ``use_duckdb=True``
-    and the optional ``duckdb`` package plus its SQLite extension are usable;
-    otherwise falls back seamlessly to pure SQLite.
-
-    When ``auto_route=True`` or ``min_rows_for_duckdb > 0``, queries over tables
-    smaller than ``min_rows_for_duckdb`` route directly to SQLite to avoid
-    DuckDB attach/extension overhead.
+    Checks an optional persistent DuckDB file first when ``use_duckdb=True`` and
+    present, then falls back to an in-memory DuckDB read-only SQLite attach, and
+    finally to pure SQLite with a factual ``fallback_reason``.
     """
     if not _table_exists(store, "design_facets"):
         return _sqlite_facet_analytics(
@@ -416,13 +629,6 @@ def facet_analytics_summary(
         return _sqlite_facet_analytics(
             store, template=template, fallback_reason="duckdb not installed"
         )
-    db_path = _resolve_store_db_path(store)
-    if db_path is None:
-        return _sqlite_facet_analytics(
-            store,
-            template=template,
-            fallback_reason="in-memory or unavailable database path",
-        )
     if min_rows_for_duckdb > 0:
         row_count = _count_facets(store)
         if row_count < min_rows_for_duckdb:
@@ -431,6 +637,22 @@ def facet_analytics_summary(
                 template=template,
                 fallback_reason=f"below_duckdb_threshold:{row_count}<{min_rows_for_duckdb}",
             )
+    if persistent_path is not None or analytics_dir is not None:
+        duck_file = _resolve_persistent_duckdb_path(
+            store, analytics_dir=analytics_dir, persistent_path=persistent_path
+        )
+        if duck_file is not None and duck_file.is_file():
+            try:
+                return _duckdb_persistent_facet_analytics(duck_file, template=template)
+            except Exception:
+                pass
+    db_path = _resolve_store_db_path(store)
+    if db_path is None:
+        return _sqlite_facet_analytics(
+            store,
+            template=template,
+            fallback_reason="in-memory or unavailable database path",
+        )
     try:
         if allow_install:
             return _duckdb_facet_analytics(

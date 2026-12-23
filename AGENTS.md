@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v1.0.0rc1
+# AGENTS.md — `rfauto-kb` (`design-kb`) v1.2.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -65,8 +65,8 @@ dkb --home /path/to/lib features disable raptor_llm_tree
 
 # Interfaces
 dkb --home /path/to/lib mcp --profile compact   # 7-tool compact surface for local models
-dkb --home /path/to/lib mcp --profile full      # full 55-tool surface
-dkb --home /path/to/lib serve --port 8766       # Loop Bench v6.2 local web UI
+dkb --home /path/to/lib mcp --profile full      # full 56-tool surface
+dkb --home /path/to/lib serve --port 8766       # Loop Bench v7.0 local web UI (WAL + RWLock)
 ```
 
 Note: always pass `--home` **before** the subcommand.
@@ -100,9 +100,9 @@ finally:
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`. Physically invalid records stay indexed with `physics_verified: false` and are excluded by default from priors/finder/dataset exports.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Key Modules (`v0.3.0`)
+## Key Modules (`v1.2.0`, Schema `v14`)
 
-- `trajectory_export.py` (pure-stdlib SFT/DPO verified trajectory exporter with NDA exclusion and `clean_and_scan` firewall), `plot_digitizer.py` (HSV + gridline suppression + Viterbi DP multi-trace raster digitizer, subdivided SVG Béziers, Touchstone v1.1 provenance export), `family_exchange.py` (`solver_hints.json` / `spec_targets.json` v1.0, `.rfpack.zip` inspect/import/export, `diagnose_symptom`, `run_hygiene_audit`), `connectors/rfauto_helm.py` (`run.json`, `exact_adjoint_helm` `gradients.json`, `.rfpack.zip`), `orchestrator.py` (manifest, progressive MCP tool discovery, pre-simulation design brief), `bench.py` (read-only latency probes), `duckdb_bridge.py` (optional `[analytics]` DuckDB engine with SQLite fallback), `muvera.py` (MUVERA FDE encoding), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py` (HFSS/openEMS convergence telemetry), `datasheet_compare.py` (citation-locked compare matrix), and `rational_fingerprint.py` (poles/`Q`/transmission zeros).
+- `causal_graph.py` (Schema v14 materialized `causal_remediation_edges` + unbounded keyset pagination eliminating `LIMIT 20000`, Wilson 95% LCB, hard NDA exclusion), `engineering_assets.py` (4 standardized public/synthetic reference tables: `substrates_dispersion`, `stackups`, `vendor_components`, `pdk_tech_nodes`), `duckdb_bridge.py` (optional `[analytics]` persistent DuckDB/Parquet sync with fingerprint skip & `sqlite_fallback`), `web/server.py` (WAL + writer-preference reader-reentrant RWLock + thread-local `?mode=ro` pool), `trajectory_export.py` (pure-stdlib SFT/DPO/GRPO verified trajectory exporter with NDA exclusion and `clean_and_scan` firewall), `plot_digitizer.py` (HSV + gridline suppression + Viterbi DP multi-trace raster digitizer, subdivided SVG Béziers, Touchstone v1.1 provenance export), `family_exchange.py` (`solver_hints.json` / `spec_targets.json` v1.0, `.rfpack.zip` v1/v2/v3 24 optional keys inspect/import/export, `diagnose_symptom`, `run_hygiene_audit`), `connectors/rfauto_helm.py` (`run.json`, `exact_adjoint_helm` `gradients.json`, `.rfpack.zip` v3), `orchestrator.py` (manifest, progressive MCP tool discovery, pre-simulation design brief), `bench.py` (read-only latency probes), `muvera.py` (MUVERA FDE encoding), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py` (HFSS/openEMS convergence telemetry), `datasheet_compare.py` (citation-locked compare matrix), and `rational_fingerprint.py` (poles/`Q`/transmission zeros/folded `N+2` `M_ij`).
 
 ## Repository Rules
 

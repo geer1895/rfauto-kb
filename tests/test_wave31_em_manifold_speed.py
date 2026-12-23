@@ -509,6 +509,6 @@ def test_pure_core_safety_and_pyproject_analytics_extra() -> None:
             assert (node.module or "").split(".")[0] in _STDLIB_NAMES
 
     parsed = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.0.0rc1"
+    assert parsed["project"]["version"] == "1.2.0"
     assert parsed["project"]["dependencies"] == ["typer>=0.12", "pyyaml>=6.0"]
     assert parsed["project"]["optional-dependencies"]["analytics"] == ["duckdb>=1.0"]

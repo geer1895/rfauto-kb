@@ -298,8 +298,8 @@ def test_schema_v11_fresh_and_v10_lossless_migration(tmp_path: Path) -> None:
     fresh_path = tmp_path / "fresh.sqlite3"
     fresh = Store.open(fresh_path)
     try:
-        assert SCHEMA_VERSION == 13
-        assert fresh.conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert SCHEMA_VERSION == 14
+        assert fresh.conn.execute("PRAGMA user_version").fetchone()[0] == 14
         tables = {r[0] for r in fresh.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {
             "asset_sparse_vectors",
@@ -350,7 +350,7 @@ def test_schema_v11_fresh_and_v10_lossless_migration(tmp_path: Path) -> None:
 
     migrated = Store.open(mig_path)
     try:
-        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 14
         tables = {r[0] for r in migrated.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"asset_sparse_vectors", "visual_page_index", "tree_summaries"}.issubset(tables)
         note_cols = {r[1] for r in migrated.conn.execute("PRAGMA table_info(design_notes)")}

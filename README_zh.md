@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次候选正式版（`v1.0.0rc1`）完成了 W1–W5 全波次收敛整合：`.rfkb-pack v3` 五表无损往返与只读联邦增量游标/4 策略冲突消解、Buckingham-Pi 色散尺度不变检索（`Hammerstad-Jensen` + `Kirschning-Jansen`）、纯标准库复数 Loewner/VF 与折叠 `N+2` 耦合矩阵 `M_ij`、Wilson 95% LCB 因果修复图与伴随校准雅可比、Schema v13 物化特征索引 `em_manifold_index`（600 条实测 `7.20x` 提速）、GRPO/RLVR 6 步闭环修复轨迹课程编译器，以及 Loop Bench v7.0 工作台；优化并刷新了全部 8 张双语双主题架构与生态 SVG（零外链，生态图三仓逐字节一致）；以及对于 `docs/TECHNICAL_OVERVIEW{,_zh}.md`、技能卡与版本元数据实现了更改（核心必选依赖严格为 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v1.0.0rc1。
+更新日志：本次更新了（`v1.2.0`）Schema v14 物化因果修复图 `causal_remediation_edges`（按主键分页重建彻底消除 `LIMIT 20000` 静默截断，严守 `roots.nda = 1` 硬排除与 95% Wilson LCB 排序）、4 张公开/合成标准化工程资产表（`substrates_dispersion`、`stackups`、`vendor_components`、`pdk_tech_nodes`）、可选磁盘持久化 DuckDB/Parquet 分析层（`sync_persistent_analytics` 指纹跳过与诚实 `sqlite_fallback`）以及 `.rfpack.zip v3` 全部 10 项扩展可选键兼容（向后兼容 `manifest.schema_version = "1.0"`）；优化了 `web/server.py` 并发读架构（SQLite WAL + 写优先读可重入读写锁 + 线程局部只读连接池，消除全局 `RLock` 阻塞并在关闭时零句柄泄漏）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v1.2.0。

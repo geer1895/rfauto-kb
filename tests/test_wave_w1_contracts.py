@@ -86,7 +86,7 @@ def _write_rlc_s2p(path: Path, f0_ghz: float, bw_ghz: float, n_pts: int = 121) -
 def _seed_pack_v3_source(lib_dir: Path) -> Store:
     lib_dir.mkdir(parents=True, exist_ok=True)
     store = Store.open(lib_dir / "dkb.sqlite3")
-    assert SCHEMA_VERSION == 13
+    assert SCHEMA_VERSION == 14
     store.upsert_root("r_pub", "public", "pub", False, {})
     store.upsert_root("r_nda", "secret", "nda", True, {})
 
@@ -187,7 +187,7 @@ def _seed_pack_v3_source(lib_dir: Path) -> Store:
 
 
 def test_version_is_040() -> None:
-    assert __version__ == "1.0.0rc1"
+    assert __version__ == "1.2.0"
 
 
 def test_rfkb_pack_v3_five_table_lossless_round_trip_and_isolation(tmp_path: Path) -> None:
