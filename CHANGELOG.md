@@ -4,6 +4,16 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 1.9.0 - 2026-12-23
+
+Wave W11 (Contract `C-190KB-1`) upgrades `design_kb.bitemporal` with closed-interval arithmetic predicate DRC (`Interval`, `parse_interval_predicate`, `check_interval_predicate_drc`) and local non-NDA patent prior-art element auditing (`audit_patent_prior_art_elements` with mandatory `is_legal_opinion=False` disclaimer), and adds `design_kb.visual_vlm_bridge` for strictly opt-in VLM propose-and-verify ingestion over `VisualPageEncoder` with deterministic validation and offline fallback. Schema stays at `v14`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **Closed-Interval Arithmetic Predicate DRC (`design_kb.bitemporal`)**: preserves existing bitemporal conflict detection and adds pure-stdlib `Interval` (`+`, `-`, `*`, `/`, `intersect`, `union`, `is_subset_of`), `parse_interval_predicate` (`+/-`, `[]`, `between`, ranges, `>=`/`<=`), `extract_interval_predicates`, and read-only `check_interval_predicate_drc` classifying `disjoint_contradiction`, `partial_overlap_tightening`, and `consistent_subset` while hard-excluding `roots.nda = 1` notes.
+- **Patent Prior-Art Element Audit (`design_kb.bitemporal`)**: adds `audit_patent_prior_art_elements` producing per-element matched public `asset_id`s, verbatim excerpts, and `element_coverage_ratio` with mandatory `is_legal_opinion=False`, explicit non-legal-opinion `disclaimer`, `derived=True`, `not_a_solver_result=True`, `is_health_verdict=False`, and hard `roots.nda = 1` zero-leak isolation.
+- **Opt-In VLM Propose-and-Verify Bridge (`design_kb.visual_vlm_bridge`)**: adds pure-stdlib `VlmProposal`, `verify_vlm_proposal`, `encode_verified_multivector`, `VisualVlmBridge`, and `propose_and_verify_visual_asset`. Defaults to `vlm_proposer=None` (offline graceful fallback, zero silent network calls), deterministically rejects non-finite, inverted, unphysical, passive-violating, or OCR/SVG-conflicting proposals (`verified=False`, quarantined from `index_safe_fields`), and enriches multi-vector patches only with verified cues.
+
 ## 1.8.0 - 2026-12-23
 
 Wave W10 (Q2 Kickoff, Contract `C-180KB-1`) upgrades `design_kb.muvera` with two-stage FDE + exact ColBERT MaxSim retrieval (`MuveraTwoStageIndex`), adds pure-stdlib `.xnp` / Load-Pull ingestion and Smith chart contour queries (`design_kb.xparam_loadpull`), and adds a physics-constrained temporal Structural Causal Model with do-calculus intervention and 3-step Pearl counterfactual attribution (`design_kb.causal_scm`). Schema stays at `v14`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).

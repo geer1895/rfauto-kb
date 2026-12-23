@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了（`v1.8.0` Q2 开篇）`muvera.py` 双阶段 `MuveraTwoStageIndex` 多向量检索（FDE 粗召回 + 精确 ColBERT MaxSim 重排，硬隔离 NDA）、纯标准库 `.xnp`/Load-Pull 入库与 Smith 圆图等高线查询（`xparam_loadpull.py`）以及物理约束时序结构因果模型 `causal_scm.py`（拒绝同时间步逆物理边与环路，`do_intervene` 干预 ATE 与 Pearl 三步反事实归因）；优化了多向量重排开销；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v14`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v1.8.0。
+更新日志：本次更新了（`v1.9.0` 波次 W11）`bitemporal.py` 闭合区间算术谓词 DRC（`Interval`、`parse_interval_predicate`、`check_interval_predicate_drc`，硬隔离 NDA）与本地非 NDA 专利现有技术特征要素比对审计（`audit_patent_prior_art_elements`，强制带 `is_legal_opinion=False` 免责声明），以及 opt-in 视觉 VLM 提议与确定性复核桥接 `visual_vlm_bridge.py`（协同 `VisualPageEncoder`，默认离线零网络请求并拒接未验证幻觉数值）；优化了视觉索引写入安全；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v14`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v1.9.0。

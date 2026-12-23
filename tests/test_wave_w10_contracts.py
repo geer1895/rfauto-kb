@@ -41,10 +41,10 @@ def _rand_unit(rng: random.Random, dim: int) -> list[float]:
 
 
 def test_w10_version_deps_and_mcp_parity() -> None:
-    assert __version__ == "1.8.0"
+    assert __version__ == "1.9.0"
     assert SCHEMA_VERSION == 14
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.8.0"
+    assert parsed["project"]["version"] == "1.9.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}

@@ -13,12 +13,20 @@ human reviewers decide whether to supersede an older note.
 
 from __future__ import annotations
 
+import math
 import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
+from .causal_graph import nda_asset_ids
 from .memory import _bands_overlap, _normalize_tpl, _note_columns, _parse_band, _scope_matches
 from .store import Store
 from .textutil import meaningful, tokenize
+
+PATENT_DISCLAIMER = (
+    "Local prior-art retrieval aid only; not a legal opinion, patentability ruling, or FTO clearance."
+)
 
 # Canonical fidelity hierarchy (higher number = stronger physical authority).
 FIDELITY_RANK: dict[str, int] = {
@@ -486,4 +494,641 @@ def detect_note_conflicts(
         "n_conflicts": len(conflicts),
         "derived": True,
         "not_a_solver_result": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Wave W11: Closed-interval arithmetic predicate DRC
+# ---------------------------------------------------------------------------
+
+_EXTRA_UNIT_MAP: dict[str, str] = {
+    **_UNIT_MAP,
+    "um": "um",
+    "μm": "um",
+    "µm": "um",
+    "ns": "ns",
+    "ps": "ps",
+    "khz": "khz",
+    "hz": "hz",
+}
+
+_UNIT_PATTERN = r"(?:mm|mil|um|μm|µm|ghz|mhz|khz|hz|db|ohms?|Ω|ω|deg|°|ns|ps|%)"
+_NUM_PATTERN = r"[+-]?\d+(?:\.\d+)?"
+
+_INTERVAL_PARAM_PREFIX_RE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_.\-]{0,48})\s*(?::|=)?\s*"
+)
+
+_TOL_RE = re.compile(
+    rf"({_NUM_PATTERN})\s*(?:\+/-|±|\+-)\s*({_NUM_PATTERN})\s*({_UNIT_PATTERN})?(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_BRACKET_RE = re.compile(
+    rf"\[\s*({_NUM_PATTERN})\s*,\s*({_NUM_PATTERN})\s*\]\s*({_UNIT_PATTERN})?(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_BETWEEN_RE = re.compile(
+    rf"\bbetween\s+({_NUM_PATTERN})\s+and\s+({_NUM_PATTERN})\s*({_UNIT_PATTERN})?(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_RANGE_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.])({_NUM_PATTERN})\s*(?:-|–|to)\s*({_NUM_PATTERN})\s*({_UNIT_PATTERN})(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_INEQ_RE = re.compile(
+    rf"(>=|<=|≥|≤|>|<|at\s+least|at\s+most|min|max)\s*({_NUM_PATTERN})\s*({_UNIT_PATTERN})?(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+
+
+def _norm_unit(unit: str | None) -> str:
+    raw = str(unit or "").strip()
+    if not raw:
+        return ""
+    return _EXTRA_UNIT_MAP.get(raw.lower(), _EXTRA_UNIT_MAP.get(raw, raw.lower()))
+
+
+def _norm_param(param: str | None) -> str:
+    raw = str(param or "").strip().lower()
+    if not raw:
+        return ""
+    raw = re.sub(r"[^a-z0-9_]+", "_", raw).strip("_")
+    return raw
+
+
+def _nda_note_ids(store: Store, nda_assets: set[str]) -> set[str]:
+    if not nda_assets:
+        return set()
+    try:
+        rows = store.conn.execute(
+            "SELECT DISTINCT note_id, asset_id FROM design_note_evidence"
+        ).fetchall()
+    except Exception:
+        return set()
+    return {str(row[0]) for row in rows if row and str(row[1]) in nda_assets}
+
+
+@dataclass(frozen=True, slots=True)
+class Interval:
+    """Closed real interval ``[lo, hi]`` with Moore interval arithmetic."""
+
+    lo: float
+    hi: float
+    unit: str = ""
+
+    def __post_init__(self) -> None:
+        lo_f = float(self.lo)
+        hi_f = float(self.hi)
+        if math.isnan(lo_f) or math.isnan(hi_f):
+            raise ValueError("interval bounds must not be NaN")
+        if lo_f > hi_f:
+            raise ValueError(f"invalid interval [{lo_f}, {hi_f}]: lo > hi")
+        object.__setattr__(self, "lo", lo_f)
+        object.__setattr__(self, "hi", hi_f)
+        object.__setattr__(self, "unit", _norm_unit(self.unit))
+
+    def _check_unit(self, other: Interval) -> str:
+        if self.unit and other.unit and self.unit != other.unit:
+            raise ValueError(f"incompatible interval units: {self.unit!r} vs {other.unit!r}")
+        return self.unit or other.unit
+
+    @property
+    def is_bounded(self) -> bool:
+        return math.isfinite(self.lo) and math.isfinite(self.hi)
+
+    @property
+    def width(self) -> float:
+        return self.hi - self.lo
+
+    @property
+    def midpoint(self) -> float | None:
+        if not self.is_bounded:
+            return None
+        return 0.5 * (self.lo + self.hi)
+
+    def contains(self, value: float) -> bool:
+        v = float(value)
+        return not math.isnan(v) and self.lo <= v <= self.hi
+
+    def overlaps(self, other: Interval) -> bool:
+        self._check_unit(other)
+        return max(self.lo, other.lo) <= min(self.hi, other.hi)
+
+    def is_subset_of(self, other: Interval) -> bool:
+        self._check_unit(other)
+        return other.lo <= self.lo and self.hi <= other.hi
+
+    def intersect(self, other: Interval) -> Interval | None:
+        unit = self._check_unit(other)
+        lo = max(self.lo, other.lo)
+        hi = min(self.hi, other.hi)
+        if lo > hi:
+            return None
+        return Interval(lo, hi, unit=unit)
+
+    def union_hull(self, other: Interval) -> Interval:
+        unit = self._check_unit(other)
+        return Interval(min(self.lo, other.lo), max(self.hi, other.hi), unit=unit)
+
+    def union(self, other: Interval) -> list[Interval]:
+        unit = self._check_unit(other)
+        if max(self.lo, other.lo) <= min(self.hi, other.hi):
+            return [Interval(min(self.lo, other.lo), max(self.hi, other.hi), unit=unit)]
+        return sorted([Interval(self.lo, self.hi, unit=unit), Interval(other.lo, other.hi, unit=unit)], key=lambda x: (x.lo, x.hi))
+
+    def __add__(self, other: Interval | float | int) -> Interval:
+        if isinstance(other, (int, float)):
+            return Interval(self.lo + float(other), self.hi + float(other), unit=self.unit)
+        unit = self._check_unit(other)
+        return Interval(self.lo + other.lo, self.hi + other.hi, unit=unit)
+
+    def __sub__(self, other: Interval | float | int) -> Interval:
+        if isinstance(other, (int, float)):
+            return Interval(self.lo - float(other), self.hi - float(other), unit=self.unit)
+        unit = self._check_unit(other)
+        return Interval(self.lo - other.hi, self.hi - other.lo, unit=unit)
+
+    def __mul__(self, other: Interval | float | int) -> Interval:
+        if isinstance(other, (int, float)):
+            c = float(other)
+            if c >= 0:
+                return Interval(self.lo * c, self.hi * c, unit=self.unit)
+            return Interval(self.hi * c, self.lo * c, unit=self.unit)
+        unit = self.unit if not other.unit else (other.unit if not self.unit else "")
+        products = [self.lo * other.lo, self.lo * other.hi, self.hi * other.lo, self.hi * other.hi]
+        return Interval(min(products), max(products), unit=unit)
+
+    def __truediv__(self, other: Interval | float | int) -> Interval:
+        if isinstance(other, (int, float)):
+            c = float(other)
+            if c == 0.0:
+                raise ZeroDivisionError("division by zero scalar")
+            return self.__mul__(1.0 / c)
+        if other.contains(0.0):
+            raise ZeroDivisionError(f"division by interval containing zero: [{other.lo}, {other.hi}]")
+        inv = Interval(1.0 / other.hi, 1.0 / other.lo, unit="")
+        out = self.__mul__(inv)
+        if self.unit and other.unit and self.unit == other.unit:
+            return Interval(out.lo, out.hi, unit="")
+        return Interval(out.lo, out.hi, unit=self.unit)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "lo": self.lo if math.isfinite(self.lo) else None,
+            "hi": self.hi if math.isfinite(self.hi) else None,
+            "lo_inf": self.lo == -math.inf,
+            "hi_inf": self.hi == math.inf,
+            "unit": self.unit,
+            "width": self.width if self.is_bounded else None,
+        }
+
+
+def parse_interval_predicate(
+    text: str,
+    *,
+    default_unit: str = "",
+    param: str = "",
+) -> dict[str, Any] | None:
+    """Parse a single closed-interval predicate expression.
+
+    Supports ``x +/- tol [unit]``, ``[lo, hi] [unit]``, ``between lo and hi``,
+    ``lo-hi unit``, and ``>=/<=/>/<`` (plus ``at least`` / ``at most``).
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    inferred_param = _norm_param(param)
+    body = raw
+    if not inferred_param:
+        pm = _INTERVAL_PARAM_PREFIX_RE.match(raw)
+        if pm:
+            cand = pm.group(1)
+            if cand.lower() not in {"between", "at", "min", "max"}:
+                rest = raw[pm.end():].lstrip()
+                if rest and (rest[0] in "[+-<>≥≤0123456789" or rest.lower().startswith(("between ", "at ", "min ", "max "))):
+                    inferred_param = _norm_param(cand)
+                    body = rest
+
+    def _finish(iv: Interval, op: str) -> dict[str, Any]:
+        return {
+            "param": inferred_param,
+            "interval": iv,
+            "operator": op,
+            "raw": raw,
+        }
+
+    m = _TOL_RE.search(body)
+    if m:
+        center = float(m.group(1))
+        tol = abs(float(m.group(2)))
+        unit = _norm_unit(m.group(3) or default_unit)
+        return _finish(Interval(center - tol, center + tol, unit=unit), "+/-")
+
+    m = _BRACKET_RE.search(body)
+    if m:
+        a, b = float(m.group(1)), float(m.group(2))
+        lo, hi = (a, b) if a <= b else (b, a)
+        unit = _norm_unit(m.group(3) or default_unit)
+        return _finish(Interval(lo, hi, unit=unit), "[]")
+
+    m = _BETWEEN_RE.search(body)
+    if m:
+        a, b = float(m.group(1)), float(m.group(2))
+        lo, hi = (a, b) if a <= b else (b, a)
+        unit = _norm_unit(m.group(3) or default_unit)
+        return _finish(Interval(lo, hi, unit=unit), "between")
+
+    m = _RANGE_RE.search(body)
+    if m:
+        a, b = float(m.group(1)), float(m.group(2))
+        lo, hi = (a, b) if a <= b else (b, a)
+        unit = _norm_unit(m.group(3) or default_unit)
+        return _finish(Interval(lo, hi, unit=unit), "range")
+
+    m = _INEQ_RE.search(body)
+    if m:
+        op_raw = re.sub(r"\s+", " ", m.group(1).lower())
+        val = float(m.group(2))
+        unit = _norm_unit(m.group(3) or default_unit)
+        if op_raw in {">=", "≥", ">", "at least", "min"}:
+            return _finish(Interval(val, math.inf, unit=unit), ">=" if op_raw != ">" else ">")
+        return _finish(Interval(-math.inf, val, unit=unit), "<=" if op_raw != "<" else "<")
+
+    return None
+
+
+def _split_clauses(text: str) -> list[str]:
+    """Split text on ``;``, ``\\n``, or commas outside ``[...]`` brackets."""
+    clauses: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch == "[":
+            depth += 1
+        elif ch == "]" and depth > 0:
+            depth -= 1
+        if depth == 0 and ch in ";\n,":
+            item = "".join(buf).strip()
+            if item:
+                clauses.append(item)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        clauses.append(tail)
+    return clauses
+
+
+def extract_interval_predicates(text: str) -> list[dict[str, Any]]:
+    """Extract all parseable interval predicates from a free-text note or rule."""
+    out: list[dict[str, Any]] = []
+    for clause in _split_clauses(str(text or "")):
+        parsed = parse_interval_predicate(clause)
+        if parsed is not None:
+            out.append(parsed)
+    return out
+
+
+def _coerce_predicate_item(item: Mapping[str, Any], idx: int) -> tuple[dict[str, Any] | None, bool]:
+    if bool(item.get("nda", False)):
+        return None, True
+    src_id = str(item.get("source_id") or item.get("id") or f"pred_{idx}")
+    param = _norm_param(str(item.get("param") or ""))
+    unit = _norm_unit(str(item.get("unit") or ""))
+    raw = str(item.get("expr") or item.get("predicate") or item.get("raw") or "")
+    iv_obj = item.get("interval")
+    iv: Interval | None = None
+    op = str(item.get("operator") or "")
+    if isinstance(iv_obj, Interval):
+        iv = iv_obj
+        if unit and not iv.unit:
+            iv = Interval(iv.lo, iv.hi, unit=unit)
+    elif raw:
+        parsed = parse_interval_predicate(raw, default_unit=unit, param=param)
+        if parsed is not None:
+            iv = parsed["interval"]
+            param = param or parsed["param"]
+            op = op or parsed["operator"]
+    elif "lo" in item or "hi" in item:
+        lo_raw = item.get("lo")
+        hi_raw = item.get("hi")
+        lo = -math.inf if lo_raw is None else float(lo_raw)
+        hi = math.inf if hi_raw is None else float(hi_raw)
+        iv = Interval(lo, hi, unit=unit)
+        op = op or "[]"
+    if iv is None:
+        return None, False
+    return {
+        "source_id": src_id,
+        "param": param,
+        "interval": iv,
+        "operator": op,
+        "raw": raw or f"[{iv.lo}, {iv.hi}] {iv.unit}".strip(),
+        "scope_template": _normalize_tpl(str(item.get("scope_template") or "")),
+        "parsed_band": _parse_band(str(item.get("scope_band") or "")),
+        "keywords": _topic_keywords(f"{param} {raw}"),
+        "from_store": False,
+    }, False
+
+
+def _classify_interval_pair(ia: Interval, ib: Interval) -> tuple[str, Interval | None]:
+    inter = ia.intersect(ib)
+    if inter is None:
+        return "disjoint_contradiction", None
+    if ia.is_subset_of(ib) or ib.is_subset_of(ia):
+        return "consistent_subset", inter
+    return "partial_overlap_tightening", inter
+
+
+def check_interval_predicate_drc(
+    store: Store | None = None,
+    *,
+    predicates: Sequence[Mapping[str, Any]] | None = None,
+    template: str = "",
+    band: str = "",
+    include_resolved: bool = False,
+) -> dict[str, Any]:
+    """Run non-destructive closed-interval predicate DRC across notes/rules.
+
+    Detects ``disjoint_contradiction``, ``partial_overlap_tightening``, and
+    ``consistent_subset`` pairs while hard-excluding ``roots.nda = 1`` notes.
+    """
+    records: list[dict[str, Any]] = []
+    n_nda_excluded = 0
+
+    if store is not None:
+        nda_assets = nda_asset_ids(store)
+        blocked_notes = _nda_note_ids(store, nda_assets)
+        notes = _read_notes(store, include_resolved=include_resolved)
+        wanted_tpl = _normalize_tpl(template) if template else ""
+        wanted_band = _parse_band(band) if band else None
+        for note in notes:
+            nid = str(note["note_id"])
+            if nid in blocked_notes:
+                n_nda_excluded += 1
+                continue
+            if wanted_tpl and not _scope_matches(str(note.get("scope_template") or ""), wanted_tpl):
+                continue
+            nb = _parse_band(str(note.get("scope_band") or ""))
+            if wanted_band is not None and nb is not None and not _bands_overlap(nb, wanted_band):
+                continue
+            claim = str(note.get("claim") or "")
+            ntpl = _normalize_tpl(str(note.get("scope_template") or ""))
+            nkw = _topic_keywords(claim)
+            for p_idx, parsed in enumerate(extract_interval_predicates(claim)):
+                records.append({
+                    "source_id": f"{nid}#{p_idx}",
+                    "note_id": nid,
+                    "param": parsed["param"],
+                    "interval": parsed["interval"],
+                    "operator": parsed["operator"],
+                    "raw": parsed["raw"],
+                    "scope_template": ntpl,
+                    "parsed_band": nb,
+                    "keywords": nkw | (_topic_keywords(parsed["param"]) if parsed["param"] else set()),
+                    "from_store": True,
+                })
+
+    if predicates:
+        for idx, item in enumerate(predicates):
+            rec, was_nda = _coerce_predicate_item(item, idx)
+            if was_nda:
+                n_nda_excluded += 1
+                continue
+            if rec is not None:
+                records.append(rec)
+
+    findings: list[dict[str, Any]] = []
+    n_disjoint = 0
+    n_partial = 0
+    n_subset = 0
+    n = len(records)
+
+    for i in range(n):
+        ra = records[i]
+        ia: Interval = ra["interval"]
+        for j in range(i + 1, n):
+            rb = records[j]
+            ib: Interval = rb["interval"]
+            if ra["source_id"] == rb["source_id"]:
+                continue
+            if ra.get("note_id") and ra.get("note_id") == rb.get("note_id") and ra["param"] != rb["param"]:
+                continue
+            if ia.unit and ib.unit and ia.unit != ib.unit:
+                continue
+            # Require compatible param (if both named) or shared unit/topic.
+            if ra["param"] and rb["param"]:
+                if ra["param"] != rb["param"]:
+                    continue
+            elif ra["param"] or rb["param"]:
+                continue
+            else:
+                if not ia.unit or ia.unit != ib.unit:
+                    continue
+                if ra["from_store"] and rb["from_store"]:
+                    shared = ra["keywords"] & rb["keywords"]
+                    if not shared:
+                        continue
+            # Scope compatibility when both come with template or band metadata.
+            if ra["scope_template"] and rb["scope_template"]:
+                if not _scope_matches(ra["scope_template"], rb["scope_template"]):
+                    continue
+            if ra["parsed_band"] is not None and rb["parsed_band"] is not None:
+                if not _bands_overlap(ra["parsed_band"], rb["parsed_band"]):
+                    continue
+
+            status, inter = _classify_interval_pair(ia, ib)
+            if status == "disjoint_contradiction":
+                n_disjoint += 1
+            elif status == "partial_overlap_tightening":
+                n_partial += 1
+            else:
+                n_subset += 1
+
+            findings.append({
+                "status": status,
+                "param": ra["param"] or rb["param"],
+                "unit": ia.unit or ib.unit,
+                "source_a": ra["source_id"],
+                "source_b": rb["source_id"],
+                "interval_a": ia.to_dict(),
+                "interval_b": ib.to_dict(),
+                "intersection": inter.to_dict() if inter is not None else None,
+            })
+
+    # Per-(param, unit) folded feasible intersection summary.
+    summary_by_param: dict[str, dict[str, Any]] = {}
+    grouped: dict[str, list[Interval]] = {}
+    for rec in records:
+        iv = rec["interval"]
+        key = f"{rec['param'] or '_unnamed'}:{iv.unit}"
+        grouped.setdefault(key, []).append(iv)
+    for key, ivs in sorted(grouped.items()):
+        acc: Interval | None = ivs[0]
+        for nxt in ivs[1:]:
+            if acc is None:
+                break
+            acc = acc.intersect(nxt)
+        summary_by_param[key] = {
+            "count": len(ivs),
+            "feasible_intersection": acc.to_dict() if acc is not None else None,
+            "consistent": acc is not None,
+        }
+
+    return {
+        "findings": findings,
+        "n_predicates": len(records),
+        "n_nda_excluded": n_nda_excluded,
+        "n_disjoint": n_disjoint,
+        "n_partial_overlap": n_partial,
+        "n_consistent_subset": n_subset,
+        "summary_by_param": summary_by_param,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Wave W11: Local patent prior-art element audit (non-legal retrieval aid)
+# ---------------------------------------------------------------------------
+
+def _flatten_field_strings(obj: Any, out: list[str], *, max_items: int = 64) -> None:
+    if len(out) >= max_items:
+        return
+    if isinstance(obj, str):
+        s = obj.strip()
+        if s:
+            out.append(s)
+    elif isinstance(obj, dict):
+        for val in obj.values():
+            _flatten_field_strings(val, out, max_items=max_items)
+    elif isinstance(obj, list):
+        for val in obj:
+            _flatten_field_strings(val, out, max_items=max_items)
+
+
+def _extract_verbatim_excerpt(haystack: str, tokens: Sequence[str], *, max_len: int = 240) -> str:
+    text = str(haystack or "").strip()
+    if not text:
+        return ""
+    lower = text.lower()
+    best_pos = -1
+    for tok in sorted(tokens, key=len, reverse=True):
+        if len(tok) < 2:
+            continue
+        pos = lower.find(tok.lower())
+        if pos >= 0 and (best_pos < 0 or pos < best_pos):
+            best_pos = pos
+    if best_pos < 0:
+        return text[:max_len]
+    start = max(0, best_pos - 40)
+    end = min(len(text), start + max_len)
+    return text[start:end].strip()
+
+
+def audit_patent_prior_art_elements(
+    store: Store,
+    elements: Sequence[str],
+    *,
+    max_matches_per_element: int = 5,
+    min_score: float = 0.25,
+) -> dict[str, Any]:
+    """Audit claim feature elements against local non-NDA public assets.
+
+    Strictly a local prior-art retrieval aid — never a legal opinion,
+    patentability ruling, or FTO clearance. Hard-excludes ``roots.nda = 1``.
+    """
+    import json
+
+    clean_elements = [str(e or "").strip() for e in elements if str(e or "").strip()]
+    nda_assets = nda_asset_ids(store)
+
+    rows = store.conn.execute(
+        "SELECT asset_id, title, text, fields_json FROM assets ORDER BY asset_id"
+    ).fetchall()
+
+    public_docs: list[dict[str, Any]] = []
+    n_nda_excluded = 0
+    for row in rows:
+        aid = str(row[0])
+        if aid in nda_assets:
+            n_nda_excluded += 1
+            continue
+        title = str(row[1] or "")
+        body = str(row[2] or "")
+        field_parts: list[str] = []
+        raw_fields = row[3]
+        if raw_fields:
+            try:
+                _flatten_field_strings(json.loads(str(raw_fields)), field_parts)
+            except Exception:
+                pass
+        combined = "\n".join(part for part in (title, body, " ".join(field_parts)) if part)
+        toks = set(tokenize(combined))
+        public_docs.append({
+            "asset_id": aid,
+            "title": title,
+            "combined": combined,
+            "combined_lower": combined.lower(),
+            "tokens": toks,
+        })
+
+    per_element: list[dict[str, Any]] = []
+    n_covered = 0
+
+    for idx, elem in enumerate(clean_elements):
+        raw_toks = tokenize(elem)
+        elem_toks = list(dict.fromkeys(meaningful(raw_toks) or raw_toks))
+        elem_tok_set = set(elem_toks)
+        elem_lower = elem.lower()
+
+        matches: list[dict[str, Any]] = []
+        if elem_tok_set:
+            for doc in public_docs:
+                hit_toks = sorted(elem_tok_set & doc["tokens"])
+                if not hit_toks and elem_lower not in doc["combined_lower"]:
+                    continue
+                recall = len(hit_toks) / len(elem_tok_set)
+                exact_bonus = 0.25 if elem_lower in doc["combined_lower"] else 0.0
+                score = min(1.0, recall + exact_bonus)
+                if score < min_score:
+                    continue
+                excerpt = _extract_verbatim_excerpt(doc["combined"], hit_toks or [elem])
+                matches.append({
+                    "asset_id": doc["asset_id"],
+                    "title": doc["title"],
+                    "score": round(score, 6),
+                    "matched_tokens": hit_toks,
+                    "excerpt": excerpt,
+                })
+            matches.sort(key=lambda m: (-m["score"], m["asset_id"]))
+            matches = matches[: max(1, int(max_matches_per_element))]
+
+        covered = bool(matches)
+        if covered:
+            n_covered += 1
+        per_element.append({
+            "index": idx,
+            "element": elem,
+            "tokens": elem_toks,
+            "covered": covered,
+            "n_matches": len(matches),
+            "matches": matches,
+        })
+
+    coverage_ratio = round(n_covered / len(clean_elements), 6) if clean_elements else 0.0
+    return {
+        "elements": per_element,
+        "n_elements": len(clean_elements),
+        "n_elements_covered": n_covered,
+        "element_coverage_ratio": coverage_ratio,
+        "n_assets_scanned": len(public_docs),
+        "n_nda_excluded_assets": n_nda_excluded,
+        "is_legal_opinion": False,
+        "disclaimer": PATENT_DISCLAIMER,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
     }
