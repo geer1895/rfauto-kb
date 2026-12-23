@@ -46,7 +46,7 @@ runner = CliRunner()
 
 
 def test_version_is_050() -> None:
-    assert __version__ == "2.7.0"
+    assert __version__ == "2.8.0"
 
 
 def test_hammerstad_jensen_kirschning_jansen_physics_and_pi_vector() -> None:

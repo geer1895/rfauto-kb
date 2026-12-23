@@ -4,6 +4,13 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 2.8.0 - 2026-12-23
+
+Wave W20 (Contract `C-280KB-1`) hardens `.rfkb-pack v4` archive verification and delivers a 5-class privacy attack simulation suite while keeping SQLite `SCHEMA_VERSION = 15`, mandatory core dependencies strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):
+
+- **`.rfkb-pack v4` Verification Hardening (`src/design_kb/federated_privacy.py`)**: `verify_rfkb_pack_v4()` now rejects duplicate archive member names, unsafe zip-slip/traversal paths (`is_safe_rfpack_path`), manifests missing the required `aggregates.json` entry, wrong `signed_member` targets, and malformed Ed25519 public-key/signature byte lengths.
+- **Privacy Attack Simulation Suite (`tests/test_wave_w20_privacy_attacks.py`)**: exercises (1) k-anonymity `k_min < 5` refusal, small-bucket suppression, and cross-query differencing attacks; (2) `(epsilon, delta)`-DP budget exhaustion with 0-byte refusal; (3) 10 Ed25519 tamper/key-swap/zip-slip/duplicate-member/missing-member attacks with zero `pack_priors` pollution; (4) `roots.nda = 1` leakage probes across v4 pack, standard pack, lineage bridge, and physics-factory federated search; and (5) residual secret scrub 0-byte write refusal plus clean-subprocess zero-optional-dep import isolation.
+
 ## 2.7.0 - 2026-12-23
 
 Wave W19 (Q5 Kickoff, Contract `C-270KB-1`) connects `calibration_profile`, `hil_measurement`, `merkle_lineage`, and optional `tapeout_certificate` payloads across sessions while keeping SQLite `SCHEMA_VERSION = 15`, mandatory core dependencies strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):

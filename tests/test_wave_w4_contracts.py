@@ -102,7 +102,7 @@ def _add_design_asset(
 
 
 def test_version_and_schema_v13_tables(tmp_path: Path) -> None:
-    assert __version__ == "2.7.0"
+    assert __version__ == "2.8.0"
     assert SCHEMA_VERSION == 15
     store = Store.open(tmp_path / "dkb.sqlite3")
     tables = {

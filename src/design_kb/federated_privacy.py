@@ -33,6 +33,7 @@ from typing import Any
 
 from . import ed25519_pure
 from .causal_graph import nda_asset_ids
+from .connectors.rfauto_helm import is_safe_rfpack_path
 from .ids import sha256_bytes
 from .security import clean_and_scan
 from .store import Store, utcnow
@@ -616,7 +617,24 @@ def verify_rfkb_pack_v4(
 
     try:
         with zipfile.ZipFile(p, "r") as zf:
-            names = set(zf.namelist())
+            raw_names = [n.replace("\\", "/") for n in zf.namelist()]
+            if len(raw_names) != len(set(raw_names)):
+                errors.append("duplicate archive member names detected")
+            for member in raw_names:
+                if not is_safe_rfpack_path(member):
+                    errors.append(f"unsafe archive member path: {member}")
+            names = set(raw_names)
+            if errors:
+                return {
+                    "valid": False,
+                    "errors": errors,
+                    "schema": None,
+                    "public_key_hex": "",
+                    "manifest": None,
+                    "derived": True,
+                    "not_a_solver_result": True,
+                    "is_health_verdict": False,
+                }
             if MANIFEST_MEMBER not in names:
                 errors.append("missing manifest.json")
                 return {
@@ -653,6 +671,8 @@ def verify_rfkb_pack_v4(
             if not isinstance(files_spec, dict):
                 errors.append("manifest.files must be a mapping")
             else:
+                if AGGREGATES_MEMBER not in files_spec:
+                    errors.append(f"missing required manifest entry: {AGGREGATES_MEMBER}")
                 expected_members = {MANIFEST_MEMBER, SIGNATURE_MEMBER, *files_spec.keys()}
                 for extra in sorted(names - expected_members):
                     errors.append(f"unexpected archive member: {extra}")
@@ -668,6 +688,8 @@ def verify_rfkb_pack_v4(
 
             if not isinstance(sig_doc, dict) or sig_doc.get("algorithm") != "ed25519":
                 errors.append("invalid signature algorithm (expected ed25519)")
+            elif sig_doc.get("signed_member") != MANIFEST_MEMBER:
+                errors.append(f"invalid signed_member (expected {MANIFEST_MEMBER!r})")
             else:
                 pub_hex = str(sig_doc.get("public_key_hex") or "")
                 sig_hex = str(sig_doc.get("signature_hex") or "")
@@ -677,16 +699,19 @@ def verify_rfkb_pack_v4(
                 except ValueError:
                     errors.append("malformed hex in signature.json")
                 else:
-                    if expected_public_key is not None:
-                        exp_raw = (
-                            bytes.fromhex(expected_public_key)
-                            if isinstance(expected_public_key, str)
-                            else bytes(expected_public_key)
-                        )
-                        if pub_raw != exp_raw:
-                            errors.append("public key does not match expected_public_key")
-                    if not ed25519_pure.verify(pub_raw, manifest_bytes, sig_raw):
-                        errors.append("ed25519 signature verification failed")
+                    if len(pub_raw) != 32 or len(sig_raw) != 64:
+                        errors.append("invalid ed25519 public key or signature length")
+                    else:
+                        if expected_public_key is not None:
+                            exp_raw = (
+                                bytes.fromhex(expected_public_key)
+                                if isinstance(expected_public_key, str)
+                                else bytes(expected_public_key)
+                            )
+                            if pub_raw != exp_raw:
+                                errors.append("public key does not match expected_public_key")
+                        if not ed25519_pure.verify(pub_raw, manifest_bytes, sig_raw):
+                            errors.append("ed25519 signature verification failed")
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         errors.append(f"invalid archive: {exc}")
 
