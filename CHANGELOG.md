@@ -4,6 +4,16 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 2.0.0a1 - 2026-12-23
+
+Wave W12 (Q2 Milestone, Contract `C-200KB-A1`) upgrades SQLite to **Schema v15** with idempotent `v14 -> v15` migration adding `agent_episodes` and `episode_steps`, adds a pure-stdlib 5-signal deterministic Step-Level Process Reward Model (`design_kb.step_prm`), and upgrades `design_kb.trajectory_export` with `step_prm` / `prm_dpo` domain preference exports (`layout`, `circuit`, `solver_config`) while preserving `roots.nda = 1` isolation and 0-byte sanitization refusal. Mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **Schema v15 Episode Ledger (`design_kb.store`)**: bumps `SCHEMA_VERSION` from `14` to `15` with idempotent `v14 -> v15` migration adding `agent_episodes` and `episode_steps` (zero row loss on existing databases).
+- **5-Signal Deterministic Step-Level PRM (`design_kb.step_prm`)**: pure-stdlib `score_step_prm`, `record_agent_episode`, and `query_agent_episodes` evaluating `signal_physics` (`exit_code` `0/1/2` hard veto), `signal_margin_delta` (`tanh`), `signal_schema` (`NaN`/`Inf` -> `-1.0`), `signal_provenance` (asset ID / SHA-256), and `signal_safety` (`roots.nda = 1` hard veto marking `nda_clean = 0`). All outputs carry `derived=True`, `not_a_solver_result=True`, `is_health_verdict=False`.
+- **Step-PRM & Domain Preference Trajectory Export (`design_kb.trajectory_export`)**: preserves `sft`/`dpo`/`grpo`/`rlvr` and adds `format="step_prm"` / `"prm_dpo"` with optional `domain` filtering (`layout`, `circuit`, `solver_config`), strict `nda_clean = 1` + live NDA asset exclusion, and mandatory `clean_and_scan` 0-byte atomic write-refusal.
+
 ## 1.9.0 - 2026-12-23
 
 Wave W11 (Contract `C-190KB-1`) upgrades `design_kb.bitemporal` with closed-interval arithmetic predicate DRC (`Interval`, `parse_interval_predicate`, `check_interval_predicate_drc`) and local non-NDA patent prior-art element auditing (`audit_patent_prior_art_elements` with mandatory `is_legal_opinion=False` disclaimer), and adds `design_kb.visual_vlm_bridge` for strictly opt-in VLM propose-and-verify ingestion over `VisualPageEncoder` with deterministic validation and offline fallback. Schema stays at `v14`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).

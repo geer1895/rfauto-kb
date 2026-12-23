@@ -84,10 +84,10 @@ def _insert_design_asset(
 
 
 def test_w7_version_deps_and_mcp_parity() -> None:
-    assert __version__ == "1.9.0"
-    assert SCHEMA_VERSION == 14
+    assert __version__ == "2.0.0a1"
+    assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.9.0"
+    assert parsed["project"]["version"] == "2.0.0a1"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}
@@ -137,7 +137,7 @@ def test_w7_schema_v13_to_v14_idempotent_migration(tmp_path: Path) -> None:
 
     # Re-open migrates v13 -> v14 and automatically materializes causal_remediation_edges.
     migrated = Store.open(db_path)
-    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 15
     edge_count = migrated.conn.execute("SELECT COUNT(*) FROM causal_remediation_edges").fetchone()[0]
     assert edge_count == 1
     for tbl in ("substrates_dispersion", "stackups", "vendor_components", "pdk_tech_nodes"):
@@ -148,7 +148,7 @@ def test_w7_schema_v13_to_v14_idempotent_migration(tmp_path: Path) -> None:
 
     # Opening again is strictly idempotent.
     again = Store.open(db_path)
-    assert again.conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert again.conn.execute("PRAGMA user_version").fetchone()[0] == 15
     assert again.conn.execute("SELECT COUNT(*) FROM causal_remediation_edges").fetchone()[0] == 1
     again.close()
 
@@ -377,7 +377,7 @@ def test_w7_web_server_wal_rwlock_concurrent_reads(tmp_path: Path) -> None:
                         errors.append(f"{ep}: HTTP {resp.status}")
                         continue
                     data = json.loads(resp.read().decode("utf-8"))
-                    if ep == "/api/perf-stats" and data.get("schema_version") != 14:
+                    if ep == "/api/perf-stats" and data.get("schema_version") != 15:
                         errors.append(f"unexpected schema_version: {data.get('schema_version')}")
                         continue
                     with count_lock:

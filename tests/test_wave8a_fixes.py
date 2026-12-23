@@ -93,8 +93,8 @@ def test_schema_v9_migration_and_auto_facets(tmp_path: Path) -> None:
 
     store = Store.open(db)
     try:
-        assert SCHEMA_VERSION == 14
-        assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert SCHEMA_VERSION == 15
+        assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 15
         tables = {
             r[0] for r in store.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }

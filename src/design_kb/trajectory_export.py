@@ -25,7 +25,7 @@ from .contract_bridge import is_contract_verified
 from .security import clean_and_scan, patterns_run
 from .store import Store
 
-_SUPPORTED_FORMATS = frozenset({"sft", "dpo", "grpo", "rlvr"})
+_SUPPORTED_FORMATS = frozenset({"sft", "dpo", "grpo", "rlvr", "step_prm", "prm_dpo"})
 _CANDIDATE_KINDS = (
     "verified_design",
     "design_point",
@@ -1090,12 +1090,160 @@ def _collect_records(
     return records, stats
 
 
+def _collect_step_prm_records(
+    store: Store,
+    *,
+    fmt: str,
+    template: str | None,
+    domain: str | None,
+    limit: int | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    from .step_prm import query_agent_episodes
+
+    stats: dict[str, Any] = {
+        "candidates_scanned": 0,
+        "excluded_nda": 0,
+        "excluded_unverified": 0,
+        "excluded_refuted": 0,
+        "excluded_template_mismatch": 0,
+        "deduped_count": 0,
+        "failure_mode_counts": {},
+    }
+    if not _table_exists(store, "agent_episodes") or not _table_exists(store, "episode_steps"):
+        return [], stats
+
+    rep = query_agent_episodes(
+        store,
+        domain=domain,
+        template=template,
+        include_steps=True,
+        include_nda_dirty=False,
+        limit=5000,
+    )
+    stats["excluded_nda"] = int(rep["n_nda_excluded"])
+    records: list[dict[str, Any]] = []
+
+    if fmt == "step_prm":
+        for ep in rep["episodes"]:
+            for step in ep.get("steps", []):
+                stats["candidates_scanned"] += 1
+                details = step.get("prm_details") if isinstance(step.get("prm_details"), Mapping) else {}
+                records.append({
+                    "schema_version": "1.0",
+                    "format": "step_prm",
+                    "episode_id": ep["episode_id"],
+                    "step_id": step["step_id"],
+                    "step_index": step["step_index"],
+                    "domain": ep["domain"],
+                    "template_family": ep["template"],
+                    "band": ep["band"],
+                    "action_kind": step["action_kind"],
+                    "tool_name": step["tool_name"],
+                    "input": step["input"],
+                    "output": step["output"],
+                    "signals": {
+                        "signal_physics": step["signal_physics"],
+                        "signal_margin_delta": step["signal_margin_delta"],
+                        "signal_schema": step["signal_schema"],
+                        "signal_provenance": step["signal_provenance"],
+                        "signal_safety": step["signal_safety"],
+                    },
+                    "step_prm_score": step["step_prm_score"],
+                    "hard_veto": bool(details.get("hard_veto", False)),
+                    "hard_veto_reasons": list(details.get("hard_veto_reasons", [])),
+                    "source_asset_ids": [step["evidence_asset_id"]] if step["evidence_asset_id"] else [],
+                    "derived": True,
+                    "not_a_solver_result": True,
+                    "is_health_verdict": False,
+                })
+                if limit is not None and len(records) >= limit:
+                    return records, stats
+    else:  # prm_dpo
+        grouped: dict[tuple[str, str], list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+        for ep in rep["episodes"]:
+            for step in ep.get("steps", []):
+                stats["candidates_scanned"] += 1
+                key = (str(ep["domain"]).lower(), str(ep["template"]).lower())
+                grouped.setdefault(key, []).append((ep, step))
+        for (dom_k, tpl_k), items in sorted(grouped.items()):
+            if len(items) < 2:
+                continue
+            ranked = sorted(
+                items,
+                key=lambda pair: (-float(pair[1]["step_prm_score"]), str(pair[1]["step_id"])),
+            )
+            chosen_ep, chosen = ranked[0]
+            rejected_ep, rejected = ranked[-1]
+            c_score = float(chosen["step_prm_score"])
+            r_score = float(rejected["step_prm_score"])
+            if c_score <= r_score:
+                continue
+            srcs: list[str] = []
+            for aid in (chosen["evidence_asset_id"], rejected["evidence_asset_id"]):
+                if aid and aid not in srcs:
+                    srcs.append(aid)
+            c_det = chosen.get("prm_details") if isinstance(chosen.get("prm_details"), Mapping) else {}
+            r_det = rejected.get("prm_details") if isinstance(rejected.get("prm_details"), Mapping) else {}
+            records.append({
+                "schema_version": "1.0",
+                "format": "prm_dpo",
+                "domain": dom_k,
+                "template_family": tpl_k,
+                "prompt": f"Select the higher-reward {dom_k} step for template {tpl_k or 'general'}.",
+                "chosen": {
+                    "episode_id": chosen_ep["episode_id"],
+                    "step_id": chosen["step_id"],
+                    "action_kind": chosen["action_kind"],
+                    "tool_name": chosen["tool_name"],
+                    "input": chosen["input"],
+                    "output": chosen["output"],
+                    "signals": {
+                        "signal_physics": chosen["signal_physics"],
+                        "signal_margin_delta": chosen["signal_margin_delta"],
+                        "signal_schema": chosen["signal_schema"],
+                        "signal_provenance": chosen["signal_provenance"],
+                        "signal_safety": chosen["signal_safety"],
+                    },
+                    "hard_veto": bool(c_det.get("hard_veto", False)),
+                },
+                "rejected": {
+                    "episode_id": rejected_ep["episode_id"],
+                    "step_id": rejected["step_id"],
+                    "action_kind": rejected["action_kind"],
+                    "tool_name": rejected["tool_name"],
+                    "input": rejected["input"],
+                    "output": rejected["output"],
+                    "signals": {
+                        "signal_physics": rejected["signal_physics"],
+                        "signal_margin_delta": rejected["signal_margin_delta"],
+                        "signal_schema": rejected["signal_schema"],
+                        "signal_provenance": rejected["signal_provenance"],
+                        "signal_safety": rejected["signal_safety"],
+                    },
+                    "hard_veto": bool(r_det.get("hard_veto", False)),
+                    "hard_veto_reasons": list(r_det.get("hard_veto_reasons", [])),
+                },
+                "chosen_score": round(c_score, 6),
+                "rejected_score": round(r_score, 6),
+                "score_delta": round(c_score - r_score, 6),
+                "source_asset_ids": srcs,
+                "derived": True,
+                "not_a_solver_result": True,
+                "is_health_verdict": False,
+            })
+            if limit is not None and len(records) >= limit:
+                break
+
+    return records, stats
+
+
 def preview_trajectories(
     store: Store,
     *,
     format: str = "sft",
     verified_only: bool = True,
     template: str | None = None,
+    domain: str | None = None,
     limit: int = 10,
     include_notes: bool = True,
     dedupe: bool = True,
@@ -1109,17 +1257,22 @@ def preview_trajectories(
             f"unsupported trajectory format {format!r} (expected one of {sorted(_SUPPORTED_FORMATS)})"
         )
     eff_limit = max(1, min(int(limit), 100))
-    records, stats = _collect_records(
-        store,
-        fmt=fmt,
-        verified_only=verified_only,
-        template=template,
-        limit=eff_limit,
-        include_notes=include_notes,
-        dedupe=dedupe,
-        stratify_dpo=stratify_dpo,
-        group_size=group_size,
-    )
+    if fmt in ("step_prm", "prm_dpo"):
+        records, stats = _collect_step_prm_records(
+            store, fmt=fmt, template=template, domain=domain, limit=eff_limit
+        )
+    else:
+        records, stats = _collect_records(
+            store,
+            fmt=fmt,
+            verified_only=verified_only,
+            template=template,
+            limit=eff_limit,
+            include_notes=include_notes,
+            dedupe=dedupe,
+            stratify_dpo=stratify_dpo,
+            group_size=group_size,
+        )
     cleaned, findings = clean_and_scan(records)
     if findings:
         raise TrajectoryExportRefused(_format_refusal_message(findings))
@@ -1127,6 +1280,7 @@ def preview_trajectories(
         "format": fmt,
         "verified_only": bool(verified_only),
         "template": template,
+        "domain": domain,
         "dedupe": bool(dedupe),
         "stratify_dpo": bool(stratify_dpo),
         "emitted": len(cleaned),
@@ -1135,6 +1289,7 @@ def preview_trajectories(
         "patterns_run": patterns_run(),
         "derived": True,
         "not_a_solver_result": True,
+        "is_health_verdict": False,
     }
 
 
@@ -1145,13 +1300,14 @@ def export_trajectories(
     format: str = "sft",
     verified_only: bool = True,
     template: str | None = None,
+    domain: str | None = None,
     limit: int | None = None,
     include_notes: bool = True,
     dedupe: bool = True,
     stratify_dpo: bool = True,
     group_size: int = 4,
 ) -> dict[str, Any]:
-    """Export verified RF design trajectories (SFT/DPO/GRPO/RLVR) to JSONL with sanitization."""
+    """Export verified RF design trajectories (SFT/DPO/GRPO/RLVR/STEP_PRM/PRM_DPO) to JSONL."""
     fmt = format.strip().lower()
     if fmt not in _SUPPORTED_FORMATS:
         raise ValueError(
@@ -1161,17 +1317,22 @@ def export_trajectories(
         raise ValueError(f"limit must be >= 0, got {limit!r}")
 
     eff_limit = int(limit) if limit is not None else None
-    records, stats = _collect_records(
-        store,
-        fmt=fmt,
-        verified_only=verified_only,
-        template=template,
-        limit=eff_limit,
-        include_notes=include_notes,
-        dedupe=dedupe,
-        stratify_dpo=stratify_dpo,
-        group_size=group_size,
-    )
+    if fmt in ("step_prm", "prm_dpo"):
+        records, stats = _collect_step_prm_records(
+            store, fmt=fmt, template=template, domain=domain, limit=eff_limit
+        )
+    else:
+        records, stats = _collect_records(
+            store,
+            fmt=fmt,
+            verified_only=verified_only,
+            template=template,
+            limit=eff_limit,
+            include_notes=include_notes,
+            dedupe=dedupe,
+            stratify_dpo=stratify_dpo,
+            group_size=group_size,
+        )
 
     cleaned, findings = clean_and_scan(records)
     if findings:
@@ -1202,6 +1363,7 @@ def export_trajectories(
         "format": fmt,
         "verified_only": bool(verified_only),
         "template": template,
+        "domain": domain,
         "dedupe": bool(dedupe),
         "stratify_dpo": bool(stratify_dpo),
         "emitted": len(cleaned),
@@ -1210,4 +1372,5 @@ def export_trajectories(
         "patterns_run": patterns_run(),
         "derived": True,
         "not_a_solver_result": True,
+        "is_health_verdict": False,
     }

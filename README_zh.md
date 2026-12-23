@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了（`v1.9.0` 波次 W11）`bitemporal.py` 闭合区间算术谓词 DRC（`Interval`、`parse_interval_predicate`、`check_interval_predicate_drc`，硬隔离 NDA）与本地非 NDA 专利现有技术特征要素比对审计（`audit_patent_prior_art_elements`，强制带 `is_legal_opinion=False` 免责声明），以及 opt-in 视觉 VLM 提议与确定性复核桥接 `visual_vlm_bridge.py`（协同 `VisualPageEncoder`，默认离线零网络请求并拒接未验证幻觉数值）；优化了视觉索引写入安全；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v14`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v1.9.0。
+更新日志：本次更新了（`v2.0.0a1` 波次 W12 Q2 里程碑）SQLite Schema `v15` 幂等 `v14 -> v15` 迁移（新增 `agent_episodes` 与 `episode_steps` 表）、纯标准库 5 信号确定性步骤级过程奖励模型 `step_prm.py` 以及 `trajectory_export.py` 对 `step_prm`/`prm_dpo` 与 `layout`/`circuit`/`solver_config` 领域偏好对的导出（严守 NDA 硬隔离与 0 字节拒写防线）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.0.0a1。
