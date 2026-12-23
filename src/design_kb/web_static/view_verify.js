@@ -4,6 +4,100 @@ import { api } from './api.js';
 import { t } from './i18n.js';
 import { clearEl, makeEl, renderEmpty } from './state.js';
 
+const _SCM_TIER_LABELS = ['geometry', 'stackup', 'em_response', 'spec_margin'];
+const _SCM_TIER_NAME_TO_COL = {
+  geometry: 0,
+  bias: 0,
+  stackup: 1,
+  substrate: 1,
+  em_response: 2,
+  s_param: 2,
+  spec_margin: 3,
+  yield: 3,
+};
+
+/**
+ * Pure DAG column/row layout accepting integer tiers (0/1/2/3), string tier
+ * names, or null/missing tiers (falling back to topological depth so 100% of
+ * nodes always receive finite coordinates and the SVG is never blank).
+ */
+export function layoutScmDagNodes(nodes, edges = [], width = 480, height = 180) {
+  const list = Array.isArray(nodes) ? nodes.filter((n) => n && n.id != null) : [];
+  if (!list.length) return { positions: new Map(), columns: [] };
+
+  const idSet = new Set(list.map((n) => String(n.id)));
+  const parents = new Map();
+  idSet.forEach((id) => parents.set(id, []));
+  for (const e of Array.isArray(edges) ? edges : []) {
+    const s = e && e.src != null ? String(e.src) : '';
+    const d = e && e.dst != null ? String(e.dst) : '';
+    if (s && d && idSet.has(s) && idSet.has(d) && s !== d) {
+      parents.get(d).push(s);
+    }
+  }
+
+  const topoMemo = new Map();
+  const visiting = new Set();
+  function topoDepth(id) {
+    if (topoMemo.has(id)) return topoMemo.get(id);
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    let maxP = -1;
+    for (const p of parents.get(id) || []) {
+      maxP = Math.max(maxP, topoDepth(p));
+    }
+    visiting.delete(id);
+    const d = maxP + 1;
+    topoMemo.set(id, d);
+    return d;
+  }
+
+  function resolveCol(node) {
+    const tName = typeof node.tier_name === 'string' ? node.tier_name.trim().toLowerCase() : '';
+    if (tName && Object.prototype.hasOwnProperty.call(_SCM_TIER_NAME_TO_COL, tName)) {
+      return _SCM_TIER_NAME_TO_COL[tName];
+    }
+    if (typeof node.tier === 'string') {
+      const low = node.tier.trim().toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(_SCM_TIER_NAME_TO_COL, low)) {
+        return _SCM_TIER_NAME_TO_COL[low];
+      }
+      if (/^\d+$/.test(low)) {
+        const parsed = Number(low);
+        return parsed === 0 ? 0 : (parsed === 1 ? 2 : (parsed >= 2 ? 3 : 0));
+      }
+    }
+    if (typeof node.tier === 'number' && Number.isFinite(node.tier)) {
+      const ti = Math.max(0, Math.floor(node.tier));
+      if (ti === 0) return 0;
+      if (ti === 1) return 2;
+      return 3;
+    }
+    return Math.min(3, topoDepth(String(node.id)));
+  }
+
+  const buckets = [[], [], [], []];
+  for (const n of list) {
+    const col = Math.max(0, Math.min(3, resolveCol(n)));
+    buckets[col].push(n);
+  }
+  const activeCols = buckets
+    .map((group, idx) => ({ idx, label: _SCM_TIER_LABELS[idx], group }))
+    .filter((c) => c.group.length > 0);
+  const nCols = activeCols.length;
+  const padX = Math.min(60, width / (nCols + 1));
+  const positions = new Map();
+  activeCols.forEach((colInfo, ci) => {
+    const x = nCols === 1 ? width / 2 : padX + (ci * (width - 2 * padX)) / (nCols - 1);
+    const group = colInfo.group;
+    group.forEach((n, r) => {
+      const y = ((r + 1) * height) / (group.length + 1);
+      positions.set(String(n.id), { x, y, col: colInfo.idx, label: colInfo.label });
+    });
+  });
+  return { positions, columns: activeCols.map((c) => c.label) };
+}
+
 export function initVerifyView({ openAsset }) {
   const idEl = document.getElementById('vId');
   const quoteEl = document.getElementById('vQuote');
@@ -442,24 +536,15 @@ export function initVerifyView({ openAsset }) {
       renderEmpty(scmChartEl, t('common.none'));
       return;
     }
-    const tiers = ['geometry', 'stackup', 'em_response', 'spec_margin'];
-    const pos = new Map();
     const width = 480;
     const height = 180;
+    const { positions: pos } = layoutScmDagNodes(nodes, edges, width, height);
     const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-label': 'Causal SCM DAG' });
     svg.style.maxWidth = '100%';
     svg.style.height = 'auto';
-    tiers.forEach((tier, col) => {
-      const group = nodes.filter((n) => n.tier === tier);
-      const x = 60 + col * 120;
-      group.forEach((n, r) => {
-        const y = ((r + 1) * height) / (group.length + 1);
-        pos.set(n.id, { x, y });
-      });
-    });
     edges.forEach((e) => {
-      const a = pos.get(e.src);
-      const b = pos.get(e.dst);
+      const a = pos.get(String(e.src));
+      const b = pos.get(String(e.dst));
       if (!a || !b) return;
       const line = svgEl('line', {
         x1: a.x + 42,
@@ -475,14 +560,14 @@ export function initVerifyView({ openAsset }) {
     const factual = data.factual || {};
     const intervened = data.intervened || {};
     nodes.forEach((n) => {
-      const p = pos.get(n.id);
+      const p = pos.get(String(n.id));
       if (!p) return;
       const isDo = n.id === data.do_var;
       const isTgt = n.id === data.target;
       const fill = isDo ? 'var(--warn, #f59e0b)' : (isTgt ? 'var(--ok, #22c55e)' : 'var(--panel-alt, #334155)');
       const rect = svgEl('rect', { x: p.x - 44, y: p.y - 18, width: 88, height: 36, rx: 6, fill, opacity: isDo || isTgt ? 0.88 : 0.6 });
       const tip = svgEl('title', {});
-      tip.textContent = `${n.id} (${n.tier}): base=${factual[n.id] ?? '-'} -> do=${intervened[n.id] ?? '-'}`;
+      tip.textContent = `${n.id} (${n.tier_name ?? n.tier ?? 'derived'}): base=${factual[n.id] ?? '-'} -> do=${intervened[n.id] ?? '-'}`;
       rect.appendChild(tip);
       svg.appendChild(rect);
       const label = svgEl('text', { x: p.x, y: p.y - 2, 'text-anchor': 'middle', fill: isDo || isTgt ? '#0f172a' : 'var(--text, currentColor)', 'font-size': 9.5, 'font-weight': 600 });

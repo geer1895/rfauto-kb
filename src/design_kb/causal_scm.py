@@ -38,14 +38,20 @@ DEFAULT_PHYSICS_TIERS: dict[str, int] = {
     "er": 0,
     "h_mm": 0,
     "w_mm": 0,
+    "w_arm_mm": 0,
     "l_mm": 0,
     "arm_len_mm": 0,
+    "er_eff": 0,
     "iris_w_mm": 0,
     "gap_mm": 0,
     "pin_dbm": 0,
     # Tier 1: EM / circuit response
     "em_response": 1,
     "s_param": 1,
+    "s11_db": 1,
+    "s21_db": 1,
+    "s12_db": 1,
+    "s22_db": 1,
     "s11_min_db": 1,
     "s11_max_db": 1,
     "s21_min_db": 1,
@@ -115,6 +121,20 @@ class StructuralCausalModel:
             if key in low:
                 return tier
         return None
+
+    def tier_name_of(self, node: str) -> str:
+        """Return a stable non-empty human-readable tier label for ``node``."""
+        low = str(node or "").strip().lower()
+        if low in {"stackup", "substrate", "er", "er_eff", "h_mm"}:
+            return "stackup"
+        tier = self.tier_of(node)
+        if tier == 0:
+            return "geometry"
+        if tier == 1:
+            return "em_response"
+        if tier == 2:
+            return "spec_margin"
+        return "derived"
 
     def set_intercept(self, node: str, intercept: float) -> None:
         name = str(node).strip()

@@ -2984,7 +2984,10 @@ def demo_scm_counterfactual(
         {"src": e.src, "dst": e.dst, "coef": round(e.coef, 6), "lag": e.lag}
         for e in scm._edges
     ]
-    nodes = [{"id": n, "tier": scm.tier_of(n)} for n in scm.topological_order()]
+    nodes = [
+        {"id": n, "tier": scm.tier_of(n), "tier_name": scm.tier_name_of(n)}
+        for n in scm.topological_order()
+    ]
     return {
         "nodes": nodes,
         "edges": edges,

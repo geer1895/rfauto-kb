@@ -4,6 +4,14 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 2.6.0 - 2026-12-23
+
+Wave W18 (Q4 Milestone, Contract `C-260KB-1`) fixes the W17 Causal SCM blank-SVG UI bug, adds pure-stdlib `rfauto.physics_factory.v1` Zarr/Parquet meta-indexing, and delivers an honest large-scale + projected-1M federated benchmark while keeping SQLite `SCHEMA_VERSION = 15`, mandatory core dependencies strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):
+
+- **Causal SCM Blank-SVG Fix (`causal_scm.py`, `web/demo_fallback.py`, `web/server.py`, `web_static/view_verify.js`)**: populates explicit tier mappings for `w_arm_mm` (`0`/`geometry`), `er_eff` (`0`/`stackup`), `s11_db`/`s21_db`/`s12_db`/`s22_db` (`1`/`em_response`), emits both `tier` and `tier_name` on `/api/causal/scm-counterfactual` nodes, and exports pure `layoutScmDagNodes()` supporting integer, string, and `null` tiers via topological-depth fallback so 100% of nodes render.
+- **Physics Data Factory Meta-Index (`src/design_kb/physics_factory_index.py`)**: pure-stdlib `index_physics_factory_dataset()` (reads `dataset_manifest.json`, optional Zarr v3 `zarr.json`, `records_index.jsonl`, and optional lazy `pyarrow` Parquet) and `query_federated_physics_and_literature()` with dual-layer `roots.nda = 1` hard exclusion and zero schema bump (`SCHEMA_VERSION = 15`).
+- **Federated Scale Benchmark (`benchmarks/w18_federated_scale_bench.py`)**: real measured `10,000` and `50,000`-record SQLite FTS5/B-tree tiers (throughput, DB size, OS peak RSS, warm `p50`/`p95`/`p99` latency) plus explicitly flagged `projected_1m` linear extrapolation.
+
 ## 2.5.0 - 2026-12-23
 
 Wave W17 (Q4 Wave 2, Contract `C-250KB-1`) launches **Loop Bench v8.0** while keeping SQLite `SCHEMA_VERSION = 15`, mandatory core dependencies strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):
