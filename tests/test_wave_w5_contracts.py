@@ -86,7 +86,7 @@ def _seed_asset(
 
 
 def test_version_is_080() -> None:
-    assert __version__ == "2.9.0"
+    assert __version__ == "3.0.0rc1"
 
 
 def test_grpo_rlvr_6stage_chain_advantages_rewards_cert_weights_and_nda(tmp_path: Path) -> None:

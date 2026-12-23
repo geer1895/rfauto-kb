@@ -1,4 +1,4 @@
-"""Wave W19 (Q5 Kickoff) contract tests for rfauto-kb 2.9.0 (Contract C-270KB-1).
+"""Wave W19 (Q5 Kickoff) contract tests for rfauto-kb 3.0.0rc1 (Contract C-270KB-1).
 
 Covers:
 1. Pure-stdlib ``lineage_calibration_bridge.py``: ingests
@@ -9,7 +9,7 @@ Covers:
 2. Hard dual-layer ``roots.nda = 1`` exclusion (zero leakage of NDA profile,
    trace hash, or bundle root into public traces; NDA bundle isolated).
 3. ``family_exchange.py::import_rfpack`` backward-compatible bridge hook.
-4. Version ``2.9.0``, ``SCHEMA_VERSION = 15``, core deps strictly 2, MCP 3-way
+4. Version ``3.0.0rc1``, ``SCHEMA_VERSION = 15``, core deps strictly 2, MCP 3-way
    parity (``56 == 56 == 56``), and clean-subprocess zero-optional-dep isolation.
 """
 
@@ -41,10 +41,10 @@ def _write_rfpack(path: Path, members: dict[str, dict[str, object]]) -> Path:
 
 
 def test_w19_version_schema_deps_and_mcp_parity() -> None:
-    assert __version__ == "2.9.0"
+    assert __version__ == "3.0.0rc1"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "2.9.0"
+    assert parsed["project"]["version"] == "3.0.0rc1"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}

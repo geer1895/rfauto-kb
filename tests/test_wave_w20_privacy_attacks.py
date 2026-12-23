@@ -93,10 +93,10 @@ def _pack_dump(path: Path) -> str:
 
 
 def test_w20_version_schema_deps_and_mcp_parity() -> None:
-    assert __version__ == "2.9.0"
+    assert __version__ == "3.0.0rc1"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "2.9.0"
+    assert parsed["project"]["version"] == "3.0.0rc1"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     assert {d.split(">=")[0].split("<")[0].strip().lower() for d in deps} == {"typer", "pyyaml"}

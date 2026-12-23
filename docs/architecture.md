@@ -224,3 +224,10 @@ benchmarks/                the warm-start benchmark (see docs/benchmarks.md)
   cross-session `hil_measurement -> calibration_profile -> merkle_lineage -> tapeout_certificate`
   tracing. All derived outputs carry `derived=True`, `not_a_solver_result=True`, and
   `is_health_verdict=False`.
+
+### Schema v15 Core Tables Summary (`SCHEMA_VERSION = 15`)
+
+- `roots` (`nda` flag for hard isolation), `files`, `assets`, `file_assets`, `assets_fts` (FTS5 BM25 index), `asset_edges` (provenance & cross-session lineage edges).
+- `design_facets`, `em_manifold_index`, `waveform_signatures`, `hyperedges`, `causal_remediation_edges`, `outcome_receipts`.
+- `agent_episodes` & `episode_steps` (introduced in Schema v15 idempotent migration `v14 -> v15` for deterministic 5-signal Step-Level PRM).
+- `pack_sync_cursors` (`.rfkb-pack v3` incremental watermarks) & `pack_priors` (isolated verified `.rfkb-pack v4` priors).

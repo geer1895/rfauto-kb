@@ -20,10 +20,10 @@
 
 ## 2. 单文件 SQLite 五级渐进式索引
 
-全部运行时数据存放在你指定的单一目录（`--home <lib>` 或 `DKB_HOME`）内，底层为 **SQLite WAL + FTS5（Schema v13）**：
+全部运行时数据存放在你指定的单一目录（`--home <lib>` 或 `DKB_HOME`）内，底层为 **SQLite WAL + FTS5（Schema v15）**：
 
 - **L0–L4 理解深度分级**：`L0` 文件登记（名称/大小/SHA-256）→ `L1` 确定性结构解析 → `L2` 受控厂商工具副本读取 → `L3` 文档标题/表格/图注定位 → `L4` 人工审核队列放行的模型抽取输出。
-- **结构化射频索引**：`design_facets` 提供毫秒级 SQL 筛选，`em_manifold_index`（分桶剪枝 9 维物化索引，较全扫提速 `7×+`），`waveform_signatures` 与 `rational_fingerprint`（纯标准库 Loewner/VF 极零点与折叠 `N+2` 耦合矩阵 `M_ij`），`outcome_receipts` 持久化 `validated_by` / `refuted_by` 验证回执（重建图谱不丢失），`pack_sync_cursors`（`.rfkb-pack v3` 五表增量联邦同步与 4 策略冲突消解），以及 `hyperedges` 多条件分组对比。
+- **结构化射频索引**：`design_facets` 提供毫秒级 SQL 筛选，`em_manifold_index`（分桶剪枝 9 维物化索引，`O(Δ)` 增量更新），`waveform_signatures` 与 `rational_fingerprint`（纯标准库 Loewner/VF 极零点与折叠 `N+2` 耦合矩阵 `M_ij`），`outcome_receipts` 持久化 `validated_by` / `refuted_by` 验证回执，`agent_episodes` 与 `episode_steps`（Schema v15 五信号步骤级 PRM），`pack_sync_cursors`（`.rfkb-pack v3` 增量同步），`pack_priors`（Ed25519 签名 `.rfkb-pack v4` 隔离 k-匿名 DP 先验），以及 `hyperedges` 多条件分组对比。
 
 ## 3. 混合检索与确定性射频分析辅助
 
@@ -34,5 +34,5 @@
 ## 4. 交付入口、交互式工作台与家族可选联动
 
 - **CLI 与渐进式 MCP**：`dkb --home <lib> ... --json`；MCP 提供 **`compact`（7 工具）**与 **`full`（56 工具）**两种模式，配合 `dkb_manifest` / `dkb_discover_tools` 按需发现工具。
-- **Loop Bench v7.0 工作台（`dkb serve`）**：零外部 CDN ES 模块界面，支持 `Bench Dark` / `Lab Paper` 双主题、完整中英切换、通俗化术语、**6 步交互式聚光灯新手导览**、可折叠 **3 步快速开始卡片**、行内 `?` 提示、14 条双语术语表、只读 SFT/DPO/GRPO 轨迹导出预览、因果修复图（Wilson 95% LCB）与 `N+2` 耦合矩阵比对视图，以及空库内置演示回退。
+- **Loop Bench v8.0 工作台（`dkb serve`，`v3.0.0rc1`）**：纯标准库 `BoundedConcurrentHTTPServer` + 零泄漏只读 WAL 连接池 + 零外部 CDN 内联 W3C `SVG_NS` 界面（`Bench Dark` / `Lab Paper` 双主题、完整中英切换、6 步聚光灯新手导览、3 步快速开始卡片、行内 `?` 提示、14 条双语术语表、B1–B62 规则覆盖矩阵、`.rfkb-pack v4` 隐私预算账本、因果 SCM 参数干预推演、论文-方程-曲线-复现四段溯源图、严格只读 RLVR/SvS 课程审查、`N = 100,000` 真实压测报告见 `docs/benchmarks.md`，及空库内置演示回退）。
 - **零耦合家族插件**：导出预实例化无状态单例 `rfauto.hooks:kb`（含 `run_completed` 因果回执与版本化 `calibration_profile_recorded` 持久化）、`rfauto.candidate_gates:rfauto_kb` 与 `rfauto.priors:rfauto-kb`（严格只读 `?mode=ro`、冷启动安全、绝不静默创建 `~/.design-kb`）。

@@ -4,6 +4,14 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 3.0.0rc1 - 2026-12-23
+
+Wave W22 (Q6 Convergence Kickoff, Contract `C-300KB-RC1`) pre-converges `rfauto-kb` to **`3.0.0rc1`** while strictly locking SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies at **2** (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):
+
+- **8 Refreshed Dual-Theme Bilingual SVGs (`assets/*.svg`)**: synced all 4 ecosystem v2 SVGs (byte-identical SHA-256 across the family) and 4 `kb-architecture` SVGs (zero external URLs, XML-valid).
+- **Documentation Convergence & `.rfkb-pack v4` Security Whitepaper**: updated `docs/TECHNICAL_OVERVIEW{,_zh}.md` (`Schema v13 / v7.0` -> `Schema v15 / Loop Bench v8.0 / v3.0.0rc1`), added the Schema v15 core table summary to `docs/architecture.md`, added the `.rfkb-pack v4` Security Whitepaper to `docs/privacy.md`, and synced `AGENTS.md`, byte-identical `SKILL.md` mirrors, `llms.txt`, `README{,_zh}.md`, and all 21 version-pinned tests.
+- **Convergence Guard (`tests/test_wave_w22_rc1_convergence.py`)**: verifies `3.0.0rc1`, `SCHEMA_VERSION=15`, 2 core deps, MCP `56==56==56`, all 8 SVGs & 4 exact ecosystem SHA-256s, byte-identical `SKILL.md`, whitepaper coverage, and zero banned terms or drive literals.
+
 ## 2.9.0 - 2026-12-23
 
 Wave W21 (Q5 Milestone, Contract `C-290KB-1`) delivers the real measured `N = 100,000` retrieval latency stress benchmark and consolidates Loop Bench v8.0 and SvS/GRPO/RLVR documentation while keeping SQLite `SCHEMA_VERSION = 15`, mandatory core dependencies strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):

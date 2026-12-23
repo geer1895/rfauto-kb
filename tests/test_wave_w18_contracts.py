@@ -1,4 +1,4 @@
-"""Wave W18 (Q4 Milestone) contract tests for rfauto-kb 2.9.0 (Contract C-260KB-1).
+"""Wave W18 (Q4 Milestone) contract tests for rfauto-kb 3.0.0rc1 (Contract C-260KB-1).
 
 Covers:
 1. Causal SCM W17 blank-SVG root-cause fix: ``tier_of`` returns non-null ints
@@ -11,7 +11,7 @@ Covers:
    literature while hard-excluding ``roots.nda = 1``.
 3. ``benchmarks/w18_federated_scale_bench.py``: real measured tiers + honestly
    labeled ``projected_1m`` extrapolation.
-4. Version ``2.9.0``, ``SCHEMA_VERSION = 15``, core deps strictly 2, MCP 3-way
+4. Version ``3.0.0rc1``, ``SCHEMA_VERSION = 15``, core deps strictly 2, MCP 3-way
    parity (``56 == 56 == 56``), and clean-subprocess zero-optional-dep isolation.
 """
 
@@ -40,10 +40,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_w18_version_schema_deps_and_mcp_parity() -> None:
-    assert __version__ == "2.9.0"
+    assert __version__ == "3.0.0rc1"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "2.9.0"
+    assert parsed["project"]["version"] == "3.0.0rc1"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}

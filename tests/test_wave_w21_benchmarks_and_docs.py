@@ -8,7 +8,7 @@ Covers:
    ``docs/search.md`` verifying the real ``N = 100,000`` measured stress table,
    Loop Bench v8.0, and SvS/GRPO/RLVR documentation with zero banned terms
    and zero external CDN links.
-3. Version ``2.9.0``, ``SCHEMA_VERSION = 15``, mandatory core deps strictly 2,
+3. Version ``3.0.0rc1``, ``SCHEMA_VERSION = 15``, mandatory core deps strictly 2,
    MCP 3-way parity (``56 == 56 == 56``), and clean-subprocess import isolation.
 """
 
@@ -28,10 +28,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_w21_version_schema_deps_and_mcp_parity() -> None:
-    assert __version__ == "2.9.0"
+    assert __version__ == "3.0.0rc1"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "2.9.0"
+    assert parsed["project"]["version"] == "3.0.0rc1"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     assert {d.split(">=")[0].split("<")[0].strip().lower() for d in deps} == {"typer", "pyyaml"}
