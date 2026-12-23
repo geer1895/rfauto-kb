@@ -102,7 +102,7 @@ def _add_design_asset(
 
 
 def test_version_and_schema_v13_tables(tmp_path: Path) -> None:
-    assert __version__ == "2.4.0"
+    assert __version__ == "2.5.0"
     assert SCHEMA_VERSION == 15
     store = Store.open(tmp_path / "dkb.sqlite3")
     tables = {
@@ -335,7 +335,7 @@ def test_loop_bench_v70_endpoints_and_zero_cdn(tmp_path: Path) -> None:
         base = f"http://127.0.0.1:{port}"
         with urllib.request.urlopen(f"{base}/api/status", timeout=5) as resp:
             status = json.loads(resp.read().decode("utf-8"))
-        assert status["ui_version"] == "7.0"
+        assert status["ui_version"] == "8.0"
 
         with urllib.request.urlopen(f"{base}/api/causal/graph", timeout=5) as resp:
             cg = json.loads(resp.read().decode("utf-8"))
@@ -351,7 +351,7 @@ def test_loop_bench_v70_endpoints_and_zero_cdn(tmp_path: Path) -> None:
 
         with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
             html = resp.read().decode("utf-8")
-        assert "Loop Bench v7.0" in html
+        assert "Loop Bench v8.0" in html
         assert "https://" not in html and "http://" not in html
     finally:
         server.shutdown()

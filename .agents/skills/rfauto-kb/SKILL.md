@@ -3,7 +3,7 @@ name: rfauto-kb
 description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, build Case Summaries, generate optimization acceleration plans, search S-parameter waveforms, and verify citations over CLI or MCP.
 ---
 
-# `rfauto-kb` (`design-kb`) Agent Skill (v2.4.0)
+# `rfauto-kb` (`design-kb`) Agent Skill (v2.5.0)
 
 ## Core Rules
 
@@ -72,4 +72,4 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> digitize <file> --f-min F1 --f-max F2 --y-min Y1 --y-max Y2 [--out-snp out.s1p|out.s2p] [--s21-color red] [--asset-id ID] [--check-hygiene|--no-check-hygiene] --json`
 - `dkb --home <lib> features list` / `dkb --home <lib> features enable|disable <id>` (31 modular flags: 19 Default ON, 12 Default OFF)
 - `dkb --home <lib> mcp --profile compact` (7-tool surface for local models; `--profile full` for all 56 tools)
-- `dkb --home <lib> serve --port 8766` (Loop Bench v7.0 web UI; Schema v15; WAL + RWLock; 41 built-in connectors)
+- `dkb --home <lib> serve --port 8766` (Loop Bench v8.0 web UI; Schema v15; WAL + RWLock; 41 built-in connectors)

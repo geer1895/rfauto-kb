@@ -411,6 +411,30 @@ test('i18n includes Loop Bench v7.0 causal graph and coupling matrix keys in bot
   }
 });
 
+test('i18n includes Loop Bench v8.0 SCM, paper graph, and self-play review keys in both zh and en', () => {
+  const required = [
+    'verify.scmTitle',
+    'verify.scmBtnRun',
+    'verify.scmMetaIdle',
+    'verify.scmSummary',
+    'verify.paperTitle',
+    'verify.paperBtnLoad',
+    'verify.paperMetaIdle',
+    'verify.paperSummary',
+    'verify.selfplayTitle',
+    'verify.selfplayBtnLoad',
+    'verify.selfplayMetaIdle',
+    'verify.selfplaySummary',
+    'tip.scmDo',
+    'tip.paperGraph',
+    'tip.selfplayReview',
+  ];
+  for (const key of required) {
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
+    assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
+  }
+});
+
 test('modal dialogs enforce :not([open]) guard and backdrop close/stopPropagation', () => {
   const css = fs.readFileSync(new URL('../../src/design_kb/web_static/app.css', import.meta.url), 'utf8');
   const js = fs.readFileSync(new URL('../../src/design_kb/web_static/app.js', import.meta.url), 'utf8');

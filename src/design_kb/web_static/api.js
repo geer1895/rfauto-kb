@@ -97,4 +97,17 @@ export const api = {
     requestJson('/api/waveform/coupling-compare?' + new URLSearchParams(params || {}).toString()),
   boundsCoverage: () => requestJson('/api/bounds-coverage'),
   privacyLedger: () => requestJson('/api/privacy-ledger'),
+  scmCounterfactual: (params) => {
+    const body = params || {};
+    return requestJson('/api/causal/scm-counterfactual', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  paperGraph: () => requestJson('/api/papers/graph'),
+  selfplayReview: (params) => {
+    const qs = new URLSearchParams(params || {}).toString();
+    return requestJson('/api/selfplay/review' + (qs ? `?${qs}` : ''));
+  },
 };

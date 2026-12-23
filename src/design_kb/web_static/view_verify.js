@@ -406,5 +406,253 @@ export function initVerifyView({ openAsset }) {
   runBoundsCoverage();
   runPrivacyLedger();
 
-  return { runVerify, loadAndVerify, runTrajPreview, runCausalGraph, runCouplingCompare, runBoundsCoverage, runPrivacyLedger };
+  const scmVarEl = document.getElementById('vScmVar');
+  const scmValEl = document.getElementById('vScmVal');
+  const scmBtnEl = document.getElementById('btnScmRun');
+  const scmMetaEl = document.getElementById('vScmMeta');
+  const scmChartEl = document.getElementById('vScmChart');
+
+  async function runScmPanel() {
+    if (!scmMetaEl || !scmChartEl) return;
+    scmMetaEl.textContent = t('common.loading');
+    const doVar = scmVarEl ? scmVarEl.value : 'arm_len_mm';
+    const rawVal = scmValEl ? scmValEl.value : '';
+    const doVal = rawVal !== '' && Number.isFinite(Number(rawVal)) ? Number(rawVal) : undefined;
+    const { ok, data } = await api.scmCounterfactual({ do_var: doVar, do_value: doVal, target: 'margin_db' });
+    if (!ok || data.error) {
+      scmMetaEl.textContent = t('common.error', { msg: data.error || 'load failed' });
+      clearEl(scmChartEl);
+      return;
+    }
+    const nodes = data.nodes || [];
+    const edges = data.edges || [];
+    const delta = Number(data.counterfactual_delta || 0);
+    scmMetaEl.textContent = t('verify.scmSummary', {
+      var: data.do_var || doVar,
+      val: Number(data.do_value || 0).toFixed(2),
+      target: data.target || 'margin_db',
+      delta: `${delta >= 0 ? '+' : ''}${delta.toFixed(3)}`,
+      nodes: nodes.length,
+      edges: edges.length,
+      nda: data.n_nda_excluded_assets || 0,
+      mode: data.demo ? 'DEMO' : 'LIVE',
+    });
+    clearEl(scmChartEl);
+    if (!nodes.length) {
+      renderEmpty(scmChartEl, t('common.none'));
+      return;
+    }
+    const tiers = ['geometry', 'stackup', 'em_response', 'spec_margin'];
+    const pos = new Map();
+    const width = 480;
+    const height = 180;
+    const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-label': 'Causal SCM DAG' });
+    svg.style.maxWidth = '100%';
+    svg.style.height = 'auto';
+    tiers.forEach((tier, col) => {
+      const group = nodes.filter((n) => n.tier === tier);
+      const x = 60 + col * 120;
+      group.forEach((n, r) => {
+        const y = ((r + 1) * height) / (group.length + 1);
+        pos.set(n.id, { x, y });
+      });
+    });
+    edges.forEach((e) => {
+      const a = pos.get(e.src);
+      const b = pos.get(e.dst);
+      if (!a || !b) return;
+      const line = svgEl('line', {
+        x1: a.x + 42,
+        y1: a.y,
+        x2: b.x - 42,
+        y2: b.y,
+        stroke: 'var(--border, #64748b)',
+        'stroke-width': 1.4,
+        opacity: 0.75,
+      });
+      svg.appendChild(line);
+    });
+    const factual = data.factual || {};
+    const intervened = data.intervened || {};
+    nodes.forEach((n) => {
+      const p = pos.get(n.id);
+      if (!p) return;
+      const isDo = n.id === data.do_var;
+      const isTgt = n.id === data.target;
+      const fill = isDo ? 'var(--warn, #f59e0b)' : (isTgt ? 'var(--ok, #22c55e)' : 'var(--panel-alt, #334155)');
+      const rect = svgEl('rect', { x: p.x - 44, y: p.y - 18, width: 88, height: 36, rx: 6, fill, opacity: isDo || isTgt ? 0.88 : 0.6 });
+      const tip = svgEl('title', {});
+      tip.textContent = `${n.id} (${n.tier}): base=${factual[n.id] ?? '-'} -> do=${intervened[n.id] ?? '-'}`;
+      rect.appendChild(tip);
+      svg.appendChild(rect);
+      const label = svgEl('text', { x: p.x, y: p.y - 2, 'text-anchor': 'middle', fill: isDo || isTgt ? '#0f172a' : 'var(--text, currentColor)', 'font-size': 9.5, 'font-weight': 600 });
+      label.textContent = n.id;
+      svg.appendChild(label);
+      const valTxt = svgEl('text', { x: p.x, y: p.y + 11, 'text-anchor': 'middle', fill: isDo || isTgt ? '#0f172a' : 'var(--text-muted, currentColor)', 'font-size': 8.5 });
+      const bv = Number(factual[n.id] ?? 0).toFixed(2);
+      const iv = Number(intervened[n.id] ?? 0).toFixed(2);
+      valTxt.textContent = bv === iv ? iv : `${bv}→${iv}`;
+      svg.appendChild(valTxt);
+    });
+    scmChartEl.appendChild(svg);
+  }
+
+  const paperBtnEl = document.getElementById('btnPaperLoad');
+  const paperMetaEl = document.getElementById('vPaperMeta');
+  const paperChartEl = document.getElementById('vPaperChart');
+
+  async function runPaperGraph() {
+    if (!paperMetaEl || !paperChartEl) return;
+    paperMetaEl.textContent = t('common.loading');
+    const { ok, data } = await api.paperGraph();
+    if (!ok || data.error) {
+      paperMetaEl.textContent = t('common.error', { msg: data.error || 'load failed' });
+      clearEl(paperChartEl);
+      return;
+    }
+    const papers = data.papers || [];
+    const eqs = data.equations || [];
+    const curves = data.curves || [];
+    const runs = data.reproductions || [];
+    const edges = data.links || data.edges || [];
+    paperMetaEl.textContent = t('verify.paperSummary', {
+      papers: papers.length,
+      eqs: eqs.length,
+      curves: curves.length,
+      runs: runs.length,
+      edges: edges.length,
+      nda: data.n_nda_excluded_assets || 0,
+      mode: data.demo ? 'DEMO' : 'LIVE',
+    });
+    clearEl(paperChartEl);
+    const cols = [
+      { title: 'Paper', items: papers, color: '#60a5fa' },
+      { title: 'Equation', items: eqs, color: '#c084fc' },
+      { title: 'Curve', items: curves, color: '#fbbf24' },
+      { title: 'Repro', items: runs, color: '#34d399' },
+    ];
+    const totalNodes = cols.reduce((acc, c) => acc + c.items.length, 0);
+    if (!totalNodes) {
+      renderEmpty(paperChartEl, t('common.none'));
+      return;
+    }
+    const width = 480;
+    const height = 180;
+    const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-label': 'Paper Equation Curve Reproduction Graph' });
+    svg.style.maxWidth = '100%';
+    svg.style.height = 'auto';
+    const pos = new Map();
+    cols.forEach((col, ci) => {
+      const x = 60 + ci * 120;
+      const hdr = svgEl('text', { x, y: 16, 'text-anchor': 'middle', fill: 'var(--text-muted, currentColor)', 'font-size': 10, 'font-weight': 600 });
+      hdr.textContent = col.title;
+      svg.appendChild(hdr);
+      col.items.slice(0, 4).forEach((item, ri) => {
+        const count = Math.min(4, col.items.length);
+        const y = 30 + ((ri + 1) * (height - 40)) / (count + 1);
+        pos.set(item.id, { x, y, color: col.color });
+      });
+    });
+    edges.forEach((e) => {
+      const a = pos.get(e.src);
+      const b = pos.get(e.dst);
+      if (!a || !b) return;
+      svg.appendChild(svgEl('line', {
+        x1: a.x + 42,
+        y1: a.y,
+        x2: b.x - 42,
+        y2: b.y,
+        stroke: 'var(--border, #64748b)',
+        'stroke-width': 1.2,
+        opacity: 0.65,
+      }));
+    });
+    cols.forEach((col) => {
+      col.items.slice(0, 4).forEach((item) => {
+        const p = pos.get(item.id);
+        if (!p) return;
+        const rect = svgEl('rect', { x: p.x - 44, y: p.y - 13, width: 88, height: 26, rx: 5, fill: p.color, opacity: 0.85 });
+        const tip = svgEl('title', {});
+        tip.textContent = `${item.kind}: ${item.label}`;
+        rect.appendChild(tip);
+        svg.appendChild(rect);
+        const txt = svgEl('text', { x: p.x, y: p.y + 4, 'text-anchor': 'middle', fill: '#0f172a', 'font-size': 9 });
+        const rawLbl = String(item.label || item.id);
+        txt.textContent = rawLbl.length > 13 ? `${rawLbl.slice(0, 12)}…` : rawLbl;
+        svg.appendChild(txt);
+      });
+    });
+    paperChartEl.appendChild(svg);
+  }
+
+  const spBtnEl = document.getElementById('btnSelfplayLoad');
+  const spMetaEl = document.getElementById('vSelfplayMeta');
+  const spChartEl = document.getElementById('vSelfplayChart');
+
+  async function runSelfplayReview() {
+    if (!spMetaEl || !spChartEl) return;
+    spMetaEl.textContent = t('common.loading');
+    const { ok, data } = await api.selfplayReview({ batch_size: 12 });
+    if (!ok || data.error) {
+      spMetaEl.textContent = t('common.error', { msg: data.error || 'load failed' });
+      clearEl(spChartEl);
+      return;
+    }
+    const band = data.sweet_spot_band || [0.25, 0.75];
+    spMetaEl.textContent = t('verify.selfplaySummary', {
+      n: data.n_generated || 0,
+      dedup: data.n_deduped || 0,
+      traps: data.exit2_trap_count || 0,
+      veto: Number(data.hard_veto_policy ?? -1.0).toFixed(1),
+      lo: Number(band[0]).toFixed(2),
+      hi: Number(band[1]).toFixed(2),
+      nda: data.n_nda_excluded || 0,
+      mode: data.demo ? 'DEMO' : 'LIVE',
+    });
+    clearEl(spChartEl);
+    const dist = data.tier_distribution || {};
+    const keys = ['easy', 'medium', 'hard', 'adversarial_axiom'];
+    const maxVal = Math.max(1, ...keys.map((k) => Number(dist[k] || 0)));
+    const width = 560;
+    const height = 112;
+    const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-label': 'Self-Play Curriculum Tier Distribution' });
+    svg.style.maxWidth = '100%';
+    svg.style.height = 'auto';
+    keys.forEach((k, i) => {
+      const val = Number(dist[k] || 0);
+      const y = 10 + i * 25;
+      const lbl = svgEl('text', { x: 8, y: y + 14, fill: 'var(--text, currentColor)', 'font-size': 11 });
+      lbl.textContent = k;
+      svg.appendChild(lbl);
+      const bx = 148;
+      const bw = 340;
+      svg.appendChild(svgEl('rect', { x: bx, y: y + 2, width: bw, height: 15, rx: 4, fill: 'var(--border, #444)', opacity: 0.3 }));
+      const fill = k === 'adversarial_axiom' ? 'var(--bad, #ef4444)' : (k === 'hard' ? 'var(--warn, #f59e0b)' : 'var(--ok, #22c55e)');
+      svg.appendChild(svgEl('rect', { x: bx, y: y + 2, width: Math.max(2, (bw * val) / maxVal), height: 15, rx: 4, fill }));
+      const vt = svgEl('text', { x: bx + bw + 10, y: y + 14, fill: 'var(--text-muted, currentColor)', 'font-size': 11 });
+      vt.textContent = String(val);
+      svg.appendChild(vt);
+    });
+    spChartEl.appendChild(svg);
+  }
+
+  if (scmBtnEl) scmBtnEl.addEventListener('click', runScmPanel);
+  if (paperBtnEl) paperBtnEl.addEventListener('click', runPaperGraph);
+  if (spBtnEl) spBtnEl.addEventListener('click', runSelfplayReview);
+  runScmPanel();
+  runPaperGraph();
+  runSelfplayReview();
+
+  return {
+    runVerify,
+    loadAndVerify,
+    runTrajPreview,
+    runCausalGraph,
+    runCouplingCompare,
+    runBoundsCoverage,
+    runPrivacyLedger,
+    runScmPanel,
+    runPaperGraph,
+    runSelfplayReview,
+  };
 }

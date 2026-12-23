@@ -1126,6 +1126,233 @@ def _privacy_ledger_payload(config: LibraryConfig) -> dict[str, Any]:
     return demo_fallback.demo_privacy_ledger()
 
 
+def _scm_counterfactual_payload(
+    store: Any,
+    lock: Any,
+    *,
+    do_var: str = "arm_len_mm",
+    do_value: float | None = None,
+    target: str = "margin_db",
+    template: str | None = None,
+) -> dict[str, Any]:
+    """Compute causal SCM do-calculus counterfactuals strictly on non-NDA records."""
+    from ..causal_scm import StructuralCausalModel
+
+    scm = StructuralCausalModel()
+    scm.set_intercept("arm_len_mm", 19.8)
+    scm.set_intercept("w_arm_mm", 1.18)
+    scm.set_intercept("er_eff", 3.48)
+    scm.add_edge("arm_len_mm", "s11_db", coef=-3.5)
+    scm.add_edge("w_arm_mm", "s11_db", coef=-4.2)
+    scm.add_edge("er_eff", "s11_db", coef=2.0)
+    scm.set_intercept("s11_db", 43.2)
+    scm.add_edge("w_arm_mm", "il_db", coef=-0.12)
+    scm.add_edge("er_eff", "il_db", coef=0.08)
+    scm.set_intercept("il_db", 0.34)
+    scm.add_edge("s11_db", "margin_db", coef=-0.65)
+    scm.add_edge("il_db", "margin_db", coef=-4.5)
+    scm.set_intercept("margin_db", -5.2)
+
+    valid_vars = tuple(scm.topological_order())
+    if do_var not in valid_vars:
+        raise ValueError(f"unknown do_var {do_var!r}; valid: {list(valid_vars)}")
+    if target not in valid_vars:
+        raise ValueError(f"unknown target {target!r}; valid: {list(valid_vars)}")
+    if do_value is not None and not math.isfinite(do_value):
+        raise ValueError("do_value must be finite")
+
+    with lock:
+        fit_rep = scm.fit_from_store(store, template=template)
+
+    factual = {
+        "arm_len_mm": round(scm._intercepts.get("arm_len_mm", 19.8), 6),
+        "w_arm_mm": round(scm._intercepts.get("w_arm_mm", 1.18), 6),
+        "er_eff": round(scm._intercepts.get("er_eff", 3.48), 6),
+    }
+    prop = scm._propagate(exogenous_u={}, interventions=None)
+    for k in valid_vars:
+        factual[k] = round(float(prop.get(k, factual.get(k, 0.0))), 6)
+
+    chosen_val = float(do_value) if do_value is not None else round(factual[do_var] + 0.6, 6)
+    do_res = scm.do_intervene({do_var: chosen_val}, baseline_obs=factual)
+    cf_res = scm.counterfactual_attribute(factual, {do_var: chosen_val}, target=target)
+    edges = [
+        {"src": e.src, "dst": e.dst, "coef": round(e.coef, 6), "lag": e.lag}
+        for e in scm._edges
+    ]
+    nodes = [{"id": n, "tier": scm.tier_of(n)} for n in valid_vars]
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "topological_order": list(valid_vars),
+        "dag_valid": True,
+        "do_var": do_var,
+        "do_value": round(chosen_val, 6),
+        "target": target,
+        "factual": factual,
+        "intervened": do_res["intervened_values"],
+        "ate": do_res["ate"],
+        "counterfactual_delta": cf_res["delta_target"],
+        "exogenous_u": cf_res["exogenous_u"],
+        "fitted_from_store": int(fit_rep.get("n_equations_fitted") or 0) > 0,
+        "n_records_used": int(fit_rep.get("n_records") or 0),
+        "n_nda_excluded_assets": int(fit_rep.get("n_nda_excluded_assets") or 0),
+        "demo": False,
+        "demo_fallback": False,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def _paper_graph_payload(store: Any, lock: Any) -> dict[str, Any]:
+    """Build non-NDA 4-stage Paper -> Equation -> Curve -> Reproduction graph."""
+    from ..causal_graph import nda_asset_ids
+    from ..citations import extract_and_link_paper_graph, parse_bibtex_entries
+
+    papers: list[dict[str, Any]] = []
+    equations: list[str] = []
+    curve_ids: list[str] = []
+    run_ids: list[str] = []
+    with lock:
+        blocked = nda_asset_ids(store)
+        rows = store.conn.execute(
+            "SELECT asset_id, kind, title, text, fields_json FROM assets ORDER BY asset_id"
+        ).fetchall()
+    for row in rows:
+        aid = str(row["asset_id"])
+        if aid in blocked:
+            continue
+        kind = str(row["kind"] or "").strip().lower()
+        title = str(row["title"] or aid)
+        text = str(row["text"] or "")
+        try:
+            fields = json.loads(row["fields_json"] or "{}")
+        except ValueError:
+            fields = {}
+        if not isinstance(fields, dict):
+            fields = {}
+
+        if kind in {"paper", "citation", "document"} or fields.get("cite_key") or fields.get("arxiv_id") or fields.get("doi"):
+            parsed_bib = parse_bibtex_entries(text) if ("@" in text and "{" in text) else []
+            if parsed_bib:
+                papers.extend(parsed_bib)
+            else:
+                papers.append({
+                    "cite_key": str(fields.get("cite_key") or aid),
+                    "title": str(fields.get("title") or title),
+                    "year": str(fields.get("year") or ""),
+                    "doi": str(fields.get("doi") or ""),
+                    "arxiv_id": str(fields.get("arxiv_id") or ""),
+                })
+        elif kind in {"equation", "formula"}:
+            eq_str = str(fields.get("equation") or fields.get("formula") or title).strip()
+            if eq_str:
+                equations.append(eq_str)
+        elif kind in {"s_param", "curve", "digitized_curve"}:
+            curve_ids.append(aid)
+        elif kind in {"design_run", "verified_design"}:
+            run_ids.append(aid)
+
+        for key in ("equation", "formula"):
+            eq_val = fields.get(key)
+            if isinstance(eq_val, str) and eq_val.strip() and eq_val.strip() not in equations:
+                equations.append(eq_val.strip())
+
+    graph = extract_and_link_paper_graph(
+        papers,
+        equations=equations[:24],
+        digitized_curve_ids=curve_ids[:24],
+        repro_run_ids=run_ids[:24],
+    )
+    return {
+        **graph,
+        "papers": [n for n in graph["nodes"] if n["kind"] == "paper"],
+        "equations": [n for n in graph["nodes"] if n["kind"] == "equation"],
+        "curves": [n for n in graph["nodes"] if n["kind"] == "digitized_curve"],
+        "reproductions": [n for n in graph["nodes"] if n["kind"] == "repro_run"],
+        "links": graph["edges"],
+        "n_nda_excluded_assets": len(blocked),
+        "demo": False,
+        "demo_fallback": False,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def _selfplay_review_payload(
+    store: Any,
+    lock: Any,
+    *,
+    batch_size: int = 12,
+    seed: int = 20261223,
+) -> dict[str, Any]:
+    """Read-only SvS self-play curriculum quality review (zero disk/DB writes)."""
+    from ..rf_selfplay_factory import DIFFICULTY_TIERS, SelfPlayCurriculumEngine
+
+    clamped_batch = max(1, min(int(batch_size), 32))
+    engine = SelfPlayCurriculumEngine(seed=int(seed))
+    tier_counts: dict[str, int] = {t: 0 for t in DIFFICULTY_TIERS}
+    problems: list[dict[str, Any]] = []
+    n_deduped = 0
+    n_nda_excluded = 0
+    # Sample across all 4 tiers in strictly read-only mode so review covers traps too.
+    per_tier = max(1, math.ceil(clamped_batch / len(DIFFICULTY_TIERS)))
+    with lock:
+        for tier in DIFFICULTY_TIERS:
+            batch = engine.generate_batch(
+                store,
+                batch_size=per_tier,
+                difficulty_tier=tier,
+                include_templates=True,
+                dedupe=True,
+            )
+            n_deduped += int(batch.get("n_deduped") or 0)
+            n_nda_excluded = max(n_nda_excluded, int(batch.get("n_nda_excluded") or 0))
+            for prob in batch.get("problems") or ():
+                if len(problems) >= clamped_batch:
+                    break
+                tier_counts[tier] = tier_counts.get(tier, 0) + 1
+                problems.append(prob)
+            if len(problems) >= clamped_batch:
+                break
+
+    exit2_traps = sum(
+        1
+        for p in problems
+        if p.get("expected_gate_class") == "hard_violation"
+        or "adversarial" in str(p.get("mutation_operator") or "")
+    )
+    sample_problems = [
+        {
+            "problem_sha256": str(p.get("problem_sha256") or "")[:16],
+            "seed_ref": str(p.get("seed_ref") or ""),
+            "mutation_operator": str(p.get("mutation_operator") or ""),
+            "physics_family": str(p.get("physics_family") or ""),
+            "difficulty_tier": str(p.get("difficulty_tier") or ""),
+            "expected_gate_class": str(p.get("expected_gate_class") or ""),
+        }
+        for p in problems[:8]
+    ]
+    return {
+        "tier_distribution": tier_counts,
+        "sweet_spot_band": [0.25, 0.75],
+        "exit2_trap_count": exit2_traps,
+        "hard_veto_policy": -1.0,
+        "n_generated": len(problems),
+        "n_deduped": n_deduped,
+        "n_nda_excluded": n_nda_excluded,
+        "read_only_audit": True,
+        "sample_problems": sample_problems,
+        "demo": False,
+        "demo_fallback": False,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
 def _perf_stats_payload(
     store: Any,
     lock: Any,
@@ -1176,7 +1403,7 @@ def _perf_stats_payload(
         "counts": counts,
         "vector_index": config.models.vector_index or "auto",
         "schema_version": schema_version,
-        "ui_version": "7.0",
+        "ui_version": "8.0",
         "demo_fallback": False,
         "wal_enabled": wal_enabled,
         "read_only_mode": True,
@@ -1304,8 +1531,8 @@ def build_app(
                     data["templates"] = _known_templates(store)
                 is_demo = int(data.get("assets") or 0) == 0
                 data["demo_fallback"] = is_demo
-                data["ui_version"] = "7.0"
-                data["workbench"] = "Loop Bench v7.0"
+                data["ui_version"] = "8.0"
+                data["workbench"] = "Loop Bench v8.0"
                 data["models"] = {
                     "vector_encoder": config.models.vector_encoder,
                     "reranker": config.models.reranker,
@@ -2157,6 +2384,63 @@ def build_app(
                 self._send_json(HTTPStatus.OK, _sanitize_json(payload))
                 return
 
+            if path == "/api/causal/scm-counterfactual":
+                do_var = (qs.get("do_var") or ["arm_len_mm"])[0].strip() or "arm_len_mm"
+                target = (qs.get("target") or ["margin_db"])[0].strip() or "margin_db"
+                tpl = (qs.get("template") or [""])[0].strip() or None
+                raw_val = (qs.get("do_value") or [""])[0].strip()
+                try:
+                    do_val = float(raw_val) if raw_val else None
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "do_value must be a number"})
+                    return
+                if _is_empty():
+                    self._send_json(
+                        HTTPStatus.OK,
+                        demo_fallback.demo_scm_counterfactual(
+                            do_var=do_var,
+                            do_value=do_val,
+                            target=target,
+                        ),
+                    )
+                    return
+                try:
+                    payload = _scm_counterfactual_payload(
+                        store,
+                        lock,
+                        do_var=do_var,
+                        do_value=do_val,
+                        target=target,
+                        template=tpl,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, _sanitize_json(payload))
+                return
+
+            if path == "/api/papers/graph":
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_paper_graph())
+                    return
+                payload = _paper_graph_payload(store, lock)
+                self._send_json(HTTPStatus.OK, _sanitize_json(payload))
+                return
+
+            if path == "/api/selfplay/review":
+                try:
+                    batch_size = max(1, min(int((qs.get("batch_size") or ["12"])[0]), 32))
+                    seed = int((qs.get("seed") or ["20261223"])[0])
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "batch_size and seed must be integers"})
+                    return
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_selfplay_review())
+                    return
+                payload = _selfplay_review_payload(store, lock, batch_size=batch_size, seed=seed)
+                self._send_json(HTTPStatus.OK, _sanitize_json(payload))
+                return
+
             if path == "/api/wave-search":
                 try:
                     f_min = _parse_float((qs.get("f_min") or [""])[0])
@@ -2963,6 +3247,9 @@ def build_app(
             if parsed.path == "/api/rfpack/inspect":
                 self._handle_rfpack_inspect()
                 return
+            if parsed.path == "/api/causal/scm-counterfactual":
+                self._handle_scm_counterfactual()
+                return
             if parsed.path != "/api/verify":
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {parsed.path}"})
                 return
@@ -3004,6 +3291,64 @@ def build_app(
             with lock:
                 report = verify_answer_citations(store, claims)
             self._send_json(HTTPStatus.OK, report)
+
+        def _handle_scm_counterfactual(self) -> None:
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+                return
+            if length > MAX_POST_BYTES:
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {"error": f"request body exceeds limit ({MAX_POST_BYTES} bytes)"},
+                )
+                return
+            body: dict[str, Any] = {}
+            if length > 0:
+                try:
+                    parsed_body = json.loads(self.rfile.read(length).decode("utf-8"))
+                except (UnicodeDecodeError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"invalid JSON: {exc}"})
+                    return
+                if not isinstance(parsed_body, dict):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "expected a JSON object"})
+                    return
+                body = parsed_body
+            do_var = str(body.get("do_var") or "arm_len_mm").strip() or "arm_len_mm"
+            target = str(body.get("target") or "margin_db").strip() or "margin_db"
+            tpl = str(body.get("template") or "").strip() or None
+            raw_val = body.get("do_value")
+            do_val: float | None = None
+            if raw_val is not None and str(raw_val).strip() != "":
+                try:
+                    do_val = float(raw_val)
+                except (TypeError, ValueError):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "do_value must be a number"})
+                    return
+            if _is_empty():
+                self._send_json(
+                    HTTPStatus.OK,
+                    demo_fallback.demo_scm_counterfactual(
+                        do_var=do_var,
+                        do_value=do_val,
+                        target=target,
+                    ),
+                )
+                return
+            try:
+                payload = _scm_counterfactual_payload(
+                    store,
+                    lock,
+                    do_var=do_var,
+                    do_value=do_val,
+                    target=target,
+                    template=tpl,
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, _sanitize_json(payload))
 
         def _handle_sketch_search(self) -> None:
             try:

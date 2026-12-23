@@ -1,4 +1,4 @@
-"""Wave W16 (Q4 Kickoff) contract tests for rfauto-kb 2.4.0 (Contract C-240KB-1).
+"""Wave W16 (Q4 Kickoff) contract tests for rfauto-kb 2.5.0 (Contract C-240KB-1).
 
 Covers:
 1. Bounded concurrent HTTP worker pool (`BoundedConcurrentHTTPServer`) in
@@ -12,7 +12,7 @@ Covers:
 3. `GET /api/privacy-ledger`: live `.rfkb-pack v4` `dp_ledger.json` read-back
    plus graceful empty/missing-ledger demo fallback (`k_min_policy >= 5`,
    zero sensitive path leak).
-4. Version `2.4.0`, `SCHEMA_VERSION = 15`, core deps strictly 2 (`typer`, `pyyaml`),
+4. Version `2.5.0`, `SCHEMA_VERSION = 15`, core deps strictly 2 (`typer`, `pyyaml`),
    MCP 3-way parity (`56 == 56 == 56`), zero-optional-dep import isolation.
 """
 
@@ -76,10 +76,10 @@ def _seed_asset(
 
 
 def test_w16_version_schema_deps_and_mcp_parity() -> None:
-    assert __version__ == "2.4.0"
+    assert __version__ == "2.5.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "2.4.0"
+    assert parsed["project"]["version"] == "2.5.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}

@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了（`v2.4.0` 波次 W16 Q4 开篇）`web/server.py` 有界并发工作池 `BoundedConcurrentHTTPServer`（纯标准库 `ThreadPoolExecutor` + 背压 + `/api/perf-stats` 并发遥测 + 零句柄泄漏关机）以及 Loop Bench 内联 W3C `SVG_NS` 双面板：B1–B62 规则覆盖热图（`/api/bounds-coverage`，硬隔离 NDA）与 `.rfkb-pack v4` 隐私预算账本（`/api/privacy-ledger`，双语双主题 `?` 提示与空库演示回退）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.4.0。
+更新日志：本次更新了（`v2.5.0` 波次 W17 Q4 第二波）Loop Bench v8.0 工作台（`ui_version="8.0"`）与三大只读 NDA 隔离 API 及内联 W3C `SVG_NS` 面板——因果 SCM `do-calculus` 参数干预推演（`GET/POST /api/causal/scm-counterfactual`）、论文-方程-曲线-复现四段溯源图（`GET /api/papers/graph`）与严格只读 RLVR/SvS 自博弈课程质量审查（`GET /api/selfplay/review`，含空库演示回退、双语双主题与 `?` 提示）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.5.0。

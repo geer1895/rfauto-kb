@@ -4,6 +4,14 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 2.5.0 - 2026-12-23
+
+Wave W17 (Q4 Wave 2, Contract `C-250KB-1`) launches **Loop Bench v8.0** while keeping SQLite `SCHEMA_VERSION = 15`, mandatory core dependencies strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):
+
+- **Loop Bench v8.0 Read-Only APIs (`design_kb.web.server`, `design_kb.web.demo_fallback`)**: adds `GET/POST /api/causal/scm-counterfactual` (backed by `causal_scm.StructuralCausalModel`), `GET /api/papers/graph` (4-stage `Paper -> Equation -> Curve -> Reproduction` graph backed by `citations.extract_and_link_paper_graph`), and `GET /api/selfplay/review` (strictly read-only SvS curriculum audit backed by `rf_selfplay_factory.SelfPlayCurriculumEngine`), all running inside `BoundedConcurrentHTTPServer` with hard `roots.nda = 1` exclusion, empty-library demo fallbacks, and honest `derived=True, not_a_solver_result=True, is_health_verdict=False` flags.
+- **Loop Bench v8.0 Inline-SVG UI (`design_kb.web_static/*`)**: bumps `ui_version` to `"8.0"` (`workbench="Loop Bench v8.0"`) and adds three zero-CDN W3C `SVG_NS` panels (Causal SCM do-calculus DAG & intervention comparison, 4-stage Paper–Equation–Curve–Repro graph, RLVR/SvS tier distribution & `exit_code == 2` trap review) with `ZH`/`EN` i18n, `Bench Dark`/`Lab Paper` themes, and `?` tooltips.
+- **Contract Tests (`tests/test_wave_w17_contracts.py`)**: verifies all three v8.0 endpoints, HTTP 400 validation, NDA isolation, zero DB writes, empty-DB fallbacks, clean Windows SQLite handle release (`db_file.unlink()`), and clean-subprocess zero-optional-dep import isolation.
+
 ## 2.4.0 - 2026-12-23
 
 Wave W16 (Q4 Kickoff, Contract `C-240KB-1`) upgrades `design_kb.web.server` from unbounded `ThreadingHTTPServer` to a pure-stdlib bounded concurrent worker pool (`BoundedConcurrentHTTPServer` with `ThreadPoolExecutor`, bounded queue backpressure, concurrency telemetry on `/api/perf-stats`, and clean zero-leak shutdown) and adds Loop Bench **B1–B62 Rule Coverage Heatmap** (`/api/bounds-coverage`) and **`.rfkb-pack v4` Privacy Budget Ledger** (`/api/privacy-ledger`) panels with inline W3C `SVG_NS`, `ZH`/`EN`, `Bench Dark`/`Lab Paper`, `?` tooltips, NDA isolation, and empty-library demo fallbacks. Schema stays at `v15`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).

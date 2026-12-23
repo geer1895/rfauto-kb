@@ -2939,3 +2939,165 @@ def demo_privacy_ledger() -> dict[str, Any]:
         "not_a_solver_result": True,
         "is_health_verdict": False,
     }
+
+
+def demo_scm_counterfactual(
+    *,
+    do_var: str = "arm_len_mm",
+    do_value: float | None = 20.4,
+    target: str = "margin_db",
+) -> dict[str, Any]:
+    """Synthetic demo payload for causal SCM do-calculus intervention panel."""
+    from ..causal_scm import StructuralCausalModel
+
+    scm = StructuralCausalModel()
+    scm.set_intercept("arm_len_mm", 19.8)
+    scm.set_intercept("w_arm_mm", 1.18)
+    scm.set_intercept("er_eff", 3.48)
+    scm.add_edge("arm_len_mm", "s11_db", coef=-3.5)
+    scm.add_edge("w_arm_mm", "s11_db", coef=-4.2)
+    scm.add_edge("er_eff", "s11_db", coef=2.0)
+    scm.set_intercept("s11_db", 43.2)
+    scm.add_edge("w_arm_mm", "il_db", coef=-0.12)
+    scm.add_edge("er_eff", "il_db", coef=0.08)
+    scm.set_intercept("il_db", 0.34)
+    scm.add_edge("s11_db", "margin_db", coef=-0.65)
+    scm.add_edge("il_db", "margin_db", coef=-4.5)
+    scm.set_intercept("margin_db", -5.2)
+
+    factual = {
+        "arm_len_mm": 19.8,
+        "w_arm_mm": 1.18,
+        "er_eff": 3.48,
+        "s11_db": -19.1,
+        "il_db": 0.48,
+        "margin_db": 5.06,
+    }
+    valid_vars = tuple(scm.topological_order())
+    chosen_var = do_var if do_var in valid_vars else "arm_len_mm"
+    chosen_target = target if target in valid_vars else "margin_db"
+    chosen_val = float(do_value) if do_value is not None else round(factual[chosen_var] + 0.6, 4)
+
+    do_res = scm.do_intervene({chosen_var: chosen_val}, baseline_obs=factual)
+    cf_res = scm.counterfactual_attribute(factual, {chosen_var: chosen_val}, target=chosen_target)
+    edges = [
+        {"src": e.src, "dst": e.dst, "coef": round(e.coef, 6), "lag": e.lag}
+        for e in scm._edges
+    ]
+    nodes = [{"id": n, "tier": scm.tier_of(n)} for n in scm.topological_order()]
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "topological_order": scm.topological_order(),
+        "dag_valid": True,
+        "do_var": chosen_var,
+        "do_value": round(chosen_val, 6),
+        "target": chosen_target,
+        "factual": {k: round(v, 6) for k, v in sorted(factual.items())},
+        "intervened": do_res["intervened_values"],
+        "ate": do_res["ate"],
+        "counterfactual_delta": cf_res["delta_target"],
+        "exogenous_u": cf_res["exogenous_u"],
+        "fitted_from_store": False,
+        "n_records_used": 0,
+        "n_nda_excluded_assets": 0,
+        "demo": True,
+        "demo_fallback": True,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def demo_paper_graph() -> dict[str, Any]:
+    """Synthetic demo 4-stage Paper -> Equation -> Curve -> Reproduction graph."""
+    from ..citations import extract_and_link_paper_graph
+
+    papers = [
+        {
+            "cite_key": "wilkinson1960",
+            "title": "N-Way Hybrid Power Divider (Demo)",
+            "year": "1960",
+        },
+        {
+            "cite_key": "cohn1968",
+            "title": "A Class of Broadband Three-Port TEM-Mode Hybrids (Demo)",
+            "year": "1968",
+        },
+    ]
+    equations = [
+        "Z_0 = sqrt(2) * R_0",
+        "R_iso = 2 * R_0",
+    ]
+    curve_ids = [_DEMO_CURVE_ID, _DEMO_CURVE_ID_B]
+    run_ids = ["demo-run-wpd-01"]
+    graph = extract_and_link_paper_graph(
+        papers,
+        equations=equations,
+        digitized_curve_ids=curve_ids,
+        repro_run_ids=run_ids,
+    )
+    return {
+        **graph,
+        "papers": [n for n in graph["nodes"] if n["kind"] == "paper"],
+        "equations": [n for n in graph["nodes"] if n["kind"] == "equation"],
+        "curves": [n for n in graph["nodes"] if n["kind"] == "digitized_curve"],
+        "reproductions": [n for n in graph["nodes"] if n["kind"] == "repro_run"],
+        "links": graph["edges"],
+        "n_nda_excluded_assets": 0,
+        "demo": True,
+        "demo_fallback": True,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def demo_selfplay_review() -> dict[str, Any]:
+    """Synthetic demo payload for read-only RLVR / SvS self-play quality review."""
+    return {
+        "tier_distribution": {
+            "easy": 2,
+            "medium": 5,
+            "hard": 3,
+            "adversarial_axiom": 2,
+        },
+        "sweet_spot_band": [0.25, 0.75],
+        "exit2_trap_count": 2,
+        "hard_veto_policy": -1.0,
+        "n_generated": 12,
+        "n_deduped": 1,
+        "n_nda_excluded": 0,
+        "read_only_audit": True,
+        "sample_problems": [
+            {
+                "problem_sha256": "demo_sp_01",
+                "seed_ref": "tpl:ro4350b",
+                "mutation_operator": "bandwidth_tighten",
+                "physics_family": "filter_matching",
+                "difficulty_tier": "medium",
+                "expected_gate_class": "spec_check",
+            },
+            {
+                "problem_sha256": "demo_sp_02",
+                "seed_ref": "tpl:cryo_nb",
+                "mutation_operator": "cryo_dispersive_stress",
+                "physics_family": "cryo_quantum",
+                "difficulty_tier": "hard",
+                "expected_gate_class": "spec_check",
+            },
+            {
+                "problem_sha256": "demo_sp_03",
+                "seed_ref": "tpl:ro4003c",
+                "mutation_operator": "adversarial_axiom_trap",
+                "physics_family": "axiom_negative",
+                "difficulty_tier": "adversarial_axiom",
+                "expected_gate_class": "hard_violation",
+            },
+        ],
+        "demo": True,
+        "demo_fallback": True,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
