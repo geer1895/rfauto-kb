@@ -69,7 +69,7 @@ Think of **`rfauto-kb`** as **a private, offline library of your past RF designs
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # core: catalog, FTS5, structured facets, priors, waveforms, family exchange v1.0
-pip install -e ".[mcp]"                # + MCP server (compact 7-tool & full 55-tool profiles)
+pip install -e ".[mcp]"                # + MCP server (compact 7-tool default & full 56-tool profiles)
 pip install -e ".[analytics]"          # + optional DuckDB engine for large analytical aggregations
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and local OCR
 pip install -e ".[all]"                # all permissively licensed optional extras (no AEDT license required)
@@ -107,9 +107,9 @@ Since `0.1.0`, `design-kb` has been significantly expanded into a full RF/EDA en
 - **Loop Bench v6.2 Workbench & Guided Experience**: modular zero-CDN ES-module UI (`Bench Dark` / `Lab Paper`, `ZH`/`EN` parity, strict CSP), interactive Smith/Bode/Polar/TDR/Provenance views, plain-language terminology, **6-step interactive spotlight walkthrough**, collapsible **3-step quickstart card**, inline `?` tooltips, 12-term bilingual glossary, `POST /api/rfpack/inspect`, and empty-library demo fallback.
 - **Security, Packaging & GitHub-Only Releases**: unified `DETECTORS` redaction engine (`design_kb.security`), NDA root enforcement, singleton `realpath` write/subprocess guards, `.dkbpack` v2 integrity signing, `dkb models doctor`, `dkb compat`, `dkb bench`, and automated GitHub Release workflow (`.github/workflows/release.yml`, zero PyPI uploads).
 
-## Modular Plugins & Feature Toggles (31 Features: 19 Default ON, 12 Default OFF)
+## Modular Plugins & Feature Toggles (30 Features: 20 Default ON, 10 Default OFF)
 
-All 31 built-in capabilities are declared in `design_kb.features` with zero hidden optional imports. Third-party packages can extend this list via the `design_kb.plugins` entry point group.
+All 30 built-in capabilities are declared in `design_kb.features` with zero hidden optional imports. Third-party packages can extend this list via the `design_kb.plugins` entry point group.
 
 | Feature ID | Category | Default | Optional Extra / CLI | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
@@ -141,7 +141,6 @@ All 31 built-in capabilities are declared in `design_kb.features` with zero hidd
 | `file_watcher` | automation | OFF | `watchdog` | Watch configured roots with watchdog for incremental re-ingestion. |
 | `raptor_llm_tree` | memory | OFF | — | Enable optional LLM-synthesized abstractive RAPTOR tree summaries. |
 | `multi_lib_federation` | federation | OFF | — | Federate read-only queries across attached local design-kb libraries. |
-| `duckdb_analytics` | performance | OFF | `duckdb` | Accelerate large analytical aggregations over library tables with DuckDB. |
 | `muvera_fde` | retrieval | OFF | — | Compress multi-vector embeddings into fixed-dimensional encodings (MUVERA FDE). |
 | `rational_fingerprint` | rf_brain | OFF | — | Extract rational pole-residue fingerprints from recorded S-parameter sweeps. |
 
@@ -158,7 +157,6 @@ Or configure them in `dkb.toml`:
 ```toml
 [features]
 multi_lib_federation = true
-duckdb_analytics = true
 auto_dossier = false
 ```
 
@@ -191,4 +189,4 @@ See [docs/connectors.md](docs/connectors.md) for the generated registry table.
 
 ## Release Notes
 
-Release Notes: This release (`v3.0.0rc1`, Wave W22 Q6 Convergence Kickoff) pre-converges `rfauto-kb` to `v3.0.0rc1`, refreshes all 8 bilingual dual-theme SVGs under `assets/` (matching the 4 exact family ecosystem SHA-256 digests), updates `docs/TECHNICAL_OVERVIEW{,_zh}.md` to Schema `v15` / Loop Bench `v8.0`, adds the Schema `v15` table summary to `docs/architecture.md` and the `.rfkb-pack v4` security whitepaper to `docs/privacy.md`, adds `tests/test_wave_w22_rc1_convergence.py`, and syncs `CHANGELOG.md`, `AGENTS.md`, `llms.txt`, and byte-identical `SKILL.md` mirrors while keeping Schema `v15`, mandatory core deps strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity (`56` `full` / `7` `compact`). Current version: `v3.0.0rc1`.
+Release Notes: This release (`v0.5.0`, Debloat & Honest-Core Convergence) removes 10 unreachable/redundant modules (`visual_vlm_bridge`, `rf_selfplay_factory`, `step_prm`, `causal_scm`, `federated_privacy`, `ed25519_pure`, `physics_factory_index`, `duckdb_bridge`, `lineage_calibration_bridge`, `xparam_loadpull`) and 5 deceptive Web UI routes/panels, fixes `citations.extract_and_link_paper_graph` Cartesian-product fake edges (now links strictly by explicit shared IDs), confirms all `assets_fts` SQL writes are confined to `Store` and `search.rebuild_fts`, switches default MCP `--profile` to `compact` (`7` core tools; `56 == 56 == 56` full parity intact), trims `trajectory_export` to honest NDA-filtered `sft`/`dpo`, and updates docs to `v0.5.0` while keeping SQLite Schema `v15` and strictly 2 mandatory core dependencies (`typer`, `pyyaml`). Current version: `v0.5.0`.

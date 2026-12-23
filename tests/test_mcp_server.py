@@ -60,7 +60,7 @@ async def call(server, name: str, arguments: dict) -> dict:
 
 
 async def test_server_lists_its_tools_with_schema_and_instructions(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == TOOLS
     assert "design-kb" in server.instructions
@@ -80,7 +80,7 @@ async def test_tools_answer_from_the_same_library_the_command_line_uses(library:
     from design_kb.service import search_assets
     from design_kb.store import Store
 
-    server = build_server(library)
+    server = build_server(library, profile="full")
     data = await call(
         server, "dkb_search",
         {"query": "谐振频率偏高", "kinds": ["design_run"], "where": ["fidelity_tier=hfss"]},
@@ -119,7 +119,7 @@ async def test_tools_answer_from_the_same_library_the_command_line_uses(library:
 
 
 async def test_prior_pack_tool_ranks_real_solver_points_and_says_what_it_left_out(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     pack = await call(
         server, "dkb_prior_pack",
         {"template_family": "wilkinson_power_divider", "band_ghz": [2.3, 2.5], "substrate": "fr4"},
@@ -151,7 +151,7 @@ async def test_prior_pack_tool_ranks_real_solver_points_and_says_what_it_left_ou
 
 
 async def test_context_and_graph_tools_answer_a_design_question_with_origins(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     pack = await call(server, "dkb_context", {"query": "wilkinson @2.4GHz HFSS", "budget_chars": 2000})
     assert pack["facets"]["template"] == "wilkinson_power_divider" and pack["facets"]["real_only"] is True
     kinds = [item["kind"] for item in pack["items"]]
@@ -171,7 +171,7 @@ async def test_context_and_graph_tools_answer_a_design_question_with_origins(lib
 
 
 async def test_scan_tool_is_read_only_unless_asked(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     every = await call(server, "dkb_scan", {})
     assert len(every["scans"]) == 1  # every root: one object, never a bare list
     dry = await call(server, "dkb_scan", {"root": "lake"})
@@ -184,7 +184,7 @@ async def test_scan_tool_is_read_only_unless_asked(library: Path) -> None:
 
 
 async def test_verify_citations_tool_checks_quotes_and_fields(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     hits = await call(server, "dkb_search", {"query": "wilkinson", "kinds": ["design_run"], "where": ["fidelity_tier=hfss"]})
     run_id = hits["hits"][0]["asset_id"]
     res = await call(
@@ -202,7 +202,7 @@ async def test_verify_citations_tool_checks_quotes_and_fields(library: Path) -> 
 
 
 async def test_diagnose_tool_returns_rules_and_verifiable_citations(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     res = await call(server, "dkb_diagnose", {"query": "2.4GHz wilkinson", "allow_fake": False})
     assert res["facets"]["template_family"] == "wilkinson_power_divider"
     assert res["recommended_bounds"]
@@ -212,7 +212,7 @@ async def test_diagnose_tool_returns_rules_and_verifiable_citations(library: Pat
 
 
 async def test_prior_spec_tool_returns_pibo_priors_and_drift_guard(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     res = await call(
         server,
         "dkb_prior_spec",
@@ -223,7 +223,7 @@ async def test_prior_spec_tool_returns_pibo_priors_and_drift_guard(library: Path
 
 
 async def test_compare_tool_compares_runs(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 3})
     ids = [h["asset_id"] for h in hits["hits"][:2]]
     assert len(ids) == 2
@@ -234,14 +234,14 @@ async def test_compare_tool_compares_runs(library: Path) -> None:
 
 
 async def test_find_design_tool_matches_specs(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     res = await call(server, "dkb_find_design", {"band_ghz": [2.3, 2.5], "allow_fake": False})
     assert res["total_matches"] >= 1
     assert all(h["fidelity_tier"] != "fake" for h in res["hits"])
 
 
 async def test_graph_tool_leads_from_an_asset_along_the_relations(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 1})
     run = hits["hits"][0]["asset_id"]
     around = await call(server, "dkb_graph_neighbors", {"asset_ids": [run], "hops": 1})
@@ -257,7 +257,7 @@ async def test_graph_tool_leads_from_an_asset_along_the_relations(library: Path)
 
 
 async def test_trade_off_and_transfer_tools_say_that_they_are_derived(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 3})
     run = next(h for h in hits["hits"] if h["fields"].get("fidelity_tier") != "fake")
     family, metric = run["fields"]["template_family"], sorted(run["fields"]["outcome"])[0]
@@ -279,7 +279,7 @@ async def test_trade_off_and_transfer_tools_say_that_they_are_derived(library: P
 
 
 async def test_a_note_a_model_records_is_checked_and_waits_for_a_person(library: Path) -> None:
-    server = build_server(library)
+    server = build_server(library, profile="full")
     hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 1})
     run = hits["hits"][0]["asset_id"]
     asset = await call(server, "dkb_get", {"asset_id": run})
@@ -313,9 +313,9 @@ def test_client_registration_snippet() -> None:
     assert stdio == {"mcpServers": {"design-kb": {
         "command": "dkb", "args": ["mcp", "--home", str(Path("/somewhere/lib"))],
     }}}
-    compact = client_config(Path("/somewhere/lib"), profile="compact")
-    assert compact == {"mcpServers": {"design-kb": {
-        "command": "dkb", "args": ["mcp", "--home", str(Path("/somewhere/lib")), "--profile", "compact"],
+    full = client_config(Path("/somewhere/lib"), profile="full")
+    assert full == {"mcpServers": {"design-kb": {
+        "command": "dkb", "args": ["mcp", "--home", str(Path("/somewhere/lib")), "--profile", "full"],
     }}}
     assert client_config(transport="http", port=9000)["mcpServers"]["design-kb"] == {
         "url": "http://127.0.0.1:9000/mcp",
@@ -400,7 +400,7 @@ async def test_a_real_client_can_talk_to_the_server_over_stdio(library: Path) ->
 
     parameters = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "design_kb", "mcp", "--home", str(library)],
+        args=["-m", "design_kb", "mcp", "--home", str(library), "--profile", "full"],
         env={"PYTHONUTF8": "1", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")},
     )
     async with stdio_client(parameters) as (read, write):
@@ -432,7 +432,7 @@ async def test_the_streamable_http_transport_serves_the_same_tools(library: Path
         port = probe.getsockname()[1]
     server_process = subprocess.Popen(
         [sys.executable, "-m", "design_kb", "mcp", "--home", str(library),
-         "--transport", "http", "--port", str(port)],
+         "--transport", "http", "--port", str(port), "--profile", "full"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
@@ -478,7 +478,7 @@ def test_a_plain_json_rpc_client_gets_the_same_answers_over_http(library: Path) 
     url = f"http://127.0.0.1:{port}/mcp"
     server_process = subprocess.Popen(
         [sys.executable, "-m", "design_kb", "mcp", "--home", str(library),
-         "--transport", "http", "--port", str(port)],
+         "--transport", "http", "--port", str(port), "--profile", "full"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 

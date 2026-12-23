@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>design-kb · Loop Bench v8.0</title>
+  <title>design-kb · Loop Bench v6.2</title>
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -17,7 +17,7 @@
         </svg>
       </div>
       <div class="brand-text">
-        <h1 class="brand-title">design-kb <span class="brand-ver">v8.0</span></h1>
+        <h1 class="brand-title">design-kb <span class="brand-ver">v6.2</span></h1>
         <span class="pill status-pill" id="stats" data-i18n="status.loading">加载中...</span>
       </div>
       <span class="pill demo-badge hidden" id="demoBadge" data-i18n="demo.badge">示例演示模式</span>
@@ -368,7 +368,6 @@
           <select id="vTrajFormat" class="w-sm" aria-label="Trajectory format">
             <option value="sft">SFT</option>
             <option value="dpo">DPO</option>
-            <option value="grpo">GRPO</option>
           </select>
           <input id="vTrajTpl" class="w-md" type="text" data-i18n-placeholder="verify.trajTplPlaceholder" placeholder="template (可选)">
           <label class="chk-pill">
@@ -381,85 +380,15 @@
         <div id="vTrajBody"></div>
       </div>
 
-      <div class="grid-2 cockpit-grid">
-        <div class="rf-card">
-          <div class="bar wf-head">
-            <h4 class="grow"><span data-i18n="verify.causalTitle">因果修复图 (Wilson 95% LCB)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.wilsonLcb" title="95% Wilson 置信下界 (LCB)：用于小样本验证率稳健排序，使 5/5 稳定高于 1/1 并惩罚证伪记录。">?</span></h4>
-            <input id="vCausalSym" class="w-lg" type="text" data-i18n-placeholder="verify.causalSymPlaceholder" placeholder="症状关键词 (可选)">
-            <input id="vCausalTpl" class="w-sm" type="text" data-i18n-placeholder="verify.causalTplPlaceholder" placeholder="template (可选)">
-            <button type="button" class="btn-sec" id="btnCausalLoad" data-i18n="verify.causalBtnLoad">刷新因果图</button>
-          </div>
-          <div class="meta" id="vCausalMeta" data-i18n="verify.causalMetaIdle">按 95% Wilson 置信下界排序（硬排除 NDA 根）；派生统计，非求解器结论。</div>
-          <div id="vCausalChart"></div>
-        </div>
-
-        <div class="rf-card">
-          <div class="bar wf-head">
-            <h4 class="grow"><span data-i18n="verify.couplingTitle">Loewner 极零点与 N+2 耦合矩阵对比</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.couplingMatrix" title="N+2 耦合矩阵 M_ij：从滤波 S 参数提取的归一化低通原型耦合系数，用于跨频段拓扑对比。">?</span></h4>
-            <select id="vCouplingOrder" class="w-sm" aria-label="Filter order">
-              <option value="2" selected>N=2</option>
-              <option value="4">N=4</option>
-            </select>
-            <button type="button" class="btn-sec" id="btnCouplingLoad" data-i18n="verify.couplingBtnLoad">渲染矩阵对比</button>
-          </div>
-          <div class="meta" id="vCouplingMeta" data-i18n="verify.couplingMetaIdle">展示归一化 N+2 折叠耦合矩阵 M_ij 矩阵图与 Frobenius 相似度（派生估算，非求解器结果）。</div>
-          <div id="vCouplingChart"></div>
-        </div>
-      </div>
-
-      <div class="grid-2 cockpit-grid">
-        <div class="rf-card">
-          <div class="bar wf-head">
-            <h4 class="grow"><span data-i18n="verify.boundsTitle">B1–B62 规则覆盖矩阵</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.boundsHeatmap" title="B1–B62 覆盖矩阵：仅按库内已记录的非 NDA 资产统计规则覆盖情况，不代表仿真或签核结论。">?</span></h4>
-            <button type="button" class="btn-sec" id="btnBoundsLoad" data-i18n="verify.boundsBtnLoad">刷新覆盖矩阵</button>
-          </div>
-          <div class="meta" id="vBoundsMeta" data-i18n="verify.boundsMetaIdle">统计非 NDA 资产在 B1–B62 物理边界（52 core_rf + 10 rf_system）上的覆盖与核验状态。</div>
-          <div id="vBoundsChart"></div>
-        </div>
-
-        <div class="rf-card">
-          <div class="bar wf-head">
-            <h4 class="grow"><span data-i18n="verify.privacyTitle">.rfkb-pack v4 隐私预算账本</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.privacyLedger" title="差分隐私预算账本：累计每次 .rfkb-pack v4 导出消耗的 (ε, δ)，超过上限时立即拒绝写出。">?</span></h4>
-            <button type="button" class="btn-sec" id="btnPrivacyLoad" data-i18n="verify.privacyBtnLoad">刷新隐私账本</button>
-          </div>
-          <div class="meta" id="vPrivacyMeta" data-i18n="verify.privacyMetaIdle">追踪 (ε, δ)-DP 累计隐私预算与 k_min ≥ 5 匿名策略；超额触发 0 字节拒写。</div>
-          <div id="vPrivacyChart"></div>
-        </div>
-      </div>
-
-      <div class="grid-2 cockpit-grid">
-        <div class="rf-card">
-          <div class="bar wf-head">
-            <h4 class="grow"><span data-i18n="verify.scmTitle">因果 SCM 参数干预推演 (do-calculus)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.scmDo" title="结构因果模型 (SCM) 干预分析：截断被干预变量入边后前向传播，输出观测基线与干预后的差值。">?</span></h4>
-            <select id="vScmVar" class="w-sm" aria-label="Intervention variable">
-              <option value="arm_len_mm" selected>arm_len_mm</option>
-              <option value="w_arm_mm">w_arm_mm</option>
-              <option value="er_eff">er_eff</option>
-            </select>
-            <input id="vScmVal" class="w-sm" type="number" step="0.1" value="20.4" aria-label="Intervention value">
-            <button type="button" class="btn-sec" id="btnScmRun" data-i18n="verify.scmBtnRun">执行干预推演</button>
-          </div>
-          <div class="meta" id="vScmMeta" data-i18n="verify.scmMetaIdle">基于物理层级 DAG 的 do(X=x) 干预与基线对比（硬排除 NDA 根）；派生估算，非求解器结论。</div>
-          <div id="vScmChart"></div>
-        </div>
-
-        <div class="rf-card">
-          <div class="bar wf-head">
-            <h4 class="grow"><span data-i18n="verify.paperTitle">论文-方程-曲线-复现溯源图</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.paperGraph" title="四段溯源图谱：串联非 NDA 论文条目、规范化方程、数字化曲线与复现运行记录。">?</span></h4>
-            <button type="button" class="btn-sec" id="btnPaperLoad" data-i18n="verify.paperBtnLoad">刷新溯源图</button>
-          </div>
-          <div class="meta" id="vPaperMeta" data-i18n="verify.paperMetaIdle">按 Paper → Equation → Curve → Reproduction 展示四段关联（硬排除 NDA 根）。</div>
-          <div id="vPaperChart"></div>
-        </div>
-      </div>
-
-      <div class="rf-card">
+      <div class="rf-card cockpit-grid">
         <div class="bar wf-head">
-          <h4 class="grow"><span data-i18n="verify.selfplayTitle">RLVR / SvS 自博弈课程质量审查</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.selfplayReview" title="只读课程审查：展示难度档位分布、解题率甜点区间 [0.25, 0.75] 与 exit_code=2 公理陷阱拦截统计。">?</span></h4>
-          <button type="button" class="btn-sec" id="btnSelfplayLoad" data-i18n="verify.selfplayBtnLoad">刷新课程审查</button>
+          <h4 class="grow"><span data-i18n="verify.causalTitle">因果修复图 (Wilson 95% LCB)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.wilsonLcb" title="95% Wilson 置信下界 (LCB)：用于小样本验证率稳健排序，使 5/5 稳定高于 1/1 并惩罚证伪记录。">?</span></h4>
+          <input id="vCausalSym" class="w-lg" type="text" data-i18n-placeholder="verify.causalSymPlaceholder" placeholder="症状关键词 (可选)">
+          <input id="vCausalTpl" class="w-sm" type="text" data-i18n-placeholder="verify.causalTplPlaceholder" placeholder="template (可选)">
+          <button type="button" class="btn-sec" id="btnCausalLoad" data-i18n="verify.causalBtnLoad">刷新因果图</button>
         </div>
-        <div class="meta" id="vSelfplayMeta" data-i18n="verify.selfplayMetaIdle">严格只读抽样，核查难度分布、exit_code=2 硬否决策略 (-1.0) 与 NDA 排除计数。</div>
-        <div id="vSelfplayChart"></div>
+        <div class="meta" id="vCausalMeta" data-i18n="verify.causalMetaIdle">按 95% Wilson 置信下界排序（硬排除 NDA 根）；派生统计，非求解器结论。</div>
+        <div id="vCausalChart"></div>
       </div>
     </section>
 

@@ -220,7 +220,7 @@ async def test_tool_meta_covers_exactly_the_tools_of_the_server(library: Path) -
     from design_kb.mcp_server import build_server
 
     assert set(TOOL_META) == TOOLS
-    server = build_server(library)  # the server applies the metadata itself, before any tools/list
+    server = build_server(library, profile="full")  # the server applies the metadata itself, before any tools/list
     registered = {tool.name: tool for tool in server._tool_manager.list_tools()}
     assert set(registered) == TOOLS
     assert set(apply_tool_meta(server)) == TOOLS  # and applying it again changes nothing
@@ -299,7 +299,7 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
     }
     assert set(arguments) == SCHEMAD_TOOLS
 
-    server = build_server(library)
+    server = build_server(library, profile="full")
     apply_tool_meta(server)
     for name, call in arguments.items():
         result = await server.call_tool(name, call)

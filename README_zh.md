@@ -69,7 +69,7 @@
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # 核心：目录、FTS5、结构化分面、先验、波形指纹、中性交换 v1.0
-pip install -e ".[mcp]"                # + MCP 服务器（compact 7 工具与 full 55 工具模式）
+pip install -e ".[mcp]"                # + MCP 服务器（默认 compact 7 工具与 full 56 工具模式）
 pip install -e ".[analytics]"          # + 可选 DuckDB 引擎，用于大规模分析聚合
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与本地 OCR
 pip install -e ".[all]"                # 全部宽松许可证可选依赖（不含 AEDT 许可）
@@ -107,9 +107,9 @@ dkb --home dkb-demo-library serve --port 8780
 - **Loop Bench v6.2 工作台与交互式新手导览**：模块化零外部 CDN ES 模块界面（`Bench Dark` / `Lab Paper` 双主题、中英双语一致、严格 CSP），集成 Smith/Bode/极坐标/TDR/溯源图视图、去 AI 味通俗术语、**6 步交互式聚光灯新手导览**、可折叠 **3 步快速开始卡片**、13 处行内 `?` 词条提示、12 条双语术语表、`POST /api/rfpack/inspect` 与空库内置演示回退。
 - **安全边界、打包与 GitHub-Only 发布**：统一 `DETECTORS` 脱敏扫描（`design_kb.security`）、NDA 目录强隔离、单例 `realpath` 写与子进程保护、`.dkbpack` v2 完整性签名、`dkb models doctor`、`dkb compat`、`dkb bench`，以及自动化 GitHub Release 发布工作流（`.github/workflows/release.yml`，永久不发 PyPI）。
 
-## 模块化插件与功能开关（31 项：19 默认开启，12 默认关闭）
+## 模块化插件与功能开关（30 项：20 默认开启，10 默认关闭）
 
-全部 31 项内置特性在 `design_kb.features` 中以纯元数据注册（零隐式可选依赖导入）。第三方扩展可通过 `design_kb.plugins` entry point 组挂载自定义特性。
+全部 30 项内置特性在 `design_kb.features` 中以纯元数据注册（零隐式可选依赖导入）。第三方扩展可通过 `design_kb.plugins` entry point 组挂载自定义特性。
 
 | Feature ID | 类别 | 默认状态 | 可选依赖 / CLI | 一句话用途 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -141,7 +141,6 @@ dkb --home dkb-demo-library serve --port 8780
 | `file_watcher` | automation | 关闭 | `watchdog` | 使用 watchdog 监听设计根目录以触发增量入库。 |
 | `raptor_llm_tree` | memory | 关闭 | — | 启用可选的大模型抽象式 RAPTOR 层级摘要生成。 |
 | `multi_lib_federation` | federation | 关闭 | — | 跨多个已挂载的本地 design-kb 库执行只读联邦查询。 |
-| `duckdb_analytics` | performance | 关闭 | `duckdb` | 使用 DuckDB 加速库内大规模分析聚合查询。 |
 | `muvera_fde` | retrieval | 关闭 | — | 将多向量嵌入压缩为定长编码以加速近似检索（MUVERA FDE）。 |
 | `rational_fingerprint` | rf_brain | 关闭 | — | 从已记录的 S 参数扫频数据中提取有理拟合极点留数指纹。 |
 
@@ -158,7 +157,6 @@ dkb --home <lib> features disable raptor_llm_tree
 ```toml
 [features]
 multi_lib_federation = true
-duckdb_analytics = true
 auto_dossier = false
 ```
 
@@ -191,4 +189,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 8 张双语双主题 SVG 资产（4 张生态图逐字节对齐全家族 SHA-256 真源、4 张架构图零外链）、`docs/privacy.md` 中的 `.rfkb-pack v4` 安全白皮书与 `tests/test_wave_w22_rc1_convergence.py` 收敛守护单测，优化了 `docs/TECHNICAL_OVERVIEW{,_zh}.md`（升级至 Schema `v15` / Loop Bench `v8.0` / `v3.0.0rc1`）与 `docs/architecture.md` 的 Schema `v15` 核心表总览，以及对于 `pyproject.toml`、`__init__.py`、`CHANGELOG.md`、`AGENTS.md`、`llms.txt`、双镜像 `SKILL.md` 与 21 份版本钉死单测实现了更改（Schema 严格锁定 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v3.0.0rc1。
+更新日志：本次更新了去伪存真瘦身后的 `v0.5.0` 核心边界与 `tests/test_debloat_v050.py` 回归测试，优化了 `citations.extract_and_link_paper_graph`（根治笛卡尔积假边，仅按显式共享 ID 建边）、`mcp_server` 与 `dkb mcp` 默认 `--profile`（切换为 `compact` 7 工具，保留 `full` 56 工具三路严格相等）与 `trajectory_export`（聚焦 NDA 隔离的诚实 `sft`/`dpo` 导出），以及对于冗余/假数据面实现了彻底清理（移除 10 个未接入或虚胖模块、5 个静态假路由面板与 `/api/waveform/coupling-compare`，确认全部 `assets_fts` 写入仅限于 `Store` 与 `search.rebuild_fts`；Schema 保持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，特性开关收敛为 30 项）。目前版本 v0.5.0。

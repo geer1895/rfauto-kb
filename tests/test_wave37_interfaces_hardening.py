@@ -173,7 +173,7 @@ def _seed_library(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
 
 # ------------------------------------------------------------------ features.py
 def test_all_30_feature_module_paths_resolvable() -> None:
-    assert len(BUILTIN_FEATURES) == 31
+    assert len(BUILTIN_FEATURES) == 30
     assert FEATURE_BY_ID["retrieval_xray"].module_path == "design_kb.search"
     assert FEATURE_BY_ID["sketch_search"].module_path == "design_kb.waveforms"
     missing = [

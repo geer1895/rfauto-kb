@@ -5,7 +5,6 @@ import test from 'node:test';
 import { DICT, setLang, t } from '../../src/design_kb/web_static/i18n.js';
 import { polarToXY } from '../../src/design_kb/web_static/view_antenna.js';
 import { heatmapCellColor, sketchPointsToMask } from '../../src/design_kb/web_static/view_lab.js';
-import { layoutScmDagNodes } from '../../src/design_kb/web_static/view_verify.js';
 import {
   buildPairedTrace,
   clampGamma,
@@ -357,8 +356,8 @@ test('i18n includes Loop Bench v6.2 keys and updated 31-feature copy in both zh 
   assert.match(DICT.en['guide.title'], /v6\.2/);
   assert.match(DICT.zh['lab.conceptTitle'], /v6\.2/);
   assert.match(DICT.en['lab.conceptTitle'], /v6\.2/);
-  assert.match(DICT.zh['lab.secFeatures'], /31/);
-  assert.match(DICT.en['lab.secFeatures'], /31/);
+  assert.match(DICT.zh['lab.secFeatures'], /30/);
+  assert.match(DICT.en['lab.secFeatures'], /30/);
   assert.match(DICT.en['curves.hygieneNorm'], /σ/);
 });
 
@@ -393,77 +392,17 @@ test('i18n Wave 1: 6-step spotlight, 3-step quickstart, 14-term glossary, toolti
   }
 });
 
-test('i18n includes Loop Bench v7.0 causal graph and coupling matrix keys in both zh and en', () => {
+test('i18n includes Loop Bench v7.0 causal graph keys in both zh and en', () => {
   const required = [
     'verify.causalTitle',
     'verify.causalBtnLoad',
     'verify.causalMetaIdle',
     'verify.causalSummary',
-    'verify.couplingTitle',
-    'verify.couplingBtnLoad',
-    'verify.couplingMetaIdle',
-    'verify.couplingSummary',
     'tip.wilsonLcb',
-    'tip.couplingMatrix',
   ];
   for (const key of required) {
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
-  }
-});
-
-test('i18n includes Loop Bench v8.0 SCM, paper graph, and self-play review keys in both zh and en', () => {
-  const required = [
-    'verify.scmTitle',
-    'verify.scmBtnRun',
-    'verify.scmMetaIdle',
-    'verify.scmSummary',
-    'verify.paperTitle',
-    'verify.paperBtnLoad',
-    'verify.paperMetaIdle',
-    'verify.paperSummary',
-    'verify.selfplayTitle',
-    'verify.selfplayBtnLoad',
-    'verify.selfplayMetaIdle',
-    'verify.selfplaySummary',
-    'tip.scmDo',
-    'tip.paperGraph',
-    'tip.selfplayReview',
-  ];
-  for (const key of required) {
-    assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
-    assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
-  }
-});
-
-test('layoutScmDagNodes renders 100% of mixed int/string/null tier nodes (W17 blank-SVG regression)', () => {
-  const nodes = [
-    { id: 'arm_len_mm', tier: 0 },
-    { id: 'er_eff', tier: 0, tier_name: 'stackup' },
-    { id: 'w_arm_mm', tier: null },
-    { id: 'il_db', tier: 1 },
-    { id: 's11_db', tier: null },
-    { id: 'margin_db', tier: 'spec_margin' },
-  ];
-  const edges = [
-    { src: 'arm_len_mm', dst: 's11_db' },
-    { src: 'w_arm_mm', dst: 's11_db' },
-    { src: 'w_arm_mm', dst: 'il_db' },
-    { src: 's11_db', dst: 'margin_db' },
-    { src: 'il_db', dst: 'margin_db' },
-  ];
-  const { positions, columns } = layoutScmDagNodes(nodes, edges, 480, 180);
-  assert.equal(positions.size, nodes.length, 'every node must receive coordinates even when tier is null');
-  assert.equal(columns.length >= 2, true);
-  for (const n of nodes) {
-    const p = positions.get(n.id);
-    assert.ok(p, `missing position for ${n.id}`);
-    assert.equal(Number.isFinite(p.x), true);
-    assert.equal(Number.isFinite(p.y), true);
-  }
-  // Confirm edges resolve cleanly to non-null endpoints.
-  for (const e of edges) {
-    assert.ok(positions.get(e.src) && positions.get(e.dst));
   }
 });
 

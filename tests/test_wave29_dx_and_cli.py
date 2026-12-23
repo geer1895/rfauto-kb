@@ -312,8 +312,6 @@ def test_wave29_service_and_cli_commands(tmp_path: Path) -> None:
         assert "Peer Public Guide" in titles
         assert "Peer Secret NDA" not in titles
 
-        dd = service.duckdb_analytics_report(store, use_duckdb=False, template=meta["template"])
-        assert dd["ok"] is True and dd["backend"] == "sqlite_fallback"
     finally:
         store.close()
 

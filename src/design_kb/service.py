@@ -962,46 +962,22 @@ def wave_fingerprint(
     mode: str = "auto",
     max_poles: int = 6,
     max_zeros: int = 6,
-    include_vf: bool = False,
-    include_coupling_matrix: bool = False,
 ) -> dict[str, Any]:
     """Extract or retrieve a dominant pole/Q/zero rational fingerprint."""
     from .rational_fingerprint import (
-        extract_coupling_matrix_n2,
         extract_rational_fingerprint,
         extract_rational_from_touchstone,
-        fit_complex_loewner_vf,
     )
 
     candidate = Path(target)
     if candidate.is_file():
-        fp = extract_rational_from_touchstone(
+        return extract_rational_from_touchstone(
             candidate,
             port_pair=port_pair,
             mode=mode,
             max_poles=max_poles,
             max_zeros=max_zeros,
         )
-        if include_vf or include_coupling_matrix:
-            try:
-                from .waveform_features import load_multiport_curves
-
-                mp = load_multiport_curves(candidate)
-                s_comp = mp.get("s_params_complex") or {}
-                if include_vf:
-                    key = f"s{port_pair[0]}{port_pair[1]}"
-                    s_seq = s_comp.get(key) or s_comp.get("s21") or s_comp.get("s11")
-                    if s_seq:
-                        fp["complex_vf"] = fit_complex_loewner_vf(
-                            mp["freqs_hz"], s_seq, order=max(2, min(max_poles, 6))
-                        )
-                if include_coupling_matrix and "s11" in s_comp and "s21" in s_comp:
-                    fp["coupling_matrix"] = extract_coupling_matrix_n2(
-                        mp["freqs_hz"], s_comp["s11"], s_comp["s21"]
-                    )
-            except Exception as exc:
-                fp["advanced_fit_error"] = f"{type(exc).__name__}: {exc}"[:200]
-        return fp
     if store is None:
         raise FileNotFoundError(f"Touchstone file not found: {target}")
 
@@ -1587,19 +1563,6 @@ def models_doctor_report(config: Any) -> dict[str, Any]:
     return {"ok": True, **report}
 
 
-def duckdb_analytics_report(
-    store: Store,
-    *,
-    use_duckdb: bool = False,
-    template: str | None = None,
-) -> dict[str, Any]:
-    """Compute per-template facet analytics via optional read-only DuckDB or SQLite fallback."""
-    from .duckdb_bridge import facet_analytics_summary
-
-    report = facet_analytics_summary(store, use_duckdb=use_duckdb, template=template)
-    return {"ok": True, **report}
-
-
 # ------------------------------------------------------------------ Wave 34 facades
 
 
@@ -1732,7 +1695,6 @@ def run_bench(
     home: Path | str | None,
     *,
     queries: tuple[str, ...] | list[str] | None = None,
-    include_duckdb: bool = True,
     include_manifold: bool = True,
     include_knowledge_gap: bool = True,
     iterations: int = 3,
@@ -1747,7 +1709,6 @@ def run_bench(
         report = run_library_bench(
             store,
             queries=queries,
-            include_duckdb=include_duckdb,
             include_manifold=include_manifold,
             include_knowledge_gap=include_knowledge_gap,
             iterations=iterations,

@@ -458,7 +458,6 @@ def register(
     def bench_cmd(
         ctx: typer.Context,
         iterations: Annotated[int, typer.Option("--iterations", help="Timing iterations per probe.")] = 3,
-        no_duckdb: Annotated[bool, typer.Option("--no-duckdb", help="Skip DuckDB vs SQLite benchmark.")] = False,
         no_manifold: Annotated[bool, typer.Option("--no-manifold", help="Skip EM manifold benchmark.")] = False,
         no_gap: Annotated[bool, typer.Option("--no-gap", help="Skip knowledge-gap benchmark.")] = False,
         json_output: JsonFlag = False,
@@ -472,7 +471,6 @@ def register(
         try:
             report = run_bench(
                 target_home,
-                include_duckdb=not no_duckdb,
                 include_manifold=not no_manifold,
                 include_knowledge_gap=not no_gap,
                 iterations=iterations,
@@ -786,8 +784,8 @@ def register(
         port: Annotated[int, typer.Option("--port", help="http only.")] = 8765,
         profile: Annotated[
             str,
-            typer.Option("--profile", help="Tool profile: compact (7 core tools) | full (all tools)."),
-        ] = "full",
+            typer.Option("--profile", help="Tool profile: compact (7 core tools, default) | full (all tools)."),
+        ] = "compact",
         print_config: Annotated[
             bool, typer.Option("--print-config", help="Print a client registration snippet and exit.")
         ] = False,

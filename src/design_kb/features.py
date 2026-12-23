@@ -289,15 +289,6 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         description_zh="跨多个已挂载的本地 design-kb 库执行只读联邦查询。",
     ),
     FeatureSpec(
-        feature_id="duckdb_analytics",
-        category="performance",
-        default_enabled=False,
-        requires_extras=("duckdb",),
-        module_path="design_kb.duckdb_bridge",
-        description_en="Accelerate large analytical aggregations over library tables with DuckDB.",
-        description_zh="使用 DuckDB 加速库内大规模分析聚合查询。",
-    ),
-    FeatureSpec(
         feature_id="muvera_fde",
         category="retrieval",
         default_enabled=False,

@@ -983,11 +983,6 @@ def register(app: typer.Typer) -> None:
         mode: Annotated[str, typer.Option("--mode", help="Mode: auto | s11 | s21.")] = "auto",
         max_poles: Annotated[int, typer.Option("--max-poles", help="Maximum resonant poles.")] = 6,
         max_zeros: Annotated[int, typer.Option("--max-zeros", help="Maximum transmission zeros.")] = 6,
-        include_vf: Annotated[bool, typer.Option("--vf", help="Run complex Sanathanan-Koerner/VF pole-zero fit.")] = False,
-        include_coupling: Annotated[
-            bool,
-            typer.Option("--coupling-matrix", help="Extract folded N+2 coupling matrix M_ij."),
-        ] = False,
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print fingerprint as JSON.")] = True,
     ) -> None:
         """Extract dominant poles, loaded Q, and finite transmission zeros for an S-parameter sweep."""
@@ -1011,8 +1006,6 @@ def register(app: typer.Typer) -> None:
                     mode=mode,
                     max_poles=max_poles,
                     max_zeros=max_zeros,
-                    include_vf=include_vf,
-                    include_coupling_matrix=include_coupling,
                 )
             else:
                 report = run_wave_fingerprint(
@@ -1022,8 +1015,6 @@ def register(app: typer.Typer) -> None:
                     mode=mode,
                     max_poles=max_poles,
                     max_zeros=max_zeros,
-                    include_vf=include_vf,
-                    include_coupling_matrix=include_coupling,
                 )
         except (KeyError, FileNotFoundError, ValueError) as exc:
             typer.secho(str(exc), err=True)

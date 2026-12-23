@@ -163,12 +163,12 @@ def _make_synthetic_store(tmp_path: Path) -> tuple[Store, dict[str, str]]:
 
 
 def test_wave34_features_30_total_and_env_overrides() -> None:
-    assert len(BUILTIN_FEATURES) == 31
-    assert len(FEATURE_BY_ID) == 31
+    assert len(BUILTIN_FEATURES) == 30
+    assert len(FEATURE_BY_ID) == 30
     default_on = {s.feature_id for s in BUILTIN_FEATURES if s.default_enabled}
     default_off = {s.feature_id for s in BUILTIN_FEATURES if not s.default_enabled}
     assert len(default_on) == 20
-    assert len(default_off) == 11
+    assert len(default_off) == 10
     assert {
         "sibling_drilldown",
         "solver_convergence",
@@ -203,10 +203,10 @@ def test_orchestrator_manifest_without_and_with_store(tmp_path: Path) -> None:
     assert round_trip["zero_external_rfauto_import"] is True
     assert round_trip["entry_points"]["rfauto.hooks"] == "kb"
     assert round_trip["entry_points"]["rfauto.candidate_gates"] == "rfauto_kb"
-    assert round_trip["features"]["total"] == 31
+    assert round_trip["features"]["total"] == 30
     assert round_trip["features"]["enabled_count"] == 20
     assert round_trip["features"]["default_on"] == 20
-    assert round_trip["features"]["default_off"] == 11
+    assert round_trip["features"]["default_off"] == 10
     assert round_trip["mcp"]["full_tool_count"] >= 44
     assert round_trip["mcp"]["compact_tool_count"] == 7
     assert len(round_trip["mcp"]["tools"]) == round_trip["mcp"]["full_tool_count"]
@@ -330,7 +330,6 @@ def test_run_library_bench(tmp_path: Path) -> None:
     try:
         res = run_library_bench(
             store,
-            include_duckdb=True,
             include_manifold=True,
             include_knowledge_gap=True,
             iterations=2,
@@ -343,7 +342,7 @@ def test_run_library_bench(tmp_path: Path) -> None:
         assert res["iterations"] == 2
 
         timings = res["timings"]
-        for key in ("fts_search", "em_manifold", "knowledge_gap", "duckdb_vs_sqlite"):
+        for key in ("fts_search", "em_manifold", "knowledge_gap"):
             assert key in timings
             entry = timings[key]
             assert entry["status"] == "ok"

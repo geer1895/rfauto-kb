@@ -234,16 +234,11 @@ def analyze_knowledge_gaps(
     allow_fake: bool = False,
     top_recommendations: int = 8,
     sparse_threshold: int = 5,
-    use_duckdb: bool = False,
 ) -> dict[str, Any]:
     """Analyze facet coverage, cross-fidelity gaps, and parameter voids.
 
     Uses exact SQL counts over ``design_facets``. Fake facets
     (``fidelity_tier == 'fake'``) are excluded unless ``allow_fake=True``.
-    When ``use_duckdb=True``, delegates the ``(template, band, substrate)``
-    aggregation to :func:`design_kb.duckdb_bridge.duckdb_knowledge_gap_agg`
-    (which auto-routes back to SQLite for small tables or when DuckDB is
-    unavailable).
     """
     tpl_filter = (template or "").strip()
     threshold = max(1, int(sparse_threshold))
@@ -260,8 +255,6 @@ def analyze_knowledge_gaps(
             "derived": True,
             "not_a_solver_result": True,
         }
-        if use_duckdb:
-            empty_missing["analytics_backend"] = "sqlite_fallback"
         return empty_missing
 
     scope_clauses: list[str] = []
@@ -281,8 +274,6 @@ def analyze_knowledge_gaps(
                 "derived": True,
                 "not_a_solver_result": True,
             }
-            if use_duckdb:
-                empty_result["analytics_backend"] = "sqlite_fallback"
             return empty_result
         clause, vals = _in_clause("template", matched_tpls)
         scope_clauses.append(clause)
@@ -293,50 +284,35 @@ def analyze_knowledge_gaps(
     if not allow_fake:
         active_clauses.append(f"NOT ({_FAKE_EXPR})")
 
-    analytics_backend: str | None = None
-    if use_duckdb:
-        from .duckdb_bridge import duckdb_knowledge_gap_agg
-
-        agg = duckdb_knowledge_gap_agg(
-            store,
-            template=tpl_filter or None,
-            allow_fake=allow_fake,
-            use_duckdb=True,
-        )
-        n_excluded_fake = int(agg["n_excluded_fake"])
-        n_real_facets = int(agg["n_real_facets"])
-        cell_rows = agg["rows"]
-        analytics_backend = str(agg["backend"])
+    # Exact fake count within the requested scope.
+    if allow_fake:
+        n_excluded_fake = 0
     else:
-        # Exact fake count within the requested scope.
-        if allow_fake:
-            n_excluded_fake = 0
-        else:
-            fake_clauses = [*scope_clauses, _FAKE_EXPR]
-            fake_sql = f"SELECT COUNT(*) FROM design_facets WHERE {' AND '.join(fake_clauses)}"
-            n_excluded_fake = int(store.conn.execute(fake_sql, scope_params).fetchone()[0])
+        fake_clauses = [*scope_clauses, _FAKE_EXPR]
+        fake_sql = f"SELECT COUNT(*) FROM design_facets WHERE {' AND '.join(fake_clauses)}"
+        n_excluded_fake = int(store.conn.execute(fake_sql, scope_params).fetchone()[0])
 
-        where_sql = f"WHERE {' AND '.join(active_clauses)}" if active_clauses else ""
-        n_real_facets = int(
-            store.conn.execute(f"SELECT COUNT(*) FROM design_facets {where_sql}", active_params).fetchone()[0]
-        )
+    where_sql = f"WHERE {' AND '.join(active_clauses)}" if active_clauses else ""
+    n_real_facets = int(
+        store.conn.execute(f"SELECT COUNT(*) FROM design_facets {where_sql}", active_params).fetchone()[0]
+    )
 
-        matrix_sql = f"""
-            SELECT
-                COALESCE(NULLIF(TRIM(template), ''), '(unspecified)') AS tpl,
-                COALESCE(NULLIF(TRIM(band), ''), '(unspecified)') AS bnd,
-                COALESCE(NULLIF(TRIM(substrate), ''), '(unspecified)') AS sub,
-                COUNT(*) AS total_real,
-                SUM(CASE WHEN {_OPENEMS_EXPR} THEN 1 ELSE 0 END) AS openems_count,
-                SUM(CASE WHEN {_HIGH_FID_EXPR} THEN 1 ELSE 0 END) AS high_fidelity_count,
-                SUM(CASE WHEN {_MEASURED_EXPR} THEN 1 ELSE 0 END) AS measured_count,
-                SUM(CASE WHEN feasible = 1 THEN 1 ELSE 0 END) AS feasible_count
-            FROM design_facets
-            {where_sql}
-            GROUP BY tpl, bnd, sub
-            ORDER BY total_real DESC, tpl ASC, bnd ASC, sub ASC
-        """
-        cell_rows = store.conn.execute(matrix_sql, active_params).fetchall()
+    matrix_sql = f"""
+        SELECT
+            COALESCE(NULLIF(TRIM(template), ''), '(unspecified)') AS tpl,
+            COALESCE(NULLIF(TRIM(band), ''), '(unspecified)') AS bnd,
+            COALESCE(NULLIF(TRIM(substrate), ''), '(unspecified)') AS sub,
+            COUNT(*) AS total_real,
+            SUM(CASE WHEN {_OPENEMS_EXPR} THEN 1 ELSE 0 END) AS openems_count,
+            SUM(CASE WHEN {_HIGH_FID_EXPR} THEN 1 ELSE 0 END) AS high_fidelity_count,
+            SUM(CASE WHEN {_MEASURED_EXPR} THEN 1 ELSE 0 END) AS measured_count,
+            SUM(CASE WHEN feasible = 1 THEN 1 ELSE 0 END) AS feasible_count
+        FROM design_facets
+        {where_sql}
+        GROUP BY tpl, bnd, sub
+        ORDER BY total_real DESC, tpl ASC, bnd ASC, sub ASC
+    """
+    cell_rows = store.conn.execute(matrix_sql, active_params).fetchall()
 
     coverage_matrix: list[dict[str, Any]] = []
     bands_set: set[str] = set()
@@ -499,8 +475,6 @@ def analyze_knowledge_gaps(
         "derived": True,
         "not_a_solver_result": True,
     }
-    if use_duckdb and analytics_backend is not None:
-        result["analytics_backend"] = analytics_backend
     return result
 
 

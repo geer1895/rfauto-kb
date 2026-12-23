@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sqlite3
 import warnings
@@ -19,26 +18,12 @@ from design_kb.datasheet_compare import (
     _relative_spread,
     compare_parts,
 )
-from design_kb.duckdb_bridge import (
-    _matching_raw_templates as ddb_matching_templates,
-)
-from design_kb.duckdb_bridge import (
-    cross_query_external_table,
-    duckdb_knowledge_gap_agg,
-    facet_analytics_summary,
-)
 from design_kb.em_manifold import (
     _project_candidate_tuple,
     project_em_point,
     search_em_manifold,
 )
 from design_kb.failure_radar import _derive_symptoms, build_failure_radar
-from design_kb.knowledge_gap import (
-    _matching_raw_templates as kg_matching_templates,
-)
-from design_kb.knowledge_gap import (
-    analyze_knowledge_gaps,
-)
 from design_kb.multi_head import SparseInvertedIndex, muvera_encode_passages
 from design_kb.muvera import MUVERAConfig, MUVERAEncoder, fde_rank
 from design_kb.rational_fingerprint import (
@@ -422,64 +407,6 @@ def test_datasheet_compare_hardening(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------------------
 # 7. duckdb_bridge.py & 8. knowledge_gap.py
-# ---------------------------------------------------------------------------
-
-
-def test_duckdb_bridge_and_knowledge_gap_hardening(tmp_path: Path) -> None:
-    bare = _BareStore(tmp_path / "bare_ddb.sqlite")
-    try:
-        fa = facet_analytics_summary(bare, use_duckdb=True)  # type: ignore[arg-type]
-        assert fa["total_facets"] == 0
-        assert fa["derived"] is True
-        assert fa["not_a_solver_result"] is True
-
-        kg_agg = duckdb_knowledge_gap_agg(bare, use_duckdb=True)  # type: ignore[arg-type]
-        assert kg_agg["rows"] == []
-        assert kg_agg["derived"] is True
-        assert kg_agg["not_a_solver_result"] is True
-
-        csv_file = tmp_path / "ext.csv"
-        csv_file.write_text("template,note\nfilter,ok\n", encoding="utf-8")
-        cq = cross_query_external_table(bare, csv_file, use_duckdb=False)  # type: ignore[arg-type]
-        assert cq["rows"] == []
-        assert cq["derived"] is True
-        assert cq["not_a_solver_result"] is True
-
-        kg_bare = analyze_knowledge_gaps(bare, sparse_threshold=0)  # type: ignore[arg-type]
-        assert kg_bare["gaps"] == []
-        assert kg_bare["sparse_threshold"] == 1
-        assert kg_bare["derived"] is True
-        assert kg_bare["not_a_solver_result"] is True
-    finally:
-        bare.close()
-
-    store = Store.open(tmp_path / "kg.sqlite")
-    try:
-        for i, val in enumerate((-1e308, 0.9e308, 1e308)):
-            store.conn.execute(
-                "INSERT INTO design_facets (asset_id, kind, template, band, substrate, params_json, updated_at) "
-                "VALUES (?, 'design_point', 'patch', '2.4GHz', 'FR4', ?, ?)",
-                (f"a{i}", json.dumps({"w_mm": val}), _NOW),
-            )
-        store.conn.commit()
-
-        assert ddb_matching_templates(store, "---") == []
-        assert kg_matching_templates(store, "---") == []
-
-        kg_dash = analyze_knowledge_gaps(store, template="---", sparse_threshold=0)
-        assert kg_dash["gaps"] == []
-        assert kg_dash["sparse_threshold"] == 1
-
-        kg_ext = analyze_knowledge_gaps(store)
-        serialized = json.dumps(kg_ext, allow_nan=False)
-        assert serialized
-        assert any(g["gap_type"] == "parameter_void" for g in kg_ext["gaps"])
-    finally:
-        store.close()
-
-
-# ---------------------------------------------------------------------------
-# 9. em_manifold.py
 # ---------------------------------------------------------------------------
 
 

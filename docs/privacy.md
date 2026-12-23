@@ -82,34 +82,3 @@ keep machine details out of the open-source tree; the release documents
   `dkb extract` sends up to 12,000 characters of a passage. If your endpoint
   is hosted elsewhere, that content leaves the machine — that is the one
   channel out, and it exists only when you configure it.
-
-## `.rfkb-pack v4` Security Whitepaper (`v3.0.0rc1`)
-
-`design_kb.federated_privacy` implements a pure-stdlib, tamper-proof,
-privacy-preserving exchange archive (`rfkb.pack.v4`, zero new mandatory
-dependencies) backed by RFC 8032 Ed25519 (`design_kb.ed25519_pure`) and
-verified against five adversarial attack classes (`tests/test_wave_w20_privacy_attacks.py`):
-
-1. **k-Anonymity & Differencing Defense (`k_min >= 5`)**: exports group records
-   by quasi-identifiers `(template, band_bucket, substrate_family)`, reject any
-   `k_min < 5` (including `bool` inputs), suppress entire buckets smaller than
-   `k_min`, and recursively strip dimensional physical keys and path/identifier
-   fields (`strip_dimensional_fields`, `dimensionless_only=True`).
-2. **`(epsilon, delta)`-DP Budget Accounting (`PrivacyBudgetLedger`)**: injects
-   calibrated Laplace (`delta = 0`) or Gaussian (`delta > 0`) noise and checks
-   cumulative spend **before** writing any file. Exhausting either epsilon or
-   delta raises `PrivacyBudgetExceededError` with **0 bytes written**.
-3. **Ed25519 Authenticity & Archive Hardening (`verify_rfkb_pack_v4`)**:
-   verifies 32-byte public key and 64-byte signature lengths, enforces
-   `signed_member == "manifest.json"`, requires `aggregates.json` in
-   `manifest["files"]`, validates SHA-256 and byte sizes of every member, and
-   rejects duplicate member names, unexpected extras, and zip-slip traversal
-   paths (`is_safe_rfpack_path`). Any failed check raises `PackVerificationError`
-   with zero rows written to `pack_priors`.
-4. **Dual-Layer `roots.nda = 1` Isolation**: SQL `NOT EXISTS` filters plus
-   in-memory `nda_asset_ids(store)` guards exclude NDA assets across
-   `export_rfkb_pack_v4`, `export_pack`, `physics_factory_index`, and
-   `lineage_calibration_bridge` (`0` leaked bytes verified).
-5. **Residual Secret Scrub & 0-Byte Write Refusal**: `clean_and_scan` runs
-   before atomic archive replacement; any residual finding raises
-   `RuntimeError` and leaves zero bytes on disk without echoing raw secrets.

@@ -296,7 +296,7 @@ def test_design_and_waveform_cli_commands(tmp_path: Path, data: Path) -> None:
 
 def test_mcp_cli_profile_option(tmp_path: Path) -> None:
     home = tmp_path / "lib"
-    cfg = _json(run(home, "mcp", "--profile", "compact", "--print-config"))
+    cfg = _json(run(home, "mcp", "--profile", "full", "--print-config"))
     assert "--profile" in cfg["mcpServers"]["design-kb"]["args"]
-    assert "compact" in cfg["mcpServers"]["design-kb"]["args"]
+    assert "full" in cfg["mcpServers"]["design-kb"]["args"]
     run(home, "mcp", "--profile", "invalid", "--print-config", expect=2)

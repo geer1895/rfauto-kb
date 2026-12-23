@@ -25,7 +25,7 @@ from .contract_bridge import is_contract_verified
 from .security import clean_and_scan, patterns_run
 from .store import Store
 
-_SUPPORTED_FORMATS = frozenset({"sft", "dpo", "grpo", "rlvr", "step_prm", "prm_dpo"})
+_SUPPORTED_FORMATS = frozenset({"sft", "dpo"})
 _CANDIDATE_KINDS = (
     "verified_design",
     "design_point",
@@ -514,161 +514,6 @@ def _build_dpo_record(
     }
 
 
-def _certificate_weight(fields: Mapping[str, Any]) -> float:
-    """Derive a deterministic verifier confidence weight in ``[0.25, 1.0]`` from ``accuracy_certificate``."""
-    cert = fields.get("accuracy_certificate")
-    if not isinstance(cert, Mapping):
-        return 0.65
-    if cert.get("converged") is False or cert.get("ok") is False:
-        return 0.25
-    res = _is_finite_number(
-        cert.get("rel_residual", cert.get("residual", cert.get("max_abs_err", cert.get("max_err"))))
-    )
-    if res is not None:
-        if res <= 1e-6:
-            return 1.0
-        if res <= 1e-4:
-            return 0.9
-        if res <= 1e-2:
-            return 0.75
-        return 0.5
-    if cert.get("converged") is True or cert.get("ok") is True:
-        return 0.95
-    return 0.7
-
-
-def _extract_exit_code_and_margin(
-    entry: Mapping[str, Any],
-    fields: Mapping[str, Any],
-) -> tuple[int, float | None]:
-    """Extract deterministic verifier ``exit_code`` and continuous ``margin_db`` (if recorded)."""
-    audit = fields.get("contract_audit") if isinstance(fields.get("contract_audit"), Mapping) else {}
-    raw_ec = audit.get("exit_code", fields.get("exit_code"))
-    exit_code: int
-    if isinstance(raw_ec, int) and not isinstance(raw_ec, bool):
-        exit_code = raw_ec
-    elif entry.get("is_refuted"):
-        # Passivity violations map to hard exit_code 2; other failures to 1.
-        exit_code = 2 if _classify_failure_mode(entry) == "passivity_violation" else 1
-    else:
-        exit_code = 0
-
-    margin_db = _is_finite_number(audit.get("margin_db", fields.get("margin_db")))
-    if margin_db is None:
-        cr = fields.get("causal_receipt")
-        if isinstance(cr, Mapping):
-            margin_db = _is_finite_number(cr.get("margin_after_db", cr.get("margin_gain_db")))
-    return exit_code, margin_db
-
-
-def _compute_rlvr_reward(
-    entry: Mapping[str, Any],
-    *,
-    exit_code: int,
-    margin_db: float | None,
-    cert_weight: float,
-) -> float:
-    """Compute a bounded deterministic reward in ``[-1.0, 1.0]`` with hard violation penalty."""
-    if exit_code == 2 or entry.get("is_refuted") or _classify_failure_mode(entry) == "passivity_violation":
-        return -1.0
-    if margin_db is not None:
-        return round(cert_weight * max(-0.9, min(1.0, math.tanh(margin_db / 5.0))), 6)
-    if entry.get("is_verified"):
-        return round(cert_weight * 0.6, 6)
-    return 0.0
-
-
-def _classify_difficulty_tier(rollouts: list[Mapping[str, Any]]) -> str:
-    """Assign a deterministic curriculum difficulty tier for a GRPO/RLVR prompt group."""
-    for r in rollouts:
-        if r.get("exit_code") == 2 or r.get("failure_mode") == "passivity_violation":
-            return "hard"
-        if r.get("n_params", 0) >= 5 or r.get("n_failed_checks", 0) >= 2:
-            return "hard"
-    for r in rollouts:
-        if r.get("is_refuted") or r.get("n_params", 0) >= 3 or r.get("has_causal_receipt"):
-            return "medium"
-    return "easy"
-
-
-def _build_grpo_rollout(
-    entry: Mapping[str, Any],
-    *,
-    notes: list[dict[str, Any]],
-    include_notes: bool,
-) -> dict[str, Any]:
-    """Build one 6-stage closed-loop repair rollout record strictly from recorded evidence."""
-    fields = entry.get("_raw_fields") if isinstance(entry.get("_raw_fields"), Mapping) else {}
-    cert_w = _certificate_weight(fields)
-    exit_code, margin_db = _extract_exit_code_and_margin(entry, fields)
-    failure_mode = _classify_failure_mode(entry) if entry.get("is_refuted") else None
-    reward = _compute_rlvr_reward(
-        entry, exit_code=exit_code, margin_db=margin_db, cert_weight=cert_w
-    )
-    cr = fields.get("causal_receipt") if isinstance(fields.get("causal_receipt"), Mapping) else {}
-    delta_params = cr.get("delta_params") if isinstance(cr.get("delta_params"), Mapping) else {}
-    action_key = str(cr.get("action_key") or "").strip() or None
-    symptom_code = str(cr.get("symptom_code") or "").strip() or None
-    note_claims = [n["claim"] for n in notes[:3] if n.get("claim")] if include_notes else []
-
-    steps = [
-        {
-            "stage": "spec",
-            "template_family": entry["template_family"],
-            "band": entry["band"],
-            "substrate": entry["substrate"],
-        },
-        {
-            "stage": "solve",
-            "solver": entry["solver"],
-            "fidelity_tier": entry["fidelity_tier"],
-            "params": entry["params"],
-            "metrics": entry["metrics"],
-            "certificate_weight": cert_w,
-        },
-        {
-            "stage": "root_cause",
-            "failed_checks": list(entry.get("failed_checks") or ()),
-            "root_causes": list(entry.get("root_causes") or ()),
-            "failure_mode": failure_mode,
-            "exit_code": exit_code,
-        },
-        {
-            "stage": "kb_diagnosis",
-            "causal_symptom": symptom_code,
-            "action_key": action_key,
-            "notes": note_claims,
-        },
-        {
-            "stage": "fix",
-            "action_key": action_key,
-            "delta_params": dict(delta_params),
-        },
-        {
-            "stage": "verify",
-            "passed": bool(entry.get("is_verified")) and exit_code == 0,
-            "margin_db": margin_db,
-            "exit_code": exit_code,
-            "verification_basis": list(entry.get("verification_basis") or ()),
-        },
-    ]
-    return {
-        "steps": steps,
-        "reward": reward,
-        "group_advantage": 0.0,  # filled during group normalization
-        "certificate_weight": cert_w,
-        "exit_code": exit_code,
-        "margin_db": margin_db,
-        "failure_mode": failure_mode,
-        "is_refuted": bool(entry.get("is_refuted")),
-        "has_causal_receipt": bool(cr),
-        "n_params": len(entry.get("params") or {}),
-        "n_failed_checks": len(entry.get("failed_checks") or ()),
-        "source_asset_ids": list(entry.get("source_asset_ids") or ()),
-        "receipt_ids": [str(cr["receipt_id"])] if cr.get("receipt_id") else [],
-    }
-
-
 def _collect_records(
     store: Store,
     *,
@@ -679,7 +524,6 @@ def _collect_records(
     include_notes: bool,
     dedupe: bool = True,
     stratify_dpo: bool = True,
-    group_size: int = 4,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     nda_ids = _nda_asset_ids(store)
     promotions = _load_promotions(store)
@@ -879,89 +723,6 @@ def _collect_records(
             })
             if limit is not None and len(records) >= limit:
                 break
-    elif fmt in ("grpo", "rlvr"):
-        groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for entry in classified:
-            gkey = (str(entry["template_family"]).lower(), str(entry["band"]).lower())
-            groups.setdefault(gkey, []).append(entry)
-
-        eff_group_size = max(1, min(int(group_size), 32))
-        diff_counts: Counter[str] = Counter()
-        total_rollouts = 0
-        hard_penalty_count = 0
-
-        for (_tpl_k, _band_k), entries_in_group in sorted(groups.items()):
-            # Build rollouts keeping both verified and refuted/failed candidates for reward contrast.
-            raw_rollouts: list[dict[str, Any]] = []
-            for entry in entries_in_group:
-                if verified_only and not entry["is_verified"] and not entry["is_refuted"]:
-                    stats["excluded_unverified"] += 1
-                    continue
-                raw_rollouts.append(
-                    _build_grpo_rollout(entry, notes=entry["notes"], include_notes=include_notes)
-                )
-            if not raw_rollouts:
-                continue
-            # Sort deterministically: strongest verified + hard violations included in chunk.
-            raw_rollouts.sort(key=lambda r: (-float(r["reward"]), (r["source_asset_ids"] or [""])[0]))
-            for start in range(0, len(raw_rollouts), eff_group_size):
-                chunk = raw_rollouts[start : start + eff_group_size]
-                rewards = [float(r["reward"]) for r in chunk]
-                mean_r = sum(rewards) / len(rewards)
-                var_r = sum((rv - mean_r) ** 2 for rv in rewards) / len(rewards)
-                std_r = math.sqrt(var_r)
-                for r in chunk:
-                    adv = (float(r["reward"]) - mean_r) / (std_r + 1e-8) if std_r > 0.0 else 0.0
-                    r["group_advantage"] = round(adv, 6)
-                    if r["reward"] <= -1.0:
-                        hard_penalty_count += 1
-                diff_tier = _classify_difficulty_tier(chunk)
-                diff_counts[diff_tier] += 1
-                total_rollouts += len(chunk)
-                # Strip internal helper keys before emission.
-                emitted_rollouts = [
-                    {
-                        "steps": r["steps"],
-                        "reward": r["reward"],
-                        "group_advantage": r["group_advantage"],
-                        "certificate_weight": r["certificate_weight"],
-                        "exit_code": r["exit_code"],
-                        "margin_db": r["margin_db"],
-                        "failure_mode": r["failure_mode"],
-                        "source_asset_ids": r["source_asset_ids"],
-                        "receipt_ids": r["receipt_ids"],
-                    }
-                    for r in chunk
-                ]
-                prompt_entry = entries_in_group[0]
-                all_sources = list(
-                    dict.fromkeys(aid for r in emitted_rollouts for aid in r["source_asset_ids"])
-                )
-                records.append({
-                    "schema_version": "1.0",
-                    "format": fmt,
-                    "prompt": _build_user_prompt(prompt_entry),
-                    "template_family": prompt_entry["template_family"],
-                    "band": prompt_entry["band"],
-                    "difficulty_tier": diff_tier,
-                    "group_size": len(emitted_rollouts),
-                    "mean_reward": round(mean_r, 6),
-                    "std_reward": round(std_r, 6),
-                    "rollouts": emitted_rollouts,
-                    "source_asset_ids": all_sources,
-                    "derived": True,
-                    "not_a_solver_result": True,
-                    "is_health_verdict": False,
-                })
-                if limit is not None and len(records) >= limit:
-                    break
-            if limit is not None and len(records) >= limit:
-                break
-
-        stats["group_count"] = len(records)
-        stats["total_rollouts"] = total_rollouts
-        stats["hard_penalty_count"] = hard_penalty_count
-        stats["difficulty_counts"] = dict(sorted(diff_counts.items()))
     else:  # dpo
         by_tpl: dict[str, list[dict[str, Any]]] = {}
         for entry in classified:
@@ -1090,165 +851,16 @@ def _collect_records(
     return records, stats
 
 
-def _collect_step_prm_records(
-    store: Store,
-    *,
-    fmt: str,
-    template: str | None,
-    domain: str | None,
-    limit: int | None,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    from .step_prm import query_agent_episodes
-
-    stats: dict[str, Any] = {
-        "candidates_scanned": 0,
-        "excluded_nda": 0,
-        "excluded_unverified": 0,
-        "excluded_refuted": 0,
-        "excluded_template_mismatch": 0,
-        "deduped_count": 0,
-        "failure_mode_counts": {},
-    }
-    if not _table_exists(store, "agent_episodes") or not _table_exists(store, "episode_steps"):
-        return [], stats
-
-    rep = query_agent_episodes(
-        store,
-        domain=domain,
-        template=template,
-        include_steps=True,
-        include_nda_dirty=False,
-        limit=5000,
-    )
-    stats["excluded_nda"] = int(rep["n_nda_excluded"])
-    records: list[dict[str, Any]] = []
-
-    if fmt == "step_prm":
-        for ep in rep["episodes"]:
-            for step in ep.get("steps", []):
-                stats["candidates_scanned"] += 1
-                details = step.get("prm_details") if isinstance(step.get("prm_details"), Mapping) else {}
-                records.append({
-                    "schema_version": "1.0",
-                    "format": "step_prm",
-                    "episode_id": ep["episode_id"],
-                    "step_id": step["step_id"],
-                    "step_index": step["step_index"],
-                    "domain": ep["domain"],
-                    "template_family": ep["template"],
-                    "band": ep["band"],
-                    "action_kind": step["action_kind"],
-                    "tool_name": step["tool_name"],
-                    "input": step["input"],
-                    "output": step["output"],
-                    "signals": {
-                        "signal_physics": step["signal_physics"],
-                        "signal_margin_delta": step["signal_margin_delta"],
-                        "signal_schema": step["signal_schema"],
-                        "signal_provenance": step["signal_provenance"],
-                        "signal_safety": step["signal_safety"],
-                    },
-                    "step_prm_score": step["step_prm_score"],
-                    "hard_veto": bool(details.get("hard_veto", False)),
-                    "hard_veto_reasons": list(details.get("hard_veto_reasons", [])),
-                    "source_asset_ids": [step["evidence_asset_id"]] if step["evidence_asset_id"] else [],
-                    "derived": True,
-                    "not_a_solver_result": True,
-                    "is_health_verdict": False,
-                })
-                if limit is not None and len(records) >= limit:
-                    return records, stats
-    else:  # prm_dpo
-        grouped: dict[tuple[str, str], list[tuple[dict[str, Any], dict[str, Any]]]] = {}
-        for ep in rep["episodes"]:
-            for step in ep.get("steps", []):
-                stats["candidates_scanned"] += 1
-                key = (str(ep["domain"]).lower(), str(ep["template"]).lower())
-                grouped.setdefault(key, []).append((ep, step))
-        for (dom_k, tpl_k), items in sorted(grouped.items()):
-            if len(items) < 2:
-                continue
-            ranked = sorted(
-                items,
-                key=lambda pair: (-float(pair[1]["step_prm_score"]), str(pair[1]["step_id"])),
-            )
-            chosen_ep, chosen = ranked[0]
-            rejected_ep, rejected = ranked[-1]
-            c_score = float(chosen["step_prm_score"])
-            r_score = float(rejected["step_prm_score"])
-            if c_score <= r_score:
-                continue
-            srcs: list[str] = []
-            for aid in (chosen["evidence_asset_id"], rejected["evidence_asset_id"]):
-                if aid and aid not in srcs:
-                    srcs.append(aid)
-            c_det = chosen.get("prm_details") if isinstance(chosen.get("prm_details"), Mapping) else {}
-            r_det = rejected.get("prm_details") if isinstance(rejected.get("prm_details"), Mapping) else {}
-            records.append({
-                "schema_version": "1.0",
-                "format": "prm_dpo",
-                "domain": dom_k,
-                "template_family": tpl_k,
-                "prompt": f"Select the higher-reward {dom_k} step for template {tpl_k or 'general'}.",
-                "chosen": {
-                    "episode_id": chosen_ep["episode_id"],
-                    "step_id": chosen["step_id"],
-                    "action_kind": chosen["action_kind"],
-                    "tool_name": chosen["tool_name"],
-                    "input": chosen["input"],
-                    "output": chosen["output"],
-                    "signals": {
-                        "signal_physics": chosen["signal_physics"],
-                        "signal_margin_delta": chosen["signal_margin_delta"],
-                        "signal_schema": chosen["signal_schema"],
-                        "signal_provenance": chosen["signal_provenance"],
-                        "signal_safety": chosen["signal_safety"],
-                    },
-                    "hard_veto": bool(c_det.get("hard_veto", False)),
-                },
-                "rejected": {
-                    "episode_id": rejected_ep["episode_id"],
-                    "step_id": rejected["step_id"],
-                    "action_kind": rejected["action_kind"],
-                    "tool_name": rejected["tool_name"],
-                    "input": rejected["input"],
-                    "output": rejected["output"],
-                    "signals": {
-                        "signal_physics": rejected["signal_physics"],
-                        "signal_margin_delta": rejected["signal_margin_delta"],
-                        "signal_schema": rejected["signal_schema"],
-                        "signal_provenance": rejected["signal_provenance"],
-                        "signal_safety": rejected["signal_safety"],
-                    },
-                    "hard_veto": bool(r_det.get("hard_veto", False)),
-                    "hard_veto_reasons": list(r_det.get("hard_veto_reasons", [])),
-                },
-                "chosen_score": round(c_score, 6),
-                "rejected_score": round(r_score, 6),
-                "score_delta": round(c_score - r_score, 6),
-                "source_asset_ids": srcs,
-                "derived": True,
-                "not_a_solver_result": True,
-                "is_health_verdict": False,
-            })
-            if limit is not None and len(records) >= limit:
-                break
-
-    return records, stats
-
-
 def preview_trajectories(
     store: Store,
     *,
     format: str = "sft",
     verified_only: bool = True,
     template: str | None = None,
-    domain: str | None = None,
     limit: int = 10,
     include_notes: bool = True,
     dedupe: bool = True,
     stratify_dpo: bool = True,
-    group_size: int = 4,
 ) -> dict[str, Any]:
     """Return a sanitized read-only preview of exportable trajectories (writes nothing)."""
     fmt = format.strip().lower()
@@ -1257,22 +869,16 @@ def preview_trajectories(
             f"unsupported trajectory format {format!r} (expected one of {sorted(_SUPPORTED_FORMATS)})"
         )
     eff_limit = max(1, min(int(limit), 100))
-    if fmt in ("step_prm", "prm_dpo"):
-        records, stats = _collect_step_prm_records(
-            store, fmt=fmt, template=template, domain=domain, limit=eff_limit
-        )
-    else:
-        records, stats = _collect_records(
-            store,
-            fmt=fmt,
-            verified_only=verified_only,
-            template=template,
-            limit=eff_limit,
-            include_notes=include_notes,
-            dedupe=dedupe,
-            stratify_dpo=stratify_dpo,
-            group_size=group_size,
-        )
+    records, stats = _collect_records(
+        store,
+        fmt=fmt,
+        verified_only=verified_only,
+        template=template,
+        limit=eff_limit,
+        include_notes=include_notes,
+        dedupe=dedupe,
+        stratify_dpo=stratify_dpo,
+    )
     cleaned, findings = clean_and_scan(records)
     if findings:
         raise TrajectoryExportRefused(_format_refusal_message(findings))
@@ -1280,7 +886,6 @@ def preview_trajectories(
         "format": fmt,
         "verified_only": bool(verified_only),
         "template": template,
-        "domain": domain,
         "dedupe": bool(dedupe),
         "stratify_dpo": bool(stratify_dpo),
         "emitted": len(cleaned),
@@ -1300,14 +905,12 @@ def export_trajectories(
     format: str = "sft",
     verified_only: bool = True,
     template: str | None = None,
-    domain: str | None = None,
     limit: int | None = None,
     include_notes: bool = True,
     dedupe: bool = True,
     stratify_dpo: bool = True,
-    group_size: int = 4,
 ) -> dict[str, Any]:
-    """Export verified RF design trajectories (SFT/DPO/GRPO/RLVR/STEP_PRM/PRM_DPO) to JSONL."""
+    """Export verified RF design trajectories (SFT/DPO) to JSONL."""
     fmt = format.strip().lower()
     if fmt not in _SUPPORTED_FORMATS:
         raise ValueError(
@@ -1317,22 +920,16 @@ def export_trajectories(
         raise ValueError(f"limit must be >= 0, got {limit!r}")
 
     eff_limit = int(limit) if limit is not None else None
-    if fmt in ("step_prm", "prm_dpo"):
-        records, stats = _collect_step_prm_records(
-            store, fmt=fmt, template=template, domain=domain, limit=eff_limit
-        )
-    else:
-        records, stats = _collect_records(
-            store,
-            fmt=fmt,
-            verified_only=verified_only,
-            template=template,
-            limit=eff_limit,
-            include_notes=include_notes,
-            dedupe=dedupe,
-            stratify_dpo=stratify_dpo,
-            group_size=group_size,
-        )
+    records, stats = _collect_records(
+        store,
+        fmt=fmt,
+        verified_only=verified_only,
+        template=template,
+        limit=eff_limit,
+        include_notes=include_notes,
+        dedupe=dedupe,
+        stratify_dpo=stratify_dpo,
+    )
 
     cleaned, findings = clean_and_scan(records)
     if findings:
@@ -1363,7 +960,6 @@ def export_trajectories(
         "format": fmt,
         "verified_only": bool(verified_only),
         "template": template,
-        "domain": domain,
         "dedupe": bool(dedupe),
         "stratify_dpo": bool(stratify_dpo),
         "emitted": len(cleaned),

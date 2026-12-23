@@ -27,7 +27,6 @@ from pathlib import Path
 
 from design_kb import __version__, mcp_content, orchestrator
 from design_kb import causal_graph as cg
-from design_kb import duckdb_bridge as ddb
 from design_kb import engineering_assets as ea
 from design_kb import family_exchange as fx
 from design_kb.connectors.rfauto_helm import _RFPACK_V3_OPTIONAL_KEYS
@@ -84,16 +83,16 @@ def _insert_design_asset(
 
 
 def test_w7_version_deps_and_mcp_parity() -> None:
-    assert __version__ == "3.0.0rc1"
+    assert __version__ == "0.5.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "3.0.0rc1"
+    assert parsed["project"]["version"] == "0.5.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}
     assert dep_names == {"typer", "pyyaml"}
 
-    srv = build_server()
+    srv = build_server(profile="full")
     srv_tools = {t.name for t in srv._tool_manager.list_tools()}
     meta_tools = set(mcp_content.TOOL_META.keys())
     orch_tools = set(orchestrator._EXPLICIT_TOOL_CATEGORIES.keys())
@@ -263,51 +262,6 @@ def test_w7_engineering_asset_tables_seed_and_query(tmp_path: Path) -> None:
     store.close()
 
 
-def test_w7_duckdb_persistent_sync_and_fallback(tmp_path: Path, monkeypatch) -> None:
-    store = Store.open(tmp_path / "duck.sqlite3")
-    store.conn.execute(
-        """
-        INSERT INTO design_facets (
-            asset_id, kind, template, band, substrate, solver, fidelity_tier,
-            feasible, s11_min_db, s21_min_db, params_json, updated_at
-        ) VALUES ('a1', 'design_run', 'patch', '2.4GHz', 'FR4', 'helm', 'helm', 1, -18.5, -0.4, '{}', '2026-12-23T00:00:00+00:00')
-        """
-    )
-    store.commit()
-
-    analytics_dir = tmp_path / "analytics"
-    # Always verify clean fallback when duckdb is absent.
-    monkeypatch.setattr(ddb, "duckdb_available", lambda: False)
-    fb = ddb.sync_persistent_analytics(store, analytics_dir)
-    assert fb["synced"] is False
-    assert fb["backend"] == "sqlite_fallback"
-    assert fb["fallback_reason"] == "duckdb not installed"
-    assert fb["derived"] is True and fb["not_a_solver_result"] is True
-
-    q_fb = ddb.facet_analytics_summary(store, use_duckdb=True, analytics_dir=analytics_dir)
-    assert q_fb["backend"] == "sqlite_fallback"
-    assert q_fb["total_facets"] == 1
-
-    # Restore real availability probe; if duckdb+sqlite ext is present, verify persistent sync + skip.
-    monkeypatch.undo()
-    if ddb.duckdb_available():
-        sync1 = ddb.sync_persistent_analytics(store, analytics_dir, export_parquet=True)
-        if sync1["backend"] == "duckdb_persistent":
-            assert sync1["synced"] is True
-            assert Path(sync1["persistent_path"]).is_file()
-            if sync1["parquet_path"]:
-                assert Path(sync1["parquet_path"]).is_file()
-            sync2 = ddb.sync_persistent_analytics(store, analytics_dir, export_parquet=True)
-            assert sync2["synced"] is False and sync2["skipped_unchanged"] is True
-            q_pers = ddb.facet_analytics_summary(store, use_duckdb=True, analytics_dir=analytics_dir)
-            assert q_pers["backend"] == "duckdb_persistent"
-            assert q_pers["total_facets"] == 1
-        else:
-            assert sync1["backend"] == "sqlite_fallback"
-            assert sync1["fallback_reason"]
-    store.close()
-
-
 def test_w7_web_server_wal_rwlock_concurrent_reads(tmp_path: Path) -> None:
     lib_home = tmp_path / "web_lib"
     server, store = build_app(lib_home, host="127.0.0.1", port=0)
@@ -464,7 +418,6 @@ def test_w7_zero_optional_deps_import_isolation() -> None:
     for mod in (
         "design_kb.causal_graph",
         "design_kb.engineering_assets",
-        "design_kb.duckdb_bridge",
         "design_kb.family_exchange",
         "design_kb.web.server",
     ):

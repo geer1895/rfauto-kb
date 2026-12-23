@@ -426,14 +426,37 @@ def parse_arxiv_metadata(xml_or_dict: str | Mapping[str, Any]) -> list[dict[str,
 def extract_and_link_paper_graph(
     papers: Sequence[Mapping[str, Any]],
     *,
-    equations: Sequence[str] | None = None,
-    digitized_curve_ids: Sequence[str] | None = None,
-    repro_run_ids: Sequence[str] | None = None,
+    equations: Sequence[str | Mapping[str, Any]] | None = None,
+    digitized_curve_ids: Sequence[str | Mapping[str, Any]] | None = None,
+    repro_run_ids: Sequence[str | Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build a traceable 4-stage ``paper -> equation -> curve -> repro_run`` provenance graph."""
+    """Build a traceable 4-stage ``paper -> equation -> curve -> repro_run`` provenance graph.
+
+    Only creates edges between entities that share an explicit citation ID
+    (``cite_key`` / ``arxiv_id`` / ``doi`` / ``paper_id``), ``asset_id``,
+    ``file_id``, or explicit cross-reference field. Never invents Cartesian
+    edges between unrelated items.
+    """
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     seen_nodes: set[str] = set()
+    seen_edges: set[tuple[str, str, str]] = set()
+    linked_nodes: set[str] = set()
+
+    def _norm_tok(value: Any) -> str:
+        return str(value or "").strip()
+
+    def _link_keys(item: Mapping[str, Any], *, include_primary_asset: bool = True) -> set[str]:
+        keys: set[str] = set()
+        for field in ("cite_key", "arxiv_id", "doi", "paper_id", "file_id"):
+            val = _norm_tok(item.get(field))
+            if val:
+                keys.add(f"{field}:{val.lower()}")
+        if include_primary_asset:
+            aid = _norm_tok(item.get("asset_id"))
+            if aid:
+                keys.add(f"asset_id:{aid.lower()}")
+        return keys
 
     def _add_node(nid: str, kind: str, label: str, extra: dict[str, Any] | None = None) -> None:
         if nid not in seen_nodes:
@@ -443,45 +466,148 @@ def extract_and_link_paper_graph(
                 node.update(extra)
             nodes.append(node)
 
-    eq_nodes: list[tuple[str, str]] = []
+    def _add_edge(src: str, dst: str, rel: str, evidence_key: str) -> None:
+        ekey = (src, dst, rel)
+        if src == dst or ekey in seen_edges:
+            return
+        seen_edges.add(ekey)
+        linked_nodes.add(src)
+        linked_nodes.add(dst)
+        edges.append({
+            "src": src,
+            "dst": dst,
+            "rel": rel,
+            "evidence_key": evidence_key,
+            "derived": True,
+        })
+
+    paper_records: list[tuple[str, set[str], set[str], set[str], set[str]]] = []
+    for idx, paper in enumerate(papers):
+        pid_tok = (
+            _norm_tok(paper.get("cite_key"))
+            or _norm_tok(paper.get("arxiv_id"))
+            or _norm_tok(paper.get("doi"))
+            or _norm_tok(paper.get("asset_id"))
+            or f"p{idx}"
+        )
+        pid = f"paper:{pid_tok}"
+        _add_node(pid, "paper", str(paper.get("title") or pid_tok), {"year": str(paper.get("year") or "")})
+        p_keys = _link_keys(paper)
+        p_keys.add(f"paper_id:{pid_tok.lower()}")
+        p_eqs = {
+            normalize_formula_key(str(e))
+            for e in (paper.get("equations") or ())
+            if normalize_formula_key(str(e))
+        }
+        p_curves = {_norm_tok(c) for c in (paper.get("curve_ids") or ()) if _norm_tok(c)}
+        p_runs = {_norm_tok(r) for r in (paper.get("repro_run_ids") or ()) if _norm_tok(r)}
+        paper_records.append((pid, p_keys, p_eqs, p_curves, p_runs))
+
+    eq_records: list[tuple[str, str, set[str], set[str]]] = []
     for eq in equations or ():
-        key = normalize_formula_key(eq)
+        if isinstance(eq, Mapping):
+            eq_text = _norm_tok(eq.get("equation") or eq.get("formula") or eq.get("text"))
+            e_keys = _link_keys(eq)
+            e_curves = {_norm_tok(c) for c in (eq.get("curve_ids") or ()) if _norm_tok(c)}
+        else:
+            eq_text = _norm_tok(eq)
+            e_keys = set()
+            e_curves = set()
+        key = normalize_formula_key(eq_text)
         if not key:
             continue
         eid = f"eq:{hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]}"
-        _add_node(eid, "equation", str(eq).strip(), {"formula_key": key})
-        eq_nodes.append((eid, key))
+        _add_node(eid, "equation", eq_text, {"formula_key": key})
+        eq_records.append((eid, key, e_keys, e_curves))
 
-    curve_ids = [f"curve:{cid}" for cid in (digitized_curve_ids or ()) if str(cid).strip()]
-    for raw_cid, full_cid in zip(digitized_curve_ids or (), curve_ids, strict=False):
-        _add_node(full_cid, "digitized_curve", str(raw_cid))
+    curve_records: list[tuple[str, str, set[str], set[str], set[str]]] = []
+    for item in digitized_curve_ids or ():
+        if isinstance(item, Mapping):
+            raw_cid = _norm_tok(item.get("curve_id") or item.get("id") or item.get("asset_id"))
+            c_keys = _link_keys(item)
+            c_eq_keys = set()
+            for ek in (item.get("equation"), item.get("equation_key"), item.get("formula")):
+                nk = normalize_formula_key(str(ek or ""))
+                if nk:
+                    c_eq_keys.add(nk)
+            c_runs = {_norm_tok(r) for r in (item.get("repro_run_ids") or ()) if _norm_tok(r)}
+        else:
+            raw_cid = _norm_tok(item)
+            c_keys = set()
+            c_eq_keys = set()
+            c_runs = set()
+        if not raw_cid:
+            continue
+        full_cid = f"curve:{raw_cid}"
+        _add_node(full_cid, "digitized_curve", raw_cid)
+        curve_records.append((full_cid, raw_cid, c_keys, c_eq_keys, c_runs))
 
-    run_ids = [f"run:{rid}" for rid in (repro_run_ids or ()) if str(rid).strip()]
-    for raw_rid, full_rid in zip(repro_run_ids or (), run_ids, strict=False):
-        _add_node(full_rid, "repro_run", str(raw_rid))
+    run_records: list[tuple[str, str, set[str], set[str]]] = []
+    for item in repro_run_ids or ():
+        if isinstance(item, Mapping):
+            raw_rid = _norm_tok(item.get("run_id") or item.get("id") or item.get("asset_id"))
+            r_keys = _link_keys(item)
+            r_curves = {_norm_tok(c) for c in (item.get("curve_ids") or ()) if _norm_tok(c)}
+            single_c = _norm_tok(item.get("curve_id"))
+            if single_c:
+                r_curves.add(single_c)
+        else:
+            raw_rid = _norm_tok(item)
+            r_keys = set()
+            r_curves = set()
+        if not raw_rid:
+            continue
+        full_rid = f"run:{raw_rid}"
+        _add_node(full_rid, "repro_run", raw_rid)
+        run_records.append((full_rid, raw_rid, r_keys, r_curves))
 
-    for idx, paper in enumerate(papers):
-        pid_tok = str(paper.get("cite_key") or paper.get("arxiv_id") or paper.get("doi") or f"p{idx}")
-        pid = f"paper:{pid_tok}"
-        _add_node(pid, "paper", str(paper.get("title") or pid_tok), {"year": str(paper.get("year") or "")})
-        for eid, _key in eq_nodes:
-            edges.append({"src": pid, "dst": eid, "rel": "defines_equation", "derived": True})
-        if not eq_nodes:
-            for cid in curve_ids:
-                edges.append({"src": pid, "dst": cid, "rel": "digitized_as", "derived": True})
+    # 1. paper -> equation (explicit listing or shared citation/asset/file ID)
+    for pid, p_keys, p_eqs, _p_curves, _p_runs in paper_records:
+        for eid, eq_key, e_keys, _e_curves in eq_records:
+            if eq_key in p_eqs:
+                _add_edge(pid, eid, "defines_equation", f"equation:{eq_key}")
+            else:
+                shared = sorted(p_keys & e_keys)
+                if shared:
+                    _add_edge(pid, eid, "defines_equation", shared[0])
 
-    for eid, _key in eq_nodes:
-        for cid in curve_ids:
-            edges.append({"src": eid, "dst": cid, "rel": "digitized_as", "derived": True})
-    for cid in curve_ids:
-        for rid in run_ids:
-            edges.append({"src": cid, "dst": rid, "rel": "reproduced_by", "derived": True})
+    # 2. equation -> curve (explicit curve_id or shared formula/citation/asset/file ID)
+    for eid, eq_key, e_keys, e_curves in eq_records:
+        for full_cid, raw_cid, c_keys, c_eq_keys, _c_runs in curve_records:
+            if raw_cid in e_curves or eq_key in c_eq_keys:
+                _add_edge(eid, full_cid, "digitized_as", f"equation:{eq_key}")
+            else:
+                shared = sorted(e_keys & c_keys)
+                if shared:
+                    _add_edge(eid, full_cid, "digitized_as", shared[0])
 
+    # 3. paper -> curve (explicit curve_id or shared citation/asset/file ID)
+    for pid, p_keys, _p_eqs, p_curves, _p_runs in paper_records:
+        for full_cid, raw_cid, c_keys, _c_eq_keys, _c_runs in curve_records:
+            if raw_cid in p_curves:
+                _add_edge(pid, full_cid, "digitized_as", f"curve_id:{raw_cid}")
+            else:
+                shared = sorted(p_keys & c_keys)
+                if shared:
+                    _add_edge(pid, full_cid, "digitized_as", shared[0])
+
+    # 4. curve -> repro_run (explicit curve/run ID or shared citation/asset/file ID)
+    for full_cid, raw_cid, c_keys, _c_eq_keys, c_runs in curve_records:
+        for full_rid, raw_rid, r_keys, r_curves in run_records:
+            if raw_rid in c_runs or raw_cid in r_curves:
+                _add_edge(full_cid, full_rid, "reproduced_by", f"curve_id:{raw_cid}")
+            else:
+                shared = sorted(c_keys & r_keys)
+                if shared:
+                    _add_edge(full_cid, full_rid, "reproduced_by", shared[0])
+
+    unlinked_count = sum(1 for n in nodes if n["id"] not in linked_nodes)
     return {
         "nodes": nodes,
         "edges": edges,
         "n_nodes": len(nodes),
         "n_edges": len(edges),
+        "unlinked_count": unlinked_count,
         "derived": True,
         "not_a_solver_result": True,
         "is_health_verdict": False,

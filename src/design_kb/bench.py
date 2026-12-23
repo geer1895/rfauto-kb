@@ -1,7 +1,6 @@
 """Reproducible wall-clock benchmark suite for a local design-kb library.
 
-Pure stdlib at import time; optional DuckDB comparison is loaded lazily via
-:mod:`design_kb.duckdb_bridge`. Reports exact library scale counts and raw
+Pure stdlib at import time. Reports exact library scale counts and raw
 timings with ``derived=True`` and ``not_a_solver_result=True``.
 """
 
@@ -80,7 +79,6 @@ def run_library_bench(
     store: Store,
     *,
     queries: Sequence[str] | None = None,
-    include_duckdb: bool = True,
     include_manifold: bool = True,
     include_knowledge_gap: bool = True,
     iterations: int = 3,
@@ -137,34 +135,6 @@ def run_library_bench(
         from .knowledge_gap import analyze_knowledge_gaps
 
         timings["knowledge_gap"] = _time_callable(lambda: analyze_knowledge_gaps(store), n_iter)
-
-    # 4. DuckDB vs SQLite facet aggregation benchmark (optional)
-    if include_duckdb:
-        from .duckdb_bridge import benchmark_duckdb_vs_sqlite
-
-        t0 = time.perf_counter()
-        try:
-            duck = benchmark_duckdb_vs_sqlite(store, warmup=True)
-            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-            timings["duckdb_vs_sqlite"] = {
-                "status": "ok",
-                "runs": 1,
-                "runs_ms": [elapsed_ms],
-                "median_ms": elapsed_ms,
-                "min_ms": elapsed_ms,
-                "max_ms": elapsed_ms,
-                "detail": duck,
-            }
-        except Exception as exc:
-            timings["duckdb_vs_sqlite"] = {
-                "status": "error",
-                "runs": 0,
-                "runs_ms": [],
-                "median_ms": None,
-                "min_ms": None,
-                "max_ms": None,
-                "error": f"{type(exc).__name__}: {exc}",
-            }
 
     return {
         "scale": scale,

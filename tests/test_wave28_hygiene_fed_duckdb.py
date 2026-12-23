@@ -1,16 +1,13 @@
-"""Tests for Wave 28B modules: sparam_hygiene, federation, and duckdb_bridge."""
 
 from __future__ import annotations
 
 import math
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
 from design_kb.contracts import AssetDraft, FileRecord
-from design_kb.duckdb_bridge import duckdb_available, facet_analytics_summary
 from design_kb.federation import federated_search, list_attached_libraries
 from design_kb.search import SearchQuery
 from design_kb.sparam_hygiene import (
@@ -442,83 +439,3 @@ class TestFederation:
         assert a_db.read_bytes() == before_bytes
         assert a_db.stat().st_mtime_ns == before_mtime
         assert sorted(f.name for f in a_dir.iterdir()) == before_files
-
-
-# ------------------------------------------------------------ duckdb_bridge
-
-
-class TestDuckDBBridge:
-    def test_sqlite_fallback_and_mocked_duckdb_absence(self, tmp_path: Path) -> None:
-        assert isinstance(duckdb_available(), bool)
-
-        db_path = tmp_path / "facets.sqlite3"
-        store = Store.open(db_path)
-        try:
-            rows = [
-                ("a1", "design_run", "patch_antenna", 1, -18.0, -1.0, "real_em"),
-                ("a2", "design_run", "patch_antenna", 1, -12.0, -2.0, "real_em"),
-                ("a3", "design_run", "patch_antenna", 0, -6.0, -5.0, "fake"),
-                ("a4", "design_run", "hairpin_filter", 1, -20.0, -1.5, "surrogate"),
-                ("a5", "design_run", "hairpin_filter", None, -15.0, None, ""),
-            ]
-            for aid, kind, tpl, feas, s11, s21, tier in rows:
-                store.conn.execute(
-                    "INSERT INTO design_facets "
-                    "(asset_id, kind, template, feasible, s11_min_db, s21_min_db, fidelity_tier, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00Z')",
-                    (aid, kind, tpl, feas, s11, s21, tier),
-                )
-            store.conn.commit()
-
-            rep = facet_analytics_summary(store, use_duckdb=False)
-            assert rep["backend"] == "sqlite_fallback"
-            assert rep["derived"] is True
-            assert rep["not_a_solver_result"] is True
-            assert rep["total_facets"] == 5
-            assert rep["fidelity_tiers"] == {
-                "fake": 1,
-                "real_em": 2,
-                "surrogate": 1,
-                "unspecified": 1,
-            }
-            by_tpl = {item["template"]: item for item in rep["templates"]}
-            patch_t = by_tpl["patch_antenna"]
-            assert patch_t["count"] == 3
-            assert patch_t["evaluated_count"] == 3
-            assert patch_t["feasible_count"] == 2
-            assert patch_t["feasibility_rate"] == pytest.approx(0.6667, abs=1e-4)
-            assert patch_t["s11_min_db"] == {"min": -18.0, "median": -12.0, "max": -6.0, "count": 3}
-            assert patch_t["s21_min_db"] == {"min": -5.0, "median": -2.0, "max": -1.0, "count": 3}
-
-            hf_t = by_tpl["hairpin_filter"]
-            assert hf_t["count"] == 2
-            assert hf_t["evaluated_count"] == 1
-            assert hf_t["feasible_count"] == 1
-            assert hf_t["feasibility_rate"] == 1.0
-            assert hf_t["s11_min_db"] == {"min": -20.0, "median": -17.5, "max": -15.0, "count": 2}
-            assert hf_t["s21_min_db"] == {"min": -1.5, "median": -1.5, "max": -1.5, "count": 1}
-
-            # Template filter
-            rep_f = facet_analytics_summary(store, use_duckdb=False, template="hairpin_filter")
-            assert rep_f["total_facets"] == 2
-            assert [t["template"] for t in rep_f["templates"]] == ["hairpin_filter"]
-
-            # Mocked absence of duckdb with use_duckdb=True falls back cleanly.
-            with patch("design_kb.duckdb_bridge.duckdb_available", return_value=False):
-                rep_fb = facet_analytics_summary(store, use_duckdb=True)
-            assert rep_fb["backend"] == "sqlite_fallback"
-            assert rep_fb["fallback_reason"] == "duckdb not installed"
-            assert rep_fb["total_facets"] == 5
-
-            # Even if duckdb appears installed, failed connect/extension falls back cleanly.
-            with (
-                patch("design_kb.duckdb_bridge.duckdb_available", return_value=True),
-                patch("design_kb.duckdb_bridge._duckdb_facet_analytics", side_effect=RuntimeError("no sqlite ext")),
-            ):
-                rep_err = facet_analytics_summary(store, use_duckdb=True)
-            assert rep_err["backend"] == "sqlite_fallback"
-            assert "no sqlite ext" in rep_err["fallback_reason"]
-            assert rep_err["derived"] is True
-            assert rep_err["not_a_solver_result"] is True
-        finally:
-            store.close()

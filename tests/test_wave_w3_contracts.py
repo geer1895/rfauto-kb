@@ -79,7 +79,7 @@ def _add_asset_in_root(
 
 
 def test_version_is_060() -> None:
-    assert __version__ == "3.0.0rc1"
+    assert __version__ == "0.5.0"
 
 
 def test_wilson_lcb_math_and_ranking() -> None:
@@ -490,7 +490,7 @@ def test_zero_optional_deps_import_and_mcp_56_parity() -> None:
     assert proc.returncode == 0, proc.stderr
     assert "OK" in proc.stdout
 
-    srv = build_server()
+    srv = build_server(profile="full")
     t_srv = {t.name for t in srv._tool_manager.list_tools()}
     t_meta = set(TOOL_META.keys())
     t_orch = set(_EXPLICIT_TOOL_CATEGORIES.keys())

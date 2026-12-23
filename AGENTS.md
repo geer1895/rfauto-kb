@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v3.0.0rc1
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.5.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -32,9 +32,8 @@ dkb --home /path/to/lib consolidate wilkinson_power_divider --json
 dkb --home /path/to/lib nearest-eval wilkinson_power_divider arm_len_mm=19.0 --json
 dkb --home /path/to/lib wave-search --f-min 2.3 --f-max 2.5 --s11-max=-15 --json
 dkb --home /path/to/lib wave-search --curve-file filter.s2p --normalized --json
-dkb --home /path/to/lib wave-fingerprint filter.s2p --port-pair 2,1 --json
-dkb --home /path/to/lib wave-fingerprint filter.s2p --vf --coupling-matrix --json
-dkb --home /path/to/lib dimensionless wilkinson_power_divider --f0 10.0 --er 3.55 --dispersive --json
+- `dkb --home /path/to/lib wave-fingerprint filter.s2p --port-pair 2,1 --json`
+- `dkb --home /path/to/lib dimensionless wilkinson_power_divider --f0 10.0 --er 3.55 --dispersive --json`
 dkb --home /path/to/lib wave-features ASSET_ID --json
 dkb --home /path/to/lib compare-curves A.s2p B.s2p --suggest-rules --json
 dkb --home /path/to/lib graph explain SRC_ID DST_ID --json
@@ -54,19 +53,19 @@ dkb --home /path/to/lib import-rfpack bundle.rfpack.zip --json
 dkb --home /path/to/lib export-rfpack ASSET_ID --out out.rfpack.zip --json
 dkb --home /path/to/lib diagnose-symptom --symptom passivity [--template tpl] [--adjoint-gradients g.json] --json
 dkb --home /path/to/lib hygiene-audit --check-physics --json
-dkb --home /path/to/lib export-trajectories --format sft|dpo|grpo --out trajectories.jsonl --json
+dkb --home /path/to/lib export-trajectories --format sft|dpo --out trajectories.jsonl --json
 dkb --home /path/to/lib digitize plot.png --f-min 1 --f-max 6 --y-min -40 --y-max 0 --out-snp draft.s1p --json
 dkb --home /path/to/lib eval --set FILE --json   # exits 1 if thresholds fail
 
-# Modular features & plugins (31 built-in: 19 Default ON, 12 Default OFF)
+# Modular features & plugins (30 built-in: 20 Default ON, 10 Default OFF)
 dkb --home /path/to/lib features list
 dkb --home /path/to/lib features enable multi_lib_federation
 dkb --home /path/to/lib features disable raptor_llm_tree
 
 # Interfaces
-dkb --home /path/to/lib mcp --profile compact   # 7-tool compact surface for local models
-dkb --home /path/to/lib mcp --profile full      # full 56-tool surface
-dkb --home /path/to/lib serve --port 8766       # Loop Bench v8.0 local web UI (WAL + RWLock)
+dkb --home /path/to/lib mcp                         # default compact 7-tool surface for local models
+dkb --home /path/to/lib mcp --profile full          # full 56-tool surface
+dkb --home /path/to/lib serve --port 8766           # Loop Bench v6.2 local web UI (WAL + RWLock)
 ```
 
 Note: always pass `--home` **before** the subcommand.
@@ -100,9 +99,18 @@ finally:
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`. Physically invalid records stay indexed with `physics_verified: false` and are excluded by default from priors/finder/dataset exports.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Key Modules (`v3.0.0rc1`, Schema `v15`)
+## Key Modules (`v0.5.0`, Schema `v15`)
 
-- `web/server.py` (`BoundedConcurrentHTTPServer` bounded `ThreadPoolExecutor` pool + WAL RWLock + `?mode=ro` pool + `/api/perf-stats` concurrency telemetry + `/api/bounds-coverage` + `/api/privacy-ledger`), `rf_selfplay_factory.py` (pure-stdlib SvS verifiable RF self-play curriculum factory, deterministic `adversarial_axiom` traps, `[0.25, 0.75]` tier scheduler, dual-layer NDA exclusion, 0-byte scrub refusal, `dkb selfplay-curriculum`), `engineering_assets.py` (Schema v15 desensitized process templates across `Rogers`/`Isola`/`Murata`/`Coilcraft`/`IHP`/`Sky130`/`Cryo`, `query_cryo_priors`, `query_process_template_catalog`), `ed25519_pure.py` (pure-stdlib RFC 8032 Ed25519 signing/verification, zero extra core deps), `federated_privacy.py` (`.rfkb-pack v4` `k_min >= 5` k-anonymity, `(epsilon, delta)`-DP `PrivacyBudgetLedger` with 0-byte refusal, `dimensionless_only` sharing, Ed25519 tamper-proof pack export/verify/import), `step_prm.py` (pure-stdlib 5-signal deterministic Step-Level PRM, Schema v15 `agent_episodes` + `episode_steps` ledger with NDA hard veto), `bitemporal.py` (bitemporal conflict detection, closed-interval arithmetic predicate DRC, local non-NDA patent prior-art element audit with `is_legal_opinion=False`), `visual_vlm_bridge.py` (opt-in VLM propose-and-verify bridge over `VisualPageEncoder`, offline fallback, deterministic hallucination rejection), `muvera.py` (MUVERA FDE + two-stage `MuveraTwoStageIndex` exact ColBERT MaxSim reranking), `xparam_loadpull.py` (pure-stdlib `.xnp`/Load-Pull ingestion & Smith contour envelopes), `causal_scm.py` (physics-constrained temporal SCM, `do_intervene`, 3-step Pearl `counterfactual_attribute`), `graph.py` (mmap-CSR read-only disk graph store matching `ppr_expand <= 1e-12` with Windows-safe close), `citations.py` (BibTeX/arXiv 4-stage `paper -> equation -> curve -> repro_run` graph + opt-in GROBID), `formula_normalizer.py` (`normalize_formula_key`), `waveforms.py` (PAA/SAX `sax_mindist` + clean-room `IvfPqWaveformIndex` approximate waveform search), `vector_index.py` (clean-room `RoaringBitmap` + in-graph `FilteredHnswBackend`), `em_manifold.py` (O(Delta) `incremental_update_manifold_index`), `causal_graph.py` (Schema v14 materialized `causal_remediation_edges` + unbounded keyset pagination eliminating `LIMIT 20000`, Wilson 95% LCB, hard NDA exclusion), `engineering_assets.py` (4 standardized public/synthetic reference tables: `substrates_dispersion`, `stackups`, `vendor_components`, `pdk_tech_nodes`), `duckdb_bridge.py` (optional `[analytics]` persistent DuckDB/Parquet sync with fingerprint skip & `sqlite_fallback`), `web/server.py` (WAL + writer-preference reader-reentrant RWLock + thread-local `?mode=ro` pool), `trajectory_export.py` (pure-stdlib SFT/DPO/GRPO verified trajectory exporter with NDA exclusion and `clean_and_scan` firewall), `plot_digitizer.py` (HSV + gridline suppression + Viterbi DP multi-trace raster digitizer, subdivided SVG Béziers, multi-panel/dual-Y/log-freq, Smith/polar/paired mag+phase Touchstone/datasheet table extraction, `match_substrate_from_curve_or_meta`), `family_exchange.py` (`solver_hints.json` / `spec_targets.json` v1.0, `.rfpack.zip` v1/v2/v3 24 optional keys inspect/import/export, `diagnose_symptom`, `run_hygiene_audit`), `connectors/rfauto_helm.py` (`run.json`, `exact_adjoint_helm` `gradients.json`, `.rfpack.zip` v3), `orchestrator.py` (manifest, progressive MCP tool discovery, pre-simulation design brief), `bench.py` (read-only latency probes), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py` (HFSS/openEMS convergence telemetry), `datasheet_compare.py` (citation-locked compare matrix), and `rational_fingerprint.py` (poles/`Q`/transmission zeros/folded `N+2` `M_ij`).
+- `web/server.py` (`BoundedConcurrentHTTPServer` bounded `ThreadPoolExecutor` pool + WAL RWLock + `?mode=ro` pool + `/api/perf-stats` concurrency telemetry; clean Loop Bench UI with empty-DB Demo Mode only).
+- `citations.py` (BibTeX/arXiv explicit-ID `paper -> equation -> curve -> repro_run` graph — zero Cartesian fake edges — plus opt-in GROBID client).
+- `trajectory_export.py` (pure-stdlib NDA-filtered SFT/DPO exporter with SHA-256 deduplication, failure-mode stratified DPO, and mandatory `clean_and_scan` 0-byte refusal).
+- `plot_digitizer.py` (HSV + gridline suppression + Viterbi DP multi-trace raster digitizer with honest coverage/smoothness diagnostics and Touchstone v1.1 export).
+- `rational_fingerprint.py` (dominant poles, loaded `Q`, and transmission zeros from recorded S-parameter sweeps).
+- `family_exchange.py` (`solver_hints.json` / `spec_targets.json` v1.0, `.rfpack.zip` v1/v2 inspect/import/export, `diagnose_symptom`, `run_hygiene_audit`).
+- `connectors/rfauto_helm.py` (`run.json`, `exact_adjoint_helm` `gradients.json`, `.rfpack.zip`).
+- `em_manifold.py` (bucket-pruned 9-D dimensionless index with `O(Delta)` incremental updates), `causal_graph.py` (materialized `causal_remediation_edges` with keyset pagination, Wilson 95% LCB, hard NDA exclusion), `engineering_assets.py` (`substrates_dispersion`, `stackups`, `vendor_components`, `pdk_tech_nodes`).
+- `bitemporal.py` (bitemporal conflict detection and closed-interval arithmetic predicate DRC), `muvera.py` (MUVERA FDE encoding for multi-vector retrieval), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py`, `datasheet_compare.py`, `orchestrator.py`, and `bench.py`.
+- `ansys_probe.py` (subprocess helper invoked by `connectors/ansys.py` for gated L2 PyAEDT reads).
 
 ## Repository Rules
 

@@ -38,13 +38,13 @@ def _unwrap_tool_result(result):
 
 # ------------------------------------------------------------ feature flags
 def test_wave28_features_24_total_and_duckdb_extra() -> None:
-    assert len(BUILTIN_FEATURES) == 31
-    assert len(FEATURE_BY_ID) == 31
+    assert len(BUILTIN_FEATURES) == 30
+    assert len(FEATURE_BY_ID) == 30
 
     default_on = {s.feature_id for s in BUILTIN_FEATURES if s.default_enabled}
     default_off = {s.feature_id for s in BUILTIN_FEATURES if not s.default_enabled}
     assert len(default_on) == 20
-    assert len(default_off) == 11
+    assert len(default_off) == 10
 
     assert {
         "formula_normalizer",
@@ -54,10 +54,8 @@ def test_wave28_features_24_total_and_duckdb_extra() -> None:
     }.issubset(default_on)
     assert {
         "multi_lib_federation",
-        "duckdb_analytics",
     }.issubset(default_off)
 
-    assert FEATURE_BY_ID["duckdb_analytics"].requires_extras == ("duckdb",)
     with patch("design_kb.features._has_module", side_effect=lambda mod: mod == "duckdb"):
         assert _extra_available("duckdb") is True
     with patch("design_kb.features._has_module", return_value=False):
@@ -65,7 +63,6 @@ def test_wave28_features_24_total_and_duckdb_extra() -> None:
 
     items = list_features(env={})
     by_id = {item["feature_id"]: item for item in items}
-    assert by_id["duckdb_analytics"]["category"] == "performance"
     assert by_id["multi_lib_federation"]["category"] == "federation"
     assert by_id["mcp_token_budget"]["default_enabled"] is True
 

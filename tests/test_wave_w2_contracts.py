@@ -34,19 +34,13 @@ from design_kb.mcp_content import TOOL_META
 from design_kb.mcp_server import build_server
 from design_kb.orchestrator import _EXPLICIT_TOOL_CATEGORIES
 from design_kb.plugins.rfauto import RfAutoKbPrior
-from design_kb.rational_fingerprint import (
-    _eval_coupling_s_params,
-    compare_coupling_matrices,
-    extract_coupling_matrix_n2,
-    fit_complex_loewner_vf,
-)
 from design_kb.store import Store, file_id_for
 
 runner = CliRunner()
 
 
 def test_version_is_050() -> None:
-    assert __version__ == "3.0.0rc1"
+    assert __version__ == "0.5.0"
 
 
 def test_hammerstad_jensen_kirschning_jansen_physics_and_pi_vector() -> None:
@@ -161,49 +155,6 @@ def test_buckingham_pi_cold_start_2p4_fr4_to_10g_and_28g(tmp_path: Path) -> None
     assert data["schema"] == dim.SCHEMA_V2
     assert data["cross_band_projected"] is True
     assert data["returned_count"] == 1
-
-
-def test_complex_loewner_vf_and_n2_coupling_matrix() -> None:
-    # Known 2-pole Butterworth-like N+2 coupling matrix (N=2 -> 4x4 matrix).
-    m_true = [
-        [0.0, 1.0, 0.0, 0.0],
-        [1.0, 0.0, 1.15, 0.0],
-        [0.0, 1.15, 0.0, 1.0],
-        [0.0, 0.0, 1.0, 0.0],
-    ]
-    f0_hz = 5.0e9
-    bw_hz = 0.5e9
-    freqs_hz = [4.0e9 + (2.0e9) * i / 80 for i in range(81)]
-    s11_list: list[complex] = []
-    s21_list: list[complex] = []
-    for f in freqs_hz:
-        omega = (f0_hz / bw_hz) * (f / f0_hz - f0_hz / f)
-        s11, s21 = _eval_coupling_s_params(m_true, omega)
-        s11_list.append(s11)
-        s21_list.append(s21)
-
-    vf = fit_complex_loewner_vf(freqs_hz, s21_list, order=2, num_order=0)
-    assert vf["has_fit"] is True
-    assert vf["derived"] is True and vf["not_a_solver_result"] is True
-    assert vf["is_health_verdict"] is False
-    assert vf["fit_rmse_db"] < 0.5, f"VF fit RMSE too high: {vf['fit_rmse_db']}"
-    assert len(vf["poles_hz"]) == 2
-
-    cm = extract_coupling_matrix_n2(freqs_hz, s11_list, s21_list, f0_hz=f0_hz, bw_hz=bw_hz, order=2)
-    assert cm["has_matrix"] is True
-    assert cm["order"] == 2
-    assert len(cm["m_matrix"]) == 4 and len(cm["m_matrix"][0]) == 4
-    assert cm["derived"] is True and cm["not_a_solver_result"] is True
-    assert cm["is_health_verdict"] is False
-    assert cm["couplings"]["m_s1"] > 0.5
-    assert abs(cm["couplings"]["m_main"][0]) > 0.5
-    assert cm["reconstruction_rmse_db"] < 2.5, f"Coupling recon RMSE too high: {cm['reconstruction_rmse_db']}"
-
-    # Self-similarity == 1.0, order mismatch == 0.0
-    sim_self = compare_coupling_matrices(cm, cm)
-    assert sim_self["similarity"] == 1.0
-    sim_bad = compare_coupling_matrices(cm, {"has_matrix": True, "order": 3, "m_matrix": [[0] * 5] * 5})
-    assert sim_bad["similarity"] == 0.0
 
 
 def test_ocr_auto_axis_pdf_bridge_and_datasheet_compare(

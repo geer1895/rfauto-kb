@@ -33,16 +33,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_w14_version_schema_deps_and_mcp_parity() -> None:
-    assert __version__ == "3.0.0rc1"
+    assert __version__ == "0.5.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "3.0.0rc1"
+    assert parsed["project"]["version"] == "0.5.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}
     assert dep_names == {"typer", "pyyaml"}
 
-    srv = build_server()
+    srv = build_server(profile="full")
     t_srv = {t.name for t in srv._tool_manager.list_tools()}
     t_meta = set(mcp_content.TOOL_META.keys())
     t_orch = set(orchestrator._EXPLICIT_TOOL_CATEGORIES.keys())

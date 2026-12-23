@@ -244,7 +244,7 @@ def test_wave34_service_wrappers(tmp_path: Path) -> None:
     assert empty_manifest["library"] is None
     assert empty_manifest["derived"] is True
     assert empty_manifest["not_a_solver_result"] is True
-    assert empty_manifest["features"]["total"] == 31
+    assert empty_manifest["features"]["total"] == 30
     assert empty_manifest["mcp"]["full_tool_count"] == 56
     assert empty_manifest["mcp"]["compact_tool_count"] == 7
 
@@ -299,7 +299,7 @@ def test_wave34_service_wrappers(tmp_path: Path) -> None:
     assert cmp_res["matrix"]["dk"]["RO4350B"]["value"] == pytest.approx(3.48)
     assert cmp_res["matrix"]["dk"]["FR4"]["value"] == pytest.approx(4.4)
 
-    bench = service.run_bench(home, iterations=1, include_duckdb=False)
+    bench = service.run_bench(home, iterations=1)
     assert bench["ok"] is True
     assert bench["derived"] is True and bench["not_a_solver_result"] is True
     assert "fts_search" in bench["timings"]
@@ -327,11 +327,11 @@ def test_wave34_cli_commands(tmp_path: Path) -> None:
 
     # 2. bench (JSON + human)
     b_json = json.loads(
-        _run_cli(home, "bench", "--iterations", "1", "--no-duckdb", "--no-manifold", "--no-gap", "--json").stdout
+        _run_cli(home, "bench", "--iterations", "1", "--no-manifold", "--no-gap", "--json").stdout
     )
     assert b_json["ok"] is True and b_json["derived"] is True and b_json["not_a_solver_result"] is True
     assert "fts_search" in b_json["timings"]
-    _run_cli(home, "bench", "--iterations", "1", "--no-duckdb")
+    _run_cli(home, "bench", "--iterations", "1")
 
     # 3. convergence (JSON + human + invalid solver)
     c_json = json.loads(_run_cli(home, "convergence", "--solver", "auto", "--limit", "50", "--json").stdout)

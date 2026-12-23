@@ -133,7 +133,7 @@ def _load_mcp():
     return MCPServer
 
 
-def build_server(home: str | Path | None = None, *, profile: str = "full") -> Any:
+def build_server(home: str | Path | None = None, *, profile: str = "compact") -> Any:
     """Build the server. Split out from ``main`` so tests can drive it directly."""
     if profile not in ("compact", "full"):
         raise ValueError(f"unsupported MCP profile: {profile!r} (expected 'compact' or 'full')")
@@ -1835,9 +1835,8 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             include_notes: bool = True,
             dedupe: bool = True,
             stratify_dpo: bool = True,
-            group_size: int = 4,
         ) -> dict[str, Any]:
-            """Export sanitized, NDA-filtered SFT/DPO/GRPO/RLVR RF design trajectories to JSONL."""
+            """Export sanitized, NDA-filtered SFT/DPO RF design trajectories to JSONL."""
             from .trajectory_export import TrajectoryExportRefused, export_trajectories
 
             with lock:
@@ -1852,7 +1851,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         include_notes=include_notes,
                         dedupe=dedupe,
                         stratify_dpo=stratify_dpo,
-                        group_size=group_size,
                     )
                     return {"ok": True, **res}
                 except (TrajectoryExportRefused, ValueError, OSError) as exc:
@@ -1865,11 +1863,9 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
             mode: str = "auto",
             max_poles: int = 6,
             max_zeros: int = 6,
-            include_vf: bool = False,
-            include_coupling_matrix: bool = False,
             max_tokens: int | None = None,
         ) -> dict[str, Any]:
-            """Extract dominant poles, loaded Q, transmission zeros, and optional VF/M_ij coupling matrix."""
+            """Extract dominant poles, loaded Q, and transmission zeros from a recorded S-parameter sweep."""
             from .service import wave_fingerprint
 
             pair = (2, 1)
@@ -1884,8 +1880,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "full") -> An
                         mode=mode,
                         max_poles=max_poles,
                         max_zeros=max_zeros,
-                        include_vf=include_vf,
-                        include_coupling_matrix=include_coupling_matrix,
                     )
                     return _apply_budget({"ok": True, **res}, max_tokens)
                 except (KeyError, FileNotFoundError, ValueError, OSError) as exc:
@@ -1912,13 +1906,13 @@ def client_config(
     home: str | Path | None = None,
     transport: str = "stdio",
     port: int = 8765,
-    profile: str = "full",
+    profile: str = "compact",
 ) -> dict[str, Any]:
     """A ready-made client registration for this library."""
     entry: dict[str, Any] = {"command": "dkb", "args": ["mcp"]}
     if home:
         entry["args"] += ["--home", str(home)]
-    if profile != "full":
+    if profile != "compact":
         entry["args"] += ["--profile", profile]
     if transport == "http":
         entry = {"url": f"http://127.0.0.1:{port}/mcp"}
@@ -1931,8 +1925,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--transport", choices=("stdio", "http"), default="stdio")
     parser.add_argument("--host", default="127.0.0.1", help="http only. Loopback by default.")
     parser.add_argument("--port", type=int, default=8765, help="http only.")
-    parser.add_argument("--profile", choices=("compact", "full"), default="full",
-                        help="Tool profile: compact (7 core tools) or full (all 55 tools).")
+    parser.add_argument("--profile", choices=("compact", "full"), default="compact",
+                        help="Tool profile: compact (7 core tools, default) or full (all tools).")
     parser.add_argument("--print-config", action="store_true",
                         help="Print a client registration snippet and exit.")
     args = parser.parse_args(argv)

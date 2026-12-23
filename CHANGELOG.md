@@ -4,6 +4,24 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.5.0 - 2026-12-24
+
+Debloat & Honest-Core Convergence release. Strictly keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies at **2** (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`), while resetting default MCP `--profile` to **`compact` (`7` core tools)** and removing unreachable/redundant code and deceptive UI panels:
+
+### Removed
+
+- Deleted 10 standalone bloat/orphan modules: `visual_vlm_bridge.py`, `rf_selfplay_factory.py`, `step_prm.py`, `causal_scm.py`, `federated_privacy.py`, `ed25519_pure.py`, `physics_factory_index.py`, `duckdb_bridge.py`, `lineage_calibration_bridge.py`, and orphan `xparam_loadpull.py` (plus `benchmarks/w18_federated_scale_bench.py` and `benchmarks/w21_100k_retrieval_stress_bench.py`).
+- Trimmed redundant helpers in retained modules: `IvfPqWaveformIndex` / PAA / SAX (`waveforms.py`), `RoaringBitmap` / `FilteredHnswBackend` (`vector_index.py`), `MmapCsrGraph` (`graph.py`), `MuveraTwoStageIndex` (`muvera.py`), `audit_patent_prior_art_elements` (`bitemporal.py`), `digitize_svg_advanced` / `digitize_smith_svg` / `digitize_polar_svg` / `extract_datasheet_table` (`plot_digitizer.py`), `fit_complex_loewner_vf` / `extract_coupling_matrix_n2` (`rational_fingerprint.py`), and `grpo` / `rlvr` / `step_prm` / `prm_dpo` formats (`trajectory_export.py`).
+- Removed `duckdb_analytics` feature flag (`31 -> 30` built-in flags) and `dkb selfplay-curriculum` CLI command.
+- Removed 5 deceptive Web UI panels/routes (`/api/bounds-coverage`, `/api/privacy-ledger`, `/api/causal/scm-counterfactual` GET+POST, `/api/papers/graph`, `/api/selfplay/review`) plus `/api/waveform/coupling-compare` and their `demo_fallback.py` / `web_static/*` stubs.
+
+### Fixed & Changed
+
+- **`citations.extract_and_link_paper_graph`**: eliminated Cartesian-product fake edges; entities now link strictly when sharing explicit citation IDs (`cite_key`/`arxiv_id`/`doi`/`paper_id`), `asset_id`, `file_id`, or explicit cross-reference fields, reporting `unlinked_count` honestly.
+- **`assets_fts` / `fts_rows` integrity**: removed all outside-`Store` direct writers; regression test enforces that only `store.py` and `search.py::rebuild_fts` mutate `assets_fts`.
+- **MCP default profile**: switched `build_server()`, `client_config()`, and `dkb mcp` default `--profile` from `full` to `compact` (`7` core tools).
+- **`ansys_probe.py`**: kept intentionally (invoked as a subprocess by `connectors/ansys.py` for gated L2 PyAEDT reads).
+
 ## 3.0.0rc1 - 2026-12-23
 
 Wave W22 (Q6 Convergence Kickoff, Contract `C-300KB-RC1`) pre-converges `rfauto-kb` to **`3.0.0rc1`** while strictly locking SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies at **2** (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):

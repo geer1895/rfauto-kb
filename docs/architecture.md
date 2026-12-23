@@ -198,36 +198,29 @@ guard.py                   the write guard (audit hook)
 benchmarks/                the warm-start benchmark (see docs/benchmarks.md)
 ```
 
-## Loop Bench v8.0, Cross-Session Lineage & SvS / GRPO / RLVR Architecture (`v2.9.0`)
+## Converged Runtime Architecture (`v0.5.0`, Schema `v15`)
 
 `rfauto-kb` keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2**
-(`typer`, `pyyaml`), and MCP 3-way parity exact (**`56 == 56 == 56`**, `compact = 7`):
+(`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, and full 3-way MCP parity
+exact (**`56 == 56 == 56`**):
 
-- **Loop Bench v8.0 (`design_kb.web.server`, `design_kb.web_static/*`)**: pure-stdlib
+- **Loop Bench v6.2 (`design_kb.web.server`, `design_kb.web_static/*`)**: pure-stdlib
   `BoundedConcurrentHTTPServer` with thread-local read-only WAL pooling (`_ReaderStorePool`,
   zero leaked handles on shutdown), zero-CDN inline W3C `SVG_NS` visualizations, `ZH`/`EN`
-  i18n, `Bench Dark`/`Lab Paper` themes, `?` glossary tooltips, and empty-library demo
-  fallbacks:
-  - `GET/POST /api/causal/scm-counterfactual` (`causal_scm.StructuralCausalModel`, explicit
-    integer `tier` + string `tier_name`, topological fallback layout `layoutScmDagNodes`).
-  - `GET /api/papers/graph` (`citations.extract_and_link_paper_graph`:
-    `Paper -> Equation -> Curve -> Reproduction`).
-  - `GET /api/selfplay/review` (strictly read-only `rf_selfplay_factory.SelfPlayCurriculumEngine`
-    audit: tier distribution, `[0.25, 0.75]` sweet spot, `exit_code == 2` traps, `-1.0` hard veto).
-- **SvS / GRPO / RLVR Curriculum & Trajectory Pipeline (`rf_selfplay_factory.py`, `step_prm.py`, `trajectory_export.py`)**:
-  deterministic 5-signal Step-Level PRM (`agent_episodes` + `episode_steps` tables), dual-layer
-  `roots.nda = 1` exclusion, deduplicated curriculum mutation, hard `-1.0` veto on
-  `exit_code == 2` or silent passivity clamping, and atomic 0-byte sanitization refusal.
-- **Federated Exchange & Privacy (`federated_privacy.py`, `physics_factory_index.py`, `lineage_calibration_bridge.py`)**:
-  Ed25519-signed `.rfkb-pack v4` (`k_min >= 5`, `(epsilon, delta)`-DP budget ledger, zip-slip
-  and duplicate-member rejection), `rfauto.physics_factory.v1` Zarr/Parquet meta-indexing, and
-  cross-session `hil_measurement -> calibration_profile -> merkle_lineage -> tapeout_certificate`
-  tracing. All derived outputs carry `derived=True`, `not_a_solver_result=True`, and
-  `is_health_verdict=False`.
+  i18n, `Bench Dark`/`Lab Paper` themes, `?` glossary tooltips, and empty-library Demo Mode only.
+- **Explicit-ID Paper Provenance (`citations.py`)**: `extract_and_link_paper_graph()` links
+  `paper -> equation -> curve -> repro_run` strictly when entities share explicit citation IDs
+  (`cite_key`/`arxiv_id`/`doi`/`paper_id`), `asset_id`, `file_id`, or explicit cross-reference
+  fields — never inventing Cartesian-product fake edges.
+- **Honest Trajectory Export (`trajectory_export.py`)**: pure-stdlib NDA-filtered `sft`/`dpo`
+  JSONL exporter with canonical SHA-256 deduplication, failure-mode stratified DPO sampling, and
+  mandatory `clean_and_scan` 0-byte refusal.
+- **Subprocess Helper (`ansys_probe.py`)**: invoked by `connectors/ansys.py` for gated L2 PyAEDT reads.
+- **`assets_fts` / `fts_rows` Integrity**: direct SQL mutations to `assets_fts` are strictly
+  confined to `Store` (`store.py`) and `search.py::rebuild_fts`.
 
 ### Schema v15 Core Tables Summary (`SCHEMA_VERSION = 15`)
 
-- `roots` (`nda` flag for hard isolation), `files`, `assets`, `file_assets`, `assets_fts` (FTS5 BM25 index), `asset_edges` (provenance & cross-session lineage edges).
+- `roots` (`nda` flag for hard isolation), `files`, `assets`, `file_assets`, `assets_fts` (FTS5 BM25 index), `fts_rows`, `asset_edges`.
 - `design_facets`, `em_manifold_index`, `waveform_signatures`, `hyperedges`, `causal_remediation_edges`, `outcome_receipts`.
-- `agent_episodes` & `episode_steps` (introduced in Schema v15 idempotent migration `v14 -> v15` for deterministic 5-signal Step-Level PRM).
-- `pack_sync_cursors` (`.rfkb-pack v3` incremental watermarks) & `pack_priors` (isolated verified `.rfkb-pack v4` priors).
+- `pack_sync_cursors`, `pack_priors`, and retained schema compatibility tables (`agent_episodes`, `episode_steps`).

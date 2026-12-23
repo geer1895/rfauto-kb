@@ -3,11 +3,11 @@ name: rfauto-kb
 description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, build Case Summaries, generate optimization acceleration plans, search S-parameter waveforms, and verify citations over CLI or MCP.
 ---
 
-# `rfauto-kb` (`design-kb`) Agent Skill (v3.0.0rc1)
+# `rfauto-kb` (`design-kb`) Agent Skill (v0.5.0)
 
 ## Core Rules
 
-1. **Source checkout only**: install from a GitHub source checkout (`pip install -e .` or `pip install -e ".[analytics]"`), never from PyPI.
+1. **Source checkout only**: install from a GitHub source checkout (`pip install -e .`), never from PyPI.
 2. **Always quote provenance**: cite `asset_id` and source `root:rel_path`. Verify quotes with `dkb_verify_citations` before concluding.
 3. **Never fabricate physics**: treat `derived=True` / `not_a_solver_result=True` outputs as empirical hints to verify with a solver.
 4. **Search before reading expensive files**: locate `.aedt` files via search first, then call `dkb_read_file` / `dkb read` for that single file (static L1 by default; PyAEDT L2 requires `ansys_read=true` plus `ansys_agent_read=true` or `--allow-aedt`).
@@ -70,6 +70,6 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> hygiene-audit [--check-physics] [--quarantine] --json`
 - `dkb --home <lib> export-trajectories [--verified-only|--allow-unverified] [--format sft|dpo] [--template <name>] [--limit N] --out <file.jsonl> --json`
 - `dkb --home <lib> digitize <file> --f-min F1 --f-max F2 --y-min Y1 --y-max Y2 [--out-snp out.s1p|out.s2p] [--s21-color red] [--asset-id ID] [--check-hygiene|--no-check-hygiene] --json`
-- `dkb --home <lib> features list` / `dkb --home <lib> features enable|disable <id>` (31 modular flags: 19 Default ON, 12 Default OFF)
-- `dkb --home <lib> mcp --profile compact` (7-tool surface for local models; `--profile full` for all 56 tools)
-- `dkb --home <lib> serve --port 8766` (Loop Bench v8.0 web UI; Schema v15; WAL + RWLock; 41 built-in connectors)
+- `dkb --home <lib> features list` / `dkb --home <lib> features enable|disable <id>` (30 modular flags: 20 Default ON, 10 Default OFF)
+- `dkb --home <lib> mcp` (default 7-tool compact surface for local models; `--profile full` for all 56 tools)
+- `dkb --home <lib> serve --port 8766` (Loop Bench v6.2 web UI; Schema v15; WAL + RWLock; 41 built-in connectors)

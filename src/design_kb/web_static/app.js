@@ -1,4 +1,4 @@
-// Loop Bench v8.0 Workbench Bootstrap: theme, i18n, shortcuts, Ctrl+K palette, views.
+// Loop Bench v6.2 Workbench Bootstrap: theme, i18n, shortcuts, Ctrl+K palette, views.
 
 import { api } from './api.js';
 import { initGuide, isGuideOpen, renderGlossary, renderGuide } from './guide.js';
