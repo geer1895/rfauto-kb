@@ -2848,3 +2848,94 @@ def demo_sparam_hygiene(asset_id: str) -> tuple[int, dict[str, Any]]:
         "demo_fallback": True,
         "not_a_solver_result": True,
     }
+
+
+def _canonical_b1_b62_rules() -> list[dict[str, str]]:
+    """Canonical 62-rule B1-B62 catalog (52 core_rf + 10 rf_system) with zero external imports."""
+    rules: list[dict[str, str]] = []
+    for idx in range(1, 63):
+        pack = "rf_system" if 41 <= idx <= 50 else "core_rf"
+        rules.append({
+            "b_code": f"B{idx}",
+            "rule_id": f"bounds.b{idx:02d}",
+            "pack": pack,
+        })
+    return rules
+
+
+def demo_bounds_coverage() -> dict[str, Any]:
+    """Synthetic demo B1-B62 coverage heatmap payload when the library is empty."""
+    rules: list[dict[str, Any]] = []
+    covered = 0
+    for idx, meta in enumerate(_canonical_b1_b62_rules(), start=1):
+        if idx <= 28 or idx in (41, 42, 43, 45, 47, 51, 52, 53, 57, 58, 59, 61, 62):
+            asset_cnt = 2 + (idx % 5)
+            ver_cnt = asset_cnt if idx % 4 != 0 else max(1, asset_cnt - 1)
+            status = "covered_verified"
+            covered += 1
+        elif idx in (32, 35, 38, 44, 55, 60):
+            asset_cnt = 1
+            ver_cnt = 0
+            status = "covered_unverified"
+            covered += 1
+        else:
+            asset_cnt = 0
+            ver_cnt = 0
+            status = "uncovered"
+        rules.append({
+            **meta,
+            "asset_count": asset_cnt,
+            "verified_count": ver_cnt,
+            "status": status,
+        })
+    return {
+        "total_rules": 62,
+        "core_rf": 52,
+        "rf_system": 10,
+        "covered_count": covered,
+        "coverage_ratio": round(covered / 62.0, 4),
+        "n_nda_excluded_assets": 0,
+        "rules": rules,
+        "demo": True,
+        "demo_fallback": True,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def demo_privacy_ledger() -> dict[str, Any]:
+    """Synthetic demo `.rfkb-pack v4` DP privacy budget ledger payload."""
+    return {
+        "schema": "rfkb.dp_ledger.v1",
+        "epsilon_budget": 4.0,
+        "epsilon_spent": 1.1,
+        "epsilon_remaining": 2.9,
+        "delta_budget": 1.0e-4,
+        "delta_spent": 2.5e-5,
+        "delta_remaining": 7.5e-5,
+        "k_min_policy": 5,
+        "exhausted": False,
+        "n_exports": 2,
+        "history": [
+            {
+                "at": "2026-12-23T08:00:00+00:00",
+                "purpose": "rfkb_pack_v4_export",
+                "epsilon": 0.6,
+                "delta": 1.5e-5,
+                "pack_sha256": "demo_sha_01",
+            },
+            {
+                "at": "2026-12-23T09:15:00+00:00",
+                "purpose": "rfkb_pack_v4_export",
+                "epsilon": 0.5,
+                "delta": 1.0e-5,
+                "pack_sha256": "demo_sha_02",
+            },
+        ],
+        "demo": True,
+        "demo_fallback": True,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }

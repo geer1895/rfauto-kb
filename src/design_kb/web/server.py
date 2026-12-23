@@ -9,8 +9,10 @@ import re
 import shutil
 import sqlite3
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
@@ -841,6 +843,7 @@ class _ReaderStorePool:
         self._lock = threading.Lock()
         self._opened: list[Store] = []
         self._closed = False
+        self._close_errors: list[str] = []
         self._fallback_lock = threading.RLock()
 
     @property
@@ -852,6 +855,11 @@ class _ReaderStorePool:
         with self._lock:
             return len(self._opened)
 
+    @property
+    def close_errors(self) -> list[str]:
+        with self._lock:
+            return list(self._close_errors)
+
     def get_reader(self) -> Store:
         if not self._use_pool or self._db_path is None:
             return self._main
@@ -861,7 +869,9 @@ class _ReaderStorePool:
         with self._lock:
             if self._closed:
                 return self._main
-            reader = Store.open(self._db_path, threaded=False, readonly=True)
+            # Allow close_all() on the shutdown thread after shutdown_pool(wait=True)
+            # drains workers; during serving each handle stays strictly thread-local.
+            reader = Store.open(self._db_path, threaded=True, readonly=True)
             self._opened.append(reader)
             self._local.store = reader
             return reader
@@ -871,11 +881,15 @@ class _ReaderStorePool:
             self._closed = True
             opened = list(self._opened)
             self._opened.clear()
+        errs: list[str] = []
         for reader in opened:
             try:
                 reader.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                errs.append(f"{type(exc).__name__}: {exc}")
+        if errs:
+            with self._lock:
+                self._close_errors.extend(errs)
 
 
 class _PooledStoreProxy:
@@ -888,7 +902,238 @@ class _PooledStoreProxy:
         return getattr(self._pool.get_reader(), name)
 
 
-def _perf_stats_payload(store: Any, lock: Any, config: LibraryConfig) -> dict[str, Any]:
+class _WebTelemetry:
+    """Thread-safe request concurrency and latency counters for `/api/perf-stats`."""
+
+    def __init__(self, *, max_workers: int) -> None:
+        self._lock = threading.Lock()
+        self.max_workers = int(max_workers)
+        self.requests_total = 0
+        self.in_flight_current = 0
+        self.in_flight_peak = 0
+        self.total_latency_ms = 0.0
+
+    def enter(self) -> float:
+        with self._lock:
+            self.requests_total += 1
+            self.in_flight_current += 1
+            if self.in_flight_current > self.in_flight_peak:
+                self.in_flight_peak = self.in_flight_current
+        return time.perf_counter()
+
+    def leave(self, t0: float) -> None:
+        elapsed_ms = max(0.0, (time.perf_counter() - t0) * 1000.0)
+        with self._lock:
+            self.in_flight_current = max(0, self.in_flight_current - 1)
+            self.total_latency_ms += elapsed_ms
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            avg_ms = (self.total_latency_ms / self.requests_total) if self.requests_total > 0 else 0.0
+            return {
+                "executor_max_workers": self.max_workers,
+                "requests_total": self.requests_total,
+                "in_flight_current": self.in_flight_current,
+                "in_flight_peak": self.in_flight_peak,
+                "avg_latency_ms": round(avg_ms, 3),
+            }
+
+
+class BoundedConcurrentHTTPServer(HTTPServer):
+    """Pure-stdlib HTTP server backed by a bounded ThreadPoolExecutor and backpressure."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        request_handler_class: type[BaseHTTPRequestHandler],
+        *,
+        max_workers: int = 24,
+        max_queue: int = 128,
+        telemetry: _WebTelemetry | None = None,
+    ) -> None:
+        super().__init__(server_address, request_handler_class)
+        self.max_workers = max(2, int(max_workers))
+        self.max_queue = max(self.max_workers, int(max_queue))
+        self._queue_sem = threading.BoundedSemaphore(self.max_queue)
+        self._executor = ThreadPoolExecutor(
+            max_workers=self.max_workers,
+            thread_name_prefix="dkb-web",
+        )
+        self._telemetry = telemetry or _WebTelemetry(max_workers=self.max_workers)
+        self._pool_closed = False
+        self._pool_lock = threading.Lock()
+
+    def _run_request(self, request: Any, client_address: Any) -> None:
+        t0 = self._telemetry.enter()
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self._telemetry.leave(t0)
+            self.shutdown_request(request)
+            self._queue_sem.release()
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        with self._pool_lock:
+            if self._pool_closed:
+                self.shutdown_request(request)
+                return
+            acquired = self._queue_sem.acquire(timeout=5.0)
+            if not acquired:
+                self.shutdown_request(request)
+                return
+            try:
+                self._executor.submit(self._run_request, request, client_address)
+            except RuntimeError:
+                self._queue_sem.release()
+                self.shutdown_request(request)
+
+    def shutdown_pool(self, *, wait: bool = True) -> None:
+        with self._pool_lock:
+            if self._pool_closed:
+                return
+            self._pool_closed = True
+        self._executor.shutdown(wait=wait)
+
+    def server_close(self) -> None:
+        self.shutdown_pool(wait=True)
+        super().server_close()
+
+
+def _bounds_coverage_payload(store: Any, lock: Any) -> dict[str, Any]:
+    """Aggregate non-NDA library asset/verification coverage across B1-B62."""
+    from ..causal_graph import nda_asset_ids
+
+    catalog = demo_fallback._canonical_b1_b62_rules()
+    counts_asset = {item["b_code"]: 0 for item in catalog}
+    counts_verified = {item["b_code"]: 0 for item in catalog}
+    b_re = re.compile(r"\bB([1-9]|[1-5][0-9]|6[0-2])\b", re.IGNORECASE)
+
+    with lock:
+        nda_set = nda_asset_ids(store)
+        rows = store.conn.execute(
+            "SELECT asset_id, fields_json, tags_json FROM assets ORDER BY asset_id"
+        ).fetchall()
+
+    n_nda_excluded = 0
+    for row in rows:
+        aid = str(row[0])
+        if aid in nda_set:
+            n_nda_excluded += 1
+            continue
+        raw_fields = str(row[1] or "{}")
+        raw_tags = str(row[2] or "[]")
+        try:
+            fields = json.loads(raw_fields)
+        except ValueError:
+            fields = {}
+        is_verified = False
+        if isinstance(fields, dict):
+            audit = fields.get("contract_audit")
+            if isinstance(audit, dict) and audit.get("verified") is True:
+                is_verified = True
+            elif fields.get("contract_verified") is True:
+                is_verified = True
+        hay = f"{raw_fields} {raw_tags}"
+        matched = {f"B{int(m.group(1))}" for m in b_re.finditer(hay)}
+        for code in matched:
+            if code in counts_asset:
+                counts_asset[code] += 1
+                if is_verified:
+                    counts_verified[code] += 1
+
+    rules_out: list[dict[str, Any]] = []
+    covered = 0
+    for item in catalog:
+        bc = item["b_code"]
+        ac = counts_asset[bc]
+        vc = counts_verified[bc]
+        if ac > 0:
+            covered += 1
+        status = "covered_verified" if vc > 0 else ("covered_unverified" if ac > 0 else "uncovered")
+        rules_out.append({
+            **item,
+            "asset_count": ac,
+            "verified_count": vc,
+            "status": status,
+        })
+
+    return {
+        "total_rules": 62,
+        "core_rf": 52,
+        "rf_system": 10,
+        "covered_count": covered,
+        "coverage_ratio": round(covered / 62.0, 4),
+        "n_nda_excluded_assets": n_nda_excluded,
+        "rules": rules_out,
+        "demo": False,
+        "demo_fallback": False,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def _privacy_ledger_payload(config: LibraryConfig) -> dict[str, Any]:
+    """Read `.rfkb-pack v4` DP PrivacyBudgetLedger JSON if configured, else demo fallback."""
+    for name in ("dp_ledger.json", "privacy_ledger.json"):
+        p = config.home / name
+        if p.is_file():
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                break
+            if not isinstance(raw, dict):
+                break
+            eps_max = float(raw.get("epsilon_max") or raw.get("epsilon_budget") or 1.0)
+            eps_used = float(raw.get("epsilon_used") or raw.get("epsilon_spent") or 0.0)
+            dlt_max = float(raw.get("delta_max") or raw.get("delta_budget") or 1.0e-4)
+            dlt_used = float(raw.get("delta_used") or raw.get("delta_spent") or 0.0)
+            entries_raw = raw.get("entries") if isinstance(raw.get("entries"), list) else []
+            safe_hist: list[dict[str, Any]] = []
+            for ent in entries_raw[-20:]:
+                if not isinstance(ent, dict):
+                    continue
+                safe_hist.append({
+                    "at": str(ent.get("at") or ""),
+                    "purpose": str(ent.get("purpose") or "rfkb_pack_v4_export"),
+                    "epsilon": float(ent.get("epsilon") or 0.0),
+                    "delta": float(ent.get("delta") or 0.0),
+                    "pack_sha256": str(ent.get("pack_sha256") or "")[:64],
+                })
+            return {
+                "schema": str(raw.get("schema") or "rfkb.dp_ledger.v1"),
+                "epsilon_budget": round(eps_max, 6),
+                "epsilon_spent": round(eps_used, 6),
+                "epsilon_remaining": round(max(0.0, eps_max - eps_used), 6),
+                "delta_budget": dlt_max,
+                "delta_spent": dlt_used,
+                "delta_remaining": max(0.0, dlt_max - dlt_used),
+                "k_min_policy": max(5, int(raw.get("k_min_policy") or 5)),
+                "exhausted": (eps_used >= eps_max - 1e-12) or (dlt_used >= dlt_max - 1e-12),
+                "n_exports": len(entries_raw),
+                "history": safe_hist,
+                "demo": False,
+                "demo_fallback": False,
+                "derived": True,
+                "not_a_solver_result": True,
+                "is_health_verdict": False,
+            }
+    return demo_fallback.demo_privacy_ledger()
+
+
+def _perf_stats_payload(
+    store: Any,
+    lock: Any,
+    config: LibraryConfig,
+    *,
+    telemetry: _WebTelemetry | None = None,
+    reader_pool: _ReaderStorePool | None = None,
+) -> dict[str, Any]:
     db_path = config.home / "dkb.sqlite3"
     db_bytes = 0
     for candidate in (db_path, Path(f"{db_path}-wal")):
@@ -917,6 +1162,15 @@ def _perf_stats_payload(store: Any, lock: Any, config: LibraryConfig) -> dict[st
         counts["antenna_patterns"] = int(ant_row[0]) if ant_row else 0
         meta_row = store.conn.execute("PRAGMA user_version").fetchone()
         schema_version = int(meta_row[0]) if meta_row and meta_row[0] is not None else 0
+        jmode_row = store.conn.execute("PRAGMA journal_mode").fetchone()
+        wal_enabled = str(jmode_row[0] or "").lower() == "wal" if jmode_row else False
+    tel = telemetry.snapshot() if telemetry is not None else {
+        "executor_max_workers": 24,
+        "requests_total": 0,
+        "in_flight_current": 0,
+        "in_flight_peak": 0,
+        "avg_latency_ms": 0.0,
+    }
     return {
         "db_bytes": db_bytes,
         "counts": counts,
@@ -924,6 +1178,10 @@ def _perf_stats_payload(store: Any, lock: Any, config: LibraryConfig) -> dict[st
         "schema_version": schema_version,
         "ui_version": "7.0",
         "demo_fallback": False,
+        "wal_enabled": wal_enabled,
+        "read_only_mode": True,
+        "pool_connections_active": reader_pool.open_connections if reader_pool is not None else 0,
+        **tel,
     }
 
 
@@ -932,17 +1190,20 @@ def build_app(
     *,
     host: str = "127.0.0.1",
     port: int = 8780,
-) -> tuple[ThreadingHTTPServer, Store]:
-    """Create the local HTTP web UI server and return ``(server, store)``.
+    max_workers: int = 24,
+) -> tuple[BoundedConcurrentHTTPServer, Store]:
+    """Create the bounded concurrent local HTTP web UI server and return ``(server, store)``.
 
-    Uses SQLite WAL mode with a writer-preference reader-writer lock and a
-    thread-local read-only connection pool so concurrent GET requests execute
-    in parallel without blocking on a single global ``RLock``.
+    Uses SQLite WAL mode with a writer-preference reader-writer lock, a
+    thread-local read-only connection pool, and a bounded ``ThreadPoolExecutor``
+    so concurrent GET requests execute in parallel without blocking on a single
+    global ``RLock`` or spawning unbounded threads.
     """
     config = LibraryConfig.load(home)
     main_store = Store.open(config.home / "dkb.sqlite3", threaded=True)
     rwlock = _ReaderWriterLock()
     reader_pool = _ReaderStorePool(main_store)
+    telemetry = _WebTelemetry(max_workers=max(2, int(max_workers)))
     store: Any = _PooledStoreProxy(reader_pool) if reader_pool.pooled else main_store
     # For file-backed WAL databases, concurrent reads execute truly in parallel under rwlock.read_lock().
     # For :memory: / non-file fallback, preserve strict serialization via RLock on the single connection.
@@ -1871,10 +2132,29 @@ def build_app(
                 return
 
             if path == "/api/perf-stats":
-                stats = _perf_stats_payload(store, lock, config)
+                stats = _perf_stats_payload(
+                    store,
+                    lock,
+                    config,
+                    telemetry=telemetry,
+                    reader_pool=reader_pool,
+                )
                 if _is_empty():
                     stats = demo_fallback.demo_perf_stats(stats)
                 self._send_json(HTTPStatus.OK, stats)
+                return
+
+            if path == "/api/bounds-coverage":
+                if _is_empty():
+                    self._send_json(HTTPStatus.OK, demo_fallback.demo_bounds_coverage())
+                    return
+                payload = _bounds_coverage_payload(store, lock)
+                self._send_json(HTTPStatus.OK, _sanitize_json(payload))
+                return
+
+            if path == "/api/privacy-ledger":
+                payload = _privacy_ledger_payload(config)
+                self._send_json(HTTPStatus.OK, _sanitize_json(payload))
                 return
 
             if path == "/api/wave-search":
@@ -2939,16 +3219,23 @@ def build_app(
                 return
             self._send_json(HTTPStatus.OK, _sanitize_json(report))
 
-    server = ThreadingHTTPServer((host, int(port)), Handler)
+    server = BoundedConcurrentHTTPServer(
+        (host, int(port)),
+        Handler,
+        max_workers=max_workers,
+        telemetry=telemetry,
+    )
     orig_close = server.server_close
 
     def _close_with_pool() -> None:
+        server.shutdown_pool(wait=True)
         reader_pool.close_all()
         orig_close()
 
     server.server_close = _close_with_pool  # type: ignore[method-assign]
     server._kb_rwlock = rwlock  # type: ignore[attr-defined]
     server._kb_reader_pool = reader_pool  # type: ignore[attr-defined]
+    server._kb_telemetry = telemetry  # type: ignore[attr-defined]
     return server, main_store
 
 

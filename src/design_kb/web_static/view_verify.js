@@ -281,5 +281,130 @@ export function initVerifyView({ openAsset }) {
   runCausalGraph();
   runCouplingCompare();
 
-  return { runVerify, loadAndVerify, runTrajPreview, runCausalGraph, runCouplingCompare };
+  const boundsMetaEl = document.getElementById('vBoundsMeta');
+  const boundsChartEl = document.getElementById('vBoundsChart');
+  const boundsBtnEl = document.getElementById('btnBoundsLoad');
+
+  async function runBoundsCoverage() {
+    if (!boundsMetaEl || !boundsChartEl) return;
+    boundsMetaEl.textContent = t('common.loading');
+    const { ok, data } = await api.boundsCoverage();
+    if (!ok || data.error) {
+      boundsMetaEl.textContent = t('common.error', { msg: data.error || 'load failed' });
+      clearEl(boundsChartEl);
+      return;
+    }
+    const rules = data.rules || [];
+    const total = data.total_rules || rules.length || 62;
+    const covered = data.covered_count || 0;
+    const pct = total > 0 ? ((covered / total) * 100).toFixed(1) : '0.0';
+    boundsMetaEl.textContent = t('verify.boundsSummary', {
+      covered,
+      total,
+      pct,
+      nda: data.n_nda_excluded_assets || 0,
+      mode: data.demo ? 'DEMO' : 'LIVE',
+    });
+    clearEl(boundsChartEl);
+    if (!rules.length) {
+      renderEmpty(boundsChartEl, t('common.none'));
+      return;
+    }
+    const cols = 11;
+    const cellW = 42;
+    const cellH = 28;
+    const gap = 4;
+    const rows = Math.ceil(rules.length / cols);
+    const width = cols * (cellW + gap) + 12;
+    const height = rows * (cellH + gap) + 12;
+    const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-label': 'B1-B62 Coverage Heatmap' });
+    svg.style.maxWidth = '100%';
+    svg.style.height = 'auto';
+    rules.forEach((rule, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const x = 6 + c * (cellW + gap);
+      const y = 6 + r * (cellH + gap);
+      const st = rule.status || 'uncovered';
+      const fill = st === 'covered_verified'
+        ? 'var(--ok, #22c55e)'
+        : (st === 'covered_unverified' ? 'var(--warn, #f59e0b)' : 'var(--border, #444)');
+      const opacity = st === 'uncovered' ? '0.28' : '0.82';
+      const rect = svgEl('rect', { x, y, width: cellW, height: cellH, rx: 4, fill, opacity });
+      const title = svgEl('title', {});
+      title.textContent = `${rule.b_code} (${rule.pack}): assets=${rule.asset_count}, verified=${rule.verified_count}`;
+      rect.appendChild(title);
+      svg.appendChild(rect);
+      const txt = svgEl('text', {
+        x: x + cellW / 2,
+        y: y + cellH / 2 + 4,
+        'text-anchor': 'middle',
+        fill: st === 'uncovered' ? 'var(--text-muted, currentColor)' : '#0f172a',
+        'font-size': 10,
+      });
+      txt.textContent = rule.b_code;
+      svg.appendChild(txt);
+    });
+    boundsChartEl.appendChild(svg);
+  }
+
+  const privacyMetaEl = document.getElementById('vPrivacyMeta');
+  const privacyChartEl = document.getElementById('vPrivacyChart');
+  const privacyBtnEl = document.getElementById('btnPrivacyLoad');
+
+  async function runPrivacyLedger() {
+    if (!privacyMetaEl || !privacyChartEl) return;
+    privacyMetaEl.textContent = t('common.loading');
+    const { ok, data } = await api.privacyLedger();
+    if (!ok || data.error) {
+      privacyMetaEl.textContent = t('common.error', { msg: data.error || 'load failed' });
+      clearEl(privacyChartEl);
+      return;
+    }
+    const epsMax = Math.max(1e-9, Number(data.epsilon_budget || 0));
+    const epsUsed = Math.max(0, Number(data.epsilon_spent || 0));
+    const dltMax = Math.max(1e-18, Number(data.delta_budget || 0));
+    const dltUsed = Math.max(0, Number(data.delta_spent || 0));
+    privacyMetaEl.textContent = t('verify.privacySummary', {
+      eps_used: epsUsed.toFixed(2),
+      eps_max: epsMax.toFixed(2),
+      dlt_used: dltUsed.toExponential(1),
+      dlt_max: dltMax.toExponential(1),
+      kmin: data.k_min_policy || 5,
+      exports: data.n_exports || 0,
+      mode: data.demo ? 'DEMO' : 'LIVE',
+    });
+    clearEl(privacyChartEl);
+    const width = 460;
+    const height = 86;
+    const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-label': 'DP Privacy Budget Ledger' });
+    svg.style.maxWidth = '100%';
+    svg.style.height = 'auto';
+    const bars = [
+      { label: 'ε (epsilon)', ratio: Math.min(1, epsUsed / epsMax), text: `${epsUsed.toFixed(2)} / ${epsMax.toFixed(2)}` },
+      { label: 'δ (delta)', ratio: Math.min(1, dltUsed / dltMax), text: `${dltUsed.toExponential(1)} / ${dltMax.toExponential(1)}` },
+    ];
+    bars.forEach((b, i) => {
+      const y = 14 + i * 36;
+      const lbl = svgEl('text', { x: 8, y: y + 14, fill: 'var(--text, currentColor)', 'font-size': 11 });
+      lbl.textContent = b.label;
+      svg.appendChild(lbl);
+      const bx = 98;
+      const bw = 230;
+      svg.appendChild(svgEl('rect', { x: bx, y: y + 3, width: bw, height: 16, rx: 4, fill: 'var(--border, #444)', opacity: 0.35 }));
+      const fill = b.ratio >= 0.9 ? 'var(--bad, #ef4444)' : (b.ratio >= 0.65 ? 'var(--warn, #f59e0b)' : 'var(--ok, #22c55e)');
+      svg.appendChild(svgEl('rect', { x: bx, y: y + 3, width: Math.max(2, bw * b.ratio), height: 16, rx: 4, fill }));
+      const vt = svgEl('text', { x: bx + bw + 10, y: y + 14, fill: 'var(--text-muted, currentColor)', 'font-size': 11 });
+      vt.textContent = b.text;
+      svg.appendChild(vt);
+    });
+    privacyChartEl.appendChild(svg);
+  }
+
+  if (boundsBtnEl) boundsBtnEl.addEventListener('click', runBoundsCoverage);
+  if (privacyBtnEl) privacyBtnEl.addEventListener('click', runPrivacyLedger);
+  runBoundsCoverage();
+  runPrivacyLedger();
+
+  return { runVerify, loadAndVerify, runTrajPreview, runCausalGraph, runCouplingCompare, runBoundsCoverage, runPrivacyLedger };
 }

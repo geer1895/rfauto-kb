@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了（`v2.3.0` 波次 W15 Q3 里程碑）纯标准库 SvS 式可验证射频自博弈课程工厂 `rf_selfplay_factory.py`（及 `dkb selfplay-curriculum` 子命令：支持确定性物理边界变异与 `adversarial_axiom` 公理陷阱、`[0.25, 0.75]` 解题率动态调档、双层 `roots.nda = 1` 隔离、兼容 `?mode=ro` 只读库、漏报 `exit_code == 2`/静默钳制/NDA 硬罚 `-1.0` 及 0 字节脱敏拒写）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.3.0。
+更新日志：本次更新了（`v2.4.0` 波次 W16 Q4 开篇）`web/server.py` 有界并发工作池 `BoundedConcurrentHTTPServer`（纯标准库 `ThreadPoolExecutor` + 背压 + `/api/perf-stats` 并发遥测 + 零句柄泄漏关机）以及 Loop Bench 内联 W3C `SVG_NS` 双面板：B1–B62 规则覆盖热图（`/api/bounds-coverage`，硬隔离 NDA）与 `.rfkb-pack v4` 隐私预算账本（`/api/privacy-ledger`，双语双主题 `?` 提示与空库演示回退）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.4.0。

@@ -95,4 +95,6 @@ export const api = {
     requestJson('/api/causal/graph?' + new URLSearchParams(params || {}).toString()),
   couplingCompare: (params) =>
     requestJson('/api/waveform/coupling-compare?' + new URLSearchParams(params || {}).toString()),
+  boundsCoverage: () => requestJson('/api/bounds-coverage'),
+  privacyLedger: () => requestJson('/api/privacy-ledger'),
 };

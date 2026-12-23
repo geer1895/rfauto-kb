@@ -4,6 +4,15 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 2.4.0 - 2026-12-23
+
+Wave W16 (Q4 Kickoff, Contract `C-240KB-1`) upgrades `design_kb.web.server` from unbounded `ThreadingHTTPServer` to a pure-stdlib bounded concurrent worker pool (`BoundedConcurrentHTTPServer` with `ThreadPoolExecutor`, bounded queue backpressure, concurrency telemetry on `/api/perf-stats`, and clean zero-leak shutdown) and adds Loop Bench **B1–B62 Rule Coverage Heatmap** (`/api/bounds-coverage`) and **`.rfkb-pack v4` Privacy Budget Ledger** (`/api/privacy-ledger`) panels with inline W3C `SVG_NS`, `ZH`/`EN`, `Bench Dark`/`Lab Paper`, `?` tooltips, NDA isolation, and empty-library demo fallbacks. Schema stays at `v15`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **Bounded Concurrent Web Server (`design_kb.web.server`)**: adds `BoundedConcurrentHTTPServer` and `_WebTelemetry`, exposing `executor_max_workers`, `requests_total`, `in_flight_current`, `in_flight_peak`, `pool_connections_active`, `wal_enabled`, `read_only_mode`, and `avg_latency_ms` on `GET /api/perf-stats`. Verified with 20 concurrent HTTP threads (`60/60` `200 OK`, zero leaks post-close).
+- **B1–B62 Coverage Heatmap & DP Privacy Budget Ledger (`design_kb.web.server`, `design_kb.web.demo_fallback`, `design_kb.web_static/*`)**: adds read-only `GET /api/bounds-coverage` (hard-excluding `roots.nda = 1`) and `GET /api/privacy-ledger` (sanitized history, `k_min_policy >= 5`), plus zero-CDN inline-SVG Loop Bench Verify dashboard panels.
+
 ## 2.3.0 - 2026-12-23
 
 Wave W15 (Q3 Milestone, Contract `C-230KB-1`) adds the pure-stdlib SvS-style verifiable RF self-play curriculum factory (`design_kb.rf_selfplay_factory`, CLI `dkb selfplay-curriculum`) generating reproducible, NDA-isolated physics mutations and `adversarial_axiom` traps scored by deterministic verifiers (duck-typed against `rfauto-contract` or built-in axiom checker + `step_prm`) with adaptive solve-rate tier scheduling and atomic 0-byte sanitization refusal. Schema stays at `v15`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).

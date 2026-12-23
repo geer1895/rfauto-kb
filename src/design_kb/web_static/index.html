@@ -406,6 +406,26 @@
           <div id="vCouplingChart"></div>
         </div>
       </div>
+
+      <div class="grid-2 cockpit-grid">
+        <div class="rf-card">
+          <div class="bar wf-head">
+            <h4 class="grow"><span data-i18n="verify.boundsTitle">B1–B62 规则覆盖矩阵</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.boundsHeatmap" title="B1–B62 覆盖矩阵：仅按库内已记录的非 NDA 资产统计规则覆盖情况，不代表仿真或签核结论。">?</span></h4>
+            <button type="button" class="btn-sec" id="btnBoundsLoad" data-i18n="verify.boundsBtnLoad">刷新覆盖矩阵</button>
+          </div>
+          <div class="meta" id="vBoundsMeta" data-i18n="verify.boundsMetaIdle">统计非 NDA 资产在 B1–B62 物理边界（52 core_rf + 10 rf_system）上的覆盖与核验状态。</div>
+          <div id="vBoundsChart"></div>
+        </div>
+
+        <div class="rf-card">
+          <div class="bar wf-head">
+            <h4 class="grow"><span data-i18n="verify.privacyTitle">.rfkb-pack v4 隐私预算账本</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.privacyLedger" title="差分隐私预算账本：累计每次 .rfkb-pack v4 导出消耗的 (ε, δ)，超过上限时立即拒绝写出。">?</span></h4>
+            <button type="button" class="btn-sec" id="btnPrivacyLoad" data-i18n="verify.privacyBtnLoad">刷新隐私账本</button>
+          </div>
+          <div class="meta" id="vPrivacyMeta" data-i18n="verify.privacyMetaIdle">追踪 (ε, δ)-DP 累计隐私预算与 k_min ≥ 5 匿名策略；超额触发 0 字节拒写。</div>
+          <div id="vPrivacyChart"></div>
+        </div>
+      </div>
     </section>
 
     <!-- 5: Interactive Provenance Graph Explorer -->
