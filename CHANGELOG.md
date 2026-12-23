@@ -4,6 +4,15 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 2.1.0 - 2026-12-23
+
+Wave W13 (Q3 Kickoff, Contract `C-210KB-1`) adds the **`.rfkb-pack v4`** federated privacy and tamper-proof protocol (`design_kb.federated_privacy`, re-exported from `design_kb.pack`) backed by a pure-stdlib RFC 8032 Ed25519 signing/verification module (`design_kb.ed25519_pure`, zero new mandatory deps). Schema stays at `v15`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **Pure-Stdlib RFC 8032 Ed25519 (`design_kb.ed25519_pure`)**: implements `generate_keypair`, `public_key_from_seed`, `sign`, and strict canonical `verify` using only `hashlib`, `secrets`, and big-integer modular arithmetic (verified byte-for-byte against official RFC 8032 §7.1 Test 1 & Test 2 vectors; zero `cryptography`/`pynacl` mandatory dependency).
+- **`.rfkb-pack v4` Federated Privacy & Tamper-Proof Protocol (`design_kb.federated_privacy`, `design_kb.pack`)**: adds `SCHEMA_V4 = "rfkb.pack.v4"`, `k_anonymize_groups` (`k_min >= 5` enforced, small buckets suppressed with zero leakage), `PrivacyBudgetLedger` (`(epsilon, delta)`-DP Laplace/Gaussian calibrated noise + persistent ledger + 0-byte `PrivacyBudgetExceededError` refusal), `strip_dimensional_fields` (`dimensionless_only=True` removing dimensional/path/ID keys), and Ed25519-signed `export_rfkb_pack_v4` / `verify_rfkb_pack_v4` / `import_rfkb_pack_v4` (rejecting any 1-byte tamper, wrong public key, or missing `signature.json`; preserving `roots.nda = 1` isolation and `clean_and_scan` firewall).
+
 ## 2.0.0a1 - 2026-12-23
 
 Wave W12 (Q2 Milestone, Contract `C-200KB-A1`) upgrades SQLite to **Schema v15** with idempotent `v14 -> v15` migration adding `agent_episodes` and `episode_steps`, adds a pure-stdlib 5-signal deterministic Step-Level Process Reward Model (`design_kb.step_prm`), and upgrades `design_kb.trajectory_export` with `step_prm` / `prm_dpo` domain preference exports (`layout`, `circuit`, `solver_config`) while preserving `roots.nda = 1` isolation and 0-byte sanitization refusal. Mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).

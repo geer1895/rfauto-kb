@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了（`v2.0.0a1` 波次 W12 Q2 里程碑）SQLite Schema `v15` 幂等 `v14 -> v15` 迁移（新增 `agent_episodes` 与 `episode_steps` 表）、纯标准库 5 信号确定性步骤级过程奖励模型 `step_prm.py` 以及 `trajectory_export.py` 对 `step_prm`/`prm_dpo` 与 `layout`/`circuit`/`solver_config` 领域偏好对的导出（严守 NDA 硬隔离与 0 字节拒写防线）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.0.0a1。
+更新日志：本次更新了（`v2.1.0` 波次 W13 Q3 开篇）`.rfkb-pack v4` 联邦隐私与防篡改协议（`federated_privacy.py`，并在 `pack.py` 重导出：支持 `k_min >= 5` k-匿名分组、`(epsilon, delta)`-DP 隐私预算账本与超额 0 字节拒写、`dimensionless_only` 纯无量纲跨组织共享）以及纯标准库 RFC 8032 Ed25519 签名验签模块 `ed25519_pure.py`（零新增必选依赖）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.1.0。

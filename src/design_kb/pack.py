@@ -51,6 +51,7 @@ from .textutil import meaningful, tokenize
 SCHEMA = "dkb.pack.v1"
 SCHEMA_V2 = "dkb.pack.v2"
 SCHEMA_V3 = "dkb.pack.v3"
+SCHEMA_V4 = "rfkb.pack.v4"
 SUPPORTED_SCHEMAS: tuple[str, ...] = (SCHEMA, SCHEMA_V2, SCHEMA_V3)
 SIGNATURE_MEMBER = "signature.json"
 MERGE_POLICIES: tuple[str, ...] = (
@@ -1858,3 +1859,13 @@ def import_pack(
         "next_cursor": next_cursor,
         "cursor_updated": cursor_updated,
     }
+
+
+from .federated_privacy import (  # noqa: E402,F401
+    PackVerificationError,
+    PrivacyBudgetExceededError,
+    PrivacyBudgetLedger,
+    export_rfkb_pack_v4,
+    import_rfkb_pack_v4,
+    verify_rfkb_pack_v4,
+)
