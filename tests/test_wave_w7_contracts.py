@@ -84,10 +84,10 @@ def _insert_design_asset(
 
 
 def test_w7_version_deps_and_mcp_parity() -> None:
-    assert __version__ == "2.1.0"
+    assert __version__ == "2.2.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "2.1.0"
+    assert parsed["project"]["version"] == "2.2.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}
@@ -241,10 +241,10 @@ def test_w7_engineering_asset_tables_seed_and_query(tmp_path: Path) -> None:
     assert s1["derived"] is True and s1["is_health_verdict"] is False
 
     summary = ea.engineering_assets_summary(store)
-    assert summary["counts"]["substrates_dispersion"] == 6
+    assert summary["counts"]["substrates_dispersion"] == 12
     assert summary["counts"]["stackups"] == 3
-    assert summary["counts"]["vendor_components"] == 4
-    assert summary["counts"]["pdk_tech_nodes"] == 3
+    assert summary["counts"]["vendor_components"] == 15
+    assert summary["counts"]["pdk_tech_nodes"] == 4
 
     ds_subs = ea.query_substrates(store, dispersion_model="djordjevic_sarkar", er_max=4.0)
     assert ds_subs["count"] >= 2
@@ -256,7 +256,7 @@ def test_w7_engineering_asset_tables_seed_and_query(tmp_path: Path) -> None:
     assert all(isinstance(r["layers"], list) and len(r["layers"]) > 0 for r in hs_stk["rows"])
 
     caps = ea.query_vendor_components(store, category="capacitor")
-    assert caps["count"] == 1 and caps["rows"][0]["is_synthetic"] is True
+    assert caps["count"] >= 1 and all(r["is_synthetic"] is True for r in caps["rows"])
 
     ihp = ea.query_pdk_tech_nodes(store, name="ihp")
     assert ihp["count"] == 1 and ihp["rows"][0]["node_id"] == "pdk_ihp_sg13g2_open"

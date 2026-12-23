@@ -119,6 +119,102 @@ _PUBLIC_SUBSTRATES: tuple[dict[str, Any], ...] = (
         "license_or_origin": "synthetic_demo",
         "is_synthetic": 1,
     },
+    {
+        "substrate_id": "sub_ro3003",
+        "name": "RO3003",
+        "vendor": "Rogers (public nominal)",
+        "er_nominal": 3.0,
+        "tan_delta_nominal": 0.001,
+        "ref_freq_ghz": 10.0,
+        "dispersion_model": "djordjevic_sarkar",
+        "roughness_rq_um": 0.4,
+        "thickness_min_mm": 0.127,
+        "thickness_max_mm": 1.524,
+        "notes": "Public nominal ceramic-filled PTFE composite parameters (10 GHz).",
+        "source_ref": "public_datasheet_nominal:ro3003",
+        "license_or_origin": "public_datasheet_nominal",
+        "is_synthetic": 0,
+    },
+    {
+        "substrate_id": "sub_ro3010",
+        "name": "RO3010",
+        "vendor": "Rogers (public nominal)",
+        "er_nominal": 10.2,
+        "tan_delta_nominal": 0.0022,
+        "ref_freq_ghz": 10.0,
+        "dispersion_model": "djordjevic_sarkar",
+        "roughness_rq_um": 0.45,
+        "thickness_min_mm": 0.127,
+        "thickness_max_mm": 1.27,
+        "notes": "Public nominal high-Dk ceramic-filled PTFE laminate parameters (10 GHz).",
+        "source_ref": "public_datasheet_nominal:ro3010",
+        "license_or_origin": "public_datasheet_nominal",
+        "is_synthetic": 0,
+    },
+    {
+        "substrate_id": "sub_isola_astra_mt77_class",
+        "name": "Astra MT77-class (Synthetic)",
+        "vendor": "Isola-class (synthetic template)",
+        "er_nominal": 3.0,
+        "tan_delta_nominal": 0.0017,
+        "ref_freq_ghz": 10.0,
+        "dispersion_model": "djordjevic_sarkar",
+        "roughness_rq_um": 0.5,
+        "thickness_min_mm": 0.076,
+        "thickness_max_mm": 1.524,
+        "notes": "Desensitized synthetic ultra-low-loss mmWave/high-speed laminate template.",
+        "source_ref": "synthetic_template:isola_astra_mt77_class",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "substrate_id": "sub_isola_fr408hr_class",
+        "name": "FR408HR-class (Synthetic)",
+        "vendor": "Isola-class (synthetic template)",
+        "er_nominal": 3.68,
+        "tan_delta_nominal": 0.0092,
+        "ref_freq_ghz": 10.0,
+        "dispersion_model": "djordjevic_sarkar",
+        "roughness_rq_um": 0.8,
+        "thickness_min_mm": 0.076,
+        "thickness_max_mm": 1.524,
+        "notes": "Desensitized synthetic mid-loss high-speed digital/RF laminate template.",
+        "source_ref": "synthetic_template:isola_fr408hr_class",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "substrate_id": "sub_sapphire_10mk",
+        "name": "Sapphire Al2O3 @ 10mK",
+        "vendor": "cryo_reference",
+        "er_nominal": 11.5,
+        "tan_delta_nominal": 1.0e-7,
+        "ref_freq_ghz": 5.0,
+        "dispersion_model": "constant",
+        "roughness_rq_um": 0.002,
+        "thickness_min_mm": 0.33,
+        "thickness_max_mm": 0.65,
+        "notes": "Textbook cryogenic sapphire substrate (temp_regime=10mK, c-axis nominal TLS tan_delta).",
+        "source_ref": "literature_nominal:cryo_sapphire_10mk",
+        "license_or_origin": "textbook_reference",
+        "is_synthetic": 0,
+    },
+    {
+        "substrate_id": "sub_hr_si_10mk",
+        "name": "High-Resistivity Silicon @ 10mK",
+        "vendor": "cryo_reference",
+        "er_nominal": 11.45,
+        "tan_delta_nominal": 2.0e-7,
+        "ref_freq_ghz": 5.0,
+        "dispersion_model": "constant",
+        "roughness_rq_um": 0.002,
+        "thickness_min_mm": 0.28,
+        "thickness_max_mm": 0.725,
+        "notes": "Synthetic cryogenic high-resistivity silicon reference (temp_regime=10mK, TLS tan_delta).",
+        "source_ref": "synthetic_demo:cryo_hr_si_10mk",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
 )
 
 _PUBLIC_STACKUPS: tuple[dict[str, Any], ...] = (
@@ -252,6 +348,215 @@ _PUBLIC_COMPONENTS: tuple[dict[str, Any], ...] = (
         "license_or_origin": "synthetic_demo",
         "is_synthetic": 1,
     },
+    {
+        "component_id": "cmp_murata_class_0201_100nf",
+        "part_number": "SYN-MLCC-0201-100N",
+        "vendor": "Murata-class (synthetic template)",
+        "category": "capacitor",
+        "package": "0201",
+        "nominal_value": 100.0,
+        "nominal_unit": "nF",
+        "srf_ghz": 0.05,
+        "parasitics": {"esr_ohm": 0.04, "esl_nh": 0.18, "temp_regime": "room"},
+        "sparam_summary": {"n_ports": 2, "band_ghz": [0.001, 6.0]},
+        "notes": "Desensitized synthetic 0201 PDN decoupling MLCC template.",
+        "source_ref": "synthetic_template:murata_class_0201_100nf",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "component_id": "cmp_murata_class_0402_1uf",
+        "part_number": "SYN-MLCC-0402-1U0",
+        "vendor": "Murata-class (synthetic template)",
+        "category": "capacitor",
+        "package": "0402",
+        "nominal_value": 1.0,
+        "nominal_unit": "uF",
+        "srf_ghz": 0.012,
+        "parasitics": {"esr_ohm": 0.02, "esl_nh": 0.32, "temp_regime": "room"},
+        "sparam_summary": {"n_ports": 2, "band_ghz": [0.001, 3.0]},
+        "notes": "Desensitized synthetic 0402 PDN bulk decoupling MLCC template.",
+        "source_ref": "synthetic_template:murata_class_0402_1uf",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "component_id": "cmp_murata_class_0603_10pf",
+        "part_number": "SYN-MLCC-0603-10P",
+        "vendor": "Murata-class (synthetic template)",
+        "category": "capacitor",
+        "package": "0603",
+        "nominal_value": 10.0,
+        "nominal_unit": "pF",
+        "srf_ghz": 3.2,
+        "parasitics": {"esr_ohm": 0.08, "esl_nh": 0.45, "temp_regime": "room"},
+        "sparam_summary": {"n_ports": 2, "band_ghz": [0.1, 12.0]},
+        "notes": "Desensitized synthetic 0603 RF matching MLCC template.",
+        "source_ref": "synthetic_template:murata_class_0603_10pf",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "component_id": "cmp_coilcraft_class_0402_4n7",
+        "part_number": "SYN-IND-0402-4N7",
+        "vendor": "Coilcraft-class (synthetic template)",
+        "category": "inductor",
+        "package": "0402",
+        "nominal_value": 4.7,
+        "nominal_unit": "nH",
+        "srf_ghz": 6.5,
+        "parasitics": {"dcr_ohm": 0.14, "q_typ": 65.0, "cp_pf": 0.08, "temp_regime": "room"},
+        "sparam_summary": {"n_ports": 2, "band_ghz": [0.1, 12.0]},
+        "notes": "Desensitized synthetic 0402 wirewound RF inductor template.",
+        "source_ref": "synthetic_template:coilcraft_class_0402_4n7",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "component_id": "cmp_coilcraft_class_0603_18n",
+        "part_number": "SYN-IND-0603-18N",
+        "vendor": "Coilcraft-class (synthetic template)",
+        "category": "inductor",
+        "package": "0603",
+        "nominal_value": 18.0,
+        "nominal_unit": "nH",
+        "srf_ghz": 3.1,
+        "parasitics": {"dcr_ohm": 0.11, "q_typ": 92.0, "cp_pf": 0.11, "temp_regime": "room"},
+        "sparam_summary": {"n_ports": 2, "band_ghz": [0.05, 8.0]},
+        "notes": "Desensitized synthetic 0603 air-core high-Q RF inductor template.",
+        "source_ref": "synthetic_template:coilcraft_class_0603_18n",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "component_id": "cmp_cryo_cpw_nb_5g",
+        "part_number": "CRYO-CPW-NB-5G0",
+        "vendor": "cryo_reference",
+        "category": "resonator",
+        "package": "on_chip_cpw",
+        "nominal_value": 5.0,
+        "nominal_unit": "GHz",
+        "srf_ghz": None,
+        "parasitics": {
+            "temp_regime": "10mK",
+            "material": "Nb",
+            "tc_k": 9.25,
+            "lk_nh_per_sq": 0.045,
+            "q_int_typ": 1.0e6,
+        },
+        "sparam_summary": {"n_ports": 2, "band_ghz": [4.0, 6.0]},
+        "notes": "Synthetic Nb superconducting CPW readout resonator template at 10 mK.",
+        "source_ref": "synthetic_demo:cryo_cpw_nb_5g",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "component_id": "cmp_cryo_cpw_al_6g",
+        "part_number": "CRYO-CPW-AL-6G0",
+        "vendor": "cryo_reference",
+        "category": "resonator",
+        "package": "on_chip_cpw",
+        "nominal_value": 6.0,
+        "nominal_unit": "GHz",
+        "srf_ghz": None,
+        "parasitics": {
+            "temp_regime": "10mK",
+            "material": "Al",
+            "tc_k": 1.19,
+            "lk_nh_per_sq": 0.08,
+            "q_int_typ": 5.0e5,
+        },
+        "sparam_summary": {"n_ports": 2, "band_ghz": [5.0, 7.0]},
+        "notes": "Synthetic Al superconducting CPW resonator template at 10 mK.",
+        "source_ref": "synthetic_demo:cryo_cpw_al_6g",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "component_id": "cmp_cryo_cpw_ta_5g5",
+        "part_number": "CRYO-CPW-TA-5G5",
+        "vendor": "cryo_reference",
+        "category": "resonator",
+        "package": "on_chip_cpw",
+        "nominal_value": 5.5,
+        "nominal_unit": "GHz",
+        "srf_ghz": None,
+        "parasitics": {
+            "temp_regime": "10mK",
+            "material": "Ta",
+            "tc_k": 4.47,
+            "lk_nh_per_sq": 0.065,
+            "q_int_typ": 2.0e6,
+        },
+        "sparam_summary": {"n_ports": 2, "band_ghz": [4.5, 6.5]},
+        "notes": "Synthetic Ta superconducting CPW resonator template at 10 mK.",
+        "source_ref": "synthetic_demo:cryo_cpw_ta_5g5",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "component_id": "cmp_cryo_hemt_lna_4k",
+        "part_number": "CRYO-HEMT-4K-4TO8G",
+        "vendor": "cryo_reference",
+        "category": "amplifier",
+        "package": "cryo_module",
+        "nominal_value": 40.0,
+        "nominal_unit": "dB",
+        "srf_ghz": None,
+        "parasitics": {
+            "temp_regime": "4K",
+            "material": "InP_HEMT",
+            "noise_temp_k": 2.2,
+            "power_diss_mw": 8.0,
+        },
+        "sparam_summary": {"n_ports": 2, "band_ghz": [4.0, 8.0]},
+        "notes": "Synthetic 4K cryogenic HEMT LNA readout stage template.",
+        "source_ref": "synthetic_demo:cryo_hemt_lna_4k",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "component_id": "cmp_cryo_twpa_10mk",
+        "part_number": "CRYO-TWPA-10MK-4TO8G",
+        "vendor": "cryo_reference",
+        "category": "amplifier",
+        "package": "cryo_shielded",
+        "nominal_value": 20.0,
+        "nominal_unit": "dB",
+        "srf_ghz": None,
+        "parasitics": {
+            "temp_regime": "10mK",
+            "material": "Al/Nb",
+            "noise_temp_k": 0.22,
+            "power_diss_mw": 0.001,
+        },
+        "sparam_summary": {"n_ports": 2, "band_ghz": [4.0, 8.0]},
+        "notes": "Synthetic 10 mK near-quantum-limited TWPA readout amplifier template.",
+        "source_ref": "synthetic_demo:cryo_twpa_10mk",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "component_id": "cmp_cryo_att_20db_10mk",
+        "part_number": "CRYO-ATT-20DB-10MK",
+        "vendor": "cryo_reference",
+        "category": "attenuator",
+        "package": "sma_cryo",
+        "nominal_value": 20.0,
+        "nominal_unit": "dB",
+        "srf_ghz": None,
+        "parasitics": {
+            "temp_regime": "10mK",
+            "material": "NiCr",
+            "atten_db": 20.0,
+            "thermal_anchor_k": 0.01,
+        },
+        "sparam_summary": {"n_ports": 2, "band_ghz": [0.0, 18.0]},
+        "notes": "Synthetic cryogenic 20 dB attenuator thermalization template at 10 mK.",
+        "source_ref": "synthetic_demo:cryo_att_20db_10mk",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
 )
 
 _PUBLIC_PDK_NODES: tuple[dict[str, Any], ...] = (
@@ -306,6 +611,25 @@ _PUBLIC_PDK_NODES: tuple[dict[str, Any], ...] = (
         ],
         "notes": "Synthetic illustrative 28nm BEOL node; NOT derived from any foundry PDK.",
         "source_ref": "synthetic_demo:generic_cmos_28nm",
+        "license_or_origin": "synthetic_demo",
+        "is_synthetic": 1,
+    },
+    {
+        "node_id": "pdk_cryo_supercond_al_nb_demo",
+        "name": "Cryo Superconducting Al/Nb 10mK (Synthetic Demo)",
+        "foundry": "cryo_reference",
+        "process_family": "Superconducting Al/Nb 10mK (synthetic)",
+        "top_metal_thickness_um": 0.15,
+        "top_metal_sigma_s_m": 1.0e12,
+        "min_line_width_um": 2.0,
+        "min_spacing_um": 2.0,
+        "beol_stack": [
+            {"layer": "Al_JJ", "thickness_um": 0.08, "material": "aluminum", "tc_k": 1.19},
+            {"layer": "Nb_CPW", "thickness_um": 0.15, "material": "niobium", "tc_k": 9.25},
+            {"layer": "Si_HR_10mK", "thickness_um": 500.0, "material": "hr_silicon_10mk"},
+        ],
+        "notes": "Synthetic 10mK superconducting quantum chip reference node (temp_regime=10mK, material=Al/Nb).",
+        "source_ref": "synthetic_demo:pdk_cryo_supercond_al_nb_10mk",
         "license_or_origin": "synthetic_demo",
         "is_synthetic": 1,
     },
@@ -591,10 +915,174 @@ def engineering_assets_summary(store: Store) -> dict[str, Any]:
     }
 
 
+def _infer_family(vendor: str, name: str, source_ref: str) -> str:
+    hay = f"{vendor} {name} {source_ref}".lower()
+    if "rogers" in hay or "ro4350" in hay or "ro4003" in hay or "rt5880" in hay or "ro3003" in hay or "ro3010" in hay:
+        return "rogers"
+    if "isola" in hay or "astra" in hay or "fr408" in hay:
+        return "isola"
+    if "murata" in hay or "mlcc" in hay:
+        return "murata"
+    if "coilcraft" in hay:
+        return "coilcraft"
+    if "ihp" in hay or "sg13g2" in hay:
+        return "ihp"
+    if "sky130" in hay or "skywater" in hay:
+        return "sky130"
+    if any(tok in hay for tok in ("cryo", "10mk", "4k", "supercond", "twpa", "hemt", "sapphire")):
+        return "cryo"
+    return "generic"
+
+
+def _infer_temp_regime(row: dict[str, Any]) -> str:
+    paras = row.get("parasitics") if isinstance(row.get("parasitics"), dict) else {}
+    raw = str(paras.get("temp_regime") or "").strip().lower()
+    if raw:
+        return raw
+    txt = f"{row.get('name', '')} {row.get('notes', '')} {row.get('source_ref', '')}".lower()
+    if "10mk" in txt or "10 mk" in txt:
+        return "10mk"
+    if "4k" in txt or "4 k" in txt:
+        return "4k"
+    return "room"
+
+
+def query_cryo_priors(
+    store: Store,
+    *,
+    temp_regime: str | None = None,
+    material: str | None = None,
+    category: str | None = None,
+    freq_ghz: float | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Cross-table query for cryogenic and superconducting substrate/component/PDK priors."""
+    eff_limit = max(1, min(int(limit), 500))
+    tr_filter = temp_regime.strip().lower() if temp_regime and temp_regime.strip() else None
+    mat_filter = material.strip().lower() if material and material.strip() else None
+    cat_filter = category.strip().lower() if category and category.strip() else None
+
+    def _is_cryo_row(row: dict[str, Any]) -> bool:
+        hay = (
+            f"{row.get('vendor', '')} {row.get('foundry', '')} {row.get('name', '')} "
+            f"{row.get('notes', '')} {row.get('source_ref', '')}"
+        ).lower()
+        return any(tok in hay for tok in ("cryo", "10mk", "10 mk", "4k", "supercond", "twpa", "hemt"))
+
+    def _matches_filters(row: dict[str, Any], *, is_component: bool = False) -> bool:
+        if tr_filter is not None and _infer_temp_regime(row) != tr_filter:
+            return False
+        if mat_filter is not None:
+            paras = row.get("parasitics") if isinstance(row.get("parasitics"), dict) else {}
+            m_hay = (
+                f"{paras.get('material', '')} {row.get('name', '')} "
+                f"{row.get('notes', '')} {row.get('process_family', '')}"
+            ).lower()
+            if mat_filter not in m_hay:
+                return False
+        if cat_filter is not None:
+            if not is_component:
+                return False
+            if str(row.get("category") or "").strip().lower() != cat_filter:
+                return False
+        if freq_ghz is not None:
+            f = float(freq_ghz)
+            sp = row.get("sparam_summary") if isinstance(row.get("sparam_summary"), dict) else {}
+            band = sp.get("band_ghz")
+            if isinstance(band, (list, tuple)) and len(band) >= 2:
+                if not (float(band[0]) <= f <= float(band[1])):
+                    return False
+            elif row.get("ref_freq_ghz") is not None:
+                rf = float(row["ref_freq_ghz"])
+                if abs(rf - f) > max(2.0, 0.5 * rf):
+                    return False
+        return True
+
+    subs = [
+        r
+        for r in query_substrates(store, limit=500)["rows"]
+        if _is_cryo_row(r) and _matches_filters(r)
+    ][:eff_limit]
+    comps = [
+        r
+        for r in query_vendor_components(store, limit=500)["rows"]
+        if _is_cryo_row(r) and _matches_filters(r, is_component=True)
+    ][:eff_limit]
+    pdks = [
+        r
+        for r in query_pdk_tech_nodes(store, limit=500)["rows"]
+        if _is_cryo_row(r) and _matches_filters(r)
+    ][:eff_limit]
+
+    total = len(subs) + len(comps) + len(pdks)
+    return {
+        "schema": SCHEMA_VERSION,
+        "substrates": subs,
+        "components": comps,
+        "pdk_nodes": pdks,
+        "counts": {
+            "substrates_dispersion": len(subs),
+            "vendor_components": len(comps),
+            "pdk_tech_nodes": len(pdks),
+        },
+        "total_count": total,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def query_process_template_catalog(
+    store: Store,
+    *,
+    vendor: str | None = None,
+    family: str | None = None,
+) -> dict[str, Any]:
+    """Aggregate desensitized process templates across Rogers/Isola/Murata/Coilcraft/IHP/Sky130/Cryo."""
+    vend_filter = vendor.strip().lower() if vendor and vendor.strip() else None
+    fam_filter = family.strip().lower() if family and family.strip() else None
+
+    families: dict[str, list[dict[str, Any]]] = {}
+
+    def _add(tbl: str, row: dict[str, Any]) -> None:
+        v_str = str(row.get("vendor") or row.get("foundry") or "")
+        n_str = str(row.get("name") or row.get("part_number") or "")
+        src_str = str(row.get("source_ref") or "")
+        fam = _infer_family(v_str, n_str, src_str)
+        if vend_filter is not None and vend_filter not in v_str.lower():
+            return
+        if fam_filter is not None and fam != fam_filter:
+            return
+        families.setdefault(fam, []).append({"table": tbl, **row})
+
+    for r in query_substrates(store, limit=500)["rows"]:
+        _add("substrates_dispersion", r)
+    for r in query_stackups(store, limit=500)["rows"]:
+        _add("stackups", r)
+    for r in query_vendor_components(store, limit=500)["rows"]:
+        _add("vendor_components", r)
+    for r in query_pdk_tech_nodes(store, limit=500)["rows"]:
+        _add("pdk_tech_nodes", r)
+
+    fam_sorted = {k: families[k] for k in sorted(families)}
+    counts = {k: len(v) for k, v in fam_sorted.items()}
+    return {
+        "schema": SCHEMA_VERSION,
+        "families": fam_sorted,
+        "family_counts": counts,
+        "total_count": sum(counts.values()),
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
 __all__ = [
     "SCHEMA_VERSION",
     "engineering_assets_summary",
+    "query_cryo_priors",
     "query_pdk_tech_nodes",
+    "query_process_template_catalog",
     "query_stackups",
     "query_substrates",
     "query_vendor_components",

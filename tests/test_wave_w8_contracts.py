@@ -49,10 +49,10 @@ def _synth_resonance_curve(f0_norm: float, bw_norm: float, depth_db: float, n: i
 
 
 def test_w8_version_deps_and_mcp_parity() -> None:
-    assert __version__ == "2.1.0"
+    assert __version__ == "2.2.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "2.1.0"
+    assert parsed["project"]["version"] == "2.2.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}

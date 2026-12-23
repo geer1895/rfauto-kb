@@ -4,6 +4,15 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 2.2.0 - 2026-12-23
+
+Wave W14 (Contract `C-220KB-1`) expands the built-in public/synthetic engineering asset catalog in `design_kb.engineering_assets` (reusing existing Schema `v15` tables with zero schema migration) to cover desensitized templates across `Rogers`, `Isola`, `Murata`, `Coilcraft`, `IHP`, `Sky130`, and cryogenic/superconducting `10mK`/`4K` assets, and adds `query_cryo_priors` and `query_process_template_catalog`. Schema stays at `v15`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **Desensitized Process Template Catalog (`design_kb.engineering_assets`)**: idempotently expands seed templates to `12` substrates (`+RO3003`, `RO3010`, `Isola`-class `Astra MT77`/`FR408HR`, `Sapphire @ 10mK`, `HR-Si @ 10mK`), `3` stackups, `15` components (`+Murata`-class 0201/0402/0603 MLCCs, `Coilcraft`-class 0402/0603 inductors, `Nb`/`Al`/`Ta` CPW resonators, `4K HEMT LNA`, `10mK TWPA`, `Cryo 20dB Attenuator`), and `4` PDK nodes (`+pdk_cryo_supercond_al_nb_demo`). Every entry carries `source_ref`, `license_or_origin`, and `is_synthetic` (zero copyrighted vendor datasheets).
+- **Cryogenic & Process Catalog Retrieval (`design_kb.engineering_assets`)**: adds read-only `?mode=ro`-compatible `query_cryo_priors(store, temp_regime=..., material=..., category=..., freq_ghz=...)` and `query_process_template_catalog(store, vendor=..., family=...)`, both returning `derived=True, not_a_solver_result=True, is_health_verdict=False`.
+
 ## 2.1.0 - 2026-12-23
 
 Wave W13 (Q3 Kickoff, Contract `C-210KB-1`) adds the **`.rfkb-pack v4`** federated privacy and tamper-proof protocol (`design_kb.federated_privacy`, re-exported from `design_kb.pack`) backed by a pure-stdlib RFC 8032 Ed25519 signing/verification module (`design_kb.ed25519_pure`, zero new mandatory deps). Schema stays at `v15`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
