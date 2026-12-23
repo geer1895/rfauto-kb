@@ -4,6 +4,13 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 2.7.0 - 2026-12-23
+
+Wave W19 (Q5 Kickoff, Contract `C-270KB-1`) connects `calibration_profile`, `hil_measurement`, `merkle_lineage`, and optional `tapeout_certificate` payloads across sessions while keeping SQLite `SCHEMA_VERSION = 15`, mandatory core dependencies strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):
+
+- **Cross-Session Lineage & Calibration Bridge (`src/design_kb/lineage_calibration_bridge.py`, `src/design_kb/family_exchange.py`)**: pure-stdlib `ingest_calibration_hil_lineage_bundle()` (wired into `import_rfpack()` when v3 lineage/calibration payloads are present) and `trace_measurement_to_reverification()` linking `measured -> sim_bias_root_cause -> process_correction -> reverification` chains across sessions using existing Schema v15 `assets` and `asset_edges` tables, with dual-layer `roots.nda = 1` hard exclusion and `derived=True, not_a_solver_result=True, is_health_verdict=False` flags.
+- **Contract Tests (`tests/test_wave_w19_contracts.py`)**: verifies 3-session lineage chaining, NDA isolation, profile/root filters, `SCHEMA_VERSION=15`, 2 core deps, MCP `56==56==56`, and clean-subprocess zero-optional-dep import isolation.
+
 ## 2.6.0 - 2026-12-23
 
 Wave W18 (Q4 Milestone, Contract `C-260KB-1`) fixes the W17 Causal SCM blank-SVG UI bug, adds pure-stdlib `rfauto.physics_factory.v1` Zarr/Parquet meta-indexing, and delivers an honest large-scale + projected-1M federated benchmark while keeping SQLite `SCHEMA_VERSION = 15`, mandatory core dependencies strictly at 2 (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`, `compact=7`):

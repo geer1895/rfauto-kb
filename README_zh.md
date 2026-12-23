@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了（`v2.6.0` 波次 W18 Q4 里程碑）W17 Causal SCM 空白 SVG 缺陷根治（`causal_scm.py` 补全 `tier`/`tier_name` 映射 + `view_verify.js` 导出 `layoutScmDagNodes()` 兼容整数/字符串/`null` 拓扑兜底确保 100% 节点入图）、纯标准库 `physics_factory_index.py`（接通 `rfauto.physics_factory.v1` Zarr/Parquet 元索引并硬排除 `roots.nda=1`）以及 `benchmarks/w18_federated_scale_bench.py` 大样本实测与 `projected_1m` 诚实外推基准；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.6.0。
+更新日志：本次更新了（`v2.7.0` 波次 W19 Q5 开篇）纯标准库 `lineage_calibration_bridge.py`（并挂接至 `family_exchange.py::import_rfpack`），支持从 `.rfpack.zip v3` 归档抽取并跨会话串联 `calibration_profile` + `hil_measurement` + `merkle_lineage` + 可选 `tapeout_certificate`（`实测 -> 仿真偏差根因 -> 工艺修正 -> 再验证` 完整溯源链，双层硬排除 `roots.nda=1`）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.7.0。

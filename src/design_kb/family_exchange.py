@@ -502,6 +502,12 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         design_facet_populated = row_f is not None
 
     store.commit()
+    lineage_bridge: dict[str, Any] | None = None
+    v3_present = set(summary.get("v3_keys_present") or ())
+    if v3_present & {"hil_measurement", "merkle_lineage", "tapeout_certificate", "calibration_profile"}:
+        from .lineage_calibration_bridge import ingest_calibration_hil_lineage_bundle
+
+        lineage_bridge = ingest_calibration_hil_lineage_bundle(store, target)
     return {
         "ok": True,
         "source": target.name,
@@ -516,6 +522,7 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         "features_materialized": features_materialized,
         "design_facet_populated": design_facet_populated,
         "rational_fingerprint_summary": rfp.get("fingerprint_summary") if isinstance(rfp, Mapping) else None,
+        "lineage_bridge": lineage_bridge,
     }
 
 
