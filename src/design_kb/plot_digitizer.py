@@ -1803,3 +1803,347 @@ def match_substrate_from_curve_or_meta(
         "not_a_solver_result": True,
         "is_health_verdict": False,
     }
+
+
+# ---------------------------------------------------------------------------
+# Wave W9: Smith chart, polar pattern, mag+phase Touchstone & datasheet table
+# ---------------------------------------------------------------------------
+
+
+def digitize_smith_points(
+    points_px: Sequence[tuple[float, float]],
+    *,
+    center_px: tuple[float, float],
+    radius_px: float,
+    z0_ohm: float = 50.0,
+) -> dict[str, Any]:
+    """Map pixel/vector coordinates on a Smith chart to complex Gamma, z_norm, Z, and VSWR.
+
+    Points outside the unit circle are honestly flagged with ``outside_unit_circle=True``
+    and NEVER silently clamped.
+    """
+    r = float(radius_px)
+    if r <= 0.0 or not math.isfinite(r):
+        raise ValueError("radius_px must be positive and finite")
+    z0 = float(z0_ohm)
+    if z0 <= 0.0 or not math.isfinite(z0):
+        raise ValueError("z0_ohm must be positive and finite")
+    xc, yc = float(center_px[0]), float(center_px[1])
+    out: list[dict[str, Any]] = []
+    n_outside = 0
+    for x, y in points_px:
+        re_g = (float(x) - xc) / r
+        im_g = (yc - float(y)) / r  # SVG/image Y increases downward
+        g = complex(re_g, im_g)
+        mag = abs(g)
+        outside = mag > 1.0 + 1e-6
+        if outside:
+            n_outside += 1
+        if abs(1.0 - g) > 1e-12:
+            z_norm = (1.0 + g) / (1.0 - g)
+            z_re: float | None = round(z_norm.real, 6)
+            z_im: float | None = round(z_norm.imag, 6)
+            r_ohm: float | None = round(z_norm.real * z0, 4)
+            x_ohm: float | None = round(z_norm.imag * z0, 4)
+        else:
+            z_re = z_im = r_ohm = x_ohm = None
+        vswr: float | None = round((1.0 + mag) / (1.0 - mag), 4) if mag < 1.0 - 1e-6 else None
+        out.append({
+            "gamma_re": round(re_g, 6),
+            "gamma_im": round(im_g, 6),
+            "gamma_mag": round(mag, 6),
+            "gamma_deg": round(math.degrees(math.atan2(im_g, re_g)), 4),
+            "z_norm_re": z_re,
+            "z_norm_im": z_im,
+            "r_ohm": r_ohm,
+            "x_ohm": x_ohm,
+            "vswr": vswr,
+            "outside_unit_circle": outside,
+        })
+    return {
+        "n_points": len(out),
+        "n_outside_unit_circle": n_outside,
+        "z0_ohm": z0,
+        "center_px": [xc, yc],
+        "radius_px": r,
+        "points": out,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def _extract_svg_circles_and_curves(svg_path_or_text: str | Path) -> tuple[list[tuple[float, float, float]], list[list[tuple[float, float]]]]:
+    if isinstance(svg_path_or_text, Path):
+        svg_text = svg_path_or_text.read_text(encoding="utf-8")
+    else:
+        raw_str = str(svg_path_or_text)
+        svg_text = raw_str if (raw_str.lstrip().startswith("<") or "<svg" in raw_str.lower()) else Path(raw_str).read_text(encoding="utf-8")
+    upper = svg_text.upper()
+    if "<!ENTITY" in upper or "<!DOCTYPE" in upper:
+        raise ValueError("SVG rejected: DTD/ENTITY declarations are not allowed")
+    root = ET.fromstring(svg_text)
+    circles: list[tuple[float, float, float]] = []
+    curves: list[list[tuple[float, float]]] = []
+
+    def _walk(elem: ET.Element, xf: tuple[float, float, float, float]) -> None:
+        cur_xf = _compose_transform(xf, _parse_transform(elem.attrib.get("transform")))
+        tag = _local_tag(elem.tag)
+        if tag == "circle":
+            try:
+                cx = float(elem.attrib.get("cx") or 0.0)
+                cy = float(elem.attrib.get("cy") or 0.0)
+                rr = float(elem.attrib.get("r") or 0.0)
+            except ValueError:
+                rr = 0.0
+            if rr > 0.0:
+                p_c = _apply_transform([(cx, cy)], cur_xf)[0]
+                sx = abs(cur_xf[0]) if cur_xf[0] else 1.0
+                circles.append((p_c[0], p_c[1], rr * sx))
+        elif tag in ("polyline", "polygon"):
+            pts = _parse_points_attr(elem.attrib.get("points") or "")
+            if len(pts) >= 2:
+                curves.append(_apply_transform(pts, cur_xf))
+        elif tag == "path":
+            for sub in _parse_svg_path(elem.attrib.get("d") or ""):
+                if len(sub) >= 2:
+                    curves.append(_apply_transform(sub, cur_xf))
+        for ch in elem:
+            _walk(ch, cur_xf)
+
+    _walk(root, (1.0, 1.0, 0.0, 0.0))
+    return circles, curves
+
+
+def digitize_smith_svg(
+    svg_path_or_text: str | Path,
+    *,
+    center_px: tuple[float, float] | None = None,
+    radius_px: float | None = None,
+    z0_ohm: float = 50.0,
+) -> dict[str, Any]:
+    """Digitize a Smith chart SVG curve using explicit or auto-detected outer unit circle."""
+    circles, curves = _extract_svg_circles_and_curves(svg_path_or_text)
+    if center_px is None or radius_px is None:
+        if not circles:
+            raise ValueError("no <circle> unit boundary found in Smith SVG; supply center_px and radius_px")
+        circles.sort(key=lambda c: c[2], reverse=True)
+        cx, cy, rr = circles[0]
+        if center_px is None:
+            center_px = (cx, cy)
+        if radius_px is None:
+            radius_px = rr
+    if not curves:
+        raise ValueError("no curve path/polyline found in Smith SVG")
+    curves.sort(key=lambda c: _polyline_length(c), reverse=True)
+    return digitize_smith_points(curves[0], center_px=center_px, radius_px=radius_px, z0_ohm=z0_ohm)
+
+
+def digitize_polar_svg(
+    svg_path_or_text: str | Path,
+    *,
+    center_px: tuple[float, float] | None = None,
+    radius_px: float | None = None,
+    r_min_db: float = -40.0,
+    r_max_db: float = 0.0,
+    zero_deg_angle: float = 90.0,
+    clockwise: bool = True,
+) -> dict[str, Any]:
+    """Digitize a polar radiation pattern SVG into sorted ``(theta_deg, value_db)`` samples."""
+    if float(r_max_db) <= float(r_min_db):
+        raise ValueError("r_max_db must be greater than r_min_db")
+    circles, curves = _extract_svg_circles_and_curves(svg_path_or_text)
+    if center_px is None or radius_px is None:
+        if not circles:
+            raise ValueError("no <circle> outer ring found in polar SVG; supply center_px and radius_px")
+        circles.sort(key=lambda c: c[2], reverse=True)
+        cx, cy, rr = circles[0]
+        if center_px is None:
+            center_px = (cx, cy)
+        if radius_px is None:
+            radius_px = rr
+    if not curves:
+        raise ValueError("no pattern curve found in polar SVG")
+    curves.sort(key=lambda c: _polyline_length(c), reverse=True)
+    xc, yc = float(center_px[0]), float(center_px[1])
+    rmax_px = float(radius_px)
+    if rmax_px <= 0.0:
+        raise ValueError("radius_px must be positive")
+    samples: list[tuple[float, float]] = []
+    for x, y in curves[0]:
+        dx = float(x) - xc
+        dy = yc - float(y)
+        r_frac = min(1.5, math.hypot(dx, dy) / rmax_px)
+        val_db = float(r_min_db) + r_frac * (float(r_max_db) - float(r_min_db))
+        math_deg = math.degrees(math.atan2(dy, dx))
+        theta = (float(zero_deg_angle) - math_deg) if clockwise else (math_deg - float(zero_deg_angle))
+        theta = theta % 360.0
+        samples.append((round(theta, 4), round(val_db, 4)))
+    samples.sort(key=lambda p: p[0])
+    return {
+        "n_points": len(samples),
+        "theta_deg": [p[0] for p in samples],
+        "values_db": [p[1] for p in samples],
+        "r_min_db": float(r_min_db),
+        "r_max_db": float(r_max_db),
+        "center_px": [xc, yc],
+        "radius_px": rmax_px,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def export_mag_phase_touchstone(
+    freqs_ghz: Sequence[float],
+    mag_db: Sequence[float],
+    phase_deg: Sequence[float],
+    out_path: str | Path,
+    *,
+    s21_mag_db: Sequence[float] | None = None,
+    s21_phase_deg: Sequence[float] | None = None,
+    z0_ohm: float = 50.0,
+    source_asset_id: str = "digitized_mag_phase",
+    confidence: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Pair digitized magnitude (dB) and phase (deg) onto a Touchstone v1.1 ``.s1p``/``.s2p``."""
+    n = len(freqs_ghz)
+    if n < 2 or len(mag_db) != n or len(phase_deg) != n:
+        raise ValueError("freqs_ghz, mag_db, and phase_deg must share equal length >= 2")
+    two_port = s21_mag_db is not None and s21_phase_deg is not None
+    if two_port and (len(s21_mag_db) != n or len(s21_phase_deg) != n):  # type: ignore[arg-type]
+        raise ValueError("s21_mag_db and s21_phase_deg must match freqs_ghz length")
+    dest = Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "! Touchstone v1.1 paired mag+phase export from design-kb plot_digitizer",
+        "! derived=True",
+        "! not_a_solver_result=True",
+        "! is_health_verdict=False",
+        "! phase_status=digitized_paired",
+        f"! source_asset_id={source_asset_id}",
+    ]
+    if isinstance(confidence, Mapping):
+        for k in ("coverage_frac", "gap_bridged_cols", "gridline_suppression_ratio", "rms_smoothness_db"):
+            if k in confidence:
+                lines.append(f"! {k}={confidence[k]}")
+    lines.append(f"# GHz S DB R {float(z0_ohm):g}")
+    for i in range(n):
+        f = float(freqs_ghz[i])
+        m11 = float(mag_db[i])
+        p11 = float(phase_deg[i])
+        if two_port:
+            m21 = float(s21_mag_db[i])  # type: ignore[index]
+            p21 = float(s21_phase_deg[i])  # type: ignore[index]
+            # Symmetric passive-template reciprocal pairing (S12=S21, S22=S11).
+            lines.append(
+                f"{f:.6f} {m11:.4f} {p11:.4f} {m21:.4f} {p21:.4f} {m21:.4f} {p21:.4f} {m11:.4f} {p11:.4f}"
+            )
+        else:
+            lines.append(f"{f:.6f} {m11:.4f} {p11:.4f}")
+    dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {
+        "ok": True,
+        "out_path": str(dest),
+        "n_ports": 2 if two_port else 1,
+        "n_points": n,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def extract_datasheet_table(table_text_or_svg: str) -> dict[str, Any]:
+    """Extract structured ``(parameter, condition, min, typ, max, unit)`` rows from Markdown/TSV/SVG."""
+    raw = str(table_text_or_svg or "").strip()
+    if not raw:
+        return {
+            "n_rows": 0,
+            "rows": [],
+            "derived": True,
+            "not_a_solver_result": True,
+            "is_health_verdict": False,
+        }
+    lines_grid: list[list[str]] = []
+    if raw.lstrip().startswith("<") and "<svg" in raw.lower():
+        upper = raw.upper()
+        if "<!ENTITY" in upper or "<!DOCTYPE" in upper:
+            raise ValueError("SVG rejected: DTD/ENTITY declarations are not allowed")
+        root = ET.fromstring(raw)
+        by_y: dict[int, list[tuple[float, str]]] = {}
+        for elem in root.iter():
+            if _local_tag(elem.tag) == "text" and elem.text and elem.text.strip():
+                try:
+                    tx = float(elem.attrib.get("x") or 0.0)
+                    ty = float(elem.attrib.get("y") or 0.0)
+                except ValueError:
+                    continue
+                row_bucket = int(round(ty / 4.0))
+                by_y.setdefault(row_bucket, []).append((tx, elem.text.strip()))
+        for rk in sorted(by_y):
+            cells = [txt for _x, txt in sorted(by_y[rk], key=lambda item: item[0])]
+            if cells:
+                lines_grid.append(cells)
+    else:
+        for ln in raw.splitlines():
+            s = ln.strip()
+            if not s or re.fullmatch(r"[\|\-\+\s:]+", s):
+                continue
+            if "|" in s:
+                parts = [c.strip() for c in s.strip("|").split("|")]
+            elif "\t" in s:
+                parts = [c.strip() for c in s.split("\t")]
+            else:
+                parts = [c.strip() for c in re.split(r"\s{2,}", s)]
+            if len(parts) >= 2:
+                lines_grid.append(parts)
+
+    if len(lines_grid) < 2:
+        return {
+            "n_rows": 0,
+            "rows": [],
+            "derived": True,
+            "not_a_solver_result": True,
+            "is_health_verdict": False,
+        }
+
+    header = [h.strip().lower() for h in lines_grid[0]]
+
+    def _find_col(names: tuple[str, ...]) -> int | None:
+        for i, h in enumerate(header):
+            if any(nm in h for nm in names):
+                return i
+        return None
+
+    c_param = _find_col(("param", "spec", "symbol", "name"))
+    if c_param is None:
+        c_param = 0
+    c_cond = _find_col(("cond", "test"))
+    c_min = _find_col(("min",))
+    c_typ = _find_col(("typ", "nom"))
+    c_max = _find_col(("max",))
+    c_unit = _find_col(("unit",))
+
+    def _cell(row: list[str], idx: int | None) -> str:
+        return row[idx].strip() if (idx is not None and 0 <= idx < len(row)) else ""
+
+    rows_out: list[dict[str, str]] = []
+    for raw_row in lines_grid[1:]:
+        param = _cell(raw_row, c_param)
+        if not param:
+            continue
+        rows_out.append({
+            "parameter": param,
+            "condition": _cell(raw_row, c_cond),
+            "min": _cell(raw_row, c_min),
+            "typ": _cell(raw_row, c_typ),
+            "max": _cell(raw_row, c_max),
+            "unit": _cell(raw_row, c_unit),
+        })
+    return {
+        "n_rows": len(rows_out),
+        "rows": rows_out,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }

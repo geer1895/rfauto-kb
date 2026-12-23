@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 
 import { DICT, setLang, t } from '../../src/design_kb/web_static/i18n.js';
@@ -408,4 +409,14 @@ test('i18n includes Loop Bench v7.0 causal graph and coupling matrix keys in bot
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
   }
+});
+
+test('modal dialogs enforce :not([open]) guard and backdrop close/stopPropagation', () => {
+  const css = fs.readFileSync(new URL('../../src/design_kb/web_static/app.css', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../../src/design_kb/web_static/app.js', import.meta.url), 'utf8');
+  assert.match(css, /dialog\.modal:not\(\[open\]\)\s*\{[^}]*display:\s*none\s*!important[^}]*pointer-events:\s*none\s*!important/s);
+  assert.equal(js.includes('function wireModalDialog('), true);
+  assert.equal(js.includes('getBoundingClientRect()'), true);
+  assert.equal(js.includes('e.stopPropagation()'), true);
+  assert.match(js, /wireModalDialog\(document\.getElementById\('gloss'\),\s*document\.getElementById\('glossClose'\)\)/);
 });

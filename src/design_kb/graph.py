@@ -70,11 +70,15 @@ backward (from ``dst_id`` to ``src_id``).
 
 from __future__ import annotations
 
+import hashlib
 import json
+import mmap
 import re
+import struct
 import threading
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 from weakref import WeakKeyDictionary
 
@@ -1168,3 +1172,343 @@ def stats(store: Store) -> dict[str, Any]:
         )
     }
     return {**base, "sources_by_rel": sources_by_rel, "unlinked_by_kind": unlinked_by_kind}
+
+
+# ---------------------------------------------------------------------------
+# Wave W9: Pure-stdlib read-only mmap-CSR disk graph store (zero full-RAM dict)
+# ---------------------------------------------------------------------------
+
+_CSR_MAGIC = b"RFKBCSR1"
+_CSR_VERSION = 1
+
+
+def _graph_db_stamp(store: Store) -> str:
+    """Deterministic stamp of the current ``asset_edges`` table contents."""
+    h = hashlib.sha256()
+    cnt = 0
+    for src, dst, rel, weight in store.conn.execute(
+        "SELECT src_id, dst_id, rel, weight FROM asset_edges ORDER BY src_id, dst_id, rel, weight"
+    ):
+        cnt += 1
+        h.update(f"{src}\x00{dst}\x00{rel}\x00{float(weight):.17g}\n".encode())
+    return f"{cnt}:{h.hexdigest()[:24]}"
+
+
+def _pack_csr_section(
+    adj: dict[str, list[tuple[str, str, float]]],
+    node_to_idx: dict[str, int],
+    rel_to_id: dict[str, int],
+    n_nodes: int,
+) -> tuple[bytes, bytes, bytes, bytes]:
+    indptr = bytearray((n_nodes + 1) * 4)
+    indices = bytearray()
+    weights = bytearray()
+    rel_ids = bytearray()
+    pos = 0
+    for nid, n_idx in node_to_idx.items():
+        struct.pack_into("<I", indptr, n_idx * 4, pos)
+        entries = adj.get(nid)
+        if entries:
+            for other, rel, w in entries:
+                indices.extend(struct.pack("<I", node_to_idx[other]))
+                weights.extend(struct.pack("<d", float(w)))
+                rel_ids.extend(struct.pack("<H", rel_to_id[rel]))
+                pos += 1
+    struct.pack_into("<I", indptr, n_nodes * 4, pos)
+    return bytes(indptr), bytes(indices), bytes(weights), bytes(rel_ids)
+
+
+def build_mmap_csr(store: Store, out_dir: str | Path) -> dict[str, Any]:
+    """Serialize ``asset_edges`` into a compact read-only mmap-CSR binary + JSON sidecar."""
+    dest = Path(out_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    bin_path = dest / "graph_csr.bin"
+    meta_path = dest / "graph_csr.meta.json"
+
+    out_adj: dict[str, list[tuple[str, str, float]]] = {}
+    in_adj: dict[str, list[tuple[str, str, float]]] = {}
+    node_set: set[str] = set()
+    rel_set: set[str] = set()
+    n_edges = 0
+    h = hashlib.sha256()
+
+    for src, dst, rel, weight in store.conn.execute(
+        "SELECT src_id, dst_id, rel, weight FROM asset_edges ORDER BY src_id, dst_id, rel, weight"
+    ):
+        w = float(weight)
+        out_adj.setdefault(src, []).append((dst, rel, w))
+        in_adj.setdefault(dst, []).append((src, rel, w))
+        node_set.add(src)
+        node_set.add(dst)
+        rel_set.add(rel)
+        n_edges += 1
+        h.update(f"{src}\x00{dst}\x00{rel}\x00{w:.17g}\n".encode())
+
+    node_ids = sorted(node_set)
+    rel_vocab = sorted(rel_set)
+    node_to_idx = {nid: i for i, nid in enumerate(node_ids)}
+    rel_to_id = {r: i for i, r in enumerate(rel_vocab)}
+    stamp = f"{n_edges}:{h.hexdigest()[:24]}"
+
+    out_ip, out_idx, out_w, out_r = _pack_csr_section(out_adj, node_to_idx, rel_to_id, len(node_ids))
+    in_ip, in_idx, in_w, in_r = _pack_csr_section(in_adj, node_to_idx, rel_to_id, len(node_ids))
+
+    buf = bytearray()
+    buf.extend(_CSR_MAGIC)
+    buf.extend(struct.pack("<II", _CSR_VERSION, 0))
+    sections: dict[str, list[int]] = {}
+    for name, payload in (
+        ("out_indptr", out_ip),
+        ("out_indices", out_idx),
+        ("out_weights", out_w),
+        ("out_rel_ids", out_r),
+        ("in_indptr", in_ip),
+        ("in_indices", in_idx),
+        ("in_weights", in_w),
+        ("in_rel_ids", in_r),
+    ):
+        pad = (-len(buf)) & 7
+        if pad:
+            buf.extend(b"\x00" * pad)
+        off = len(buf)
+        buf.extend(payload)
+        sections[name] = [off, len(payload)]
+
+    bin_path.write_bytes(bytes(buf))
+    meta = {
+        "magic": _CSR_MAGIC.decode("ascii"),
+        "version": _CSR_VERSION,
+        "db_stamp": stamp,
+        "node_count": len(node_ids),
+        "edge_count": n_edges,
+        "node_ids": node_ids,
+        "rel_vocab": rel_vocab,
+        "sections": sections,
+        "bin_bytes": len(buf),
+    }
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return {
+        "ok": True,
+        "bin_path": str(bin_path),
+        "meta_path": str(meta_path),
+        "node_count": len(node_ids),
+        "edge_count": n_edges,
+        "bin_bytes": len(buf),
+        "db_stamp": stamp,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+class MmapCsrGraph:
+    """Zero-copy read-only mmap-CSR graph store with deterministic Windows-safe close."""
+
+    def __init__(self, out_dir: str | Path) -> None:
+        self._dir = Path(out_dir)
+        self._bin_path = self._dir / "graph_csr.bin"
+        self._meta_path = self._dir / "graph_csr.meta.json"
+        if not self._bin_path.is_file() or not self._meta_path.is_file():
+            raise FileNotFoundError(f"mmap-CSR files missing under {self._dir}")
+
+        meta = json.loads(self._meta_path.read_text(encoding="utf-8"))
+        if meta.get("magic") != _CSR_MAGIC.decode("ascii") or int(meta.get("version") or 0) != _CSR_VERSION:
+            raise ValueError("invalid mmap-CSR sidecar magic or version")
+
+        self.db_stamp: str = str(meta.get("db_stamp") or "")
+        self.node_ids: list[str] = list(meta.get("node_ids") or [])
+        self._node_to_idx: dict[str, int] = {nid: i for i, nid in enumerate(self.node_ids)}
+        self.rel_vocab: list[str] = list(meta.get("rel_vocab") or [])
+        self.node_count: int = int(meta.get("node_count") or len(self.node_ids))
+        self.edge_count: int = int(meta.get("edge_count") or 0)
+        sections = dict(meta.get("sections") or {})
+
+        self._fh = self._bin_path.open("rb")
+        try:
+            self._mm = mmap.mmap(self._fh.fileno(), 0, access=mmap.ACCESS_READ)
+            if self._mm[:8] != _CSR_MAGIC:
+                raise ValueError("invalid mmap-CSR binary magic header")
+            self._root_mv = memoryview(self._mm)
+            self._views: list[memoryview] = []
+
+            def _slice_cast(name: str, fmt: str) -> memoryview:
+                off, length = sections[name]
+                raw_v = self._root_mv[off : off + length]
+                self._views.append(raw_v)
+                if length == 0:
+                    return raw_v
+                typed = raw_v.cast(fmt)
+                self._views.append(typed)
+                return typed
+
+            self._out_indptr = _slice_cast("out_indptr", "I")
+            self._out_indices = _slice_cast("out_indices", "I")
+            self._out_weights = _slice_cast("out_weights", "d")
+            self._out_rel_ids = _slice_cast("out_rel_ids", "H")
+            self._in_indptr = _slice_cast("in_indptr", "I")
+            self._in_indices = _slice_cast("in_indices", "I")
+            self._in_weights = _slice_cast("in_weights", "d")
+            self._in_rel_ids = _slice_cast("in_rel_ids", "H")
+            self._closed = False
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self) -> MmapCsrGraph:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Release all memoryviews before closing mmap and file handle (Windows-safe)."""
+        if getattr(self, "_closed", True):
+            return
+        self._closed = True
+        for attr in (
+            "_out_indptr", "_out_indices", "_out_weights", "_out_rel_ids",
+            "_in_indptr", "_in_indices", "_in_weights", "_in_rel_ids",
+        ):
+            setattr(self, attr, None)
+        for v in reversed(getattr(self, "_views", [])):
+            try:
+                v.release()
+            except Exception:
+                pass
+        self._views = []
+        root_mv = getattr(self, "_root_mv", None)
+        if root_mv is not None:
+            try:
+                root_mv.release()
+            except Exception:
+                pass
+            self._root_mv = None
+        mm = getattr(self, "_mm", None)
+        if mm is not None:
+            try:
+                mm.close()
+            except Exception:
+                pass
+            self._mm = None
+        fh = getattr(self, "_fh", None)
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+            self._fh = None
+
+    def is_stale(self, store: Store) -> bool:
+        return _graph_db_stamp(store) != self.db_stamp
+
+    def _incident_raw(
+        self,
+        node_idx: int,
+        *,
+        skip_ids: frozenset[int],
+        direction: str = "both",
+    ) -> list[tuple[int, int, float, bool]]:
+        out: list[tuple[int, int, float, bool]] = []
+        if direction in ("out", "both"):
+            s = int(self._out_indptr[node_idx])
+            e = int(self._out_indptr[node_idx + 1])
+            for pos in range(s, e):
+                rid = int(self._out_rel_ids[pos])
+                if rid not in skip_ids:
+                    out.append((int(self._out_indices[pos]), rid, float(self._out_weights[pos]), False))
+        if direction in ("in", "both"):
+            s = int(self._in_indptr[node_idx])
+            e = int(self._in_indptr[node_idx + 1])
+            for pos in range(s, e):
+                rid = int(self._in_rel_ids[pos])
+                if rid not in skip_ids:
+                    out.append((int(self._in_indices[pos]), rid, float(self._in_weights[pos]), True))
+        return out
+
+    def neighbors(
+        self,
+        node_id: str,
+        *,
+        direction: str = "both",
+        skip: Sequence[str] = (),
+    ) -> list[dict[str, Any]]:
+        n_idx = self._node_to_idx.get(str(node_id))
+        if n_idx is None:
+            return []
+        skip_set = frozenset(i for i, r in enumerate(self.rel_vocab) if r in skip)
+        raw = self._incident_raw(n_idx, skip_ids=skip_set, direction=direction)
+        return [
+            {
+                "id": self.node_ids[nb],
+                "rel": f"~{self.rel_vocab[rid]}" if is_back else self.rel_vocab[rid],
+                "weight": w,
+            }
+            for nb, rid, w, is_back in raw
+        ]
+
+    def personalized_pagerank(
+        self,
+        seed_ids: Sequence[str],
+        *,
+        alpha: float = 0.5,
+        steps: int = 10,
+        top_k: int = 12,
+        skip: Sequence[str] = (REL_NEAR_DUPLICATE,),
+        max_neighbors: int = 256,
+    ) -> list[dict[str, Any]]:
+        seeds = sorted({str(s) for s in seed_ids if str(s) in self._node_to_idx})
+        if not seeds or steps < 0 or top_k <= 0:
+            return []
+        alpha = min(max(float(alpha), 0.0), 1.0)
+        skip_set = frozenset(i for i, r in enumerate(self.rel_vocab) if r in skip)
+        seed_idx_set = {self._node_to_idx[s] for s in seeds}
+        share = 1.0 / len(seeds)
+        cap = max(int(max_neighbors), 1)
+
+        def _inc_capped(ni: int) -> list[tuple[int, int, float]]:
+            raw = self._incident_raw(ni, skip_ids=skip_set, direction="both")
+            items = [(nb, rid, w) for nb, rid, w, _b in raw]
+            if len(items) > cap:
+                items.sort(key=lambda t: (-t[2], self.node_ids[t[0]], self.rel_vocab[t[1]]))
+                items = items[:cap]
+            return items
+
+        scores: dict[int, float] = {si: share for si in seed_idx_set}
+        for _ in range(steps):
+            nxt: dict[int, float] = {}
+            for ni, mass in scores.items():
+                inc = _inc_capped(ni)
+                total = sum(w for _nb, _r, w in inc)
+                if total <= 0.0:
+                    nxt[ni] = nxt.get(ni, 0.0) + alpha * mass
+                else:
+                    for nb, _r, w in inc:
+                        nxt[nb] = nxt.get(nb, 0.0) + alpha * mass * (w / total)
+            for si in seed_idx_set:
+                nxt[si] = nxt.get(si, 0.0) + (1.0 - alpha) * share
+            delta = sum(abs(nxt.get(ni, 0.0) - mass) for ni, mass in scores.items())
+            delta += sum(abs(mass) for ni, mass in nxt.items() if ni not in scores)
+            scores = nxt
+            if delta < 1e-12:
+                break
+
+        ranked = sorted(
+            ((ni, mass) for ni, mass in scores.items() if ni not in seed_idx_set and mass > 0.0),
+            key=lambda item: (-item[1], self.node_ids[item[0]]),
+        )
+        return [
+            {"id": self.node_ids[ni], "score": mass}
+            for ni, mass in ranked[:top_k]
+        ]
+
+
+def open_mmap_csr(out_dir: str | Path, *, store: Store | None = None) -> MmapCsrGraph | None:
+    """Open a validated mmap-CSR graph; return ``None`` if absent, corrupt, or stale."""
+    try:
+        g = MmapCsrGraph(out_dir)
+    except Exception:
+        return None
+    if store is not None and g.is_stale(store):
+        g.close()
+        return None
+    return g

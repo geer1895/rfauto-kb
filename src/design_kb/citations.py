@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import urllib.request
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
+from .formula_normalizer import normalize_formula_key
 from .store import Store, embed_text
 from .textutil import meaningful, tokenize
 
@@ -267,4 +273,311 @@ def verify_citations(store: Store, claims: list[dict[str, Any]]) -> dict[str, An
         "failed": total - verified,
         "ratio": round(verified / total, 4) if total else 1.0,
         "items": items,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Wave W9: BibTeX / arXiv paper-equation-curve-repro graph & opt-in GROBID
+# ---------------------------------------------------------------------------
+
+_BIB_ENTRY_START_RE = re.compile(r"@([a-zA-Z]+)\s*\{\s*([^,\s]+)\s*,")
+
+
+def _read_bib_value(text: str, pos: int) -> tuple[str, int]:
+    n = len(text)
+    while pos < n and text[pos].isspace():
+        pos += 1
+    if pos >= n:
+        return "", pos
+    ch = text[pos]
+    if ch == "{":
+        depth = 0
+        start = pos + 1
+        while pos < n:
+            if text[pos] == "{":
+                depth += 1
+            elif text[pos] == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start:pos].strip(), pos + 1
+            pos += 1
+        return text[start:].strip(), n
+    if ch == '"':
+        pos += 1
+        start = pos
+        while pos < n:
+            if text[pos] == '"' and text[pos - 1] != "\\":
+                return text[start:pos].strip(), pos + 1
+            pos += 1
+        return text[start:].strip(), n
+    start = pos
+    while pos < n and text[pos] not in ",}\r\n":
+        pos += 1
+    return text[start:pos].strip(), pos
+
+
+def parse_bibtex_entries(text: str) -> list[dict[str, Any]]:
+    """Pure-stdlib BibTeX parser supporting nested braces and quoted values."""
+    entries: list[dict[str, Any]] = []
+    n = len(text)
+    pos = 0
+    while True:
+        m = _BIB_ENTRY_START_RE.search(text, pos)
+        if not m:
+            break
+        entry_type = m.group(1).lower()
+        cite_key = m.group(2).strip()
+        cur = m.end()
+        fields: dict[str, str] = {}
+        while cur < n:
+            while cur < n and text[cur] in " \t\r\n,":
+                cur += 1
+            if cur >= n or text[cur] == "}":
+                cur += 1
+                break
+            eq = text.find("=", cur)
+            brace_end = text.find("}", cur)
+            if eq < 0 or (0 <= brace_end < eq):
+                cur = brace_end + 1 if brace_end >= 0 else n
+                break
+            key = text[cur:eq].strip().lower()
+            val, cur = _read_bib_value(text, eq + 1)
+            if key:
+                fields[key] = re.sub(r"\s+", " ", val).strip()
+        authors_raw = fields.get("author", "")
+        authors = [a.strip() for a in re.split(r"\s+and\s+", authors_raw) if a.strip()] if authors_raw else []
+        entries.append({
+            "cite_key": cite_key,
+            "entry_type": entry_type,
+            "title": fields.get("title", ""),
+            "authors": authors,
+            "year": fields.get("year", ""),
+            "journal": fields.get("journal") or fields.get("booktitle") or "",
+            "doi": fields.get("doi", ""),
+            "arxiv_id": fields.get("eprint") or fields.get("arxiv") or "",
+            "raw_fields": fields,
+            "derived": True,
+            "not_a_solver_result": True,
+            "is_health_verdict": False,
+        })
+        pos = cur
+    return entries
+
+
+def parse_arxiv_metadata(xml_or_dict: str | Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Parse arXiv Atom XML (XXE-hardened) or metadata dict into normalized paper entries."""
+    if isinstance(xml_or_dict, Mapping):
+        raw_id = str(xml_or_dict.get("id") or xml_or_dict.get("arxiv_id") or "")
+        return [{
+            "arxiv_id": raw_id.rsplit("/", 1)[-1],
+            "title": str(xml_or_dict.get("title") or "").strip(),
+            "authors": [str(a).strip() for a in (xml_or_dict.get("authors") or ()) if str(a).strip()],
+            "year": str(xml_or_dict.get("year") or str(xml_or_dict.get("published") or "")[:4]),
+            "summary": str(xml_or_dict.get("summary") or "").strip(),
+            "derived": True,
+            "not_a_solver_result": True,
+            "is_health_verdict": False,
+        }]
+    xml_text = str(xml_or_dict or "")
+    upper = xml_text.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        raise ValueError("arXiv XML rejected: DTD/ENTITY declarations are not allowed")
+    root = ET.fromstring(xml_text)
+
+    def _local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+    out: list[dict[str, Any]] = []
+    for elem in root:
+        if _local(elem.tag) != "entry":
+            continue
+        arxiv_id = ""
+        title = ""
+        summary = ""
+        published = ""
+        authors: list[str] = []
+        for ch in elem:
+            lt = _local(ch.tag)
+            if lt == "id" and ch.text:
+                arxiv_id = ch.text.strip().rsplit("/", 1)[-1]
+            elif lt == "title" and ch.text:
+                title = re.sub(r"\s+", " ", ch.text).strip()
+            elif lt == "summary" and ch.text:
+                summary = re.sub(r"\s+", " ", ch.text).strip()
+            elif lt == "published" and ch.text:
+                published = ch.text.strip()[:4]
+            elif lt == "author":
+                for sub in ch:
+                    if _local(sub.tag) == "name" and sub.text:
+                        authors.append(sub.text.strip())
+        out.append({
+            "arxiv_id": arxiv_id,
+            "title": title,
+            "authors": authors,
+            "year": published,
+            "summary": summary,
+            "derived": True,
+            "not_a_solver_result": True,
+            "is_health_verdict": False,
+        })
+    return out
+
+
+def extract_and_link_paper_graph(
+    papers: Sequence[Mapping[str, Any]],
+    *,
+    equations: Sequence[str] | None = None,
+    digitized_curve_ids: Sequence[str] | None = None,
+    repro_run_ids: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Build a traceable 4-stage ``paper -> equation -> curve -> repro_run`` provenance graph."""
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+    seen_nodes: set[str] = set()
+
+    def _add_node(nid: str, kind: str, label: str, extra: dict[str, Any] | None = None) -> None:
+        if nid not in seen_nodes:
+            seen_nodes.add(nid)
+            node = {"id": nid, "kind": kind, "label": label, "derived": True}
+            if extra:
+                node.update(extra)
+            nodes.append(node)
+
+    eq_nodes: list[tuple[str, str]] = []
+    for eq in equations or ():
+        key = normalize_formula_key(eq)
+        if not key:
+            continue
+        eid = f"eq:{hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]}"
+        _add_node(eid, "equation", str(eq).strip(), {"formula_key": key})
+        eq_nodes.append((eid, key))
+
+    curve_ids = [f"curve:{cid}" for cid in (digitized_curve_ids or ()) if str(cid).strip()]
+    for raw_cid, full_cid in zip(digitized_curve_ids or (), curve_ids, strict=False):
+        _add_node(full_cid, "digitized_curve", str(raw_cid))
+
+    run_ids = [f"run:{rid}" for rid in (repro_run_ids or ()) if str(rid).strip()]
+    for raw_rid, full_rid in zip(repro_run_ids or (), run_ids, strict=False):
+        _add_node(full_rid, "repro_run", str(raw_rid))
+
+    for idx, paper in enumerate(papers):
+        pid_tok = str(paper.get("cite_key") or paper.get("arxiv_id") or paper.get("doi") or f"p{idx}")
+        pid = f"paper:{pid_tok}"
+        _add_node(pid, "paper", str(paper.get("title") or pid_tok), {"year": str(paper.get("year") or "")})
+        for eid, _key in eq_nodes:
+            edges.append({"src": pid, "dst": eid, "rel": "defines_equation", "derived": True})
+        if not eq_nodes:
+            for cid in curve_ids:
+                edges.append({"src": pid, "dst": cid, "rel": "digitized_as", "derived": True})
+
+    for eid, _key in eq_nodes:
+        for cid in curve_ids:
+            edges.append({"src": eid, "dst": cid, "rel": "digitized_as", "derived": True})
+    for cid in curve_ids:
+        for rid in run_ids:
+            edges.append({"src": cid, "dst": rid, "rel": "reproduced_by", "derived": True})
+
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "n_nodes": len(nodes),
+        "n_edges": len(edges),
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
+def parse_pdf_via_grobid(
+    pdf_path: str | Path,
+    *,
+    endpoint: str | None = None,
+    timeout_s: float = 10.0,
+    http_post: Callable[[str, bytes, float], str] | None = None,
+) -> dict[str, Any]:
+    """Strictly opt-in GROBID TEI/XML client (zero silent network requests when disabled)."""
+    if not endpoint or not str(endpoint).strip():
+        return {
+            "ok": False,
+            "available": False,
+            "fallback": "grobid_disabled",
+            "title": "",
+            "authors": [],
+            "formulas": [],
+            "derived": True,
+            "not_a_solver_result": True,
+            "is_health_verdict": False,
+        }
+    target = Path(pdf_path)
+    if not target.is_file():
+        return {
+            "ok": False,
+            "available": False,
+            "fallback": "pdf_not_found",
+            "title": "",
+            "authors": [],
+            "formulas": [],
+            "derived": True,
+            "not_a_solver_result": True,
+            "is_health_verdict": False,
+        }
+    url = str(endpoint).rstrip("/") + "/api/processFulltextDocument"
+    pdf_bytes = target.read_bytes()
+    try:
+        if http_post is not None:
+            tei_xml = http_post(url, pdf_bytes, float(timeout_s))
+        else:
+            req = urllib.request.Request(
+                url,
+                data=pdf_bytes,
+                headers={"Content-Type": "application/pdf"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=float(timeout_s)) as resp:
+                tei_xml = resp.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        return {
+            "ok": False,
+            "available": False,
+            "fallback": f"grobid_error:{type(exc).__name__}",
+            "title": "",
+            "authors": [],
+            "formulas": [],
+            "derived": True,
+            "not_a_solver_result": True,
+            "is_health_verdict": False,
+        }
+    upper = tei_xml.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        raise ValueError("GROBID TEI XML rejected: DTD/ENTITY declarations are not allowed")
+    root = ET.fromstring(tei_xml)
+
+    def _local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+    title = ""
+    authors: list[str] = []
+    formulas: list[str] = []
+    for elem in root.iter():
+        lt = _local(elem.tag)
+        if not title and lt == "title" and elem.attrib.get("type") == "main" and elem.text:
+            title = re.sub(r"\s+", " ", elem.text).strip()
+        elif lt == "persName":
+            parts = [sub.text.strip() for sub in elem if _local(sub.tag) in ("forename", "surname") and sub.text]
+            if parts:
+                authors.append(" ".join(parts))
+        elif lt == "formula":
+            txt = " ".join("".join(elem.itertext()).split())
+            if txt:
+                formulas.append(txt)
+    return {
+        "ok": True,
+        "available": True,
+        "fallback": None,
+        "title": title,
+        "authors": authors,
+        "formulas": formulas,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
     }

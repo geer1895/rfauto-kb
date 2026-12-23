@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了（`v1.4.0`）净室 PAA/SAX（`compute_paa`、`compute_sax`、`sax_mindist`）与轻量 `IvfPqWaveformIndex` 近似波形检索（`waveforms.py`）、分块 `RoaringBitmap` 与图内过滤 `FilteredHnswBackend`（`vector_index.py`）、O(Δ) 增量流形索引更新 `incremental_update_manifold_index`（`em_manifold.py`）以及多子图/双 Y 轴/对数频轴 SVG 数字化 `digitize_svg_advanced` 与 Schema v14 基板表联动 `match_substrate_from_curve_or_meta`（`plot_digitizer.py`）；优化了高选择性向量过滤召回与流形增量维护性能；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v1.4.0。
+更新日志：本次更新了（`v1.6.0` Q1 里程碑）纯标准库只读 mmap-CSR 磁盘图存储（`graph.py`，与内存版 PPR 误差 `<= 1e-12`，Windows 句柄安全释放）、BibTeX/arXiv 论文-方程-数字化曲线-复现结果四段溯源图谱与严格 opt-in 的 GROBID 离线降级客户端（`citations.py`、`formula_normalizer.py`）以及 Smith 圆图/极坐标/幅相配对 Touchstone v1.1 与 datasheet 表格提取（`plot_digitizer.py`）；优化了模态对话框关闭流程并修复了 `dialog#gloss` 点击穿透遮挡 `EN`/`Bench Dark` 瑕疵（`app.css`、`app.js`）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v14`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v1.6.0。

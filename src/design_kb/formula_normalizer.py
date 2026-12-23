@@ -424,3 +424,33 @@ def normalize_query_text(query: str) -> dict[str, Any]:
         "extra_terms": extra_terms,
         "equivalents": equivalents,
     }
+
+
+def normalize_formula_key(expr: str) -> str:
+    """Return a canonical lowercase key for linking LaTeX/ASCII physics equations."""
+    raw = str(expr or "").strip()
+    if not raw:
+        return ""
+    s = raw.replace("$$", "").replace("$", "")
+    replacements = (
+        ("\\varepsilon", "eps"),
+        ("\\epsilon", "eps"),
+        ("\\lambda", "lambda"),
+        ("\\omega", "omega"),
+        ("\\theta", "theta"),
+        ("\\phi", "phi"),
+        ("\\sigma", "sigma"),
+        ("\\mu", "mu"),
+        ("\\pi", "pi"),
+        ("\\cdot", "*"),
+        ("\\times", "*"),
+        ("\\left", ""),
+        ("\\right", ""),
+        ("\\mathrm", ""),
+        ("\\text", ""),
+    )
+    for old, new in replacements:
+        s = s.replace(old, new)
+    s = re.sub(r"\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}", r"(\1)/(\2)", s)
+    s = re.sub(r"\s+", "", s).lower()
+    return re.sub(r"[^a-z0-9_=\+\-\*/\^\.\(\),]", "", s)

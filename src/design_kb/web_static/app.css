@@ -906,6 +906,11 @@ code {
 }
 
 /* Modals */
+dialog.modal:not([open]) {
+  display: none !important;
+  pointer-events: none !important;
+}
+
 dialog.modal {
   background: var(--overlay);
   color: var(--ink);

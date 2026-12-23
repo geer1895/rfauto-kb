@@ -269,9 +269,45 @@ function bootstrap() {
     document.querySelector('[data-charttab="curves"]')?.click();
     document.getElementById('btnCurveList')?.click();
   }
+  function wireModalDialog(dlg, closeBtn) {
+    if (!dlg) return;
+    if (closeBtn) {
+      closeBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (dlg.open) dlg.close();
+      });
+    }
+    dlg.addEventListener('click', (e) => {
+      if (!dlg.open || e.target !== dlg) return;
+      const rect = dlg.getBoundingClientRect();
+      const inside = (
+        e.clientX >= rect.left
+        && e.clientX <= rect.right
+        && e.clientY >= rect.top
+        && e.clientY <= rect.bottom
+      );
+      if (!inside) {
+        e.preventDefault();
+        e.stopPropagation();
+        dlg.close();
+      }
+    });
+    dlg.addEventListener('close', () => {
+      if (document.activeElement && dlg.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+    });
+  }
+
   function openGlossaryModal() {
+    const guideLayer = document.getElementById('guideLayer');
+    if (guideLayer && !guideLayer.classList.contains('hidden')) {
+      guideLayer.classList.add('hidden');
+    }
     renderGlossary();
-    document.getElementById('gloss')?.showModal();
+    const gloss = document.getElementById('gloss');
+    if (gloss && !gloss.open) gloss.showModal();
   }
 
   document.getElementById('qsTrySearch')?.addEventListener('click', runSampleSearch);
@@ -300,7 +336,9 @@ function bootstrap() {
     btn.addEventListener('click', () => applyLanguage(btn.getAttribute('data-set-lang')));
   });
 
-  document.getElementById('dlgClose').addEventListener('click', () => document.getElementById('dlg').close());
+  wireModalDialog(document.getElementById('dlg'), document.getElementById('dlgClose'));
+  wireModalDialog(document.getElementById('cmdDlg'), document.getElementById('cmdClose'));
+  wireModalDialog(document.getElementById('gloss'), document.getElementById('glossClose'));
   const dlgGraphBtn = document.getElementById('dlgExploreGraph');
   if (dlgGraphBtn) {
     dlgGraphBtn.addEventListener('click', () => {
@@ -312,11 +350,11 @@ function bootstrap() {
       }
     });
   }
-  document.getElementById('btnGloss').addEventListener('click', () => {
-    renderGlossary();
-    document.getElementById('gloss').showModal();
+  document.getElementById('btnGloss').addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openGlossaryModal();
   });
-  document.getElementById('glossClose').addEventListener('click', () => document.getElementById('gloss').close());
 
   // Global keyboard shortcuts: 0-7 switch views, t toggles theme, Ctrl+K opens palette
   document.addEventListener('keydown', (e) => {

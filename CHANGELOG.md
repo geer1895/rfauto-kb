@@ -4,6 +4,20 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 1.6.0 - 2026-12-23
+
+Wave W9 (Q1 Milestone, Contract `C-160KB-1`) adds a pure-stdlib read-only mmap-CSR disk graph store (`design_kb.graph`), BibTeX / arXiv paper-equation-curve-reproduction provenance graph with strictly opt-in GROBID client (`design_kb.citations`, `design_kb.formula_normalizer`), Smith chart / polar pattern / paired mag+phase Touchstone v1.1 / datasheet table extraction (`design_kb.plot_digitizer`), and resolves the W7 browser UI `dialog#gloss` close/backdrop click-through defect (`web_static/app.js`, `web_static/app.css`). Schema stays at `v14`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **mmap-CSR Read-Only Disk Graph Store (`design_kb.graph`)**: adds `build_mmap_csr`, `MmapCsrGraph`, and `open_mmap_csr` (aligned little-endian `float64` CSR binary + JSON sidecar with DB stamp validation and deterministic Windows-safe `memoryview -> mmap -> file` close). Matches in-memory `ppr_expand` within `<= 1e-12`.
+- **BibTeX / arXiv Provenance Graph & Opt-In GROBID (`design_kb.citations`, `design_kb.formula_normalizer`)**: adds `parse_bibtex_entries`, XXE-hardened `parse_arxiv_metadata`, `normalize_formula_key`, `extract_and_link_paper_graph`, and strictly opt-in `parse_pdf_via_grobid` (offline graceful fallback with zero silent network calls).
+- **Smith / Polar / Mag+Phase Touchstone / Datasheet Table Digitizer (`design_kb.plot_digitizer`)**: adds `digitize_smith_points`, `digitize_smith_svg` (honest `outside_unit_circle`, never silently clamped), `digitize_polar_svg`, `export_mag_phase_touchstone` (mandatory provenance headers), and `extract_datasheet_table` (Markdown/TSV/SVG).
+
+### Fixed
+
+- **Glossary Modal Click-Through (`web_static/app.css`, `web_static/app.js`)**: added `dialog.modal:not([open]) { display: none !important; pointer-events: none !important; }` and unified `wireModalDialog(dlg, closeBtn)` with `stopPropagation()`, backdrop `getBoundingClientRect()` dismissal, and safe focus blur so closing `#gloss` never intercepts `EN`/`Bench Dark` clicks.
+
 ## 1.4.0 - 2026-12-23
 
 Wave W8 (Contract `C-140KB-1`) adds clean-room PAA/SAX lower-bound pruning and lightweight IVF-PQ approximate waveform search (`design_kb.waveforms`), chunked `RoaringBitmap` + in-graph `FilteredHnswBackend` (`design_kb.vector_index`), O(Delta) `incremental_update_manifold_index` (`design_kb.em_manifold`), and multi-panel / dual-Y / log-frequency SVG digitization with Schema v14 `substrates_dispersion` linkage (`design_kb.plot_digitizer`). Mandatory core deps remain strictly 2 (`typer`, `pyyaml`) and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
