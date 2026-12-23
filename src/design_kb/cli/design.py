@@ -1594,3 +1594,45 @@ def register(app: typer.Typer) -> None:
             f"excluded_nda={res['excluded_nda']}  excluded_unverified={res['excluded_unverified']}  "
             f"excluded_refuted={res['excluded_refuted']}  -> {res['out_path']}"
         )
+
+    @app.command("selfplay-curriculum")
+    def selfplay_curriculum_cmd(
+        ctx: typer.Context,
+        out: Annotated[Path, typer.Option("--out", help="Destination JSONL file path.")],
+        batch_size: Annotated[int, typer.Option("--batch-size", help="Number of mutated problems to emit.")] = 8,
+        tier: Annotated[
+            str,
+            typer.Option("--tier", help="Difficulty tier: easy, medium, hard, or adversarial_axiom."),
+        ] = "medium",
+        seed: Annotated[int, typer.Option("--seed", help="Deterministic RNG seed.")] = 20261223,
+        format: Annotated[str, typer.Option("--format", help="Export format: rlvr, grpo, or step_prm.")] = "rlvr",
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Generate and export a sanitized SvS-style verifiable RF self-play curriculum."""
+        from ..rf_selfplay_factory import (
+            SelfPlayCurriculumEngine,
+            SelfPlayExportRefused,
+            export_selfplay_curriculum_jsonl,
+        )
+
+        session: Session = ctx.obj
+        try:
+            engine = SelfPlayCurriculumEngine(seed=seed, initial_tier=tier)
+            batch = engine.generate_batch(session.store(), batch_size=batch_size, difficulty_tier=tier)
+            exp = export_selfplay_curriculum_jsonl(batch["problems"], out, format=format)
+            payload = {**exp, "n_deduped": batch["n_deduped"], "n_nda_excluded": batch["n_nda_excluded"], "tier": tier}
+        except ValueError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        except SelfPlayExportRefused as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit(payload, True)
+            return
+        typer.echo(
+            f"selfplay-curriculum ({payload['format']}, {tier}): emitted={payload['emitted']}  "
+            f"deduped={payload['n_deduped']}  excluded_nda={payload['n_nda_excluded']}  -> {payload['out_path']}"
+        )

@@ -191,4 +191,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了（`v2.2.0` 波次 W14）`engineering_assets.py` 脱敏公开/合成工艺模板库（覆盖 `Rogers`/`Isola`/`Murata`/`Coilcraft`/`IHP`/`Sky130` 及 `10mK`/`4K` 低温超导量子衬底、TWPA/HEMT/CPW 谐振器与参考工艺节点：12 衬底 / 3 叠层 / 15 器件 / 4 PDK 节点，零版权 datasheet）以及 `query_cryo_priors`、`query_process_template_catalog` 只读检索入口；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.2.0。
+更新日志：本次更新了（`v2.3.0` 波次 W15 Q3 里程碑）纯标准库 SvS 式可验证射频自博弈课程工厂 `rf_selfplay_factory.py`（及 `dkb selfplay-curriculum` 子命令：支持确定性物理边界变异与 `adversarial_axiom` 公理陷阱、`[0.25, 0.75]` 解题率动态调档、双层 `roots.nda = 1` 隔离、兼容 `?mode=ro` 只读库、漏报 `exit_code == 2`/静默钳制/NDA 硬罚 `-1.0` 及 0 字节脱敏拒写）；以及对于 `CHANGELOG.md`、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 实现了更改（Schema 维持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，MCP 三路严格相等 `56` `full` / `7` `compact`）。目前版本 v2.3.0。

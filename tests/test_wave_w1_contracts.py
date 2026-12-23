@@ -187,7 +187,7 @@ def _seed_pack_v3_source(lib_dir: Path) -> Store:
 
 
 def test_version_is_040() -> None:
-    assert __version__ == "2.2.0"
+    assert __version__ == "2.3.0"
 
 
 def test_rfkb_pack_v3_five_table_lossless_round_trip_and_isolation(tmp_path: Path) -> None:

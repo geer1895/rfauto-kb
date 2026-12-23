@@ -4,6 +4,14 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 2.3.0 - 2026-12-23
+
+Wave W15 (Q3 Milestone, Contract `C-230KB-1`) adds the pure-stdlib SvS-style verifiable RF self-play curriculum factory (`design_kb.rf_selfplay_factory`, CLI `dkb selfplay-curriculum`) generating reproducible, NDA-isolated physics mutations and `adversarial_axiom` traps scored by deterministic verifiers (duck-typed against `rfauto-contract` or built-in axiom checker + `step_prm`) with adaptive solve-rate tier scheduling and atomic 0-byte sanitization refusal. Schema stays at `v15`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
+
+### Added
+
+- **SvS Verifiable RF Self-Play Curriculum Factory (`design_kb.rf_selfplay_factory`, `dkb selfplay-curriculum`)**: adds `collect_selfplay_seeds` (dual-layer SQL + in-memory `roots.nda = 1` exclusion, `?mode=ro` compatible), `mutate_seed_problem` (deterministic `easy`/`medium`/`hard`/`adversarial_axiom` mutations including `sigma_max > 1`, Caves quantum limit, multipactor breakdown, and negative noise-temp traps), `builtin_verify_candidate` (hard `-1.0` veto on missed `exit_code == 2`, silent passivity clamping, or NDA touch), `SelfPlayCurriculumEngine` (solve-rate `[0.25, 0.75]` tier adaptation & SHA-256 dedupe), and `export_selfplay_curriculum_jsonl` (`SelfPlayExportRefused` 0-byte refusal).
+
 ## 2.2.0 - 2026-12-23
 
 Wave W14 (Contract `C-220KB-1`) expands the built-in public/synthetic engineering asset catalog in `design_kb.engineering_assets` (reusing existing Schema `v15` tables with zero schema migration) to cover desensitized templates across `Rogers`, `Isola`, `Murata`, `Coilcraft`, `IHP`, `Sky130`, and cryogenic/superconducting `10mK`/`4K` assets, and adds `query_cryo_priors` and `query_process_template_catalog`. Schema stays at `v15`, mandatory core deps remain strictly 2 (`typer`, `pyyaml`), and MCP parity stays exact (`56 == 56 == 56`, `compact=7`).
