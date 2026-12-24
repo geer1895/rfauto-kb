@@ -25,6 +25,10 @@ from .store import Store
 
 _PATH_TOKEN_RE = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _NUMBER_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+_PURE_TICK_RE = re.compile(
+    r"^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(?:d[bB]|ghz|mhz|khz|hz|%)?\s*$",
+    re.IGNORECASE,
+)
 _TRANSLATE_RE = re.compile(
     r"translate\(\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
     r"(?:[\s,]+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?))?\s*\)"
@@ -1475,10 +1479,10 @@ def infer_plot_axes_from_ocr(
     x_ticks: list[tuple[float, float]] = []
     y_ticks: list[tuple[float, float]] = []
     for line in ocr_res.lines:
-        m = _NUMBER_RE.search(line.text)
+        m = _PURE_TICK_RE.fullmatch(line.text or "")
         if not m:
             continue
-        val = float(m.group(0))
+        val = float(m.group(1))
         if not math.isfinite(val):
             continue
         bx0, by0, bx1, by1 = line.box

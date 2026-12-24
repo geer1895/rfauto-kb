@@ -252,7 +252,7 @@ def _build_rich_store(tmp_path: Path) -> Store:
             (aid, fres, -25.0, 12.5, 8.0, 0.2, 0.5, -22.0, ports, now),
         )
 
-    # Hyperedges (public + NDA-only + fake)
+    # Hyperedges (pure public + mixed public+NDA + NDA-only + fake)
     store.upsert_hyperedge({
         "edge_id": "he_pub",
         "template": "wilkinson",
@@ -262,10 +262,24 @@ def _build_rich_store(tmp_path: Path) -> Store:
         "fidelity_tier": "hfss",
         "verdict": "PASS",
         "failure_cluster": "",
-        "asset_ids": [run_real, nda_run_id],
+        "asset_ids": [run_real],
         "rules": ["r1"],
         "notes": ["n1"],
         "metrics": {"pass_rate": 1.0},
+    })
+    store.upsert_hyperedge({
+        "edge_id": "he_mixed_nda",
+        "template": "wilkinson",
+        "substrate": "RO4350B",
+        "band_bucket": "2.3-2.5GHz",
+        "solver": "hfss",
+        "fidelity_tier": "hfss",
+        "verdict": "PASS",
+        "failure_cluster": "mixed_secret",
+        "asset_ids": [run_real, nda_run_id],
+        "rules": ["r1"],
+        "notes": ["n1"],
+        "metrics": {"pass_rate": 0.42},
     })
     store.upsert_hyperedge({
         "edge_id": "he_nda_only",
@@ -328,7 +342,8 @@ def test_roundtrip_export_inspect_import_idempotent(tmp_path: Path) -> None:
         hg = json.loads(zf.read("hypergraph.json").decode("utf-8"))
         assert len(hg) == 1
         assert "asset_ids" not in hg[0]
-        assert hg[0]["count"] == 1  # nda_run_id filtered out
+        assert hg[0]["count"] == 1  # pure public edge only; mixed NDA-tainted edge skipped fail-closed
+        assert hg[0]["metrics"] == {"pass_rate": 1.0}
 
         wf = json.loads(zf.read("waveform_features.json").decode("utf-8"))
         assert len(wf) == 1

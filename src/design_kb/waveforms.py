@@ -1000,27 +1000,41 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
     if len(raw_freqs) < 2 or not (saw_s11 or saw_s21):
         raise ValueError(f"insufficient S-parameter rows in {file_path.name}")
 
+    freq_unit_inferred = freq_scale_opt is None
+    csv_warnings: list[str] = []
     if freq_scale_opt is None:
-        # Bare 'freq'/'frequency': infer unit safely by order of magnitude.
+        # Bare 'freq'/'frequency': infer unit by order of magnitude and flag explicitly.
         max_f = max(abs(f) for f in raw_freqs)
         if max_f >= 1e6:
             freq_scale = 1.0
+            inferred_label = "Hz"
         elif max_f >= 1e3:
             freq_scale = 1e6
+            inferred_label = "MHz"
         else:
             freq_scale = 1e9
+            inferred_label = "GHz"
+        csv_warnings.append(
+            f"bare frequency header without explicit unit in {file_path.name}; "
+            f"inferred {inferred_label} (scale={freq_scale:g}) from max_f={max_f:g}"
+        )
     else:
         freq_scale = freq_scale_opt
 
     freqs_hz = [f * freq_scale for f in raw_freqs]
-    return {
+    out_csv: dict[str, Any] = {
         "n_ports": max_port,
         "freqs_hz": freqs_hz,
         "s11_db": s11_db if saw_s11 else None,
         "s11_phase_rad": s11_phase if (saw_s11 and saw_s11_phase) else None,
         "s21_db": s21_db if saw_s21 else None,
         "s21_source_pair": src21_pair if saw_s21 else None,
+        "freq_unit_inferred": freq_unit_inferred,
+        "freq_scale_applied": float(freq_scale),
     }
+    if csv_warnings:
+        out_csv["warnings"] = csv_warnings
+    return out_csv
 
 
 def _attach_rational_fingerprint(feats: dict[str, Any], mp: dict[str, Any]) -> None:
@@ -1465,10 +1479,15 @@ def search_by_mask(
     cov_req = max(0.0, min(1.0, float(min_coverage)))
 
     np = _get_numpy()
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     rows = _query_candidates(store, lo, hi, n_ports)
     results: list[dict[str, Any]] = []
 
     for row in rows:
+        if str(row["asset_id"]) in nda_blocked:
+            continue
         row_lo = float(row["f_min_ghz"])
         row_hi = float(row["f_max_ghz"])
         win_lo = max(lo, row_lo)
@@ -1571,6 +1590,9 @@ def _related_hints(
     max_fanout: int = 64,
 ) -> list[dict[str, Any]]:
     """Walk ``asset_edges`` around a waveform asset to gather diagnostic clues."""
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     visited: set[str] = {start_asset_id}
     found: dict[str, dict[str, Any]] = {}
     queue: deque[tuple[str, int]] = deque([(start_asset_id, 0)])
@@ -1593,9 +1615,12 @@ def _related_hints(
         for target, rel, direction in neighbors:
             if target in visited:
                 continue
+            if not target.startswith(_NOTE_PREFIX) and target in nda_blocked:
+                visited.add(target)
+                continue
             visited.add(target)
             next_depth = depth + 1
-            hint = _describe_hint_node(store, target, rel, direction, next_depth)
+            hint = _describe_hint_node(store, target, rel, direction, next_depth, nda_blocked=nda_blocked)
             if hint is not None and target not in found:
                 found[target] = hint
             if next_depth < max_hops:
@@ -1612,9 +1637,18 @@ def _describe_hint_node(
     rel: str,
     direction: str,
     hops: int,
+    *,
+    nda_blocked: set[str] | None = None,
 ) -> dict[str, Any] | None:
     if node_id.startswith(_NOTE_PREFIX):
         note_id = node_id[len(_NOTE_PREFIX) :]
+        if nda_blocked is not None:
+            ev_rows = store.conn.execute(
+                "SELECT asset_id FROM design_note_evidence WHERE note_id = ?",
+                (note_id,),
+            ).fetchall()
+            if any(str(r[0]) in nda_blocked for r in ev_rows):
+                return None
         row = store.conn.execute(
             "SELECT note_id, claim, status FROM design_notes WHERE note_id = ?",
             (note_id,),
@@ -1630,6 +1664,8 @@ def _describe_hint_node(
             "direction": direction,
             "hops": hops,
         }
+    if nda_blocked is not None and node_id in nda_blocked:
+        return None
     row = store.conn.execute(
         "SELECT asset_id, kind, title FROM assets WHERE asset_id = ?",
         (node_id,),
@@ -1687,10 +1723,15 @@ def search_by_curve(
         return []
 
     np = _get_numpy()
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     rows = _query_candidates(store, q_min_ghz, q_max_ghz, n_ports)
     results: list[dict[str, Any]] = []
 
     for row in rows:
+        if str(row["asset_id"]) in nda_blocked:
+            continue
         cand_lo = float(row["f_min_ghz"])
         cand_hi = float(row["f_max_ghz"])
         if cand_hi <= cand_lo:
@@ -1870,12 +1911,17 @@ def search_by_normalized_shape(
         ).fetchall()
 
     np = _get_numpy()
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     results: list[dict[str, Any]] = []
     primary_ch = "s11_db" if "s11_db" in query_channels else "s21_db"
     q_f0_rep = query_channels[primary_ch][3]
     q_bw_rep = query_channels[primary_ch][4]
 
     for row in rows:
+        if str(row["asset_id"]) in nda_blocked:
+            continue
         cand_lo = float(row["f_min_ghz"])
         cand_hi = float(row["f_max_ghz"])
         if cand_hi <= cand_lo:

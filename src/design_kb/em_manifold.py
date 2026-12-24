@@ -878,11 +878,16 @@ def _load_rules(
     *,
     has_assets: bool | None = None,
     has_files: bool | None = None,
+    nda_blocked: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     if has_assets is None:
         has_assets = _table_exists(store, "assets")
     if not has_assets:
         return []
+    if nda_blocked is None:
+        from .causal_graph import nda_asset_ids
+
+        nda_blocked = nda_asset_ids(store)
     if has_files is None:
         has_files = _table_exists(store, "file_assets") and _table_exists(store, "files")
     if has_files:
@@ -901,6 +906,9 @@ def _load_rules(
         )
     rules: list[dict[str, Any]] = []
     for aid_raw, title_raw, text_raw, tags_raw, rel_raw in _fetch_all_tuples(store.conn, sql):
+        aid = str(aid_raw)
+        if aid in nda_blocked:
+            continue
         title = str(title_raw or "")
         text = str(text_raw or "")
         try:
@@ -1287,10 +1295,13 @@ def _build_manifold_index_rows(
     )
 
     now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     batch: list[tuple[Any, ...]] = []
     for row in raw_rows:
         aid = str(row[0] or "")
-        if not aid:
+        if not aid or aid in nda_blocked:
             continue
         resolved_tpl = str(row[1] or "").strip()
         if not resolved_tpl:
@@ -1486,6 +1497,10 @@ def search_em_manifold(
             "not_a_solver_result": True,
         }
 
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
+
     # Fast Schema v13 materialized-index bucket-pruned path (zero JSON parsing!).
     if use_index and _has_manifold_index(store):
         idx_cnt = int(store.conn.execute("SELECT COUNT(*) FROM em_manifold_index").fetchone()[0])
@@ -1534,10 +1549,16 @@ def search_em_manifold(
             i_ids: list[str] = []
             i_tpls: list[str] = []
             i_vecs: list[tuple[float, ...]] = []
+            i_rows_kept: list[tuple[Any, ...]] = []
             for r in idx_rows:
-                i_ids.append(str(r[0]))
+                r_aid = str(r[0])
+                if r_aid in nda_blocked:
+                    continue
+                i_ids.append(r_aid)
                 i_tpls.append(str(r[1] or ""))
                 i_vecs.append(tuple(float(v) if v is not None else _NAN for v in r[5:14]))
+                i_rows_kept.append(r)
+            idx_rows = i_rows_kept
             np_mod = _try_numpy()
             if np_mod is not None:
                 top_scored = _score_candidates_numpy(
@@ -1567,7 +1588,7 @@ def search_em_manifold(
             has_files = ("file_assets" in tables) and ("files" in tables)
             top_ids = [it["asset_id"] for it in top_items]
             meta_map = _load_asset_meta(store, top_ids, has_assets=has_assets, has_files=has_files)
-            rules = _load_rules(store, has_assets=has_assets, has_files=has_files)
+            rules = _load_rules(store, has_assets=has_assets, has_files=has_files, nda_blocked=nda_blocked)
             # Attach shape_invariants strictly for the top_k winners (zero cost on pruned rows).
             if top_ids:
                 has_wf = "waveform_features" in tables
@@ -1748,6 +1769,8 @@ def search_em_manifold(
 
     for row in raw_rows:
         aid = str(row[0] or "")
+        if not aid or aid in nda_blocked:
+            continue
         tpl_raw = row[1]
         resolved_tpl = str(tpl_raw).strip() if tpl_raw else ""
         if not resolved_tpl:
@@ -1841,7 +1864,7 @@ def search_em_manifold(
         has_assets=has_assets,
         has_files=has_files,
     )
-    rules = _load_rules(store, has_assets=has_assets, has_files=has_files)
+    rules = _load_rules(store, has_assets=has_assets, has_files=has_files, nda_blocked=nda_blocked)
     for item in top_items:
         info = meta_map.get(item["asset_id"], {"title": "", "rel_path": ""})
         item["rel_path"] = info["rel_path"]

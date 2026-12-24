@@ -298,7 +298,7 @@ def federated_search(
             nda_roots = {str(r["name"]) for r in roots_rows if r["nda"]}
             non_nda_roots = [str(r["name"]) for r in roots_rows if not r["nda"]]
 
-            att_q = base_q
+            att_q = replace(base_q, exclude_nda=not spec.allow_nda)
             skip_search = False
             if not spec.allow_nda:
                 if query.roots:
@@ -306,11 +306,11 @@ def federated_search(
                     if not allowed:
                         skip_search = True
                     else:
-                        att_q = replace(base_q, roots=allowed)
+                        att_q = replace(att_q, roots=allowed)
                 elif not non_nda_roots:
                     skip_search = True
                 else:
-                    att_q = replace(base_q, roots=non_nda_roots)
+                    att_q = replace(att_q, roots=non_nda_roots)
 
             if skip_search:
                 tagged_att: list[dict[str, Any]] = []

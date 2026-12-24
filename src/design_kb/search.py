@@ -759,6 +759,16 @@ def _json_path(key: str) -> str:
     return "$." + ".".join('"' + part.replace('"', '\\"') + '"' for part in _split_key(key))
 
 
+_NDA_EXCLUDED_SQL = (
+    "NOT EXISTS ("
+    "SELECT 1 FROM file_assets _nfa "
+    "JOIN files _nf ON _nf.file_id = _nfa.file_id "
+    "JOIN roots _nr ON _nr.id = _nf.root_id "
+    "WHERE _nfa.asset_id = a.asset_id AND _nr.nda != 0"
+    ")"
+)
+
+
 @dataclass
 class SearchQuery:
     text: str | None = None
@@ -769,6 +779,7 @@ class SearchQuery:
     limit: int = 20
     offset: int = 0
     min_coverage: float = 0.0  # the share of the query's words a hit must hold; 1.0: every word
+    exclude_nda: bool = True
 
 
 def _field_condition(key: str, op: str, value: str) -> tuple[str, list[Any]]:
@@ -899,6 +910,8 @@ def build_query(store: Store, query: SearchQuery) -> _Sql:
     if file_sql:
         clauses.append(file_sql)
         params.extend(file_params)
+    if query.exclude_nda:
+        clauses.append(_NDA_EXCLUDED_SQL)
     sql.where = " AND ".join(clauses) if clauses else "1 = 1"
     sql.params = params
     return sql
@@ -924,7 +937,14 @@ def _small_set_filtered_search(
         return None
     filtered = build_query(
         store,
-        SearchQuery(text=None, kinds=query.kinds, roots=query.roots, exts=query.exts, where=query.where),
+        SearchQuery(
+            text=None,
+            kinds=query.kinds,
+            roots=query.roots,
+            exts=query.exts,
+            where=query.where,
+            exclude_nda=query.exclude_nda,
+        ),
     )
     rows = store.conn.execute(
         "SELECT a.asset_id, a.kind, a.title, a.level, a.method, a.locator, a.text, "
@@ -1115,6 +1135,8 @@ def _build_sql_for_terms(query: SearchQuery, terms: list[str]) -> _Sql:
     if file_sql:
         clauses.append(file_sql)
         params.extend(file_params)
+    if query.exclude_nda:
+        clauses.append(_NDA_EXCLUDED_SQL)
     sql.where = " AND ".join(clauses) if clauses else "1 = 1"
     sql.params = params
     return sql
@@ -1274,7 +1296,7 @@ def _run_search(
             stage1_sql = _build_sql_for_terms(query, narrow_terms)
             stage1_limit = max(int(query.limit) + int(query.offset), 60)
             sum_narrow_df = sum(df_by_term.get(t, 0) for t in narrow_terms)
-            if not stage1_sql.params and (not count_total or sum_narrow_df >= _STAGE1_FAST_MIN_SUM_DF):
+            if not stage1_sql.params and not query.exclude_nda and (not count_total or sum_narrow_df >= _STAGE1_FAST_MIN_SUM_DF):
                 # Single-pass BM25 fast path skips the per-term coverage CTE and
                 # COUNT(*) OVER() window. When count_total is requested, count
                 # matching FTS rows directly without invoking bm25() across all rows.
@@ -1458,11 +1480,23 @@ def _hit(row: Any, query_text: str | None, terms: int) -> dict[str, Any]:
 
 def matching_asset_ids(store: Store, query: SearchQuery) -> set[str] | None:
     """Ids of assets matching the structured filters of ``query``, or None when unfiltered."""
-    if not (query.kinds or query.roots or query.exts or query.where):
+    has_filters = bool(query.kinds or query.roots or query.exts or query.where)
+    need_nda_filter = False
+    if query.exclude_nda and not has_filters:
+        has_nda_root = store.conn.execute("SELECT 1 FROM roots WHERE nda != 0 LIMIT 1").fetchone()
+        need_nda_filter = has_nda_root is not None
+    if not has_filters and not need_nda_filter:
         return None
     filtered = build_query(
         store,
-        SearchQuery(text=None, kinds=query.kinds, roots=query.roots, exts=query.exts, where=query.where),
+        SearchQuery(
+            text=None,
+            kinds=query.kinds,
+            roots=query.roots,
+            exts=query.exts,
+            where=query.where,
+            exclude_nda=query.exclude_nda,
+        ),
     )
     rows = store.conn.execute(
         f"SELECT a.asset_id FROM assets a WHERE {filtered.where}", filtered.params
@@ -2946,15 +2980,19 @@ def explain_search(
 def rebuild_fts(store: Store) -> int:
     """Recreate the full-text index from the assets table. Returns rows indexed."""
     conn = store.conn
-    conn.execute("DELETE FROM assets_fts")
-    conn.execute("DELETE FROM fts_rows")
-    rows = conn.execute("SELECT asset_id, title, text, tags_json FROM assets").fetchall()
     from .textutil import token_string
 
-    for row in rows:
-        store.fts_add(
-            row["asset_id"], token_string(row["title"] or ""), token_string(row["text"] or ""),
-            token_string(" ".join(json.loads(row["tags_json"] or "[]"))),
-        )
-    conn.commit()
+    try:
+        conn.execute("DELETE FROM assets_fts")
+        conn.execute("DELETE FROM fts_rows")
+        rows = conn.execute("SELECT asset_id, title, text, tags_json FROM assets").fetchall()
+        for row in rows:
+            store.fts_add(
+                row["asset_id"], token_string(row["title"] or ""), token_string(row["text"] or ""),
+                token_string(" ".join(json.loads(row["tags_json"] or "[]"))),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     return len(rows)

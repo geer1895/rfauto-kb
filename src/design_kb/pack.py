@@ -246,22 +246,19 @@ def _has_table(store: Store, name: str) -> bool:
 
 
 def _nda_blocked_assets(store: Store) -> set[str]:
-    """Return ``asset_id``s originating exclusively from ``nda = 1`` roots.
+    """Return ``asset_id``s ever linked to any ``nda != 0`` root (fail-closed).
 
-    An asset linked to at least one ``nda = 1`` root and zero non-NDA roots
-    (among non-missing files) is blocked from export.
+    Missing or moved NDA files remain blocked so deleting/moving a source file
+    never leaks previously indexed NDA assets into ``.dkbpack``.
     """
     rows = store.conn.execute(
-        "SELECT fa.asset_id, "
-        "MAX(CASE WHEN r.nda != 0 THEN 1 ELSE 0 END) AS has_nda, "
-        "MAX(CASE WHEN r.nda = 0 THEN 1 ELSE 0 END) AS has_public "
+        "SELECT DISTINCT fa.asset_id "
         "FROM file_assets fa "
         "JOIN files f ON f.file_id = fa.file_id "
         "JOIN roots r ON r.id = f.root_id "
-        "WHERE f.status != 'missing' "
-        "GROUP BY fa.asset_id"
+        "WHERE r.nda != 0"
     ).fetchall()
-    return {str(row[0]) for row in rows if row[1] and not row[2]}
+    return {str(row[0]) for row in rows}
 
 
 def _fake_asset_ids(store: Store) -> set[str]:
@@ -603,9 +600,11 @@ def _collect_hypergraph(
         if not _matches_templates(tpl, wanted_templates, allow_empty=False):
             continue
         raw_asset_ids = [str(a) for a in (row.get("asset_ids") or [])]
-        kept_ids = [aid for aid in raw_asset_ids if aid not in nda_blocked]
-        if raw_asset_ids and not kept_ids:
+        # Fail-closed: skip ANY hyperedge tainted by even one NDA-blocked asset
+        # so NDA-aggregated metrics, rule_count, and note_count never leak.
+        if any(aid in nda_blocked for aid in raw_asset_ids):
             continue
+        kept_ids = raw_asset_ids
         metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
         out.append({
             "template": tpl,
@@ -1540,14 +1539,24 @@ def import_pack(
             )
             if match is not None:
                 in_lcb = _item_lcb(item)
-                local_ev_cnt = int(
-                    store.conn.execute(
-                        "SELECT COUNT(*) FROM design_note_evidence WHERE note_id = ?", (match["note_id"],)
-                    ).fetchone()[0]
-                )
                 from .causal_graph import wilson_lcb
 
-                local_lcb = wilson_lcb(local_ev_cnt, local_ev_cnt) if local_ev_cnt > 0 else 0.0
+                note_row = store.conn.execute(
+                    "SELECT validated_count, refuted_count FROM design_notes WHERE note_id = ?",
+                    (match["note_id"],),
+                ).fetchone()
+                local_val = int(note_row[0] or 0) if note_row is not None else 0
+                local_ref = int(note_row[1] or 0) if note_row is not None else 0
+                local_tot = local_val + local_ref
+                if local_tot > 0:
+                    local_lcb = wilson_lcb(local_val, local_tot)
+                else:
+                    local_ev_cnt = int(
+                        store.conn.execute(
+                            "SELECT COUNT(*) FROM design_note_evidence WHERE note_id = ?", (match["note_id"],)
+                        ).fetchone()[0]
+                    )
+                    local_lcb = wilson_lcb(local_ev_cnt, local_ev_cnt) if local_ev_cnt > 0 else 0.0
                 if in_lcb > local_lcb or (in_lcb == local_lcb and in_rank > match["rank"]):
                     supersedes_id = match["note_id"]
                     notes_superseded += 1

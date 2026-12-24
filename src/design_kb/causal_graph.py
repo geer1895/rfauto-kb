@@ -262,7 +262,7 @@ def _aggregate_causal_edges_unbounded(
             entry["margin_gains_db"].append(float(margin_gain_db))
         for pk, pv in delta_params.items():
             entry["deltas_by_param"][pk].append(float(pv))
-        if asset_id and asset_id not in entry["source_asset_ids"]:
+        if asset_id and asset_id not in blocked_ids and asset_id not in entry["source_asset_ids"]:
             entry["source_asset_ids"].append(asset_id)
         if receipt_id and receipt_id not in entry["receipt_ids"]:
             entry["receipt_ids"].append(receipt_id)
@@ -458,7 +458,7 @@ def _aggregate_causal_edges_unbounded(
             "success_rate": round(nv / nt, 6) if nt > 0 else 0.0,
             "wilson_lcb": lcb,
             "median_margin_gain_db": med_gain,
-            "source_asset_ids": entry["source_asset_ids"][:20],
+            "source_asset_ids": [aid for aid in entry["source_asset_ids"] if aid not in blocked_ids][:20],
             "receipt_ids": entry["receipt_ids"][:20],
             "edge_sources": sorted(entry["edge_sources"]),
         })
@@ -576,21 +576,16 @@ def _read_materialized_edges(
             continue
         if not _symptom_matches(sym_code, sym_terms):
             continue
-        try:
-            source_ids = [
-                str(aid)
-                for aid in json.loads(row["source_asset_ids_json"] or "[]")
-                if str(aid) not in blocked_ids
-            ]
-        except (ValueError, TypeError):
-            source_ids = []
-        # Defense-in-depth: skip an edge if all its source assets are now NDA-blocked.
+        # Fail-closed defense-in-depth: skip ANY edge tainted by any NDA-blocked source asset.
         try:
             raw_source_ids = json.loads(row["source_asset_ids_json"] or "[]")
         except (ValueError, TypeError):
             raw_source_ids = []
-        if raw_source_ids and not source_ids:
+        if not isinstance(raw_source_ids, list):
+            raw_source_ids = []
+        if any(str(aid) in blocked_ids for aid in raw_source_ids):
             continue
+        source_ids = [str(aid) for aid in raw_source_ids]
         nv = int(row["n_validated"] or 0)
         nr = int(row["n_refuted"] or 0)
         nt = int(row["n_total"] or (nv + nr))

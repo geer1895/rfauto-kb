@@ -1267,6 +1267,7 @@ class Store:
     # -------------------------------------------------------------------- index
     def fts_add(self, asset_id: str, title: str, body: str, tags: str) -> None:
         """Index one asset. Its row id in the index is remembered, so that it can be cut out again."""
+        self.fts_remove(asset_id)
         cursor = self.conn.execute(
             "INSERT INTO assets_fts (asset_id, title, body, tags) VALUES (?, ?, ?, ?)",
             (asset_id, title, body, tags),

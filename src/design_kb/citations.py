@@ -31,7 +31,7 @@ def _core_chars(needle: str) -> str:
 
 def _match_needle(needle: str, haystack: str, *, is_pure_numeric: bool) -> bool:
     if is_pure_numeric:
-        pattern = rf"(?<![\d.]){re.escape(needle)}(?![\d.])"
+        pattern = rf"(?<![\d.+-]){re.escape(needle)}(?![\d.])"
         return re.search(pattern, haystack) is not None
     return needle in haystack
 
