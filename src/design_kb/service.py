@@ -384,6 +384,7 @@ def prior_pack(
             kinds=("eval_point", "design_run", "verified_design"),
             template=template_family,
             template_match="family",
+            exclude_nda=False,  # Counted and dropped immediately below via fail-closed _is_nda(aid).
             limit=1_000_000,
         )
         # Skip hydrating clearly fake rows when allow_fake=False (counts stay exact for exact-template matches).

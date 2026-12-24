@@ -354,18 +354,18 @@ def kirschning_jansen_eps_eff(u: float, er: float, f_ghz: float, h_mm: float) ->
     eps_0 = hammerstad_jensen_eps_eff(u_val, er_val)
     if er_val <= 1.0:
         return 1.0
-    fh = f_val * h_val  # GHz * mm
+    fh = f_val * h_val  # GHz * mm (Kirschning & Jansen 1982 exact GHz*mm constants)
     p1 = (
         0.27488
-        + (0.6315 + 0.525 / ((1.0 + 0.157 * fh) ** 20)) * u_val
+        + (0.6315 + 0.525 / ((1.0 + 0.0157 * fh) ** 20)) * u_val
         - 0.065683 * math.exp(-max(-50.0, min(50.0, 8.7513 * u_val)))
     )
     p2 = 0.33622 * (1.0 - math.exp(-max(-50.0, min(50.0, 0.03442 * er_val))))
-    arg_inner = min(50.0, (fh / 3.87) ** 4.97)
+    arg_inner = min(50.0, (fh / 38.7) ** 4.97)
     p3 = 0.0363 * math.exp(-min(50.0, 4.6 * u_val)) * (1.0 - math.exp(-arg_inner))
     arg_p4 = min(50.0, (er_val / 15.916) ** 8)
     p4 = 1.0 + 2.751 * (1.0 - math.exp(-arg_p4))
-    p_f = max(0.0, p1 * p2 * ((0.1844 + p3 * p4) * 10.0 * fh) ** 1.5763)
+    p_f = max(0.0, p1 * p2 * ((0.1844 + p3 * p4) * fh) ** 1.5763)
     return er_val - (er_val - eps_0) / (1.0 + p_f)
 
 
@@ -546,10 +546,15 @@ def search_buckingham_pi_analogs(
         "LEFT JOIN assets a ON a.asset_id = df.asset_id "
         f"WHERE {' AND '.join(where_clauses)}"
     )
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     rows = store.conn.execute(sql).fetchall()
     analogs: list[dict[str, Any]] = []
     for row in rows:
         data = dict(row)
+        if str(data.get("asset_id") or "") in nda_blocked:
+            continue
         row_tpl = str(data.get("template") or "")
         tpl_match = bool(template and _family_matches(template, row_tpl))
         if template and not tpl_match:

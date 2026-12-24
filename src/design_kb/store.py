@@ -1247,6 +1247,8 @@ class Store:
             )
         ]
         self.conn.execute("DELETE FROM file_assets WHERE file_id = ?", (file_id,))
+        for ftbl in ("visual_page_index", "tree_summaries"):
+            self.conn.execute(f"DELETE FROM {ftbl} WHERE file_id = ?", (file_id,))
         if not old:
             return []
         still_used: set[str] = set()
@@ -1292,7 +1294,15 @@ class Store:
             self.conn.execute(f"DELETE FROM assets WHERE asset_id IN ({marks})", chunk)
             # Reviews are kept: they are the record of what was asked and what came back.
             # So are design notes: whether their evidence is still there is checked when they are read.
-            for table in ("asset_vectors", "asset_sparse_vectors", "promotions", "design_facets", "waveform_signatures"):
+            for table in (
+                "asset_vectors",
+                "asset_sparse_vectors",
+                "promotions",
+                "design_facets",
+                "waveform_signatures",
+                "waveform_features",
+                "em_manifold_index",
+            ):
                 self.conn.execute(f"DELETE FROM {table} WHERE asset_id IN ({marks})", chunk)
             # Relations are derived from the assets, so they go with the asset, both ways. So does
             # what stood behind the asset or pointed to it: the copies are found again, not guessed.
@@ -1672,6 +1682,7 @@ class Store:
         require_verified: bool = False,
         exclude_unverified: bool = False,
         real_solver_only: bool = False,
+        exclude_nda: bool = True,
         limit: int = 500,
     ) -> list[dict[str, Any]]:
         """Indexed SQL lookup over ``design_facets``.
@@ -1725,6 +1736,15 @@ class Store:
             clauses.append("(contract_verified IS NULL OR contract_verified != 0)")
         if real_solver_only:
             clauses.append("real_solver = 1")
+        if exclude_nda:
+            clauses.append(
+                "NOT EXISTS ("
+                "SELECT 1 FROM file_assets fa "
+                "JOIN files f ON f.file_id = fa.file_id "
+                "JOIN roots r ON r.id = f.root_id "
+                "WHERE fa.asset_id = design_facets.asset_id AND r.nda = 1"
+                ")"
+            )
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         sql = f"SELECT * FROM design_facets{where} ORDER BY cost IS NULL, cost ASC, asset_id LIMIT ?"
         params.append(int(limit))

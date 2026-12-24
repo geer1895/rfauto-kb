@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .connectors.rfauto_helm import (
+    _RFPACK_RECEIPT_OPTIONAL_KEYS,
     _RFPACK_V2_OPTIONAL_KEYS,
     _RFPACK_V3_OPTIONAL_KEYS,
     _parse_rfpack_archive,
@@ -118,17 +119,22 @@ def build_solver_hints(
     anchors_hz: list[float] = []
     source_asset_ids: list[str] = []
 
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     rows = store.conn.execute(
         "SELECT asset_id, fields_json FROM assets WHERE kind IN ('design_run', 'design_point', 's_param') ORDER BY created_at DESC"
     )
     for row in rows:
+        aid = str(row["asset_id"])
+        if aid in nda_blocked:
+            continue
         fields = json.loads(row["fields_json"] or "{}")
         if not isinstance(fields, Mapping) or not _matches_template(fields, tpl_norm):
             continue
         audit = fields.get("contract_audit")
         if isinstance(audit, Mapping) and audit.get("physics_verified") is False:
             continue
-        aid = str(row["asset_id"])
         plugins_raw = fields.get("active_plugins")
         if plugins_raw is None and isinstance(fields.get("accuracy_certificate"), Mapping):
             plugins_raw = fields["accuracy_certificate"].get("active_plugins")
@@ -179,10 +185,15 @@ def build_spec_targets(
     band_highs: list[float] = []
     prior_points: list[dict[str, Any]] = []
 
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     rows = store.conn.execute(
         "SELECT asset_id, title, fields_json FROM assets WHERE kind IN ('design_run', 'design_point', 'verified_design') ORDER BY created_at DESC"
     )
     for row in rows:
+        if str(row["asset_id"]) in nda_blocked:
+            continue
         fields = json.loads(row["fields_json"] or "{}")
         if not isinstance(fields, Mapping) or not _matches_template(fields, tpl_norm):
             continue
@@ -388,6 +399,8 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
     try:
         with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
             summary, drafts = _parse_rfpack_archive(zf, target.name)
+            if summary.get("integrity_status") == "mismatch":
+                raise ValueError(f"touchstone sha256 mismatch in rfpack archive: {target.name}")
             ts_rel = summary.get("touchstone")
             if isinstance(ts_rel, str) and ts_rel:
                 try:
@@ -452,6 +465,12 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         "INSERT OR IGNORE INTO roots (id, name, path, nda, options_json, added_at) VALUES (?, ?, ?, 0, '{}', ?)",
         ("__rfpack__", "__rfpack__", "virtual://rfpack", now),
     )
+    existing_row = store.conn.execute(
+        "SELECT file_id FROM files WHERE root_id = '__rfpack__' AND rel_path = ?",
+        (target.name,),
+    ).fetchone()
+    if existing_row is not None and str(existing_row[0]) != file_key:
+        store.forget_file(str(existing_row[0]))
     store.conn.execute(
         """
         INSERT INTO files (
@@ -588,6 +607,8 @@ def export_rfpack(
     _attach_json("geometry_spec", "geometry_spec.json", fields.get("geometry_spec"))
     for v2_key in _RFPACK_V2_OPTIONAL_KEYS:
         _attach_json(v2_key, f"{v2_key}.json", fields.get(v2_key))
+    for r_key in _RFPACK_RECEIPT_OPTIONAL_KEYS:
+        _attach_json(r_key, f"{r_key}.json", fields.get(r_key))
     for v3_key in _RFPACK_V3_OPTIONAL_KEYS:
         _attach_json(v3_key, f"{v3_key}.json", fields.get(v3_key))
 
@@ -608,10 +629,11 @@ def export_rfpack(
         "bundle_type": "rfauto_rfpack",
         "created_by": "rfauto-kb",
         "created_at": datetime.now(UTC).isoformat(),
-        "touchstone": ts_arcname,
-        "touchstone_sha256": ts_sha,
         "files": files_map,
     }
+    if ts_arcname is not None:
+        manifest["touchstone"] = ts_arcname
+        manifest["touchstone_sha256"] = ts_sha
     payloads["manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
     with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:

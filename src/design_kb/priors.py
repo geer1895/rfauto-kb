@@ -88,6 +88,7 @@ def outcome_points_pack(
             template=template_family,
             template_match="family",
             exclude_unverified=not include_unverified,
+            exclude_nda=False,  # Counted and dropped immediately below via fail-closed nda_blocked.
             limit=100_000,
         )
         facet_ids = [str(r["asset_id"]) for r in facet_rows]
