@@ -327,12 +327,27 @@ def prior_pack(
       verified designs among them are listed separately.
     """
     request_span = _span(f0_ghz, band_ghz, None)
-    excluded = {"other_fidelity": 0, "fake_channel": 0, "no_params": 0, "no_cost": 0, "duplicates": 0}
+    excluded = {"nda": 0, "other_fidelity": 0, "fake_channel": 0, "no_params": 0, "no_cost": 0, "duplicates": 0}
     candidates: list[dict[str, Any]] = []
 
+    from .causal_graph import nda_asset_ids
     from .contract_bridge import is_contract_verified
 
+    nda_blocked = nda_asset_ids(store)
+    seen_nda_ids: set[str] = set()
+
+    def _is_nda(aid: Any) -> bool:
+        key = str(aid or "")
+        if key and key in nda_blocked:
+            if key not in seen_nda_ids:
+                seen_nda_ids.add(key)
+                excluded["nda"] += 1
+            return True
+        return False
+
     def consider(record: dict[str, Any], run: dict[str, Any] | None) -> None:
+        if _is_nda(record.get("asset_id")):
+            return
         if not include_unverified and is_contract_verified(record) is False:
             excluded["contract_unverified"] = excluded.get("contract_unverified", 0) + 1
             return
@@ -376,6 +391,9 @@ def prior_pack(
         run_aids: list[str] = []
         vd_ids: list[str] = []
         for r in facet_rows:
+            aid = str(r["asset_id"])
+            if _is_nda(aid):
+                continue
             tier_low = str(r.get("fidelity_tier") or "").lower()
             tpl_exact = str(r.get("template") or "") == template_family
             if not allow_fake and fidelity is None and tier_low == "fake":
@@ -383,7 +401,6 @@ def prior_pack(
                     excluded["fake_channel"] += 1
                 continue
             k = r.get("kind")
-            aid = str(r["asset_id"])
             if k == "eval_point":
                 ep_ids.append(aid)
             elif k == "design_run":

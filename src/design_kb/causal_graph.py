@@ -111,19 +111,20 @@ def canonical_action_key(delta_params: Mapping[str, float], explicit_key: str | 
 
 
 def nda_asset_ids(store: Store) -> set[str]:
-    """Return all ``asset_id`` values reachable from any ``roots.nda = 1`` root."""
-    try:
-        rows = store.conn.execute(
-            """
-            SELECT DISTINCT fa.asset_id
-            FROM file_assets fa
-            JOIN files f ON f.file_id = fa.file_id
-            JOIN roots r ON r.id = f.root_id
-            WHERE r.nda = 1
-            """
-        ).fetchall()
-    except Exception:
-        return set()
+    """Return all ``asset_id`` values reachable from any ``roots.nda = 1`` root.
+
+    Fails closed: database/schema errors propagate instead of silently returning
+    an empty set and disabling NDA isolation.
+    """
+    rows = store.conn.execute(
+        """
+        SELECT DISTINCT fa.asset_id
+        FROM file_assets fa
+        JOIN files f ON f.file_id = fa.file_id
+        JOIN roots r ON r.id = f.root_id
+        WHERE r.nda = 1
+        """
+    ).fetchall()
     return {str(row[0]) for row in rows if row and row[0]}
 
 

@@ -48,7 +48,9 @@ _RFPACK_V3_OPTIONAL_KEYS = (
 )
 _RFPACK_RECEIPT_OPTIONAL_KEYS = (
     "hb_receipt",
+    "poynting_audit",
 )
+_STRICT_RECEIPT_KEYS = frozenset({"hb_receipt", "calibration_profile", "poynting_audit"})
 _OPTIONAL_RFPACK_FILES = (
     "accuracy_certificate",
     "contract_report",
@@ -360,7 +362,8 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
     extracted_files: dict[str, Any] = {}
     optional_file_sha256: dict[str, str] = {}
     raw_files = manifest.get("files") if isinstance(manifest.get("files"), Mapping) else {}
-    raw_sha_map = manifest.get("files_sha256") if isinstance(manifest.get("files_sha256"), Mapping) else {}
+    has_sha_map = isinstance(manifest.get("files_sha256"), Mapping)
+    raw_sha_map = manifest["files_sha256"] if has_sha_map else {}
     for key in _OPTIONAL_RFPACK_FILES:
         rel_raw = raw_files.get(key)
         if not isinstance(rel_raw, str) or not rel_raw.strip():
@@ -370,16 +373,25 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
             raise ValueError(f"unsafe file path for {key!r} in manifest.json: {rel_raw!r}")
         info = member_map.get(safe_rel)
         if info is None:
+            if key in _STRICT_RECEIPT_KEYS and has_sha_map:
+                raise ValueError(f"missing rfpack member for declared receipt {key!r}: {safe_rel}")
             continue
         member_sha = _sha256_zip_member(zf, info)
         expected_opt_sha = str(raw_sha_map.get(key) or raw_sha_map.get(safe_rel) or "").strip().lower()
+        if key in _STRICT_RECEIPT_KEYS and has_sha_map and not expected_opt_sha:
+            raise ValueError(f"missing files_sha256 entry for rfpack member {key!r} ({safe_rel})")
         if expected_opt_sha and (member_sha is None or member_sha != expected_opt_sha):
             raise ValueError(f"sha256 mismatch for rfpack member {key!r} ({safe_rel})")
         payload, jerr = _read_bounded_json(zf, info)
-        if not jerr and isinstance(payload, Mapping):
-            extracted_files[key] = payload
-            if member_sha is not None:
-                optional_file_sha256[key] = member_sha
+        if jerr or not isinstance(payload, Mapping):
+            if key in _STRICT_RECEIPT_KEYS or expected_opt_sha:
+                raise ValueError(
+                    f"invalid JSON payload for rfpack member {key!r} ({safe_rel}): {jerr or 'not an object'}"
+                )
+            continue
+        extracted_files[key] = payload
+        if member_sha is not None:
+            optional_file_sha256[key] = member_sha
 
     cert = extracted_files.get("accuracy_certificate")
     contract_rep = extracted_files.get("contract_report")
@@ -455,6 +467,7 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "thermal_drift": redact(dict(extracted_files["thermal_drift"])) if "thermal_drift" in extracted_files else None,
         "calibration_profile": redact(dict(extracted_files["calibration_profile"])) if "calibration_profile" in extracted_files else None,
         "hb_receipt": redact(dict(extracted_files["hb_receipt"])) if "hb_receipt" in extracted_files else None,
+        "poynting_audit": redact(dict(extracted_files["poynting_audit"])) if "poynting_audit" in extracted_files else None,
         "causal_receipt": redact(dict(extracted_files["causal_receipt"])) if "causal_receipt" in extracted_files else None,
         "optional_file_sha256": optional_file_sha256,
         "v2_keys_present": [k for k in _RFPACK_V2_OPTIONAL_KEYS if k in extracted_files],

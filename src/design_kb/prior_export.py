@@ -184,8 +184,11 @@ def _map_elites_cell(
     elif _is_num(metrics.get("il_db")):
         s21_val = -abs(float(metrics["il_db"]))
     if s21_val is not None:
-        loss_db = max(0.0, -s21_val) if s21_val <= 0.0 else 0.0
-        loss_bin = "low_loss" if loss_db <= 1.0 else ("mid_loss" if loss_db <= 3.0 else "high_loss")
+        if s21_val > 0.0:
+            loss_bin = "active_gain"
+        else:
+            loss_db = -s21_val
+            loss_bin = "low_loss" if loss_db <= 1.0 else ("mid_loss" if loss_db <= 3.0 else "high_loss")
     elif _is_num(params.get("area_mm2")) or _is_num(params.get("area")):
         area = float(params["area_mm2"] if _is_num(params["area_mm2"]) else params["area"])
         loss_bin = "compact_area" if area <= 25.0 else ("mid_area" if area <= 100.0 else "large_area")
@@ -320,6 +323,7 @@ def build_prior_spec(
         fidelity=fidelity,
         allow_fake=allow_fake,
     )
+    n_nda_excluded += int((pack.get("excluded") or {}).get("nda", 0))
     enriched = enrich_pack_metrics(store, pack)
     if nda_blocked and enriched.get("points"):
         kept_non_nda = []
@@ -354,6 +358,7 @@ def build_prior_spec(
             allow_fake=allow_fake,
             include_unverified=include_unverified,
         )
+        n_nda_excluded += int(out_pack.get("n_nda_excluded", 0))
         seen = {pt.get("asset_id") for pt in enriched.get("points") or []}
         want_sub = substrate_key(substrate) if substrate else ""
         want_band: tuple[float, float] | None = None

@@ -68,8 +68,11 @@ def outcome_points_pack(
     (runs record the same quantity under plain and band-suffixed names, such as
     ``s11_db_max_in_band@2.3-2.5``); such a point's cost is the run's own, or 0 when it has none.
     """
+    from .causal_graph import nda_asset_ids
     from .contract_bridge import is_contract_verified
 
+    nda_blocked = nda_asset_ids(store)
+    n_nda_excluded = 0
     points: list[dict[str, Any]] = []
     recorded_bounds: dict[str, dict[str, float]] = {}
     rows: list[Any] | None = None
@@ -104,6 +107,9 @@ def outcome_points_pack(
             (template_family,),
         ).fetchall()
     for row in rows:
+        if str(row["asset_id"]) in nda_blocked:
+            n_nda_excluded += 1
+            continue
         fields = json.loads(row["fields_json"] or "{}")
         if fields.get("template_family") != template_family:
             continue
@@ -156,6 +162,7 @@ def outcome_points_pack(
         "template_family": template_family,
         "recorded_bounds": recorded_bounds,
         "points": points,
+        "n_nda_excluded": n_nda_excluded,
     }
 
 

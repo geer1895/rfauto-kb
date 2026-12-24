@@ -286,3 +286,205 @@ def test_v060_import_rfpack_hb_receipt_and_calibration_profile_passthrough(tmp_p
     _make_rfpack_with_receipts(bad_zip, tamper_hb=True)
     with pytest.raises(ValueError, match="sha256 mismatch"):
         inspect_rfpack(bad_zip)
+
+
+def test_v060_kb01_pre_aggregation_nda_prevents_bounds_leak_and_topk_starvation(tmp_path: Path) -> None:
+    from design_kb.priors import outcome_points_pack
+    from design_kb.service import prior_pack
+
+    store = Store.open(tmp_path / "nda_starve.sqlite3")
+    pub_dir = tmp_path / "pub"
+    nda_dir = tmp_path / "nda"
+    pub_dir.mkdir()
+    nda_dir.mkdir()
+    store.upsert_root("pub", "pub", str(pub_dir), False, {})
+    store.upsert_root("secret", "secret", str(nda_dir), True, {})
+    try:
+        # 55 dominant low-cost NDA rows with tighter bounds and secret substrate!
+        for i in range(55):
+            rid = f"nda_{i:02d}"
+            rec = FileRecord(
+                path=nda_dir / f"{rid}.json",
+                rel_path=f"{rid}.json",
+                name=f"{rid}.json",
+                ext="json",
+                size=40,
+                mtime_ns=1,
+                content_sha256=hashlib.sha256(rid.encode()).hexdigest(),
+                root_id="secret",
+                root_path=nda_dir,
+            )
+            fid = store.upsert_file(rec)
+            store.replace_assets(
+                fid,
+                [
+                    AssetDraft(
+                        kind="design_run",
+                        title=f"secret {rid}",
+                        locator="run",
+                        text=f"starve_tpl {rid}",
+                        fields={
+                            "run_id": rid,
+                            "template_family": "starve_tpl",
+                            "fidelity_tier": "hfss",
+                            "channel": "hfss",
+                            "band_ghz": [3.4, 3.6],
+                            "substrate": "SECRET_SUBSTRATE",
+                            "cost": 0.001 * (i + 1),
+                            "params": {"arm_len_mm": 1.0 + i * 0.01},
+                            "outcome": {"s11_db_max_in_band": -25.0, "s21_max_db": -0.2},
+                            "bounds": {"arm_len_mm": {"low": 0.5, "high": 2.0}},
+                        },
+                    )
+                ],
+                content_sha256=hashlib.sha256(rid.encode()).hexdigest(),
+                connector_id="test",
+                connector_version="1",
+            )
+        # 3 higher-cost public rows with completely distinct bounds/substrate.
+        for i in range(3):
+            rid = f"pub_{i:02d}"
+            rec = FileRecord(
+                path=pub_dir / f"{rid}.json",
+                rel_path=f"{rid}.json",
+                name=f"{rid}.json",
+                ext="json",
+                size=40,
+                mtime_ns=1,
+                content_sha256=hashlib.sha256(rid.encode()).hexdigest(),
+                root_id="pub",
+                root_path=pub_dir,
+            )
+            fid = store.upsert_file(rec)
+            store.replace_assets(
+                fid,
+                [
+                    AssetDraft(
+                        kind="design_run",
+                        title=f"public {rid}",
+                        locator="run",
+                        text=f"starve_tpl {rid}",
+                        fields={
+                            "run_id": rid,
+                            "template_family": "starve_tpl",
+                            "fidelity_tier": "helm",
+                            "channel": "rfauto-helm",
+                            "band_ghz": [3.4, 3.6],
+                            "substrate": "ro4350b",
+                            "cost": 10.0 + i,
+                            "params": {"arm_len_mm": 15.0 + i},
+                            "outcome": {"s11_db_max_in_band": -14.0, "s21_max_db": -0.8},
+                            "bounds": {"arm_len_mm": {"low": 14.0, "high": 18.0}},
+                        },
+                    )
+                ],
+                content_sha256=hashlib.sha256(rid.encode()).hexdigest(),
+                connector_id="test",
+                connector_version="1",
+            )
+        store.commit()
+
+        pack = prior_pack(store, "starve_tpl", top_k=5)
+        assert pack["excluded"]["nda"] == 55
+        assert len(pack["points"]) == 3
+        assert pack["recorded_bounds"] == {"arm_len_mm": {"low": 14.0, "high": 18.0}}
+        assert pack["recorded_substrates"] == ["ro4350b"]
+        assert "SECRET_SUBSTRATE" not in json.dumps(pack)
+
+        out = outcome_points_pack(store, "starve_tpl")
+        assert out["n_nda_excluded"] == 55
+        assert len(out["points"]) == 3
+        assert out["recorded_bounds"] == {"arm_len_mm": {"low": 14.0, "high": 18.0}}
+
+        spec = build_prior_spec(store, "starve_tpl", n_diverse_seeds=3)
+        assert spec["map_elites"]["n_nda_excluded"] >= 55
+        assert len(spec["diverse_seeds"]) == 3
+        assert all(s["params"]["arm_len_mm"] >= 14.0 for s in spec["diverse_seeds"])
+        assert spec["optuna_search_space"]["arm_len_mm"]["low"] >= 14.0
+    finally:
+        store.close()
+
+
+def test_v060_kb02_nda_asset_ids_fails_closed(tmp_path: Path) -> None:
+    import sqlite3
+
+    from design_kb.causal_graph import nda_asset_ids
+
+    bad_store = Store.open(tmp_path / "broken_nda.sqlite3")
+    try:
+        bad_store.conn.execute("DROP TABLE roots")
+        with pytest.raises(sqlite3.OperationalError):
+            nda_asset_ids(bad_store)
+    finally:
+        bad_store.close()
+
+
+def test_v060_kb03_receipt_strict_sha_json_and_poynting_passthrough(tmp_path: Path) -> None:
+    snp_bytes = b"# GHz S MA R 50\n2.4 0.1 10 0.9 -20 0.9 -20 0.1 10\n2.5 0.08 5 0.92 -22 0.92 -22 0.08 5\n"
+    poynt_bytes = json.dumps({"schema_version": "1.0", "max_residual": 1e-14, "passed": True}).encode("utf-8")
+    poynt_sha = hashlib.sha256(poynt_bytes).hexdigest()
+
+    # 1. Valid poynting_audit.json passes through with recorded SHA-256.
+    ok_zip = tmp_path / "poynt_ok.rfpack.zip"
+    manifest_ok = {
+        "schema_version": "1.0",
+        "bundle_type": "rfauto_rfpack",
+        "created_by": "rfauto-helm",
+        "touchstone": "response.s2p",
+        "touchstone_sha256": hashlib.sha256(snp_bytes).hexdigest(),
+        "files": {"poynting_audit": "poynting_audit.json"},
+        "files_sha256": {"poynting_audit": poynt_sha},
+    }
+    with zipfile.ZipFile(ok_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest_ok))
+        zf.writestr("response.s2p", snp_bytes)
+        zf.writestr("poynting_audit.json", poynt_bytes)
+    insp = inspect_rfpack(ok_zip)
+    assert insp["poynting_audit"]["passed"] is True
+    assert insp["optional_file_sha256"]["poynting_audit"] == poynt_sha
+
+    store = Store.open(tmp_path / "poynt.sqlite3")
+    try:
+        imp = import_rfpack(store, ok_zip)
+        assert imp["poynting_audit_present"] is True
+        assert imp["optional_file_sha256"]["poynting_audit"] == poynt_sha
+    finally:
+        store.close()
+
+    # 2. Missing files_sha256 entry when files_sha256 map is declared -> ValueError.
+    missing_sha_zip = tmp_path / "missing_sha.rfpack.zip"
+    manifest_missing = {
+        **manifest_ok,
+        "files": {"hb_receipt": "hb_receipt.json", "poynting_audit": "poynting_audit.json"},
+        "files_sha256": {"poynting_audit": poynt_sha},
+    }
+    with zipfile.ZipFile(missing_sha_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest_missing))
+        zf.writestr("response.s2p", snp_bytes)
+        zf.writestr("poynting_audit.json", poynt_bytes)
+        zf.writestr("hb_receipt.json", json.dumps({"pae_pct": 50.0}))
+    with pytest.raises(ValueError, match="missing files_sha256"):
+        inspect_rfpack(missing_sha_zip)
+
+    # 3. Corrupt JSON receipt -> ValueError (never silently dropped).
+    corrupt_zip = tmp_path / "corrupt_hb.rfpack.zip"
+    corrupt_bytes = b"{not valid json"
+    manifest_corrupt = {
+        **manifest_ok,
+        "files": {"hb_receipt": "hb_receipt.json"},
+        "files_sha256": {"hb_receipt": hashlib.sha256(corrupt_bytes).hexdigest()},
+    }
+    with zipfile.ZipFile(corrupt_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest_corrupt))
+        zf.writestr("response.s2p", snp_bytes)
+        zf.writestr("hb_receipt.json", corrupt_bytes)
+    with pytest.raises(ValueError, match="invalid JSON payload"):
+        inspect_rfpack(corrupt_zip)
+
+
+def test_v060_map_elites_positive_s21_is_active_gain() -> None:
+    cell = _map_elites_cell(
+        {"band_ghz": [3.4, 3.6], "metrics": {"s21_max_db": 15.2}},
+        None,
+    )
+    assert cell == ("S", "medium", "active_gain")

@@ -514,6 +514,7 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         "optional_file_sha256": summary.get("optional_file_sha256") or {},
         "hb_receipt_present": summary.get("hb_receipt") is not None,
         "calibration_profile_present": summary.get("calibration_profile") is not None,
+        "poynting_audit_present": summary.get("poynting_audit") is not None,
         "template_family": summary["template_family"],
         "waveform_materialized": waveform_materialized,
         "features_materialized": features_materialized,
