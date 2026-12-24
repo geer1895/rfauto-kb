@@ -183,6 +183,16 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
         session: Session = ctx.obj
         try:
             config = session.config()
+            if root is None and not config.roots:
+                db_exists = (config.home / "dkb.sqlite3").is_file()
+                toml_exists = (config.home / "dkb.toml").is_file()
+                if not db_exists and not toml_exists:
+                    session.hint_if_missing_library()
+                    typer.secho(
+                        f"error: no initialized library at {config.home}; run 'dkb --home {config.home} init' and 'add-root' first.",
+                        err=True,
+                    )
+                    raise typer.Exit(code=2)
             registry = default_registry(config.connectors_disabled)
             if root is not None and config.root(root) is None:
                 typer.secho(f"unknown root: {root}", err=True)

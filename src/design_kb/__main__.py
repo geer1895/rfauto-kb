@@ -1,5 +1,8 @@
-"""Allow ``python -m design_kb``."""
+"""Enable ``python -m design_kb`` invocation for scripts and AI agents."""
+
+from __future__ import annotations
 
 from .cli import main
 
-main()
+if __name__ == "__main__":
+    main()

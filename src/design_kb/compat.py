@@ -76,7 +76,6 @@ _OPTIONAL_PY_MODULES: tuple[str, ...] = (
     "pyarrow",
     "gdstk",
     "watchdog",
-    "duckdb",
     "mcp",
 )
 

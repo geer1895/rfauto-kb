@@ -34,7 +34,7 @@ class FeatureSpec:
 
 
 BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
-    # ---- Default ON (20) ----
+    # ---- Default ON (19 of 20; rational_fingerprint at end is also Default ON) ----
     FeatureSpec(
         feature_id="retrieval_xray",
         category="retrieval",
@@ -206,7 +206,7 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         description_en="Export sanitized, NDA-filtered SFT/DPO verified RF design trajectories to JSONL.",
         description_zh="导出经过脱敏与 NDA 过滤的 SFT/DPO 已验真射频设计轨迹 JSONL。",
     ),
-    # ---- Default OFF (11) ----
+    # ---- Default OFF (10) + rational_fingerprint (Default ON) ----
     FeatureSpec(
         feature_id="late_chunking",
         category="retrieval",
@@ -321,7 +321,6 @@ _EXTRA_MODULES: dict[str, tuple[str, ...]] = {
     "pillow": ("PIL",),
     "pil": ("PIL",),
     "watchdog": ("watchdog",),
-    "duckdb": ("duckdb",),
 }
 
 _EXTRA_ANY_MODULES: dict[str, tuple[str, ...]] = {

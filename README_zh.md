@@ -53,8 +53,8 @@
 </p>
 
 - **只读采集与 41 个连接器**：审计钩子强制保护源工程目录只读，免许可解析 `.sNp`、静态 `.aedt`、KiCad/Gerber/GDS、PDF/Office 以及 `rfauto-helm` / `.rfpack.zip` v1.0。
-- **单文件 SQLite WAL + FTS5（Schema v11）**：L0–L4 渐进式理解分级，结合 `design_facets`、`waveform_signatures`、持久化 `outcome_receipts` 与 `hyperedges`。
-- **零大模型混合检索与辅助分析**：`BM25F`、公式归一化、75 组双语同义词与可选本地 ONNX/DuckDB 扩展，输出案例摘要、加速建议与数据卫生遥测（一律标明 `derived=True`、`not_a_solver_result=True`）。
+- **单文件 SQLite WAL + FTS5（Schema v15）**：L0–L4 渐进式理解分级，结合 `design_facets`、`waveform_signatures`、持久化 `outcome_receipts` 与 `hyperedges`。
+- **零大模型混合检索与辅助分析**：`BM25F`、公式归一化、75 组双语同义词与可选本地 ONNX 扩展，输出案例摘要、加速建议与数据卫生遥测（一律标明 `derived=True`、`not_a_solver_result=True`）。
 - **延伸阅读**：查看图文版 [核心架构与技术细节概览](docs/TECHNICAL_OVERVIEW_zh.md)（完整设计见 [architecture.md](docs/architecture.md) 与 [privacy.md](docs/privacy.md)）。
 
 ---
@@ -70,7 +70,6 @@ git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # 核心：目录、FTS5、结构化分面、先验、波形指纹、中性交换 v1.0
 pip install -e ".[mcp]"                # + MCP 服务器（默认 compact 7 工具与 full 56 工具模式）
-pip install -e ".[analytics]"          # + 可选 DuckDB 引擎，用于大规模分析聚合
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与本地 OCR
 pip install -e ".[all]"                # 全部宽松许可证可选依赖（不含 AEDT 许可）
 ```
@@ -93,6 +92,10 @@ dkb --home dkb-demo-library serve --port 8780
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
 
+## 0.6.0 主要更新
+
+在 `0.3.0`–`0.5.0`（Stage 2B 瘦身、Loop Bench 界面清理、默认 MCP `compact` 7 工具）基础上新增：确定性 MAP-Elites 多样种子选择（`ABS-011`），跨检索/波形/`em_manifold`/`causal_graph`/`family_exchange`/`.dkbpack` 的失败封闭 `roots.nda = 1` 统一硬隔离，`.rfpack.zip` 可选回执（`hb_receipt`、`calibration_profile`、`poynting_audit`）与严格 `files_sha256` 校验，Kirschning–Jansen mm 单位色散修正，`python -m design_kb` 入口，以及未初始化库执行 `dkb scan` 返回确定性退出码 `2`。
+
 ## 0.3.0 主要更新
 
 新增离线已验真 SFT/DPO 设计轨迹导出（`dkb export-trajectories`、MCP `dkb_export_trajectories`、只读 `/api/trajectories/preview`），内置 `roots.nda = 1` 强排除与 `security.clean_and_scan` 脱敏防火墙；升级 S 参数曲线数字化提取器（HSV 色彩似然、矩形图框检测、低饱和网格线抑制、Viterbi DP 全局追踪、多曲线剥离、SVG 贝塞尔曲线细分采样及带来源哈希与占位相位的 Touchstone v1.1 `.s1p`/`.s2p` 导出）。
@@ -101,9 +104,9 @@ dkb --home dkb-demo-library serve --port 8780
 
 相比 `0.1.0`，`design-kb` 在保留仅 2 个必选核心依赖（`typer`、`pyyaml`）与零运行时模型下载的前提下，全面扩展为完整的射频 / EDA 本地工程知识库：
 
-- **检索索引与 41 个内置连接器**：引入 Schema v11 `design_facets` 与 `waveform_signatures`（`dkb wave-search`）、`BM25F` 与标题面包屑上下文、75 组中英双语射频同义词与公式归一化（`formula_normalizer`）、高 IDF FTS5 加速、`SparseInvertedIndex`（MaxScore/WAND）、可选 `muvera_fde` 多向量压缩与 DuckDB `[analytics]` 扩展；内置 41 个免许可连接器（覆盖 Touchstone 1.0/2.0、静态 `.aedt`/`.aedtz`、`.son`、天线远场方向图、KiCad/Gerber/GDS/IPC-2581 及 `rfauto-helm` / `.rfpack.zip`），并新增安全 `TarExpander`。
+- **检索索引与 41 个内置连接器**：引入 Schema v15 `design_facets` 与 `waveform_signatures`（`dkb wave-search`）、`BM25F` 与标题面包屑上下文、75 组中英双语射频同义词与公式归一化（`formula_normalizer`）、高 IDF FTS5 加速、`SparseInvertedIndex`（MaxScore/WAND）与可选 `muvera_fde` 多向量压缩；内置 41 个免许可连接器（覆盖 Touchstone 1.0/2.0、静态 `.aedt`/`.aedtz`、`.son`、天线远场方向图、KiCad/Gerber/GDS/IPC-2581 及 `rfauto-helm` / `.rfpack.zip`），并新增安全 `TarExpander`。
 - **射频分析、遥测与规划辅助**：新增 `dkb case`（证据锁定的案例摘要）、`dkb accelerate`（稳健参数范围、盆地聚类与 LORO 置信度）、`dkb jacobian`、`dkb wave-features` / `dkb compare-curves`（谐振、Q、群时延、TDR）、`dkb sparam-hygiene --port-map 12_34|13_24`（因果性与混模遥测，显式标明 `is_health_verdict=False`）、`dkb convergence`、`dkb compare-parts`、`dkb dimensionless`、`dkb fidelity-bias`、`dkb robustness`、`dkb hypergraph`、`dkb consolidate` 与 `dkb design-brief`。
-- **家族中性便携交换 v1.0 与 MCP 54/7 工具**：原生支持 `rfauto-helm` 与 `.rfpack.zip` v1.0（`solver-hints`、`export-targets`、`import-rfpack`、`export-rfpack`、`diagnose-symptom`、`hygiene-audit`），导出预实例化可选单例 `rfauto.hooks:kb`、`rfauto.candidate_gates:rfauto_kb` 与 `rfauto.priors:rfauto-kb`（零 `import rfauto`、严格只读 `?mode=ro`、冷启动安全），提供渐进式工具发现（`dkb_manifest`、`dkb_discover_tools`）、**full 54 / compact 7 工具**与可选 `rfauto-contract` 物理审计桥接。
+- **家族中性便携交换 v1.0 与 MCP 56/7 工具**：原生支持 `rfauto-helm` 与 `.rfpack.zip` v1.0（`solver-hints`、`export-targets`、`import-rfpack`、`export-rfpack`、`diagnose-symptom`、`hygiene-audit`），导出预实例化可选单例 `rfauto.hooks:kb`、`rfauto.candidate_gates:rfauto_kb` 与 `rfauto.priors:rfauto-kb`（零 `import rfauto`、严格只读 `?mode=ro`、冷启动安全），提供渐进式工具发现（`dkb_manifest`、`dkb_discover_tools`）、**full 56 / compact 7 工具**与可选 `rfauto-contract` 物理审计桥接。
 - **Loop Bench v6.2 工作台与交互式新手导览**：模块化零外部 CDN ES 模块界面（`Bench Dark` / `Lab Paper` 双主题、中英双语一致、严格 CSP），集成 Smith/Bode/极坐标/TDR/溯源图视图、去 AI 味通俗术语、**6 步交互式聚光灯新手导览**、可折叠 **3 步快速开始卡片**、13 处行内 `?` 词条提示、12 条双语术语表、`POST /api/rfpack/inspect` 与空库内置演示回退。
 - **安全边界、打包与 GitHub-Only 发布**：统一 `DETECTORS` 脱敏扫描（`design_kb.security`）、NDA 目录强隔离、单例 `realpath` 写与子进程保护、`.dkbpack` v2 完整性签名、`dkb models doctor`、`dkb compat`、`dkb bench`，以及自动化 GitHub Release 发布工作流（`.github/workflows/release.yml`，永久不发 PyPI）。
 
@@ -142,7 +145,7 @@ dkb --home dkb-demo-library serve --port 8780
 | `raptor_llm_tree` | memory | 关闭 | — | 启用可选的大模型抽象式 RAPTOR 层级摘要生成。 |
 | `multi_lib_federation` | federation | 关闭 | — | 跨多个已挂载的本地 design-kb 库执行只读联邦查询。 |
 | `muvera_fde` | retrieval | 关闭 | — | 将多向量嵌入压缩为定长编码以加速近似检索（MUVERA FDE）。 |
-| `rational_fingerprint` | rf_brain | 关闭 | — | 从已记录的 S 参数扫频数据中提取有理拟合极点留数指纹。 |
+| `rational_fingerprint` | rf_brain | **开启** | — | 从已记录的 S 参数扫频数据中提取有理拟合极点留数指纹。 |
 
 命令行管理示例：
 

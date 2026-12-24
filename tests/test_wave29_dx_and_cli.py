@@ -132,7 +132,7 @@ def test_models_doctor_offline_and_safe(tmp_path: Path) -> None:
     parsers = report["parsers"]
     for name in (
         "pypdf", "docx", "pptx", "openpyxl", "bs4", "pypdfium2", "PIL",
-        "numpy", "scipy", "h5py", "pyarrow", "gdstk", "watchdog", "duckdb", "mcp",
+        "numpy", "scipy", "h5py", "pyarrow", "gdstk", "watchdog", "mcp",
         "soffice", "mineru", "marker_single", "docling",
     ):
         assert name in parsers and isinstance(parsers[name]["available"], bool)

@@ -53,8 +53,8 @@ Think of **`rfauto-kb`** as **a private, offline library of your past RF designs
 </p>
 
 - **Read-only ingest & 41 connectors**: write-guard audit hooks protect registered source folders while parsing `.sNp`, static `.aedt`, KiCad/Gerber/GDS, PDF/Office, and `rfauto-helm` / `.rfpack.zip` v1.0.
-- **Single-file SQLite WAL + FTS5 (Schema v11)**: L0–L4 progressive depth indexing with `design_facets`, `waveform_signatures`, durable `outcome_receipts`, and `hyperedges`.
-- **Zero-LLM hybrid search & RF helpers**: `BM25F`, formula normalization, 75 bilingual RF synonyms, optional local ONNX/DuckDB extras, plus Case Summaries, acceleration plans, and telemetry (always `derived=True`, `not_a_solver_result=True`).
+- **Single-file SQLite WAL + FTS5 (Schema v15)**: L0–L4 progressive depth indexing with `design_facets`, `waveform_signatures`, durable `outcome_receipts`, and `hyperedges`.
+- **Zero-LLM hybrid search & RF helpers**: `BM25F`, formula normalization, 75 bilingual RF synonyms, optional local ONNX extras, plus Case Summaries, acceleration plans, and telemetry (always `derived=True`, `not_a_solver_result=True`).
 - **Deep dive**: read the illustrated [Technical Overview](docs/TECHNICAL_OVERVIEW.md) (or [architecture.md](docs/architecture.md) and [privacy.md](docs/privacy.md)).
 
 ---
@@ -70,7 +70,6 @@ git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # core: catalog, FTS5, structured facets, priors, waveforms, family exchange v1.0
 pip install -e ".[mcp]"                # + MCP server (compact 7-tool default & full 56-tool profiles)
-pip install -e ".[analytics]"          # + optional DuckDB engine for large analytical aggregations
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and local OCR
 pip install -e ".[all]"                # all permissively licensed optional extras (no AEDT license required)
 ```
@@ -93,6 +92,10 @@ dkb --home dkb-demo-library serve --port 8780
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
+## What's New in 0.6.0
+
+Builds on `0.3.0`–`0.5.0` (Stage 2B Debloat, clean Loop Bench UI, default `compact` 7-tool MCP) with deterministic MAP-Elites diverse seed selection (`ABS-011`) in `prior_export.py`, strict pre-aggregation & fail-closed `roots.nda = 1` isolation across search, waveforms, `em_manifold`, `causal_graph`, `family_exchange`, and `.dkbpack`, optional `.rfpack.zip` receipt pass-through (`hb_receipt`, `calibration_profile`, `poynting_audit`) with `files_sha256` validation, Kirschning–Jansen mm-unit dispersion fix, `python -m design_kb` entrypoint, and deterministic exit code `2` when running `dkb scan` on an uninitialized library.
+
 ## What's New in 0.3.0
 
 Adds offline verified SFT/DPO trajectory export (`dkb export-trajectories`, MCP `dkb_export_trajectories`, read-only `/api/trajectories/preview`) with hard NDA exclusion and `security.clean_and_scan` sanitization firewall, and upgrades `design_kb.plot_digitizer` with HSV color likelihoods, rectangular plot-box detection, run-length gridline suppression, Viterbi DP tracing, multi-trace peeling, subdivided SVG Bézier sampling, and Touchstone v1.1 (`.s1p`/`.s2p`) provenance export.
@@ -101,9 +104,9 @@ Adds offline verified SFT/DPO trajectory export (`dkb export-trajectories`, MCP 
 
 Since `0.1.0`, `design-kb` has been significantly expanded into a full RF/EDA engineering memory plane while keeping a tiny two-dependency pure core (`typer`, `pyyaml`) and zero runtime downloads:
 
-- **Retrieval, Indexing & 41 Built-In Connectors**: Schema v11 indexed `design_facets` and `waveform_signatures` (`dkb wave-search`), `BM25F` + contextual heading breadcrumbs + 75 bilingual RF synonym groups + formula normalization (`formula_normalizer`), high-IDF FTS5 turbo search, `SparseInvertedIndex` (MaxScore/WAND), optional `muvera_fde` multi-vector compression and DuckDB `[analytics]` extra, 41 zero-license built-in connectors (including Touchstone 1.0/2.0, static `.aedt`/`.aedtz`, `.son`, antenna far-field patterns, KiCad/Gerber/GDS/IPC-2581, and `rfauto-helm` / `.rfpack.zip`), plus safe `TarExpander`.
+- **Retrieval, Indexing & 41 Built-In Connectors**: Schema v15 indexed `design_facets` and `waveform_signatures` (`dkb wave-search`), `BM25F` + contextual heading breadcrumbs + 75 bilingual RF synonym groups + formula normalization (`formula_normalizer`), high-IDF FTS5 turbo search, `SparseInvertedIndex` (MaxScore/WAND), optional `muvera_fde` multi-vector compression, 41 zero-license built-in connectors (including Touchstone 1.0/2.0, static `.aedt`/`.aedtz`, `.son`, antenna far-field patterns, KiCad/Gerber/GDS/IPC-2581, and `rfauto-helm` / `.rfpack.zip`), plus safe `TarExpander`.
 - **RF Analysis, Telemetry & Planning Helpers**: `dkb case` (evidence-locked Case Summaries), `dkb accelerate` (robust parameter quantiles, basin clustering, LORO confidence), `dkb jacobian` (empirical local sensitivities), `dkb wave-features` / `dkb compare-curves` (resonance, Q, group delay, TDR), `dkb sparam-hygiene --port-map 12_34|13_24` (causality & mixed-mode telemetry, explicitly `is_health_verdict=False`), `dkb convergence`, `dkb compare-parts`, `dkb dimensionless`, `dkb fidelity-bias`, `dkb robustness`, `dkb hypergraph`, `dkb consolidate`, and `dkb design-brief`.
-- **Neutral Family Interchange v1.0 & MCP 54/7 Tools**: first-class `rfauto-helm` & `.rfpack.zip` v1.0 support (`solver-hints`, `export-targets`, `import-rfpack`, `export-rfpack`, `diagnose-symptom`, `hygiene-audit`), pre-instantiated optional `rfauto.hooks:kb`, `rfauto.candidate_gates:rfauto_kb`, and `rfauto.priors:rfauto-kb` singletons (zero `import rfauto`, read-only `?mode=ro`, cold-start safe), progressive tool discovery (`dkb_manifest`, `dkb_discover_tools`), **54 full / 7 compact MCP tools**, and optional `rfauto-contract` audit bridge.
+- **Neutral Family Interchange v1.0 & MCP 56/7 Tools**: first-class `rfauto-helm` & `.rfpack.zip` v1.0 support (`solver-hints`, `export-targets`, `import-rfpack`, `export-rfpack`, `diagnose-symptom`, `hygiene-audit`), pre-instantiated optional `rfauto.hooks:kb`, `rfauto.candidate_gates:rfauto_kb`, and `rfauto.priors:rfauto-kb` singletons (zero `import rfauto`, read-only `?mode=ro`, cold-start safe), progressive tool discovery (`dkb_manifest`, `dkb_discover_tools`), **56 full / 7 compact MCP tools**, and optional `rfauto-contract` audit bridge.
 - **Loop Bench v6.2 Workbench & Guided Experience**: modular zero-CDN ES-module UI (`Bench Dark` / `Lab Paper`, `ZH`/`EN` parity, strict CSP), interactive Smith/Bode/Polar/TDR/Provenance views, plain-language terminology, **6-step interactive spotlight walkthrough**, collapsible **3-step quickstart card**, inline `?` tooltips, 12-term bilingual glossary, `POST /api/rfpack/inspect`, and empty-library demo fallback.
 - **Security, Packaging & GitHub-Only Releases**: unified `DETECTORS` redaction engine (`design_kb.security`), NDA root enforcement, singleton `realpath` write/subprocess guards, `.dkbpack` v2 integrity signing, `dkb models doctor`, `dkb compat`, `dkb bench`, and automated GitHub Release workflow (`.github/workflows/release.yml`, zero PyPI uploads).
 
@@ -142,7 +145,7 @@ All 30 built-in capabilities are declared in `design_kb.features` with zero hidd
 | `raptor_llm_tree` | memory | OFF | — | Enable optional LLM-synthesized abstractive RAPTOR tree summaries. |
 | `multi_lib_federation` | federation | OFF | — | Federate read-only queries across attached local design-kb libraries. |
 | `muvera_fde` | retrieval | OFF | — | Compress multi-vector embeddings into fixed-dimensional encodings (MUVERA FDE). |
-| `rational_fingerprint` | rf_brain | OFF | — | Extract rational pole-residue fingerprints from recorded S-parameter sweeps. |
+| `rational_fingerprint` | rf_brain | **ON** | — | Extract rational pole-residue fingerprints from recorded S-parameter sweeps. |
 
 Manage flags with the CLI:
 
