@@ -46,6 +46,9 @@ _RFPACK_V3_OPTIONAL_KEYS = (
     "merkle_lineage",
     "tapeout_certificate",
 )
+_RFPACK_RECEIPT_OPTIONAL_KEYS = (
+    "hb_receipt",
+)
 _OPTIONAL_RFPACK_FILES = (
     "accuracy_certificate",
     "contract_report",
@@ -57,6 +60,7 @@ _OPTIONAL_RFPACK_FILES = (
     "mesh_quality",
     "geometry_spec",
     *_RFPACK_V2_OPTIONAL_KEYS,
+    *_RFPACK_RECEIPT_OPTIONAL_KEYS,
     *_RFPACK_V3_OPTIONAL_KEYS,
 )
 
@@ -354,7 +358,9 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
                 integrity_status = "unverified"
 
     extracted_files: dict[str, Any] = {}
+    optional_file_sha256: dict[str, str] = {}
     raw_files = manifest.get("files") if isinstance(manifest.get("files"), Mapping) else {}
+    raw_sha_map = manifest.get("files_sha256") if isinstance(manifest.get("files_sha256"), Mapping) else {}
     for key in _OPTIONAL_RFPACK_FILES:
         rel_raw = raw_files.get(key)
         if not isinstance(rel_raw, str) or not rel_raw.strip():
@@ -365,9 +371,15 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         info = member_map.get(safe_rel)
         if info is None:
             continue
+        member_sha = _sha256_zip_member(zf, info)
+        expected_opt_sha = str(raw_sha_map.get(key) or raw_sha_map.get(safe_rel) or "").strip().lower()
+        if expected_opt_sha and (member_sha is None or member_sha != expected_opt_sha):
+            raise ValueError(f"sha256 mismatch for rfpack member {key!r} ({safe_rel})")
         payload, jerr = _read_bounded_json(zf, info)
         if not jerr and isinstance(payload, Mapping):
             extracted_files[key] = payload
+            if member_sha is not None:
+                optional_file_sha256[key] = member_sha
 
     cert = extracted_files.get("accuracy_certificate")
     contract_rep = extracted_files.get("contract_report")
@@ -442,7 +454,9 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "budget_context": redact(dict(extracted_files["budget_context"])) if "budget_context" in extracted_files else None,
         "thermal_drift": redact(dict(extracted_files["thermal_drift"])) if "thermal_drift" in extracted_files else None,
         "calibration_profile": redact(dict(extracted_files["calibration_profile"])) if "calibration_profile" in extracted_files else None,
+        "hb_receipt": redact(dict(extracted_files["hb_receipt"])) if "hb_receipt" in extracted_files else None,
         "causal_receipt": redact(dict(extracted_files["causal_receipt"])) if "causal_receipt" in extracted_files else None,
+        "optional_file_sha256": optional_file_sha256,
         "v2_keys_present": [k for k in _RFPACK_V2_OPTIONAL_KEYS if k in extracted_files],
         "v3_keys_present": [k for k in _RFPACK_V3_OPTIONAL_KEYS if k in extracted_files],
     }
@@ -480,6 +494,7 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "mesh_quality",
         "geometry_spec",
         *_RFPACK_V2_OPTIONAL_KEYS,
+        *_RFPACK_RECEIPT_OPTIONAL_KEYS,
         *_RFPACK_V3_OPTIONAL_KEYS,
     ):
         if summary.get(extra_key) is not None:

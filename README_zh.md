@@ -189,4 +189,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了去伪存真瘦身后的 `v0.5.0` 核心边界与 `tests/test_debloat_v050.py` 回归测试，优化了 `citations.extract_and_link_paper_graph`（根治笛卡尔积假边，仅按显式共享 ID 建边）、`mcp_server` 与 `dkb mcp` 默认 `--profile`（切换为 `compact` 7 工具，保留 `full` 56 工具三路严格相等）与 `trajectory_export`（聚焦 NDA 隔离的诚实 `sft`/`dpo` 导出），以及对于冗余/假数据面实现了彻底清理（移除 10 个未接入或虚胖模块、5 个静态假路由面板与 `/api/waveform/coupling-compare`，确认全部 `assets_fts` 写入仅限于 `Store` 与 `search.rebuild_fts`；Schema 保持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，特性开关收敛为 30 项）。目前版本 v0.5.0。
+更新日志：本次更新了去伪存真瘦身后的 `v0.5.0` 核心边界与 `tests/test_debloat_v050.py` 回归测试，优化了 `citations.extract_and_link_paper_graph`（根治笛卡尔积假边，仅按显式共享 ID 建边）、`mcp_server` 与 `dkb mcp` 默认 `--profile`（切换为 `compact` 7 工具，保留 `full` 56 工具三路严格相等）与 `trajectory_export`（聚焦 NDA 隔离的诚实 `sft`/`dpo` 导出），以及对于冗余/假数据面实现了彻底清理（移除 10 个未接入或虚胖模块、5 个静态假路由面板与 `/api/waveform/coupling-compare`，确认全部 `assets_fts` 写入仅限于 `Store` 与 `search.rebuild_fts`；Schema 保持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，特性开关收敛为 30 项）。目前版本 v0.6.0。

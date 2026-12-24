@@ -4,6 +4,17 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.6.0 - 2026-12-24
+
+Wave 3 closure (`C-181-W3-CLOSURE`): keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, and full 3-way MCP parity exact (`56 == 56 == 56`):
+
+### Added & Fixed
+
+- **`ABS-011` Deterministic MAP-Elites (`src/design_kb/prior_export.py`)**: selects diverse warm-start elites across deterministic `(freq_band, rel_bw_bin, loss_or_area_bin)` behavioral cells derived from existing `design_facets` / point fields before normalized k-center fill, reporting `map_elites` coverage metadata and `map_elites_cell` per seed.
+- **Strict `roots.nda = 1` exclusion in `build_prior_spec()`**: hard-filters NDA assets via `nda_asset_ids(store)` before computing bounds, PiBO priors, basins, MAP-Elites cells, or `diverse_seeds`.
+- **Optional `.rfpack.zip` receipt pass-through (`src/design_kb/connectors/rfauto_helm.py`, `src/design_kb/family_exchange.py`)**: safely verifies optional `manifest.files_sha256` digests (rejecting tampered bytes) and passes through optional `hb_receipt.json` and `calibration_profile.json` under `manifest.schema_version = "1.0"` with `optional_file_sha256` provenance and zero fabricated fields.
+- **Tests (`tests/test_v060_map_elites_priors.py`)**: verifies MAP-Elites coverage gain over Top-K, NDA hard exclusion, determinism, `hb_receipt`/`calibration_profile` pass-through + tamper refusal, and core invariants.
+
 ## 0.5.0 - 2026-12-24
 
 Debloat & Honest-Core Convergence release. Strictly keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies at **2** (`typer`, `pyyaml`), and MCP 3-way parity exact (`56 == 56 == 56`), while resetting default MCP `--profile` to **`compact` (`7` core tools)** and removing unreachable/redundant code and deceptive UI panels:

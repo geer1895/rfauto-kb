@@ -87,15 +87,128 @@ def _bimodal_hint(sorted_vals: list[float]) -> bool:
     return max_gap > 0.45 * span
 
 
+def _freq_band_bin(f0_ghz: float | None) -> str:
+    if f0_ghz is None or not math.isfinite(f0_ghz) or f0_ghz <= 0.0:
+        return "unknown"
+    if f0_ghz < 1.0:
+        return "sub_1g"
+    if f0_ghz < 2.0:
+        return "L"
+    if f0_ghz < 4.0:
+        return "S"
+    if f0_ghz < 8.0:
+        return "C"
+    if f0_ghz < 12.0:
+        return "X"
+    if f0_ghz < 18.0:
+        return "Ku"
+    if f0_ghz < 26.5:
+        return "K"
+    if f0_ghz < 40.0:
+        return "Ka"
+    return "mmWave"
+
+
+def _rel_bw_bin(bw_pct: float | None) -> str:
+    if bw_pct is None or not math.isfinite(bw_pct) or bw_pct < 0.0:
+        return "unknown"
+    if bw_pct < 5.0:
+        return "narrow"
+    if bw_pct < 15.0:
+        return "medium"
+    if bw_pct < 40.0:
+        return "wide"
+    return "uwb"
+
+
+def _load_facet_descriptors(store: Store, asset_ids: list[str]) -> dict[str, dict[str, Any]]:
+    if not asset_ids:
+        return {}
+    row = store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='design_facets'"
+    ).fetchone()
+    if row is None:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(asset_ids), 400):
+        chunk = asset_ids[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        for r in store.conn.execute(
+            f"SELECT asset_id, band, f_min_ghz, f_max_ghz, bw_pct, s21_max_db, s21_min_db, cost "
+            f"FROM design_facets WHERE asset_id IN ({marks})",
+            chunk,
+        ):
+            out[str(r["asset_id"])] = dict(r)
+    return out
+
+
+def _map_elites_cell(
+    pt: dict[str, Any],
+    facet: dict[str, Any] | None,
+) -> tuple[str, str, str]:
+    """Map one recorded point to a deterministic ``(freq_band, rel_bw_bin, loss_or_area_bin)`` cell."""
+    f_lo: float | None = None
+    f_hi: float | None = None
+    if facet:
+        if _is_num(facet.get("f_min_ghz")):
+            f_lo = float(facet["f_min_ghz"])
+        if _is_num(facet.get("f_max_ghz")):
+            f_hi = float(facet["f_max_ghz"])
+    pt_band = pt.get("band_ghz")
+    if (f_lo is None or f_hi is None) and isinstance(pt_band, (list, tuple)) and len(pt_band) == 2:
+        if _is_num(pt_band[0]) and _is_num(pt_band[1]):
+            f_lo, f_hi = min(float(pt_band[0]), float(pt_band[1])), max(float(pt_band[0]), float(pt_band[1]))
+
+    f0: float | None = None
+    if f_lo is not None and f_hi is not None and f_hi >= f_lo > 0.0:
+        f0 = 0.5 * (f_lo + f_hi)
+    freq_bin = _freq_band_bin(f0)
+    if freq_bin == "unknown" and facet and str(facet.get("band") or "").strip():
+        freq_bin = str(facet["band"]).strip().upper()[:16]
+
+    bw_pct: float | None = None
+    if facet and _is_num(facet.get("bw_pct")):
+        bw_pct = float(facet["bw_pct"])
+    elif f0 is not None and f_lo is not None and f_hi is not None and f0 > 0.0:
+        bw_pct = (f_hi - f_lo) / f0 * 100.0
+    bw_bin = _rel_bw_bin(bw_pct)
+
+    loss_bin = "unknown"
+    metrics = pt.get("metrics") or {}
+    params = pt.get("params") or {}
+    s21_val: float | None = None
+    if facet and _is_num(facet.get("s21_max_db")):
+        s21_val = float(facet["s21_max_db"])
+    elif _is_num(metrics.get("s21_max_db")):
+        s21_val = float(metrics["s21_max_db"])
+    elif _is_num(metrics.get("il_db")):
+        s21_val = -abs(float(metrics["il_db"]))
+    if s21_val is not None:
+        loss_db = max(0.0, -s21_val) if s21_val <= 0.0 else 0.0
+        loss_bin = "low_loss" if loss_db <= 1.0 else ("mid_loss" if loss_db <= 3.0 else "high_loss")
+    elif _is_num(params.get("area_mm2")) or _is_num(params.get("area")):
+        area = float(params["area_mm2"] if _is_num(params["area_mm2"]) else params["area"])
+        loss_bin = "compact_area" if area <= 25.0 else ("mid_area" if area <= 100.0 else "large_area")
+    return (freq_bin, bw_bin, loss_bin)
+
+
 def _select_diverse_seeds(
     candidates: list[dict[str, Any]],
     param_names: list[str],
     bounds: dict[str, dict[str, float]],
     n_seeds: int,
-) -> list[dict[str, Any]]:
-    """Select ``n_seeds`` diverse points via normalized k-center farthest-point sampling."""
+    *,
+    facet_by_id: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Select ``n_seeds`` diverse points via deterministic MAP-Elites + k-center sampling."""
+    empty_meta = {
+        "selection_mode": "map_elites",
+        "occupied_cells": 0,
+        "seed_cells_covered": 0,
+        "coverage_ratio": 0.0,
+    }
     if n_seeds <= 0 or not candidates or not param_names:
-        return []
+        return [], empty_meta
     unique: list[dict[str, Any]] = []
     seen_coords: set[tuple[float, ...]] = set()
     for pt in candidates:
@@ -108,7 +221,21 @@ def _select_diverse_seeds(
         seen_coords.add(coord)
         unique.append(pt)
     if not unique:
-        return []
+        return [], empty_meta
+
+    facets = facet_by_id or {}
+
+    def _rank_key(pt: dict[str, Any]) -> tuple[float, str]:
+        return (float(pt["cost"]) if _is_num(pt.get("cost")) else float("inf"), str(pt.get("asset_id") or ""))
+
+    cell_by_idx: list[tuple[str, str, str]] = []
+    elites: dict[tuple[str, str, str], int] = {}
+    for idx, pt in enumerate(unique):
+        cell = _map_elites_cell(pt, facets.get(str(pt.get("asset_id") or "")))
+        cell_by_idx.append(cell)
+        prev_idx = elites.get(cell)
+        if prev_idx is None or _rank_key(pt) < _rank_key(unique[prev_idx]):
+            elites[cell] = idx
 
     spans = {
         k: max(float((bounds.get(k) or {}).get("high", 1.0)) - float((bounds.get(k) or {}).get("low", 0.0)), 1e-9)
@@ -119,15 +246,41 @@ def _select_diverse_seeds(
         pa, pb = a["params"], b["params"]
         return math.sqrt(sum(((float(pa[k]) - float(pb[k])) / spans[k]) ** 2 for k in param_names))
 
-    chosen = [unique[0]]
-    remaining = unique[1:]
-    while remaining and len(chosen) < n_seeds:
-        best_idx = max(
-            range(len(remaining)),
-            key=lambda i: min(_dist(remaining[i], sel) for sel in chosen),
+    # Stage 1: seed with best overall candidate (unique[0]), then pick farthest elites from uncovered cells.
+    chosen_idx = [0]
+    covered_cells: set[tuple[str, str, str]] = {cell_by_idx[0]}
+    elite_pool = [i for c, i in sorted(elites.items()) if i != 0 and c not in covered_cells]
+    while elite_pool and len(chosen_idx) < n_seeds:
+        best_pos = max(
+            range(len(elite_pool)),
+            key=lambda p: (
+                min(_dist(unique[elite_pool[p]], unique[sel]) for sel in chosen_idx),
+                -_rank_key(unique[elite_pool[p]])[0],
+            ),
         )
-        chosen.append(remaining.pop(best_idx))
-    return chosen
+        picked = elite_pool.pop(best_pos)
+        chosen_idx.append(picked)
+        covered_cells.add(cell_by_idx[picked])
+
+    # Stage 2: fill any remaining slots via normalized k-center farthest-point sampling.
+    remaining = [i for i in range(len(unique)) if i not in chosen_idx]
+    while remaining and len(chosen_idx) < n_seeds:
+        best_pos = max(
+            range(len(remaining)),
+            key=lambda p: min(_dist(unique[remaining[p]], unique[sel]) for sel in chosen_idx),
+        )
+        chosen_idx.append(remaining.pop(best_pos))
+
+    chosen_out = [{**unique[i], "_map_elites_cell": list(cell_by_idx[i])} for i in chosen_idx]
+    occ = len(elites)
+    cov = len(covered_cells)
+    meta = {
+        "selection_mode": "map_elites",
+        "occupied_cells": occ,
+        "seed_cells_covered": cov,
+        "coverage_ratio": round(cov / occ, 4) if occ else 0.0,
+    }
+    return chosen_out, meta
 
 
 def build_prior_spec(
@@ -150,9 +303,12 @@ def build_prior_spec(
     exclude_target_le: float | None = None,
 ) -> dict[str, Any]:
     """Build an optimizer-ready prior spec with PiBO distributions, drift guard, and diverse seeds."""
+    from .causal_graph import nda_asset_ids
     from .contract_bridge import is_contract_verified
     from .service import prior_pack
 
+    nda_blocked = nda_asset_ids(store)
+    n_nda_excluded = 0
     parsed_targets = _parse_target_bounds(target_bounds)
     pack = prior_pack(
         store,
@@ -165,6 +321,14 @@ def build_prior_spec(
         allow_fake=allow_fake,
     )
     enriched = enrich_pack_metrics(store, pack)
+    if nda_blocked and enriched.get("points"):
+        kept_non_nda = []
+        for pt in enriched["points"]:
+            if str(pt.get("asset_id") or "") in nda_blocked:
+                n_nda_excluded += 1
+            else:
+                kept_non_nda.append(pt)
+        enriched["points"] = kept_non_nda
     if not include_unverified and enriched.get("points"):
         p_aids = [str(pt["asset_id"]) for pt in enriched["points"] if pt.get("asset_id")]
         unverified_ids: set[str] = set()
@@ -198,6 +362,9 @@ def build_prior_spec(
         elif f0_ghz is not None and _is_num(f0_ghz):
             want_band = (float(f0_ghz), float(f0_ghz))
         for pt in out_pack["points"]:
+            if str(pt.get("asset_id") or "") in nda_blocked:
+                n_nda_excluded += 1
+                continue
             if pt.get("asset_id") in seen:
                 continue
             if want_sub:
@@ -343,7 +510,13 @@ def build_prior_spec(
             "bimodal_hint": _bimodal_hint(vals),
         }
 
-    seeds_raw = _select_diverse_seeds(chosen, list(bounds.keys()), bounds, n_diverse_seeds)
+    facet_by_id = _load_facet_descriptors(
+        store, [str(pt["asset_id"]) for pt in kept_points if pt.get("asset_id")]
+    )
+    seeds_raw, map_elites_meta = _select_diverse_seeds(
+        kept_points, list(bounds.keys()), bounds, n_diverse_seeds, facet_by_id=facet_by_id
+    )
+    map_elites_meta["n_nda_excluded"] = n_nda_excluded
     diverse_seeds: list[dict[str, Any]] = []
     citations: list[dict[str, Any]] = []
     seen_cites: set[str] = set()
@@ -358,6 +531,7 @@ def build_prior_spec(
             "cost": pt.get("cost"),
             "params": {k: pt["params"][k] for k in bounds if k in (pt.get("params") or {})},
             "metrics": pt.get("metrics"),
+            "map_elites_cell": pt.get("_map_elites_cell"),
         })
         if aid and aid not in seen_cites and asset is not None:
             seen_cites.add(aid)
@@ -420,6 +594,7 @@ def build_prior_spec(
         "correlated_basins": correlated_basins,
         "mixture_prior": mixture_prior,
         "confidence": confidence,
+        "map_elites": map_elites_meta,
         "diverse_seeds": diverse_seeds,
         "sources": derived["sources"],
         "citations": citations,
