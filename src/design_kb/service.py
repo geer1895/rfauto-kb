@@ -920,6 +920,8 @@ def waveform_search(
     bw_ghz: float | None = None,
     kind: str = "similar",
     n_ports: int | None = None,
+    min_coverage: float = 0.8,
+    allow_out_of_band: bool = False,
     limit: int = 20,
 ) -> dict[str, Any]:
     """Search indexed S-parameter waveform signatures by mask, curve, or normalized shape."""
@@ -967,6 +969,8 @@ def waveform_search(
         s21_min_db=s21_min_db,
         s21_max_db=s21_max_db,
         n_ports=n_ports,
+        min_coverage=min_coverage,
+        allow_out_of_band=allow_out_of_band,
         limit=limit,
     )
     return {"mode": "mask", "total": len(hits), "hits": hits}

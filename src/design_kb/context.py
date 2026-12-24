@@ -284,6 +284,8 @@ def context_pack(
         # sensitivity rankings for that family (never unrelated assets).
         items.extend(_family_refs(store, facets.template))
     items.extend(later)
+    if looked_up and not facets.real_only:
+        items.extend(_design_facet_items(store, facets))
     # What was learned before and still stands, then what the relations lead to from all of the above.
     items.extend(design_note_items(store, facets=facets, query=query))
     items.extend(_linked_items(store, items, template=facets.template))
@@ -516,6 +518,74 @@ def _point_items(store: Store, points: list[dict[str, Any]]) -> list[dict[str, A
             "fields": {key: point.get(key) for key in ("params", "cost", "fidelity_tier", "band_ghz", "substrate",
                                                        "run_id", "trial_number")},
         })
+    return out
+
+
+def _design_facet_items(store: Store, facets: Facets, limit: int = 3) -> list[dict[str, Any]]:
+    """Retrieve matching literature/PDF ``design`` facets by substrate, band, or template."""
+    try:
+        has_design = store.conn.execute(
+            "SELECT 1 FROM design_facets WHERE kind = 'design' LIMIT 1"
+        ).fetchone()
+    except Exception:
+        return []
+    if has_design is None:
+        return []
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
+    clauses = ["df.kind = 'design'"]
+    params: list[Any] = []
+    if facets.template:
+        clauses.append("df.template = ?")
+        params.append(facets.template)
+    if facets.substrate:
+        sub_norm = substrate_key(facets.substrate)
+        if sub_norm:
+            clauses.append(
+                "LOWER(REPLACE(REPLACE(REPLACE(df.substrate, '-', ''), '_', ''), ' ', '')) LIKE ?"
+            )
+            params.append(f"%{sub_norm}%")
+    if facets.f0_ghz is not None:
+        clauses.append(
+            "df.f_min_ghz IS NOT NULL AND df.f_max_ghz IS NOT NULL "
+            "AND df.f_min_ghz <= ? AND df.f_max_ghz >= ?"
+        )
+        params.extend((facets.f0_ghz, facets.f0_ghz))
+    sql = (
+        "SELECT df.asset_id, df.substrate, df.er, df.h_mm, df.f_min_ghz, df.f_max_ghz, "
+        "df.s11_max_db, df.s21_min_db, df.template, a.title, a.text, a.locator "
+        "FROM design_facets df JOIN assets a ON a.asset_id = df.asset_id "
+        f"WHERE {' AND '.join(clauses)} LIMIT ?"
+    )
+    params.append(limit * 4)
+    out: list[dict[str, Any]] = []
+    for row in store.conn.execute(sql, params).fetchall():
+        aid = str(row["asset_id"])
+        if aid in nda_blocked:
+            continue
+        out.append({
+            "kind": "design",
+            "title": row["title"],
+            "text": row["text"],
+            "full_text": row["text"],
+            "score": 1.4,
+            "source": {"asset_id": aid, "locator": row["locator"] or "pdf_spec", **_origin(store, aid)},
+            "fields": {
+                k: v for k, v in (
+                    ("template_family", row["template"] or None),
+                    ("substrate", row["substrate"] or None),
+                    ("er", row["er"]),
+                    ("h_mm", row["h_mm"]),
+                    ("f_min_ghz", row["f_min_ghz"]),
+                    ("f_max_ghz", row["f_max_ghz"]),
+                    ("s11_max_db", row["s11_max_db"]),
+                    ("s21_min_db", row["s21_min_db"]),
+                ) if v is not None
+            },
+        })
+        if len(out) >= limit:
+            break
     return out
 
 

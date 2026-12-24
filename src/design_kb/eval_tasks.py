@@ -62,6 +62,7 @@ _TOOLS = (
     "find_designs_by_spec", "diagnose_design_issue",
     "export_prior_spec", "prior_bounds", "compare_design_assets",
     "worked_case", "acceleration_plan", "nearest_eval", "waveform_search",
+    "search_assets", "context_pack", "compare_parts", "wave_fingerprint",
 )
 
 # Keys whose values echo caller-supplied request parameters and must never
@@ -190,10 +191,23 @@ def _call(store: Store, tool: str, inputs: dict[str, Any], **shared: Any) -> dic
     if tool == "compare_design_assets" and "asset_ids" not in inputs and "asset_ids_from" in inputs:
         spec = inputs.pop("asset_ids_from")  # ``inputs`` is the runner's own copy, popping it is safe
         inputs = {**inputs, "asset_ids": _resolve_ids(store, spec)}
-    if tool == "diagnose_design_issue":
-        inputs = {**shared, **inputs}  # the diagnosis itself searches, so it takes the models
-    function = getattr(service, tool)
-    outcome = function(store, **inputs)
+    if tool in ("diagnose_design_issue", "search_assets", "context_pack"):
+        merged = {**shared, **inputs}
+        if tool == "context_pack":
+            merged.pop("expand", None)
+            merged.pop("extra_synonyms", None)
+        inputs = merged
+    if tool == "context_pack":
+        from .context import context_pack as fn
+
+        outcome = fn(store, **inputs)
+    elif tool == "compare_parts":
+        from .datasheet_compare import compare_parts as fn
+
+        outcome = fn(store, **inputs)
+    else:
+        function = getattr(service, tool)
+        outcome = function(store, **inputs)
     if not isinstance(outcome, dict):
         raise ValueError(f"{tool} did not answer with a report")
     return outcome

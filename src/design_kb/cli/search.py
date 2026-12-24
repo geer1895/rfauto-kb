@@ -898,6 +898,14 @@ def register(app: typer.Typer) -> None:
         ] = False,
         kind: Annotated[str, typer.Option("--kind", help="Curve search mode: similar | diagnose.")] = "similar",
         ports: Annotated[int | None, typer.Option("--ports", help="Required port count.")] = None,
+        min_coverage: Annotated[
+            float,
+            typer.Option("--min-coverage", help="Minimum fraction of the mask band covered for satisfied=True."),
+        ] = 0.8,
+        allow_out_of_band: Annotated[
+            bool,
+            typer.Option("--allow-out-of-band", help="Include zero-coverage / endpoint-touch out-of-band candidates."),
+        ] = False,
         limit: Annotated[int, typer.Option("--limit", help="Maximum matches to return.")] = 20,
         json_output: JsonFlag = False,
     ) -> None:
@@ -948,6 +956,8 @@ def register(app: typer.Typer) -> None:
                     s21_min_db=s21_min,
                     s21_max_db=s21_max,
                     n_ports=ports,
+                    min_coverage=min_coverage,
+                    allow_out_of_band=allow_out_of_band,
                     limit=limit,
                 )
         except (ValueError, FileNotFoundError, OSError) as exc:

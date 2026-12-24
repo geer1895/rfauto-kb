@@ -140,10 +140,10 @@ def _seed_clustered_multi_band_store(tmp_path: Path) -> tuple[Store, str]:
 
 
 def test_v060_version_schema_deps_and_mcp_invariants() -> None:
-    assert __version__ == "0.6.0"
+    assert __version__ == "0.7.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.6.0"
+    assert parsed["project"]["version"] == "0.7.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     assert {d.split(">=")[0].split("<")[0].strip().lower() for d in deps} == {"typer", "pyyaml"}

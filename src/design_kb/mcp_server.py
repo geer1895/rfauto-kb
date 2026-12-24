@@ -474,6 +474,8 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         bw_ghz: float | None = None,
         kind: str = "similar",
         n_ports: int | None = None,
+        min_coverage: float = 0.8,
+        allow_out_of_band: bool = False,
         limit: int = 20,
     ) -> dict[str, Any]:
         """Search indexed S-parameter waveform signatures by mask, curve, or normalized shape.
@@ -482,6 +484,8 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         ``s21_min_db``, ``s21_max_db``) for specification mask search, or
         ``query_freqs_hz`` with ``s11_db``/``s21_db`` for curve similarity
         (set ``normalized=True`` for cross-band ``(f - f0) / BW`` matching).
+        By default, zero-coverage / endpoint-touch out-of-band candidates are
+        excluded unless ``allow_out_of_band=True``.
         """
         with lock:
             try:
@@ -500,6 +504,8 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                     bw_ghz=bw_ghz,
                     kind=kind,
                     n_ports=n_ports,
+                    min_coverage=min_coverage,
+                    allow_out_of_band=allow_out_of_band,
                     limit=limit,
                 )
                 return {"ok": True, **res}

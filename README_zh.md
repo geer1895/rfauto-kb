@@ -92,6 +92,10 @@ dkb --home dkb-demo-library serve --port 8780
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
 
+## 0.7.0 主要更新
+
+补齐 `wave-search` 默认零覆盖/端点擦边/`NaN` 断档带外过滤（`allow_out_of_band=False`，逐层透传 `min_coverage` 与 `allow_out_of_band`，保留部分重叠并标 `satisfied=False`），全面加固 IEEE / 射频期刊 PDF 抽取（`[docs]` 补全 `pypdfium2>=4`、XY-cut 双栏阅读序、上下标/希腊字母合并、罗马数字三线表与多行图题、正文字号加粗标题、基板/S 参数结构化写入 `design_facets`、矢量图图题回退与可选 `extract_pdf_figure_curves`），在 `eval_tasks._TOOLS` 中注册 `search_assets`/`context_pack`/`compare_parts`/`wave_fingerprint`，并新增多格式冷启动 AI Agent 目录评测基准。严格保持 Schema `v15`、2 项核心必选依赖、默认 MCP `compact` `7` 工具与 `full` `56 == 56 == 56`。
+
 ## 0.6.0 主要更新
 
 在 `0.3.0`–`0.5.0`（Stage 2B 瘦身、Loop Bench 界面清理、默认 MCP `compact` 7 工具）基础上新增：确定性 MAP-Elites 多样种子选择（`ABS-011`），跨检索/波形/`em_manifold`/`causal_graph`/`family_exchange`/`.dkbpack` 的失败封闭 `roots.nda = 1` 统一硬隔离，`.rfpack.zip` 可选回执（`hb_receipt`、`calibration_profile`、`poynting_audit`）与严格 `files_sha256` 校验，Kirschning–Jansen mm 单位色散修正，`python -m design_kb` 入口，以及未初始化库执行 `dkb scan` 返回确定性退出码 `2`。
@@ -192,4 +196,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.6.0`（Wave 3 收口 `C-181-W3-CLOSURE`）中的 `ABS-011` 确定性 MAP-Elites 多样种子选择（基于既有 `design_facets` 的 `freq_band × rel_bw_bin × loss_or_area_bin` 行为格，正 `s21_max_db` 诚实标为 `active_gain`）与 `tests/test_v060_map_elites_priors.py` 回归测试，优化了 `prior_pack()`/`outcome_points_pack()` 聚合前硬排除 `roots.nda = 1` 与 `nda_asset_ids()` 失败封闭（fail-closed）策略，以及对于 `.rfpack.zip`（`manifest.schema_version = "1.0"`）可选回执（`hb_receipt.json`、`calibration_profile.json`、`poynting_audit.json`）实现了严格 `files_sha256` 与 JSON 对象校验透传（Schema 严格保持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，默认 MCP `compact` `7` 工具、`full` `56 == 56 == 56`）。目前版本 v0.6.0。
+更新日志：本次更新了 `v0.7.0`（Wave A `C-070KB-PDF-WAVE`）中的 `wave-search` 默认带外过滤（`allow_out_of_band=False`，逐层透传至 `service`/CLI/MCP/Web，剔除零覆盖/端点擦边/`NaN` 断档候选，同时保留部分重叠并标 `satisfied=False`）与多格式冷启动 AI Agent 目录评测基准（`tests/test_v070_pdf_wave_bench.py`），优化了 IEEE / 射频期刊 PDF 抽取链路（`[docs]` 补全 `pypdfium2>=4`、XY-cut 双栏分栏与上下标合并、罗马数字三线表与多行图题、正文字号加粗标题、矢量图回退与按需 `extract_pdf_figure_curves`），以及对于基板与 S 参数指标实现了自动结构化抽取并写入既有 `design_facets`（供 `find_designs_by_spec` 与 `context_pack` 检索），并在 `eval_tasks._TOOLS` 中注册 `search_assets`/`context_pack`/`compare_parts`/`wave_fingerprint`（Schema 严格保持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，默认 MCP `compact` `7` 工具、`full` `56 == 56 == 56`，零新增顶层 `src/design_kb/*.py` 模块）。目前版本 v0.7.0。

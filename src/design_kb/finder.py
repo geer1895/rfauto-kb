@@ -19,7 +19,7 @@ from .waveforms import (
     load_touchstone_curves,
 )
 
-_DEFAULT_KINDS = ("design_run", "eval_point", "verified_design", "template", "s_param")
+_DEFAULT_KINDS = ("design_run", "eval_point", "verified_design", "template", "s_param", "design")
 _BAND_SUFFIX = re.compile(r"@(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)$")
 
 

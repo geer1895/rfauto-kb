@@ -4,6 +4,23 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.7.0 - 2026-12-24
+
+Wave A (`C-070KB-PDF-WAVE`): keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full 3-way MCP parity exact (`56 == 56 == 56`), and zero new top-level `src/design_kb/*.py` modules:
+
+### Added & Fixed
+
+- **`wave-search` default out-of-band filtering (`waveforms.py`, `service.py`, `cli/search.py`, `mcp_server.py`, `web/server.py`)**: added `allow_out_of_band: bool = False` (threaded alongside `min_coverage`) so zero-coverage, endpoint-touch-only, and single-channel `NaN`-gap candidates are excluded by default while preserving partial overlaps (`0 < coverage_ratio < min_coverage`) with `satisfied=False`.
+- **`ENH-05` IEEE / RF Journal PDF extraction hardening (`pyproject.toml`, `connectors/pdf.py`, `finder.py`, `context.py`)**:
+  - Added missing `pypdfium2>=4` to `pyproject.toml` `[docs]` extra so PDFs do not silently fall back to Level-0.
+  - Added XY-cut 2-column reading order segmentation and subscript/Greek merging (`ε_r`, `S_11`, `S_21`, `f_0`, `tan δ`).
+  - Extended `_CAPTION` for IEEE Roman numerals (`TABLE I/II/III`) and multi-line caption continuation capture in `_caption_near`.
+  - Improved `_is_table(unruled=True)` and added booktabs horizontal-rule table detection for sparse/merged headers.
+  - Recognized bold body-size headings (`line.size >= body * 0.98`) in `heading_levels`.
+  - Extracted structured substrate specs (`substrate_name`, `er`, `tan_delta`, `h_mm`) and S-parameter specs (`f_min_ghz`, `f_max_ghz`, `s11_db`, `s21_db`, `bw_ghz`, `il_db`) into asset `fields` and searchable `design` facets (`design_facets`, zero schema migration), discoverable via `find_designs_by_spec` and `context_pack`.
+  - Added vector-plot caption fallback with `rf_figure_hints` and wired opt-in `digitize_pdf_figures` to `extract_pdf_figure_curves`.
+- **End-to-End Agent Directory Benchmark (`eval_tasks.py`, `tests/test_v070_pdf_wave_bench.py`)**: registered `search_assets`, `context_pack`, `compare_parts`, and `wave_fingerprint` in `eval_tasks._TOOLS`, and added a full multi-format cold-start benchmark (`init -> add-root -> scan -> eval --set -> eval --tasks -> wave-search -> MCP -> 3-arm agent_ab`).
+
 ## 0.6.0 - 2026-12-24
 
 Wave 3 closure (`C-181-W3-CLOSURE`): keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, and full 3-way MCP parity exact (`56 == 56 == 56`):

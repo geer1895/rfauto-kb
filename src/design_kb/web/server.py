@@ -2029,6 +2029,10 @@ def build_app(
                     s11_max = _parse_float((qs.get("s11_max") or [""])[0])
                     s21_min = _parse_float((qs.get("s21_min") or [""])[0])
                     s21_max = _parse_float((qs.get("s21_max") or [""])[0])
+                    min_cov_parsed = _parse_float((qs.get("min_coverage") or [""])[0])
+                    min_coverage = 0.8 if min_cov_parsed is None else max(0.0, min(1.0, min_cov_parsed))
+                    allow_oob_raw = (qs.get("allow_out_of_band") or [""])[0].strip().lower()
+                    allow_out_of_band = allow_oob_raw in ("1", "true", "yes", "on")
                     ports_raw = (qs.get("ports") or [""])[0].strip()
                     n_ports = int(ports_raw) if ports_raw else None
                     limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
@@ -2064,6 +2068,8 @@ def build_app(
                         s21_min_db=s21_min,
                         s21_max_db=s21_max,
                         n_ports=n_ports,
+                        min_coverage=min_coverage,
+                        allow_out_of_band=allow_out_of_band,
                         limit=limit,
                     )
                 self._send_json(
@@ -2077,6 +2083,8 @@ def build_app(
                             "s21_min_db": s21_min,
                             "s21_max_db": s21_max,
                             "n_ports": n_ports,
+                            "min_coverage": min_coverage,
+                            "allow_out_of_band": allow_out_of_band,
                         },
                         "derived": True,
                     },

@@ -1455,6 +1455,7 @@ def search_by_mask(
     s21_max_db: float | None = None,
     n_ports: int | None = None,
     min_coverage: float = 0.8,
+    allow_out_of_band: bool = False,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Rank stored waveforms against an S-parameter specification mask.
@@ -1463,6 +1464,13 @@ def search_by_mask(
     extrapolating, evaluates dense points in narrow bands, computes
     ``coverage_ratio`` across ``[f_min_ghz, f_max_ghz]``, and requires
     ``coverage_ratio >= min_coverage`` for ``satisfied=True``.
+
+    When ``allow_out_of_band`` is ``False`` (default), candidates with zero
+    in-band finite coverage (``coverage_ratio <= 0.0``), endpoint-touch-only
+    ranges (``win_hi <= win_lo`` when ``f_max_ghz > f_min_ghz``), or any
+    requested channel lacking finite in-band samples are excluded. Partial
+    overlaps (``0 < coverage_ratio < min_coverage``) remain included with
+    ``satisfied=False``.
     """
     if limit <= 0:
         return []
@@ -1494,6 +1502,8 @@ def search_by_mask(
         win_hi = min(hi, row_hi)
         if win_hi < win_lo:
             continue
+        if not allow_out_of_band and hi > lo and win_hi <= win_lo:
+            continue
 
         s11_vals = decode_f32(row["s11_db"]) if need_s11 else None
         s21_vals = decode_f32(row["s21_db"]) if need_s21 else None
@@ -1505,18 +1515,25 @@ def search_by_mask(
         margins: list[float] = []
         violations: list[float] = []
         cov_ratios: list[float] = []
+        missing_in_band_channel = False
 
         if need_s11 and s11_vals is not None and s11_ub is not None:
-            cov_ratios.append(_channel_coverage(row_lo, row_hi, s11_vals, lo, hi))
+            ch_cov = _channel_coverage(row_lo, row_hi, s11_vals, lo, hi)
+            cov_ratios.append(ch_cov)
             sampled = _uniform_sample_window(row_lo, row_hi, s11_vals, win_lo, win_hi, np=np)
+            if ch_cov <= 0.0 or not sampled:
+                missing_in_band_channel = True
             for val in sampled:
                 margin = s11_ub - val
                 margins.append(margin)
                 violations.append(max(0.0, -margin))
 
         if need_s21 and s21_vals is not None:
-            cov_ratios.append(_channel_coverage(row_lo, row_hi, s21_vals, lo, hi))
+            ch_cov = _channel_coverage(row_lo, row_hi, s21_vals, lo, hi)
+            cov_ratios.append(ch_cov)
             sampled = _uniform_sample_window(row_lo, row_hi, s21_vals, win_lo, win_hi, np=np)
+            if ch_cov <= 0.0 or not sampled:
+                missing_in_band_channel = True
             if s21_lb is not None:
                 for val in sampled:
                     margin = val - s21_lb
@@ -1531,13 +1548,19 @@ def search_by_mask(
         if not need_s11 and not need_s21:
             span = hi - lo
             coverage_ratio = 1.0 if span <= 0.0 else max(0.0, min(1.0, (win_hi - win_lo) / span))
+            if not allow_out_of_band and coverage_ratio <= 0.0:
+                continue
             margin_db = 0.0
             violation_db = 0.0
             satisfied = coverage_ratio >= cov_req
         else:
+            if not allow_out_of_band and missing_in_band_channel:
+                continue
             if not margins:
                 continue
             coverage_ratio = min(cov_ratios) if cov_ratios else 0.0
+            if not allow_out_of_band and coverage_ratio <= 0.0:
+                continue
             margin_db = min(margins)
             violation_db = max(violations)
             satisfied = violation_db == 0.0 and coverage_ratio >= cov_req

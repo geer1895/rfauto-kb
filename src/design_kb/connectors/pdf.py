@@ -61,6 +61,11 @@ _UNRULED = {  # pdfplumber's table settings for finding columns where the words 
     "min_words_horizontal": 1, "text_x_tolerance": 4.0, "text_y_tolerance": 3.0, "snap_tolerance": 3,
     "join_tolerance": 3, "intersection_tolerance": 3,
 }
+_BOOKTABS = {  # IEEE / LaTeX booktabs three-rule tables (horizontal rules, no vertical lines)
+    "vertical_strategy": "text", "horizontal_strategy": "lines", "min_words_vertical": 2,
+    "min_words_horizontal": 1, "text_x_tolerance": 4.0, "text_y_tolerance": 3.0, "snap_tolerance": 3,
+    "join_tolerance": 3, "intersection_tolerance": 3,
+}
 MAX_SAVED_FIGURES = 120
 MAX_IMAGE_PIXELS = 25_000_000  # a larger image is described, not saved
 OCR_SCALE = 2.0  # pixels per point when a page is rendered to be read
@@ -69,8 +74,19 @@ RUNNING_SHARE = 0.2
 IMAGE_OBJECT = 3  # PDFium's FPDF_PAGEOBJ_IMAGE
 
 _CAPTION = re.compile(
-    r"^\s*(图|表|Fig\.?|Figure|Table|Tab\.|FIGURE|TABLE|Abb\.|Scheme|Eq\.|Equation)\s*\.?\s*\d", re.IGNORECASE
+    r"^\s*(?:"
+    r"(?i:图|表|Fig\.?|Figure|Table|Tab\.|Abb\.|Scheme|Eq\.|Equation)\s*\.?\s*\d"
+    r"|(?:TABLE|Table|TAB\.|Tab\.|FIGURE|Figure|FIG\.|Fig\.)\s*\.?\s*[IVXLC]+(?=[\s.:–—\-]|$)"
+    r")"
 )
+_TABLE_CAPTION = re.compile(
+    r"^\s*(?:(?i:表|Table|Tab\.)\s*\.?\s*\d|(?:TABLE|Table|TAB\.|Tab\.)\s*\.?\s*[IVXLC]+(?=[\s.:–—\-]|$))"
+)
+_FIG_CAPTION = re.compile(
+    r"^\s*(?:(?i:图|Fig\.?|Figure)\s*\.?\s*\d|(?:FIGURE|Figure|FIG\.|Fig\.)\s*\.?\s*[IVXLC]+(?=[\s.:–—\-]|$))"
+)
+_SUBSCRIPT_BASES = frozenset({"ε", "ϵ", "S", "s", "f", "Z", "Γ", "γ", "h", "D", "L", "C"})
+_GREEK_CHARS = frozenset({"δ", "ε", "ϵ", "μ", "ω", "λ", "π", "σ", "θ", "φ", "Γ"})
 _SENTENCE_END = re.compile(r"[.,;:，。；：]$")
 _FOLIO = re.compile(r"^[\divxlcIVXLC]+\s*$")
 _NUMBERED = re.compile(
@@ -86,12 +102,75 @@ _RF_FREQ_RE = re.compile(
     r"\b\d+(?:\.\d+)?(?:\s*(?:[-–—]|to)\s*\d+(?:\.\d+)?)?\s*(?:GHz|MHz|kHz)\b",
     re.IGNORECASE,
 )
-_RF_SPARAM_RE = re.compile(r"\bS(?:[1-9][1-9]|\s*[\[\(]\s*\d+\s*,\s*\d+\s*[\]\)])")
+_RF_SPARAM_RE = re.compile(r"\bS(?:_?(?:[1-9][1-9])|\s*[\[\(]\s*\d+\s*,\s*\d+\s*[\]\)])")
 _RF_DB_RE = re.compile(r"(?<![A-Za-z0-9])[-+]?\d+(?:\.\d+)?\s*(?:dBm|dBi|dBc|dB)\b", re.IGNORECASE)
 _RF_VSWR_RE = re.compile(r"\bVSWR\s*(?:[:=<>≤≥]|of|is)?\s*(\d+(?:\.\d+)?(?:\s*:\s*1)?)", re.IGNORECASE)
 _RF_GAIN_RE = re.compile(
     r"\bgain\s*(?:[:=<>≤≥]|of|is)?\s*([-+]?\d+(?:\.\d+)?\s*(?:dBi|dB))\b",
     re.IGNORECASE,
+)
+_SUBSTRATE_NAME_RE = re.compile(
+    r"\b("
+    r"(?:Rogers\s+)?RO\s*\d{4}[A-Z]?"
+    r"|RT\s*/?\s*[Dd]uroid\s*\d{4}"
+    r"|Taconic\s*(?:TLX|TLM|TLY)[- ]?\d+"
+    r"|Isola\s*Astra(?:\s*MT\d+)?"
+    r"|Megtron\s*\d+"
+    r"|FR[- ]?4"
+    r"|Al2O3|Alumina|Quartz|PTFE|GaAs|SiC"
+    r")\b",
+    re.IGNORECASE,
+)
+_ER_RE = re.compile(
+    r"(?:ε_?r|ϵ_?r|\bE_?r\b|\bD_?k\b|dielectric\s+constant)\s*(?:[:=~]|is|of)?\s*(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_TAND_RE = re.compile(
+    r"(?:tan\s*[δd]|D_?f|loss\s+tangent)\s*(?:[:=~]|is|of)?\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)",
+    re.IGNORECASE,
+)
+_H_RE = re.compile(
+    r"(?:\b(?:thickness|substrate\s+height)\b|(?<![A-Za-z])h\s*(?:[:=~]|is|of))\s*(?:[:=~]|is|of)?\s*"
+    r"(\d+(?:\.\d+)?)\s*(mm|mil|um|µm|μm)\b",
+    re.IGNORECASE,
+)
+_H_INLINE_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(mm|mil)[- ]thick\b", re.IGNORECASE)
+_FREQ_RANGE_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?)\s*(GHz|MHz)\b",
+    re.IGNORECASE,
+)
+_F0_RE = re.compile(
+    r"(?:\bf_?0\b|center\s+frequency)\s*(?:[:=~]|is|of)?\s*(\d+(?:\.\d+)?)\s*(GHz|MHz)\b",
+    re.IGNORECASE,
+)
+_S11_RE = re.compile(
+    r"(?:\bS_?11\b)\s*(?:[:=<>≤≥]|is|of|less\s+than|below)?\s*([-+]?\d+(?:\.\d+)?)\s*dB\b",
+    re.IGNORECASE,
+)
+_RL_RE = re.compile(
+    r"\breturn\s+loss\s*(?:[:=<>≤≥]|is|of|greater\s+than|better\s+than)?\s*(\d+(?:\.\d+)?)\s*dB\b",
+    re.IGNORECASE,
+)
+_S21_RE = re.compile(
+    r"(?:\bS_?21\b)\s*(?:[:=<>≤≥]|is|of|greater\s+than|above)?\s*([-+]?\d+(?:\.\d+)?)\s*dB\b",
+    re.IGNORECASE,
+)
+_IL_RE = re.compile(
+    r"\binsertion\s+loss\s*(?:[:=<>≤≥]|is|of|less\s+than|below)?\s*(\d+(?:\.\d+)?)\s*dB\b",
+    re.IGNORECASE,
+)
+_BW_RE = re.compile(
+    r"\b(?:bandwidth|BW)\s*(?:[:=~]|is|of)?\s*(\d+(?:\.\d+)?)\s*(GHz|MHz)\b",
+    re.IGNORECASE,
+)
+_TEMPLATE_HINT_RE = (
+    ("wilkinson_power_divider", re.compile(r"\bwilkinson\b|\bpower\s+divider\b", re.IGNORECASE)),
+    ("branchline_coupler", re.compile(r"\bbranch[- ]?line\b|\bhybrid\s+coupler\b", re.IGNORECASE)),
+    ("patch_antenna", re.compile(r"\bpatch\s+antenna\b|\bmicrostrip\s+antenna\b", re.IGNORECASE)),
+    ("bandpass_filter", re.compile(r"\bband[- ]?pass\s+filter\b|\bcoupled[- ]line\s+filter\b", re.IGNORECASE)),
+    ("lowpass_filter", re.compile(r"\blow[- ]?pass\s+filter\b", re.IGNORECASE)),
+    ("cpw", re.compile(r"\bcoplanar\s+waveguide\b|\bcpw\b", re.IGNORECASE)),
+    ("mline", re.compile(r"\bmicrostrip\s+(?:line|transmission)\b", re.IGNORECASE)),
 )
 
 
@@ -184,13 +263,481 @@ class Page:
         return "\n".join(line.text for line in self.lines if not line.running)
 
 
-def read_lines(textpage, number: int) -> list[Line]:
-    """The lines of a page in reading order, with box, size and weight for each."""
+def _to_mm(value: float, unit: str) -> float:
+    low = unit.lower()
+    if low == "mil":
+        return value * 0.0254
+    if low in ("um", "µm", "μm"):
+        return value * 0.001
+    return value
+
+
+def _to_ghz(value: float, unit: str) -> float:
+    return value * 1e-3 if unit.lower() == "mhz" else value
+
+
+def _first_float(raw: str) -> float | None:
+    m = re.search(r"[-+]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", raw or "")
+    if not m:
+        return None
+    try:
+        val = float(m.group(0))
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _extract_rf_substrate_specs(
+    text: str,
+    rows: list[list[str]] | None = None,
+) -> dict[str, Any] | None:
+    """Deterministically extract RF substrate specs from prose and table rows."""
+    substrate_name: str | None = None
+    er: float | None = None
+    tan_delta: float | None = None
+    h_mm: float | None = None
+    substrates: list[dict[str, Any]] = []
+
+    if rows and len(rows) >= 2:
+        headers = [clean_space(str(c or "")).lower() for c in rows[0]]
+        col_name = next((i for i, h in enumerate(headers) if any(k in h for k in ("material", "substrate", "laminate"))), None)
+        col_er = next((i for i, h in enumerate(headers) if re.search(r"\ber\b|ε_?r|ϵ_?r|\bdk\b|dielectric", h)), None)
+        col_td = next((i for i, h in enumerate(headers) if re.search(r"tan\s*[δd]|loss\s*tan|\bdf\b", h)), None)
+        col_h = next((i for i, h in enumerate(headers) if re.search(r"\bh\b|thick|height", h)), None)
+        if col_er is not None or col_td is not None or (col_name is not None and col_h is not None):
+            h_unit = "mil" if (col_h is not None and "mil" in headers[col_h]) else (
+                "um" if (col_h is not None and re.search(r"um|µm|μm", headers[col_h])) else "mm"
+            )
+            for row in rows[1:]:
+                rec: dict[str, Any] = {}
+                if col_name is not None and col_name < len(row):
+                    nm = clean_space(str(row[col_name] or ""))
+                    if nm:
+                        rec["substrate_name"] = nm
+                if col_er is not None and col_er < len(row):
+                    v = _first_float(str(row[col_er] or ""))
+                    if v is not None and 1.0 <= v <= 200.0:
+                        rec["er"] = round(v, 4)
+                if col_td is not None and col_td < len(row):
+                    v = _first_float(str(row[col_td] or ""))
+                    if v is not None and 0.0 < v < 1.0:
+                        rec["tan_delta"] = round(v, 6)
+                if col_h is not None and col_h < len(row):
+                    cell_h = str(row[col_h] or "")
+                    v = _first_float(cell_h)
+                    if v is not None and v > 0:
+                        unit = "mil" if "mil" in cell_h.lower() else ("um" if re.search(r"um|µm|μm", cell_h, re.I) else h_unit)
+                        rec["h_mm"] = round(_to_mm(v, unit), 4)
+                if len(rec) >= 2 or (rec.get("er") is not None):
+                    substrates.append(rec)
+            if substrates:
+                primary = substrates[0]
+                substrate_name = primary.get("substrate_name")
+                er = primary.get("er")
+                tan_delta = primary.get("tan_delta")
+                h_mm = primary.get("h_mm")
+
+    body = text or ""
+    if substrate_name is None:
+        m = _SUBSTRATE_NAME_RE.search(body)
+        if m:
+            substrate_name = clean_space(m.group(1))
+    if er is None:
+        m = _ER_RE.search(body)
+        if m:
+            v = float(m.group(1))
+            if 1.0 <= v <= 200.0:
+                er = round(v, 4)
+    if tan_delta is None:
+        m = _TAND_RE.search(body)
+        if m:
+            v = float(m.group(1))
+            if 0.0 < v < 1.0:
+                tan_delta = round(v, 6)
+    if h_mm is None:
+        m = _H_RE.search(body) or _H_INLINE_RE.search(body)
+        if m:
+            v = float(m.group(1))
+            if v > 0:
+                h_mm = round(_to_mm(v, m.group(2)), 4)
+
+    if substrate_name is None and er is None and tan_delta is None and h_mm is None and not substrates:
+        return None
+    out: dict[str, Any] = {"derived": True, "not_a_solver_result": True}
+    if substrate_name is not None:
+        out["substrate_name"] = substrate_name
+    if er is not None:
+        out["er"] = er
+    if tan_delta is not None:
+        out["tan_delta"] = tan_delta
+    if h_mm is not None:
+        out["h_mm"] = h_mm
+    if substrates:
+        out["substrates"] = substrates[:20]
+    return out
+
+
+def _extract_rf_sparam_specs(
+    text: str,
+    rows: list[list[str]] | None = None,
+) -> dict[str, Any] | None:
+    """Deterministically extract frequency/S-parameter specs from prose and table rows."""
+    f_min_ghz: float | None = None
+    f_max_ghz: float | None = None
+    f0_ghz: float | None = None
+    s11_db: float | None = None
+    s21_db: float | None = None
+    bw_ghz: float | None = None
+    il_db: float | None = None
+
+    sources = [text or ""]
+    if rows:
+        sources.extend(" ".join(clean_space(str(c or "")) for c in row) for row in rows)
+    combined = "\n".join(s for s in sources if s)
+
+    m_range = _FREQ_RANGE_RE.search(combined)
+    if m_range:
+        a = _to_ghz(float(m_range.group(1)), m_range.group(3))
+        b = _to_ghz(float(m_range.group(2)), m_range.group(3))
+        f_min_ghz, f_max_ghz = round(min(a, b), 6), round(max(a, b), 6)
+    m_f0 = _F0_RE.search(combined)
+    if m_f0:
+        f0_ghz = round(_to_ghz(float(m_f0.group(1)), m_f0.group(2)), 6)
+        if f_min_ghz is None:
+            f_min_ghz, f_max_ghz = f0_ghz, f0_ghz
+    m_s11 = _S11_RE.search(combined)
+    if m_s11:
+        s11_db = round(float(m_s11.group(1)), 4)
+    else:
+        m_rl = _RL_RE.search(combined)
+        if m_rl:
+            s11_db = round(-abs(float(m_rl.group(1))), 4)
+    m_s21 = _S21_RE.search(combined)
+    if m_s21:
+        s21_db = round(float(m_s21.group(1)), 4)
+    m_il = _IL_RE.search(combined)
+    if m_il:
+        il_db = round(abs(float(m_il.group(1))), 4)
+        if s21_db is None:
+            s21_db = round(-il_db, 4)
+    elif s21_db is not None and s21_db <= 0:
+        il_db = round(-s21_db, 4)
+    m_bw = _BW_RE.search(combined)
+    if m_bw:
+        bw_ghz = round(_to_ghz(float(m_bw.group(1)), m_bw.group(2)), 6)
+
+    if rows and len(rows) >= 2:
+        for row in rows[1:]:
+            if len(row) < 2:
+                continue
+            label = clean_space(str(row[0] or "")).lower()
+            val_str = " ".join(clean_space(str(c or "")) for c in row[1:])
+            if f_min_ghz is None and "freq" in label:
+                mr = re.search(r"(\d+(?:\.\d+)?)\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?)", val_str)
+                if mr:
+                    unit = "mhz" if "mhz" in (label + " " + val_str).lower() else "ghz"
+                    a, b = _to_ghz(float(mr.group(1)), unit), _to_ghz(float(mr.group(2)), unit)
+                    f_min_ghz, f_max_ghz = round(min(a, b), 6), round(max(a, b), 6)
+            if s11_db is None and ("s11" in label or "s_11" in label or "return loss" in label):
+                v = _first_float(val_str)
+                if v is not None:
+                    s11_db = round(-abs(v) if "return loss" in label else v, 4)
+            if il_db is None and "insertion loss" in label:
+                v = _first_float(val_str)
+                if v is not None:
+                    il_db = round(abs(v), 4)
+                    if s21_db is None:
+                        s21_db = round(-il_db, 4)
+            if s21_db is None and ("s21" in label or "s_21" in label):
+                v = _first_float(val_str)
+                if v is not None:
+                    s21_db = round(v, 4)
+            if bw_ghz is None and ("bandwidth" in label or label == "bw"):
+                v = _first_float(val_str)
+                if v is not None and v > 0:
+                    unit = "mhz" if "mhz" in (label + " " + val_str).lower() else "ghz"
+                    bw_ghz = round(_to_ghz(v, unit), 6)
+
+    if all(v is None for v in (f_min_ghz, f_max_ghz, f0_ghz, s11_db, s21_db, bw_ghz, il_db)):
+        return None
+    out: dict[str, Any] = {"derived": True, "not_a_solver_result": True}
+    if f_min_ghz is not None:
+        out["f_min_ghz"] = f_min_ghz
+    if f_max_ghz is not None:
+        out["f_max_ghz"] = f_max_ghz
+    if f0_ghz is not None:
+        out["f0_ghz"] = f0_ghz
+    if s11_db is not None:
+        out["s11_db"] = s11_db
+    if s21_db is not None:
+        out["s21_db"] = s21_db
+    if bw_ghz is not None:
+        out["bw_ghz"] = bw_ghz
+    if il_db is not None:
+        out["il_db"] = il_db
+    return out
+
+
+def _detect_template_hint(text: str) -> str:
+    for name, pattern in _TEMPLATE_HINT_RE:
+        if pattern.search(text or ""):
+            return name
+    return ""
+
+
+def _build_pdf_design_drafts(
+    builder: DocumentBuilder,
+    sub_spec: dict[str, Any] | None,
+    sp_spec: dict[str, Any] | None,
+    full_text: str,
+) -> list[AssetDraft]:
+    """Emit searchable ``design`` AssetDrafts (indexed into ``design_facets``) from PDF specs."""
+    if not sub_spec and not sp_spec:
+        return []
+    # Only emit a facet row when we have real electrical or substrate measurements (not bare name alone).
+    has_sub_val = bool(sub_spec and any(sub_spec.get(k) is not None for k in ("er", "tan_delta", "h_mm")))
+    has_sp_val = bool(sp_spec and any(
+        sp_spec.get(k) is not None for k in ("f_min_ghz", "f_max_ghz", "s11_db", "s21_db", "bw_ghz", "il_db")
+    ))
+    if not (has_sub_val or has_sp_val):
+        return []
+
+    template = _detect_template_hint(f"{builder.title}\n{full_text[:4000]}")
+    sub_dict: dict[str, Any] = {}
+    if sub_spec:
+        if sub_spec.get("substrate_name"):
+            sub_dict["name"] = sub_spec["substrate_name"]
+        if sub_spec.get("er") is not None:
+            sub_dict["er"] = sub_spec["er"]
+        if sub_spec.get("h_mm") is not None:
+            sub_dict["h_mm"] = sub_spec["h_mm"]
+        if sub_spec.get("tan_delta") is not None:
+            sub_dict["tan_delta"] = sub_spec["tan_delta"]
+
+    fields: dict[str, Any] = {
+        **builder.base,
+        "source_format": "pdf",
+        "fidelity_tier": "literature",
+        "derived": True,
+        "not_a_solver_result": True,
+    }
+    if template:
+        fields["template_family"] = template
+    if sub_dict:
+        fields["substrate"] = sub_dict
+        if "name" in sub_dict:
+            fields["substrate_name"] = sub_dict["name"]
+        for k in ("er", "h_mm", "tan_delta"):
+            if k in sub_dict:
+                fields[k] = sub_dict[k]
+    if sp_spec:
+        f_lo, f_hi = sp_spec.get("f_min_ghz"), sp_spec.get("f_max_ghz")
+        if f_lo is not None and f_hi is not None:
+            fields["band_ghz"] = [f_lo, f_hi]
+            fields["f_min_ghz"] = f_lo
+            fields["f_max_ghz"] = f_hi
+        if sp_spec.get("f0_ghz") is not None:
+            fields["f0_ghz"] = sp_spec["f0_ghz"]
+        if sp_spec.get("s11_db") is not None:
+            fields["s11_max_db"] = sp_spec["s11_db"]
+            fields["s11_db"] = sp_spec["s11_db"]
+        if sp_spec.get("s21_db") is not None:
+            fields["s21_min_db"] = sp_spec["s21_db"]
+            fields["s21_db"] = sp_spec["s21_db"]
+        if sp_spec.get("bw_ghz") is not None:
+            fields["bw_ghz"] = sp_spec["bw_ghz"]
+        if sp_spec.get("il_db") is not None:
+            fields["il_db"] = sp_spec["il_db"]
+
+    summary_parts: list[str] = [builder.title]
+    if sub_dict.get("name"):
+        summary_parts.append(str(sub_dict["name"]))
+    if sub_dict.get("er") is not None:
+        summary_parts.append(f"er={sub_dict['er']}")
+    if sub_dict.get("tan_delta") is not None:
+        summary_parts.append(f"tan_d={sub_dict['tan_delta']}")
+    if sub_dict.get("h_mm") is not None:
+        summary_parts.append(f"h={sub_dict['h_mm']}mm")
+    if fields.get("band_ghz"):
+        summary_parts.append(f"{fields['band_ghz'][0]:g}-{fields['band_ghz'][1]:g} GHz")
+    if fields.get("s11_db") is not None:
+        summary_parts.append(f"S11={fields['s11_db']} dB")
+    if fields.get("s21_db") is not None:
+        summary_parts.append(f"S21={fields['s21_db']} dB")
+
+    return [
+        AssetDraft(
+            kind="design",
+            title=clip(f"{builder.title} · PDF spec summary", 300),
+            locator="pdf_spec",
+            text=" · ".join(summary_parts),
+            fields=fields,
+            tags=["design", "pdf", "literature", "derived"],
+            level=Level.DOCUMENT,
+            method="deterministic",
+            evidence={"derived": True, "source": "pdf"},
+            parent="root",
+        )
+    ]
+
+
+def _build_line(
+    group: list[tuple[str, tuple[float, float, float, float], float, bool, bool]],
+    bold_chars: int,
+    number: int,
+) -> Line | None:
+    if not group:
+        return None
+    left = min(box[0] for _char, box, _size, _bold, _mono in group)
+    bottom = min(box[1] for _char, box, _size, _bold, _mono in group)
+    right = max(box[2] for _char, box, _size, _bold, _mono in group)
+    top = max(box[3] for _char, box, _size, _bold, _mono in group)
+    shown = [item for item in group if item[0].strip()]
+    if not shown:
+        return None
+    sizes = [item[2] for item in shown]
+    pieces: list[str] = []
+    wide_gaps = 0
+    for index, (char, box, size, _bold, _mono) in enumerate(group):
+        if index > 0:
+            prev_char, prev_box, prev_size = group[index - 1][0], group[index - 1][1], group[index - 1][2]
+            if prev_char.strip() and char.strip():
+                if (
+                    size < 0.88 * prev_size
+                    and box[1] < prev_box[1] - 0.08 * prev_size
+                    and prev_char in _SUBSCRIPT_BASES
+                    and char not in ("_", " ")
+                ):
+                    pieces.append("_")
+                elif prev_char.lower() == "n" and "".join(pieces[-3:]).lower().endswith("tan") and char in ("δ",):
+                    pieces.append(" ")
+        pieces.append(char)
+        if index + 1 < len(group):
+            next_char, next_box = group[index + 1][0], group[index + 1][1]
+            if char.strip() and next_char.strip() and next_box[0] - box[2] > 1.2 * size:
+                pieces.append(" ")
+                wide_gaps += 1
+    text = clean_space("".join(pieces))
+    if not text:
+        return None
+    return Line(
+        text=text,
+        box=(left, bottom, right, top),
+        size=statistics.median(sizes) if sizes else 10.0,
+        bold=bold_chars * 2 >= max(1, len(sizes)),
+        spaced=wide_gaps >= 2,
+        gaps=wide_gaps,
+        code=sum(1 for item in shown if item[4]) * 2 >= max(1, len(sizes)),
+        page=number,
+    )
+
+
+def _split_row_into_columns(line: Line, group: list[tuple[str, tuple[float, float, float, float], float, bool, bool]], number: int) -> list[Line]:
+    """Split a baseline group into sub-spans only across wide column gutters."""
+    if not group:
+        return [line]
+    spans: list[list[tuple[str, tuple[float, float, float, float], float, bool, bool]]] = [[]]
+    for idx, item in enumerate(group):
+        if idx > 0 and spans[-1]:
+            prev = spans[-1][-1]
+            if prev[0].strip() and item[0].strip():
+                gap = item[1][0] - prev[1][2]
+                if gap > max(12.0, 1.8 * max(prev[2], item[2])):
+                    spans.append([])
+        spans[-1].append(item)
+    if len(spans) <= 1:
+        return [line]
+    out: list[Line] = []
+    for sp in spans:
+        bc = sum(1 for c, _b, _s, bold, _m in sp if c.strip() and bold)
+        sub = _build_line(sp, bc, number)
+        if sub is not None:
+            out.append(sub)
+    return out or [line]
+
+
+def _order_two_column_lines(
+    row_entries: list[tuple[Line, list[Line]]],
+    page_width: float | None,
+) -> list[Line]:
+    """Apply XY-cut 2-column reading order while preserving full-width bands and tables."""
+    if len(row_entries) < 4:
+        return [entry[0] for entry in row_entries]
+    all_lines = [entry[0] for entry in row_entries]
+    max_x = max(ln.box[2] for ln in all_lines)
+    pw = float(page_width) if (page_width and page_width > 0) else (max_x + 36.0)
+    lo_band, hi_band = 0.36 * pw, 0.64 * pw
+
+    # Find rows with exactly 2 wide-gap spans straddling the page midline (classic 2-column prose).
+    candidates_x: list[float] = []
+    for _full, parts in row_entries:
+        if len(parts) == 2 and parts[0].box[2] < parts[1].box[0]:
+            gx0, gx1 = parts[0].box[2], parts[1].box[0]
+            mid = 0.5 * (gx0 + gx1)
+            if (gx1 - gx0) >= 10.0 and lo_band <= mid <= hi_band:
+                candidates_x.append(mid)
+    if len(candidates_x) < 4:
+        return all_lines
+    gutter_x = statistics.median(candidates_x)
+
+    # Walk contiguous vertical strips where no span crosses gutter_x and no row is a 3+ col table.
+    result: list[Line] = []
+    idx = 0
+    n = len(row_entries)
+    while idx < n:
+        left_col: list[Line] = []
+        right_col: list[Line] = []
+        raw_strip: list[Line] = []
+        two_part_rows = 0
+        start = idx
+        while idx < n:
+            full, parts = row_entries[idx]
+            if len(parts) >= 3:
+                break  # 3+ column unruled table: never split vertically
+            # Does any span cross gutter_x?
+            crosses = any(p.box[0] < gutter_x - 3.0 and p.box[2] > gutter_x + 3.0 for p in parts)
+            if crosses:
+                break
+            if len(parts) == 2 and parts[0].box[2] <= gutter_x + 4.0 and parts[1].box[0] >= gutter_x - 4.0:
+                left_col.append(parts[0])
+                right_col.append(parts[1])
+                raw_strip.append(full)
+                two_part_rows += 1
+                idx += 1
+            elif len(parts) == 1:
+                if parts[0].box[2] <= gutter_x + 4.0:
+                    left_col.append(parts[0])
+                elif parts[0].box[0] >= gutter_x - 4.0:
+                    right_col.append(parts[0])
+                else:
+                    break
+                raw_strip.append(full)
+                idx += 1
+            else:
+                break
+        if idx == start:
+            result.append(row_entries[idx][0])
+            idx += 1
+            continue
+        # Only reorder if we have a real 2-column prose strip (not a short 2-column key-value table).
+        avg_len = statistics.mean(len(ln.text) for ln in (left_col + right_col)) if (left_col or right_col) else 0.0
+        if two_part_rows >= 4 and len(left_col) >= 4 and len(right_col) >= 4 and avg_len >= 16.0:
+            left_col.sort(key=lambda ln: (-ln.box[3], ln.box[0]))
+            right_col.sort(key=lambda ln: (-ln.box[3], ln.box[0]))
+            result.extend(left_col)
+            result.extend(right_col)
+        else:
+            result.extend(raw_strip)
+    return result
+
+
+def read_lines(textpage, number: int, page_width: float | None = None) -> list[Line]:
+    """The lines of a page in reading order (with XY-cut 2-column support), with box, size and weight."""
     count = textpage.count_chars()
     whole = textpage.get_text_range()
     aligned = len(whole) == count
-    groups: list[tuple[list[tuple[str, tuple[float, float, float, float], float, bool]], int]] = []
-    current: list[tuple[str, tuple[float, float, float, float], float, bool]] = []
+    groups: list[tuple[list[tuple[str, tuple[float, float, float, float], float, bool, bool]], int]] = []
+    current: list[tuple[str, tuple[float, float, float, float], float, bool, bool]] = []
     bold_chars = 0
 
     def flush() -> None:
@@ -213,35 +760,43 @@ def read_lines(textpage, number: int) -> list[Line]:
         bold = "bold" in name.lower() or (font.get_weight() or 0) >= 600
         if char.strip() and bold:
             bold_chars += 1
-        if current and abs(box[1] - current[-1][1][1]) > 0.45 * size:
-            flush()  # a new baseline where the engine wrote no line break
+        if current:
+            _prev_char, prev_box, prev_size = current[-1][0], current[-1][1], current[-1][2]
+            dy = abs(box[1] - prev_box[1])
+            dx = box[0] - prev_box[2]
+            is_sub_or_sup = (
+                char.strip()
+                and size < 0.88 * prev_size
+                and dy <= 0.75 * prev_size
+                and -0.25 * prev_size <= dx <= 1.0 * prev_size
+            )
+            is_greek_shift = (
+                char in _GREEK_CHARS
+                and dy <= 0.55 * max(size, prev_size)
+                and -0.2 * max(size, prev_size) <= dx <= 1.2 * max(size, prev_size)
+            )
+            # Keep subscript/superscript & slightly offset Greek glyphs on the same baseline span.
+            base_ref = max(size, prev_size) if (is_sub_or_sup or is_greek_shift) else size
+            if not (is_sub_or_sup or is_greek_shift) and dy > 0.45 * base_ref:
+                # Guard against returning from a smaller subscript back to the base font on the same line.
+                returning_from_sub = (
+                    prev_size < 0.88 * size
+                    and dy <= 0.75 * size
+                    and -0.25 * size <= dx <= 1.0 * size
+                )
+                if not returning_from_sub:
+                    flush()  # a new baseline where the engine wrote no line break
         current.append((char, box, size, bold, bool(_MONOSPACE.search(name))))
     flush()
 
-    lines: list[Line] = []
-    for group, bold_chars in groups:
-        left = min(box[0] for _char, box, _size, _bold, _mono in group)
-        bottom = min(box[1] for _char, box, _size, _bold, _mono in group)
-        right = max(box[2] for _char, box, _size, _bold, _mono in group)
-        top = max(box[3] for _char, box, _size, _bold, _mono in group)
-        shown = [item for item in group if item[0].strip()]
-        sizes = [item[2] for item in shown]
-        pieces: list[str] = []
-        wide_gaps = 0
-        for index, (char, box, size, _bold, _mono) in enumerate(group):
-            pieces.append(char)
-            if index + 1 < len(group):
-                next_char, next_box = group[index + 1][0], group[index + 1][1]
-                if char.strip() and next_char.strip() and next_box[0] - box[2] > 1.2 * size:
-                    pieces.append(" ")  # table cells set with nothing between them
-                    wide_gaps += 1
-        lines.append(Line(
-            text=clean_space("".join(pieces)),
-            box=(left, bottom, right, top), size=statistics.median(sizes) if sizes else 10.0,
-            bold=bold_chars * 2 >= max(1, len(sizes)), spaced=wide_gaps >= 2, gaps=wide_gaps,
-            code=sum(1 for item in shown if item[4]) * 2 >= max(1, len(sizes)), page=number,
-        ))
-    return [line for line in lines if line.text]
+    row_entries: list[tuple[Line, list[Line]]] = []
+    for group, g_bold in groups:
+        built = _build_line(group, g_bold, number)
+        if built is None:
+            continue
+        parts = _split_row_into_columns(built, group, number)
+        row_entries.append((built, parts))
+    return _order_two_column_lines(row_entries, page_width)
 
 
 def ocr_lines(result: ocr.OcrResult, page: Page) -> list[Line]:
@@ -306,7 +861,9 @@ def heading_levels(pages: list[Page], body: float) -> dict[int, int]:
                 or _FOLIO.match(text)):
             continue
         read = line.confidence is not None  # recognised, not read from fonts: sizes are rougher
-        if line.size < body - 0.5 or line.size < body * (1.2 if read else 1.15):
+        large_enough = line.size >= body * (1.2 if read else 1.15)
+        bold_heading = (not read) and line.bold and line.size >= body * 0.98 and not _CAPTION.match(text)
+        if line.size < body - 0.5 or not (large_enough or bold_heading):
             continue
         if _SENTENCE_END.search(text) and not re.search(r"\d\.$", text):
             continue
@@ -402,7 +959,7 @@ def _read_default(
             try:
                 handle = pdf[index]
                 page = Page(number, float(handle.get_width()), float(handle.get_height()))
-                page.lines = read_lines(handle.get_textpage(), number)
+                page.lines = read_lines(handle.get_textpage(), number, page_width=page.width)
                 if sum(len(line.text) for line in page.lines) < MIN_TEXT_CHARS:
                     page.lines = []
                     page.method = "none"
@@ -466,6 +1023,33 @@ def _read_default(
             builder.note("tables were not looked for: pdfplumber is not installed")
     builder.info = info
     read = [page for page in pages if page.lines]
+    full_text = "\n".join(page.text for page in read)
+    table_rows_all = [part.extra.get("rows") or [] for part in builder.tables]
+    doc_sub = _extract_rf_substrate_specs(full_text)
+    doc_sp = _extract_rf_sparam_specs(full_text)
+    for t_rows in table_rows_all:
+        if doc_sub is None or not doc_sub.get("substrates"):
+            t_sub = _extract_rf_substrate_specs("", t_rows)
+            if t_sub:
+                doc_sub = {**(doc_sub or {}), **t_sub} if doc_sub else t_sub
+        if doc_sp is None or any(doc_sp.get(k) is None for k in ("f_min_ghz", "s11_db", "s21_db", "bw_ghz", "il_db")):
+            t_sp = _extract_rf_sparam_specs("", t_rows)
+            if t_sp:
+                merged_sp = dict(doc_sp or {})
+                for k, v in t_sp.items():
+                    if merged_sp.get(k) is None:
+                        merged_sp[k] = v
+                doc_sp = merged_sp
+    if doc_sub:
+        builder.info["substrate_specs"] = doc_sub
+        for k in ("substrate_name", "er", "tan_delta", "h_mm"):
+            if doc_sub.get(k) is not None:
+                builder.info[k] = doc_sub[k]
+    if doc_sp:
+        builder.info["sparam_specs"] = doc_sp
+        for k in ("f_min_ghz", "f_max_ghz", "f0_ghz", "s11_db", "s21_db", "bw_ghz", "il_db"):
+            if doc_sp.get(k) is not None:
+                builder.info[k] = doc_sp[k]
     if any(page.method == "deterministic" for page in read):
         doc_method = "deterministic"
     elif read:
@@ -478,6 +1062,8 @@ def _read_default(
         method=doc_method,
         tags=["scanned" if any(page.method == "ocr" for page in read) else "text"],
     )
+    if read:
+        yield from _build_pdf_design_drafts(builder, doc_sub, doc_sp, full_text)
 
 
 # ------------------------------------------------------------------ structure
@@ -581,6 +1167,31 @@ def _heading_at(
     return list(current)
 
 
+def _normalize_booktabs_rows(rows: list[list[Any]]) -> list[list[str]]:
+    """Drop all-empty spacer columns and expand ``\\n``-stacked booktabs data rows."""
+    raw = [[str(c).strip() if c is not None else "" for c in row] for row in rows if any(c and str(c).strip() for c in row)]
+    if not raw:
+        return []
+    max_cols = max(len(r) for r in raw)
+    padded = [r + [""] * (max_cols - len(r)) for r in raw]
+    keep_cols = [c for c in range(max_cols) if any(r[c] for r in padded)]
+    if not keep_cols:
+        return []
+    compact = [[r[c] for c in keep_cols] for r in padded]
+    expanded: list[list[str]] = []
+    for row in compact:
+        splits = [cell.split("\n") if cell else [] for cell in row]
+        line_counts = {len(s) for s in splits if s}
+        if len(line_counts) == 1:
+            k = next(iter(line_counts))
+            if k >= 2:
+                for i in range(k):
+                    expanded.append([s[i].strip() if i < len(s) else "" for s in splits])
+                continue
+        expanded.append([clean_space(cell) for cell in row])
+    return expanded
+
+
 def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path: Path,
           ruled: bool,
           hmap: dict[int, tuple[list[str], list[tuple[float, list[str]]]]] | None = None
@@ -598,36 +1209,68 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
                         continue
                     try:
                         sheet = document.pages[page.number - 1]
-                        found = [(table, False) for table in sheet.find_tables()]
+                        found = [(table, False, False) for table in sheet.find_tables()]
+                        h_edges = getattr(sheet, "horizontal_edges", ()) or ()
+                        if len(h_edges) >= 3:
+                            for bt in sheet.find_tables(table_settings=_BOOKTABS):
+                                found.append((bt, True, True))
                         if sum(line.gaps for line in page.lines) >= MIN_TABULAR_GAPS:
                             # Columns set with nothing drawn around them: found where the words line up.
-                            found += [(table, True) for table in sheet.find_tables(table_settings=_UNRULED)]
+                            found += [(table, True, False) for table in sheet.find_tables(table_settings=_UNRULED)]
                     except Exception as exc:
                         builder.note(f"tables on page {page.number} could not be read: {type(exc).__name__}")
                         continue
                     order = 0
-                    for table, unruled in found:
-                        rows = [[cell for cell in row] for row in (table.extract() or []) if any(cell for cell in row)]
+                    for table, unruled, is_booktabs in found:
+                        x0, top, x1, bottom = table.bbox
+                        if is_booktabs:
+                            # Expand x-span to enclosing horizontal rules so rightmost header text is never clipped.
+                            rx0, rx1 = x0, x1
+                            for e in h_edges:
+                                ey = float(e.get("top", 0.0))
+                                if top - 6.0 <= ey <= bottom + 6.0 and (float(e["x1"]) - float(e["x0"])) >= 0.6 * (x1 - x0):
+                                    rx0 = min(rx0, float(e["x0"]))
+                                    rx1 = max(rx1, float(e["x1"]))
+                            if rx0 < x0 - 1.0 or rx1 > x1 + 1.0:
+                                cropped = sheet.crop((rx0, max(0.0, top - 2.0), rx1, min(sheet.height, bottom + 2.0)))
+                                re_found = cropped.find_tables(table_settings=_BOOKTABS)
+                                if re_found:
+                                    table = re_found[0]
+                                    x0, top, x1, bottom = table.bbox
+                            raw_rows = table.extract() or []
+                            rows = _normalize_booktabs_rows(raw_rows)
+                        else:
+                            rows = [[cell for cell in row] for row in (table.extract() or []) if any(cell for cell in row)]
                         if not _is_table(rows, unruled):
                             continue
-                        x0, top, x1, bottom = table.bbox
                         box = (x0, page.height - bottom, x1, page.height - top)
                         if any(_overlap(box, known) > 0.5 for known in table_boxes.get(page.number, [])):
                             continue  # the same table, found again another way
                         order += 1
                         table_boxes.setdefault(page.number, []).append(box)
+                        cap = _caption_near(page, box, kind="table")
+                        t_fields: dict[str, Any] = {"bbox": [round(value, 1) for value in box], "ruled": not unruled}
+                        t_sub = _extract_rf_substrate_specs(cap or "", rows)
+                        t_sp = _extract_rf_sparam_specs(cap or "", rows)
+                        if t_sub:
+                            t_fields["substrate_specs"] = t_sub
+                        if t_sp:
+                            t_fields["sparam_specs"] = t_sp
                         builder.add_table(f"p{page.number}:t{order}", rows, page=page.number,
-                                          caption=_caption_near(page, box),
-                                          fields={"bbox": [round(value, 1) for value in box], "ruled": not unruled},
+                                          caption=cap,
+                                          fields=t_fields,
                                           heading_path=_heading_at(hmap, page.number, box[3]))
                         tables += 1
         except Exception as exc:
             plumb_ok = False
             builder.note(f"tables could not be read (pdfplumber failed to open file): {type(exc).__name__}")
 
+    digitize_opt = bool(ctx.settings.get("digitize_pdf_figures", False))
     figures = saved = 0
     for page in pages:
         order = 0
+        matched_captions: set[str] = set()
+        page_curves: dict[str, Any] | None = None
         for picture in page.pictures:
             box, (width, height) = picture.box, picture.pixels
             area = (box[2] - box[0]) * (box[3] - box[1])
@@ -640,14 +1283,54 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
             if saved < MAX_SAVED_FIGURES and 0 < width * height <= MAX_IMAGE_PIXELS:
                 kept = _save_picture(ctx, page.number, order, picture)
                 saved += kept is not None
-            caption = _caption_near(page, box)
+            caption = _caption_near(page, box, kind="figure")
+            if caption:
+                matched_captions.add(caption)
             hpath = _heading_at(hmap, page.number, box[3])
             fig_fields: dict[str, Any] = {"bbox": [round(value, 1) for value in box], "pixels": [width, height], "image": kept}
             hints = _extract_rf_figure_hints(" ".join(piece for piece in (caption, *hpath) if piece))
             if hints is not None:
                 fig_fields["rf_figure_hints"] = hints
+            if digitize_opt:
+                if page_curves is None:
+                    try:
+                        page_curves = extract_pdf_figure_curves(path, page_no=page.number)
+                    except Exception as exc:
+                        page_curves = {"available": False, "reason": str(exc)}
+                fig_fields["curve_extraction"] = page_curves
             builder.add_figure(
                 f"p{page.number}:f{order}", caption=caption, page=page.number,
+                fields=fig_fields,
+                heading_path=hpath,
+            )
+            figures += 1
+        # Vector-plot caption fallback: emit figure assets when IEEE vector figures have no raster image.
+        for line in page.lines:
+            if line.running or not _FIG_CAPTION.match(line.text):
+                continue
+            cap_text = _expand_caption(page, line, box=None)
+            if cap_text in matched_captions or any(line.text in mc for mc in matched_captions):
+                continue
+            matched_captions.add(cap_text)
+            order += 1
+            hpath = _heading_at(hmap, page.number, line.box[3])
+            fig_fields = {
+                "bbox": [round(value, 1) for value in line.box],
+                "image": None,
+                "vector_plot": True,
+            }
+            hints = _extract_rf_figure_hints(" ".join(piece for piece in (cap_text, *hpath) if piece))
+            if hints is not None:
+                fig_fields["rf_figure_hints"] = hints
+            if digitize_opt:
+                if page_curves is None:
+                    try:
+                        page_curves = extract_pdf_figure_curves(path, page_no=page.number)
+                    except Exception as exc:
+                        page_curves = {"available": False, "reason": str(exc)}
+                fig_fields["curve_extraction"] = page_curves
+            builder.add_figure(
+                f"p{page.number}:f{order}", caption=cap_text, page=page.number,
                 fields=fig_fields,
                 heading_path=hpath,
             )
@@ -661,31 +1344,89 @@ def _is_table(rows: list[list[Any]], unruled: bool) -> bool:
     cells = [str(cell).strip() if cell is not None else "" for row in rows for cell in row]
     if len(rows) < (3 if unruled else 2) or not 2 <= width <= (12 if unruled else 60):
         return False
-    if sum(1 for cell in cells if cell) < (0.7 if unruled else 0.5) * len(cells):
+    fill_req = 0.6 if unruled else 0.5
+    if sum(1 for cell in cells if cell) < fill_req * len(cells):
         return False
     if unruled:
         lengths = sorted(len(cell) for cell in cells if cell)
         widths = [sum(1 for cell in row if cell is not None and str(cell).strip()) for row in rows]
-        # Columns found where words line up can be a two-column page, or a page of broken words. A
-        # table has short cells, about as many in every row, and more than one in each row.
-        if not lengths or lengths[len(lengths) // 2] > 40 or min(widths) < 2 or max(widths) - min(widths) > 1:
+        # Allow IEEE booktabs tables with sparse/merged header row (row 0) as long as data rows align.
+        data_widths = widths[1:] if len(rows) >= 3 and widths[0] >= 1 else widths
+        if not lengths or lengths[len(lengths) // 2] > 40 or min(data_widths) < 2 or max(data_widths) - min(data_widths) > 1:
             return False
     return True
 
 
-def _caption_near(page: Page, box: tuple[float, float, float, float]) -> str | None:
-    """The caption-like line just above or below a box on the same page, the nearest one."""
-    best: tuple[float, str] | None = None
+def _expand_caption(
+    page: Page,
+    anchor: Line,
+    box: tuple[float, float, float, float] | None,
+) -> str:
+    """Collect up to 3 continuation lines directly beneath a caption line."""
+    parts = [anchor.text]
+    prev = anchor
+    cap_above = box is not None and prev.box[1] >= box[3] - 2.0
+    col_left, col_right = anchor.box[0] - 40.0, anchor.box[2] + 40.0
+    if box is not None:
+        col_left = min(col_left, box[0] - 25.0)
+        col_right = max(col_right, box[2] + 25.0)
+    cands = sorted(
+        (ln for ln in page.lines if ln is not anchor and not ln.running and not ln.spaced),
+        key=lambda ln: (-ln.box[3], ln.box[0]),
+    )
+    for _step in range(3):
+        next_ln: Line | None = None
+        for ln in cands:
+            if ln.box[3] >= prev.box[1] + 1.0:
+                continue
+            gap = prev.box[1] - ln.box[3]
+            if gap > max(16.0, 2.2 * anchor.size):
+                break
+            if ln.box[2] < col_left or ln.box[0] > col_right:
+                continue
+            if abs(ln.size - anchor.size) > 1.8:
+                continue
+            if _CAPTION.match(ln.text) or _NUMBERED.match(ln.text):
+                continue
+            if cap_above and box is not None and ln.box[1] < box[3] - 2.0:
+                continue
+            if box is not None and _overlap(ln.box, box) > 0.25:
+                continue
+            next_ln = ln
+            break
+        if next_ln is None:
+            break
+        # Heuristic: avoid pulling ordinary running body sentences into a short title-style caption.
+        if len(anchor.text) <= 20 and len(next_ln.text) > 90:
+            break
+        if _SENTENCE_END.search(prev.text) and len(prev.text) > 25:
+            break
+        parts.append(next_ln.text)
+        prev = next_ln
+    return clip(" ".join(parts), 400)
+
+
+def _caption_near(
+    page: Page,
+    box: tuple[float, float, float, float],
+    *,
+    kind: str | None = None,
+) -> str | None:
+    """The caption-like line (with continuation lines) just above or below a box on the same page."""
+    pat = _TABLE_CAPTION if kind == "table" else (_FIG_CAPTION if kind == "figure" else _CAPTION)
+    best: tuple[float, Line] | None = None
     for line in page.lines:
         left, bottom, right, top = line.box
-        if not _CAPTION.match(line.text) or len(line.text) > 400:
+        if not pat.match(line.text) or len(line.text) > 400:
             continue
         if right < box[0] - 20 or left > box[2] + 20:
             continue
         gap = max(box[1] - top, bottom - box[3], 0.0)
         if gap <= CAPTION_REACH and (best is None or gap < best[0]):
-            best = (gap, line.text)
-    return best[1] if best else None
+            best = (gap, line)
+    if best is None and kind is not None:
+        return None
+    return _expand_caption(page, best[1], box) if best else None
 
 
 def _overlap(a: tuple[float, ...], b: tuple[float, ...]) -> float:

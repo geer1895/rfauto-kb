@@ -76,7 +76,7 @@ def _seed_asset(
 
 
 def test_version_is_080() -> None:
-    assert __version__ == "0.6.0"
+    assert __version__ == "0.7.0"
 
 
 def test_zero_optional_deps_import_and_mcp_56_parity() -> None:

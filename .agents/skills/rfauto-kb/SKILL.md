@@ -3,7 +3,7 @@ name: rfauto-kb
 description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, build Case Summaries, generate optimization acceleration plans, search S-parameter waveforms, and verify citations over CLI or MCP.
 ---
 
-# `rfauto-kb` (`design-kb`) Agent Skill (v0.6.0)
+# `rfauto-kb` (`design-kb`) Agent Skill (v0.7.0)
 
 ## Core Rules
 
@@ -48,7 +48,7 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> jacobian <template> [--band LO-HI] --json`
 - `dkb --home <lib> consolidate [<template>] --json`
 - `dkb --home <lib> nearest-eval <template> k=v ... --json`
-- `dkb --home <lib> wave-search --f-min F1 --f-max F2 [--s11-max DB] --json`
+- `dkb --home <lib> wave-search --f-min F1 --f-max F2 [--s11-max DB] [--min-coverage 0.8] [--allow-out-of-band] --json`
 - `dkb --home <lib> wave-features <asset_id> --json`
 - `dkb --home <lib> compare-curves <file_a> <file_b> [--suggest-rules] --json`
 - `dkb --home <lib> graph explain <src_id> <dst_id> --json`
