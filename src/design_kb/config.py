@@ -123,6 +123,8 @@ class IngestSettings:
     ansys_agent_read: bool = False
     # Optional rfauto-contract physics audit during S-parameter ingestion (defaults off).
     contract_check: bool = False
+    # Opt-in rasterization & curve digitization of PDF figures during scan (defaults off).
+    digitize_pdf_figures: bool = False
 
 
 @dataclass

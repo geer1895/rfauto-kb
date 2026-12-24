@@ -629,13 +629,22 @@ def test_e2e_agent_directory_ingestion_retrieval_and_ab_benchmark(tmp_path: Path
                     "id": "t-compare-parts",
                     "tool": "compare_parts",
                     "inputs": {"names": ["RO4350B", "FR4"]},
-                    "expect": {},
+                    "expect": {
+                        "fields_present": ["parts", "matrix", "metrics", "coverage", "derived"],
+                    },
                 },
                 {
                     "id": "t-wave-fingerprint",
                     "tool": "wave_fingerprint",
                     "inputs": {"target": str(proj / "sparam" / "wilkinson_2g4_good.s2p")},
-                    "expect": {},
+                    "expect": {
+                        "fields_present": [
+                            "fingerprint_summary", "derived", "port_pair", "source_file",
+                        ],
+                        "numeric_bounds": {
+                            "n_points": [5, 5],
+                        },
+                    },
                 },
                 {
                     "id": "t-wave-search-mask",
@@ -703,7 +712,7 @@ def test_e2e_agent_directory_ingestion_retrieval_and_ab_benchmark(tmp_path: Path
         assert all(h["coverage_ratio"] > 0.0 for h in mcp_w["hits"])
         assert "NDA_SECRET_TOKEN_9921" not in json.dumps(mcp_w)
 
-        # 3-arm Agent A/B benchmark: compact_kb > raw_docs > bare
+        # 3-arm Agent A/B pipeline contract test (MockAdapter checks wiring/citations/scoring, not real LLM lift).
         ab_task = ABTask(
             task_id="wilkinson-ro4350b-ab",
             template="wilkinson_power_divider",
@@ -726,12 +735,60 @@ def test_e2e_agent_directory_ingestion_retrieval_and_ab_benchmark(tmp_path: Path
         store.close()
 
 
-def test_v070_version_and_no_new_top_level_modules() -> None:
+def test_digitize_pdf_figures_config_wires_through_dkb_scan(tmp_path: Path) -> None:
+    """Enabling [ingest] digitize_pdf_figures = true via dkb.toml invalidates cache and runs during scan."""
+    from design_kb.config import LibraryConfig
+
+    docs_dir = tmp_path / "docs"
+    lib_home = tmp_path / "cfg_lib"
+    _build_ieee_two_col_pdf(docs_dir / "ieee_wilkinson.pdf")
+
+    runner = CliRunner()
+    assert runner.invoke(app, ["--home", str(lib_home), "init"]).exit_code == 0
+    assert runner.invoke(app, ["--home", str(lib_home), "root", "add", "docs", str(docs_dir)]).exit_code == 0
+    assert runner.invoke(app, ["--home", str(lib_home), "scan"]).exit_code == 0
+
+    store = Store.open(lib_home / "dkb.sqlite3")
+    try:
+        figs_off = store.conn.execute("SELECT fields_json FROM assets WHERE kind = 'figure'").fetchall()
+        assert len(figs_off) >= 1
+        assert all("curve_extraction" not in json.loads(r["fields_json"]) for r in figs_off)
+    finally:
+        store.close()
+
+    # Toggle via real dkb.toml [ingest] config (no ctx.settings bypass).
+    cfg_path = lib_home / "dkb.toml"
+    existing = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
+    if "digitize_pdf_figures" in existing:
+        updated = existing.replace("digitize_pdf_figures = false", "digitize_pdf_figures = true")
+    elif "[ingest]" in existing:
+        updated = existing.replace("[ingest]", "[ingest]\ndigitize_pdf_figures = true", 1)
+    else:
+        updated = existing.rstrip() + "\n\n[ingest]\ndigitize_pdf_figures = true\n"
+    cfg_path.write_text(updated, encoding="utf-8")
+    assert LibraryConfig.load(lib_home).ingest.digitize_pdf_figures is True
+
+    scan_on = runner.invoke(app, ["--home", str(lib_home), "scan"])
+    assert scan_on.exit_code == 0, scan_on.output
+
+    store = Store.open(lib_home / "dkb.sqlite3")
+    try:
+        figs_on = store.conn.execute("SELECT fields_json FROM assets WHERE kind = 'figure'").fetchall()
+        assert len(figs_on) >= 1
+        assert all("curve_extraction" in json.loads(r["fields_json"]) for r in figs_on)
+    finally:
+        store.close()
+
+
+def test_v070_version_and_no_new_top_level_modules(tmp_path: Path) -> None:
     assert __version__ == "0.7.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert parsed["project"]["version"] == "0.7.0"
     assert len(parsed["project"]["dependencies"]) == 2
+    # Assert no new top-level src/design_kb/*.py modules were added relative to baseline v0.6.0 (7ccf0ef).
+    current_top = {p.name for p in (REPO_ROOT / "src" / "design_kb").glob("*.py")}
+    assert len(current_top) == 87, f"Expected 87 top-level src/design_kb/*.py modules, got {len(current_top)}"
     # Quick sanity check that python -m design_kb works cleanly
     proc = subprocess.run(
         [sys.executable, "-m", "design_kb", "--help"],
@@ -741,8 +798,9 @@ def test_v070_version_and_no_new_top_level_modules() -> None:
         check=False,
     )
     assert proc.returncode == 0
-    # Ensure reportlab pdfkit helper still builds simple PDFs cleanly
-    _ = build_pdf(
-        Path(REPO_ROOT / ".test-tmp" / "noop_check.pdf"),
+    # Ensure reportlab pdfkit helper still builds simple PDFs cleanly (strictly inside tmp_path)
+    out_pdf = build_pdf(
+        tmp_path / "noop_check.pdf",
         [PdfPage(text=[Text(72, 700, "Simple check")])],
-    ) if (REPO_ROOT / ".test-tmp").is_dir() else None
+    )
+    assert out_pdf.is_file() and out_pdf.stat().st_size > 0

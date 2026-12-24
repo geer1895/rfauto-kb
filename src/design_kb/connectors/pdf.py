@@ -906,7 +906,10 @@ class PdfConnector:
     optional = ("pypdfium2", "pdfplumber", "pypdf", "rapidocr_onnxruntime", "docling")
     # The backend and its artifacts folder are read per file and recorded with it, so switching
     # the backend (or pointing it at a folder that now exists) has the PDFs read again.
-    settings = ("ocr", "ocr_max_pages", "ocr_max_pixels", "pdf_backend", "docling_artifacts_dir", "doc_budget_s")
+    settings = (
+        "ocr", "ocr_max_pages", "ocr_max_pixels", "pdf_backend",
+        "docling_artifacts_dir", "doc_budget_s", "digitize_pdf_figures",
+    )
 
     def accepts(self, path: Path) -> bool:
         return library("pypdfium2") is not None
