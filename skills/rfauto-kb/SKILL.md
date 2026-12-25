@@ -48,7 +48,7 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> jacobian <template> [--band LO-HI] --json`
 - `dkb --home <lib> consolidate [<template>] --json`
 - `dkb --home <lib> nearest-eval <template> k=v ... --json`
-- `dkb --home <lib> wave-search --f-min F1 --f-max F2 [--s11-max DB] [--min-coverage 0.8] [--allow-out-of-band] --json`
+- `dkb --home <lib> wave-search --f-min F1 --f-max F2 [--s11-max DB] [--min-coverage 0.8] [--allow-out-of-band] [--scale-invariant] [--reactance-sign inductive|capacitive] [--gamma-re RE --gamma-im IM [--gamma-radius R]] --json`
 - `dkb --home <lib> wave-features <asset_id> --json`
 - `dkb --home <lib> compare-curves <file_a> <file_b> [--suggest-rules] --json`
 - `dkb --home <lib> graph explain <src_id> <dst_id> --json`
