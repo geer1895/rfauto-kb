@@ -4,6 +4,23 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.9.0 - 2026-12-25
+
+Contract `§46 C-090KB-12M`: keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full 3-way MCP parity exact (`56 == 56 == 56`), and strictly **87** top-level `src/design_kb/*.py` modules:
+
+### Added, Fixed & Removed
+
+- **`.rfpack.zip` Receipt Ingestion & Cleanup (`connectors/rfauto_helm.py`, `family_exchange.py`)**: ingests `load_pull_receipt.json` and `layout_ports.json` (plus standalone sidecar triggers), removes dead `_RFPACK_V3_OPTIONAL_KEYS`, promotes scalar metrics and `f0_ghz` from `hb_receipt`/`load_pull_receipt`/`farfield`/`thermal_drift` into `fields["metrics"]`, `fields["f0_ghz"]`, and FTS text, and emits `sensitivity_ranking` drafts from `hb_receipt["layout_adjoint_gradients"]`. Preserves `manifest.schema_version = "1.0"`.
+- **PCB Substrate, SMD Connectivity & Clean-Room IPC-2581 Rev B/C XML (`connectors/pcb.py`, `store.py`)**: parses numeric `er`/`tan_delta`/`h_mm` into `fields["substrate"]`, adds `"pcb"` to `FACET_KINDS`, preserves pad-to-net SMD connectivity, trace widths, and vias, and adds pure-stdlib clean-room `parse_ipc2581_pcb` / `extract_ipc2581_pcb` with unit normalization to mm and XXE rejection.
+- **Helm Tier Parity (`service.py`, `dimensionless.py`)**: adds `"helm"` and `"rfauto-helm"` to `_TIER_ORDER` and `_REAL_SOLVERS`.
+- **Unit-Aware Numeric RF Constraints in Hybrid RRF (`search.py`)**: extracts unit-aware frequency/S11/RL/S21/BW/Q/`er` constraints from free-text queries and fuses matching `design_facets` / `waveform_features` hits via RRF with `struct_rank` X-ray attribution.
+- **Unified Buckingham-Pi Cold-Start Priors (`prior_export.py`, `plugins/rfauto.py`)**: moves Buckingham-Pi cross-band cold-start fallback into `prior_export.build_prior_spec` and removes duplicated logic from `plugins/rfauto.py`.
+- **Hammerstad-Jensen Constant-Z0 Scaling (`dimensionless.py`)**: adds `hammerstad_jensen_z0`, `hammerstad_jensen_u_for_z0`, and `hammerstad_jensen_scale_u` to scale microstrip widths across `eps_r` changes at constant `Z0` (instead of raw `W/h`).
+- **Phase-Aware Waveform Search (`waveforms.py`)**: adds `phase_aware` and `s11_phase_rad` support in `search_by_curve` using wrapped angular RMSE against stored `s11_phase_rad` BLOBs (honestly falling back to magnitude-only when phase is missing).
+- **Band-Normalized Rational Fingerprint Comparison (`rational_fingerprint.py`)**: adds `normalize_band=True` to `compare_rational_fingerprints` comparing pole/zero frequencies normalized by dominant `f0`.
+- **Contract CLI Wrapper (`contract_bridge.py`)**: adds `audit_rfpack()` wrapping `rfauto-contract rfpack-inspect --json` with graceful absence fallback.
+- **Stratified & LOBO Evaluation (`eval.py`, `eval_tasks.py`)**: adds `by_query_class` stratified metrics in `evaluate()` and `run_tasks()`, plus `evaluate_lobo_analogs()` leave-one-band-out cross-band projection evaluation.
+
 ## 0.8.0 - 2026-12-25
 
 Contract `§42 C-080KB-RFEXAM`: keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full 3-way MCP parity exact (`56 == 56 == 56`), and strictly **87** top-level `src/design_kb/*.py` modules:

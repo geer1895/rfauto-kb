@@ -25,7 +25,7 @@ _BULKY = (
 )
 _MAX_LIST = 12
 _TIER_ORDER = {"hfss": 0.0, "openems": 0.0, "ads": 0.0, "comsol": 0.0, "elmer": 0.0,
-               "mixed": 0.5, "unknown": 1.0}
+               "helm": 0.0, "rfauto-helm": 0.0, "mixed": 0.5, "unknown": 1.0}
 
 
 def _trim(value: Any, depth: int = 0) -> Any:

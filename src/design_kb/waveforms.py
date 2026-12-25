@@ -1930,21 +1930,37 @@ def _describe_hint_node(
     }
 
 
+def _wrapped_phase_diff_rad(a: float, b: float) -> float:
+    """Shortest signed angular distance between two angles in radians ([-pi, pi])."""
+    return math.atan2(math.sin(a - b), math.cos(a - b))
+
+
 def search_by_curve(
     store: Store,
     query_freqs_hz: Sequence[float],
     *,
     s11_db: Sequence[float] | None = None,
     s21_db: Sequence[float] | None = None,
+    s11_phase_rad: Sequence[float] | None = None,
+    phase_aware: bool = False,
+    phase_weight: float = 0.25,
     kind: str = "similar",
     n_ports: int | None = None,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    """Search stored waveforms by L2/RMSE similarity to a query curve."""
+    """Search stored waveforms by L2/RMSE similarity to a query curve.
+
+    When ``phase_aware=True`` and ``s11_phase_rad`` is provided, wrapped phase
+    distance (radians) against stored ``s11_phase_rad`` BLOBs is blended into
+    the similarity score using ``phase_weight`` in ``[0, 1]``. Candidates
+    missing stored phase fall back honestly to magnitude-only scoring with
+    ``phase_compared=False``.
+    """
     if kind not in ("similar", "diagnose"):
         raise ValueError(f"unsupported search kind: {kind!r} (expected 'similar' or 'diagnose')")
     if limit <= 0:
         return []
+    eff_phase_weight = max(0.0, min(1.0, float(phase_weight)))
 
     freqs_list = list(query_freqs_hz)
     if len(freqs_list) < 2:
@@ -1958,6 +1974,26 @@ def search_by_curve(
         if cleaned is not None:
             xs_hz, ys_db, ys_pwr = cleaned
             query_channels[ch_name] = ([x / 1e9 for x in xs_hz], ys_db, ys_pwr)
+
+    q_phase: tuple[list[float], list[float], list[float]] | None = None
+    if phase_aware and s11_phase_rad is not None and len(s11_phase_rad) == len(freqs_list):
+        pxs: list[float] = []
+        pcos: list[float] = []
+        psin: list[float] = []
+        for f_raw, p_raw in zip(freqs_list, s11_phase_rad, strict=True):
+            fv = _to_finite_float(f_raw)
+            pv = _to_finite_float(p_raw)
+            if fv is not None and pv is not None:
+                pxs.append(fv / 1e9)
+                pcos.append(math.cos(pv))
+                psin.append(math.sin(pv))
+        if len(pxs) >= 2:
+            paired = sorted(zip(pxs, pcos, psin, strict=True), key=lambda item: item[0])
+            q_phase = (
+                [p[0] for p in paired],
+                [p[1] for p in paired],
+                [p[2] for p in paired],
+            )
 
     if not query_channels:
         return []
@@ -2029,7 +2065,50 @@ def search_by_curve(
         rmse_db = _rmse(eval_a, eval_b, np=np)
         if not math.isfinite(rmse_db):
             continue
-        score = 1.0 / (1.0 + rmse_db / _SIMILARITY_SCALE_DB)
+        mag_score = 1.0 / (1.0 + rmse_db / _SIMILARITY_SCALE_DB)
+        score = mag_score
+        phase_compared = False
+        phase_rmse_rad: float | None = None
+        if q_phase is not None and eff_phase_weight > 0.0 and row["s11_phase_rad"] is not None:
+            c_phase_vals = decode_f32(row["s11_phase_rad"])
+            if c_phase_vals and len(c_phase_vals) >= 2:
+                c_pxs = _linspace(cand_lo, cand_hi, len(c_phase_vals))
+                c_segs = _finite_segments(c_pxs, c_phase_vals)
+                q_pxs, q_pcos, q_psin = q_phase
+                p_sq_diffs: list[float] = []
+                for seg_x, seg_p in c_segs:
+                    if len(seg_x) < 2:
+                        continue
+                    ov_p_lo = max(q_pxs[0], seg_x[0])
+                    ov_p_hi = min(q_pxs[-1], seg_x[-1])
+                    if ov_p_hi <= ov_p_lo:
+                        continue
+                    n_p_eval = max(16, min(DEFAULT_BINS, max(int(row["n_bins"]), len(q_pxs))))
+                    p_grid = _linspace(ov_p_lo, ov_p_hi, n_p_eval)
+                    qc_s = _linear_resample(q_pxs, q_pcos, p_grid, np=np)
+                    qs_s = _linear_resample(q_pxs, q_psin, p_grid, np=np)
+                    c_cos = [math.cos(v) for v in seg_p]
+                    c_sin = [math.sin(v) for v in seg_p]
+                    cc_s = _linear_resample(seg_x, c_cos, p_grid, np=np)
+                    cs_s = _linear_resample(seg_x, c_sin, p_grid, np=np)
+                    for qcr, qsr, ccr, csr in zip(qc_s, qs_s, cc_s, cs_s, strict=True):
+                        if all(math.isfinite(x) for x in (qcr, qsr, ccr, csr)):
+                            ang_q = math.atan2(qsr, qcr)
+                            ang_c = math.atan2(csr, ccr)
+                            d = _wrapped_phase_diff_rad(ang_q, ang_c)
+                            p_sq_diffs.append(d * d)
+                if p_sq_diffs:
+                    phase_rmse_rad = math.sqrt(sum(p_sq_diffs) / len(p_sq_diffs))
+                    phase_score = max(0.0, 1.0 - phase_rmse_rad / math.pi)
+                    score = (1.0 - eff_phase_weight) * mag_score + eff_phase_weight * phase_score
+                    phase_compared = True
+                    if "s11_phase_rad" not in compared:
+                        compared.append("s11_phase_rad")
+        if q_phase is not None and eff_phase_weight > 0.0 and not phase_compared:
+            # Uniform phase prior over [-pi, pi]: E[1 - |d|/pi] = 0.5 so verified phase
+            # matches rank above missing-phase curves, which rank above anti-phase mismatches.
+            score = (1.0 - eff_phase_weight) * mag_score + eff_phase_weight * 0.5
+
         q_span = q_max_ghz - q_min_ghz
         overlap_ratio = min(1.0, (ov_hi_best - ov_lo_best) / q_span) if q_span > 0 else 0.0
 
@@ -2047,6 +2126,10 @@ def search_by_curve(
             "meta": _load_meta(row["meta_json"]),
             "derived": True,
         }
+        if phase_aware:
+            item["phase_compared"] = phase_compared
+            item["phase_rmse_rad"] = round(phase_rmse_rad, 4) if phase_rmse_rad is not None else None
+            item["mag_score"] = round(mag_score, 6)
         results.append(item)
 
     results.sort(key=lambda item: (-item["score"], item["rmse_db"], item["asset_id"]))

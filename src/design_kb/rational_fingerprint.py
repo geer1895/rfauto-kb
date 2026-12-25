@@ -495,8 +495,15 @@ def _ratio_similarity(a: float, b: float) -> float | None:
 def compare_rational_fingerprints(
     fp_a: dict[str, Any],
     fp_b: dict[str, Any],
+    *,
+    normalize_band: bool = False,
 ) -> dict[str, Any]:
-    """Compute a dimensionless similarity score in ``[0, 1]`` between two fingerprints."""
+    """Compute a dimensionless similarity score in ``[0, 1]`` between two fingerprints.
+
+    When ``normalize_band=True``, pole and zero frequencies are normalized by each
+    fingerprint's dominant mode frequency ``f0`` so equivalent topologies operating
+    at scaled frequency bands (e.g., 2.4 GHz vs 10 GHz) compare directly.
+    """
     sum_a = fp_a.get("fingerprint_summary") or {}
     sum_b = fp_b.get("fingerprint_summary") or {}
 
@@ -524,6 +531,8 @@ def compare_rational_fingerprints(
         return {
             "similarity": None,
             "skip_reason": "missing_dominant_mode",
+            "normalized_band": bool(normalize_band),
+            "freq_scale_ratio": None,
             "components": {
                 "freq_similarity": None,
                 "q_similarity": None,
@@ -535,7 +544,38 @@ def compare_rational_fingerprints(
             "is_health_verdict": False,
         }
 
-    freq_sim = _ratio_similarity(fa_f, fb_f)
+    scale_a = fa_f if normalize_band else 1.0
+    scale_b = fb_f if normalize_band else 1.0
+    freq_scale_ratio = round(fb_f / fa_f, 6)
+
+    def _valid_pole_freqs(fp: dict[str, Any], scale: float) -> list[float]:
+        out: list[float] = []
+        for p in fp.get("poles") or []:
+            raw_p = p.get("f0_hz") if isinstance(p, dict) else None
+            if raw_p is None or isinstance(raw_p, bool):
+                continue
+            try:
+                fpz = float(raw_p)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(fpz) and fpz > 0.0:
+                out.append(fpz / scale)
+        out.sort()
+        return out
+
+    if normalize_band:
+        poles_a = _valid_pole_freqs(fp_a, scale_a)
+        poles_b = _valid_pole_freqs(fp_b, scale_b)
+        if poles_a and poles_b:
+            pair_p = min(len(poles_a), len(poles_b))
+            p_ratios = [_ratio_similarity(poles_a[i], poles_b[i]) for i in range(pair_p)]
+            p_valid = [r for r in p_ratios if r is not None]
+            freq_sim = (sum(p_valid) / len(p_valid)) if p_valid else 1.0
+        else:
+            freq_sim = 1.0
+    else:
+        freq_sim = _ratio_similarity(fa_f, fb_f)
+
     q_a = sum_a.get("dominant_q")
     q_b = sum_b.get("dominant_q")
     q_sim = (
@@ -544,7 +584,7 @@ def compare_rational_fingerprints(
         else None
     )
 
-    def _valid_zero_freqs(fp: dict[str, Any]) -> list[float]:
+    def _valid_zero_freqs(fp: dict[str, Any], scale: float) -> list[float]:
         out: list[float] = []
         for z in fp.get("zeros") or []:
             raw_z = z.get("f_zero_hz") if isinstance(z, dict) else None
@@ -555,12 +595,12 @@ def compare_rational_fingerprints(
             except (TypeError, ValueError):
                 continue
             if math.isfinite(fz) and fz > 0.0:
-                out.append(fz)
+                out.append(fz / scale)
         out.sort()
         return out
 
-    zeros_a = _valid_zero_freqs(fp_a)
-    zeros_b = _valid_zero_freqs(fp_b)
+    zeros_a = _valid_zero_freqs(fp_a, scale_a)
+    zeros_b = _valid_zero_freqs(fp_b, scale_b)
     nz_a, nz_b = len(zeros_a), len(zeros_b)
     if nz_a == 0 and nz_b == 0:
         zero_count_sim = 1.0
@@ -595,6 +635,8 @@ def compare_rational_fingerprints(
     return {
         "similarity": round(score, 6) if score is not None else None,
         "skip_reason": None if score is not None else "insufficient_overlap",
+        "normalized_band": bool(normalize_band),
+        "freq_scale_ratio": freq_scale_ratio,
         "components": {
             "freq_similarity": round(freq_sim, 6) if freq_sim is not None else None,
             "q_similarity": round(q_sim, 6) if q_sim is not None else None,

@@ -416,6 +416,9 @@ def build_prior_spec(
     band_ghz: list[float] | None = None,
     f0_ghz: float | None = None,
     substrate: str | None = None,
+    er: float | None = None,
+    h_mm: float | None = None,
+    enable_pi_cold_start: bool = True,
     fidelity: str | None = None,
     allow_fake: bool = False,
     include_unverified: bool = False,
@@ -713,12 +716,90 @@ def build_prior_spec(
     )
     map_elites_meta["n_nda_excluded"] = n_nda_excluded + n_neg_nda
 
-    return {
+    cross_band_projected = False
+    pi_projection: dict[str, Any] | None = None
+    fallback_flag = bool(derived["fallback"])
+    notes_out = list(enriched.get("notes") or [])
+
+    # Unified cold-start fallback: when exact band/substrate yields no recorded search bounds,
+    # project isomorphic analogs via dispersive Buckingham-Pi (Hammerstad-Jensen + Kirschning-Jansen).
+    if enable_pi_cold_start and not optuna_search_space and (f0_ghz is not None or band_ghz is not None):
+        from .dimensionless import resolve_substrate_constants, search_buckingham_pi_analogs
+
+        target_f0 = float(f0_ghz) if _is_num(f0_ghz) else None
+        if target_f0 is None and band_ghz and len(band_ghz) == 2 and _is_num(band_ghz[0]) and _is_num(band_ghz[1]):
+            target_f0 = 0.5 * (float(band_ghz[0]) + float(band_ghz[1]))
+        raw_er = float(er) if _is_num(er) else None
+        raw_h = float(h_mm) if _is_num(h_mm) else None
+        target_er, target_h, _sub_src = resolve_substrate_constants(
+            substrate, er=raw_er, h_mm=raw_h
+        )
+        if target_f0 is not None and target_er is not None:
+            pi_res = search_buckingham_pi_analogs(
+                store,
+                template=template_family,
+                target_f0_ghz=float(target_f0),
+                target_er=float(target_er),
+                target_h_mm=target_h,
+                top_k=max(1, int(top_k)),
+                allow_fake=bool(allow_fake),
+            )
+            if pi_res["projected_starting_ranges"]:
+                cross_band_projected = True
+                fallback_flag = True
+                pi_projection = {
+                    "derived_method": pi_res["derived_method"],
+                    "query": pi_res["query"],
+                    "returned_count": pi_res["returned_count"],
+                }
+                for pname, span in pi_res["projected_starting_ranges"].items():
+                    lo = float(span["min_mm"])
+                    hi = float(span["max_mm"])
+                    if lo >= hi:
+                        mid = float(span["median_mm"])
+                        lo, hi = mid * 0.85, mid * 1.15
+                    if lo < hi:
+                        optuna_search_space[pname] = {
+                            "type": "float",
+                            "low": round(lo, 6),
+                            "high": round(hi, 6),
+                            "cross_band_projected": True,
+                        }
+                for analog in pi_res["analogs"][: max(1, int(n_diverse_seeds))]:
+                    proj_seed = {
+                        pk: float(pinfo["value_mm"])
+                        for pk, pinfo in (analog.get("projected_params") or {}).items()
+                        if _is_num(pinfo.get("value_mm"))
+                    }
+                    if proj_seed:
+                        diverse_seeds.append({
+                            "asset_id": analog.get("asset_id"),
+                            "run_id": analog.get("run_id"),
+                            "fidelity_tier": analog.get("fidelity_tier"),
+                            "cost": None,
+                            "params": proj_seed,
+                            "metrics": None,
+                            "cross_band_projected": True,
+                        })
+                pi_cites = [
+                    {"claim": f"Projected Buckingham-Pi analog {aid}", "asset_id": aid}
+                    for aid in (pi_res.get("citations") or [])
+                ]
+                if not citations:
+                    citations = pi_cites
+                notes_out.append(
+                    "cold-start fallback projected bounds via dispersive Buckingham-Pi "
+                    "(Hammerstad-Jensen + Kirschning-Jansen); verify in EM solver"
+                )
+
+    result: dict[str, Any] = {
         "template_family": template_family,
         "derived": True,
+        "not_a_solver_result": True,
         "derived_method": "empirical_prior_from_recorded_runs",
         "bounds_method": derived["method"],
-        "fallback": derived["fallback"],
+        "fallback": fallback_flag,
+        "cross_band_projected": cross_band_projected,
         "stats": derived["stats"],
         "optuna_search_space": optuna_search_space,
         "pibo_priors": pibo_priors,
@@ -737,5 +818,8 @@ def build_prior_spec(
         "negative_priors": negative_priors,
         "sources": derived["sources"],
         "citations": citations,
-        "notes": enriched.get("notes") or [],
+        "notes": notes_out,
     }
+    if pi_projection is not None:
+        result["pi_projection"] = pi_projection
+    return result

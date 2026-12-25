@@ -471,6 +471,252 @@ def _prune_alias_terms(
     return " ".join(ranked[:max_keep])
 
 
+_RF_UNIT_SCALE_GHZ = {
+    "hz": 1e-9,
+    "khz": 1e-6,
+    "mhz": 1e-3,
+    "ghz": 1.0,
+}
+_RF_FREQ_RANGE_RE = re.compile(
+    r"(?<![a-z0-9.])(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|khz|hz)\b",
+    re.IGNORECASE,
+)
+_RF_FREQ_SINGLE_RE = re.compile(
+    r"(?<![a-z0-9.])(\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(ghz|mhz|khz|hz)\b",
+    re.IGNORECASE,
+)
+_RF_S11_RE = re.compile(
+    r"\bs11\s*(<=|>=|<|>|=)\s*(-?\d+(?:\.\d+)?)\s*(?:db)?\b",
+    re.IGNORECASE,
+)
+_RF_RL_RE = re.compile(
+    r"\b(?:return\s*loss|rl)\s*(>=|>|<=|<|=)\s*(\d+(?:\.\d+)?)\s*(?:db)?\b",
+    re.IGNORECASE,
+)
+_RF_S21_RE = re.compile(
+    r"\bs21\s*(<=|>=|<|>|=)\s*(-?\d+(?:\.\d+)?)\s*(?:db)?\b",
+    re.IGNORECASE,
+)
+_RF_BW_RE = re.compile(
+    r"\b(?:f?bw|bandwidth)\s*(>=|>|<=|<|=)\s*(\d+(?:\.\d+)?)\s*(%|pct|ghz|mhz)?\b",
+    re.IGNORECASE,
+)
+_RF_Q_RE = re.compile(
+    r"\bq(?:_?l|loaded)?\s*(>=|>|<=|<|=)\s*(\d+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+_RF_ER_RE = re.compile(
+    r"\b(?:er|eps_r|dk)\s*(=|<=|>=|<|>)\s*(\d+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_rf_numeric_constraints(query_text: str | None) -> dict[str, Any]:
+    """Parse unit-aware numeric RF constraints from free-text queries (pure stdlib)."""
+    text = (query_text or "").strip()
+    if not text:
+        return {}
+    constraints: dict[str, Any] = {}
+    range_match = _RF_FREQ_RANGE_RE.search(text)
+    if range_match:
+        lo_raw = float(range_match.group(1))
+        hi_raw = float(range_match.group(2))
+        scale = _RF_UNIT_SCALE_GHZ[range_match.group(3).lower()]
+        lo_g, hi_g = min(lo_raw, hi_raw) * scale, max(lo_raw, hi_raw) * scale
+        if hi_g > 0.0:
+            constraints["f_range_ghz"] = (lo_g, hi_g)
+            constraints["f_ghz"] = 0.5 * (lo_g + hi_g)
+    else:
+        f_match = _RF_FREQ_SINGLE_RE.search(text)
+        if f_match:
+            val_g = float(f_match.group(1)) * _RF_UNIT_SCALE_GHZ[f_match.group(2).lower()]
+            if val_g > 0.0:
+                constraints["f_ghz"] = val_g
+
+    s11_m = _RF_S11_RE.search(text)
+    if s11_m:
+        constraints["s11_db"] = (s11_m.group(1), float(s11_m.group(2)))
+    else:
+        rl_m = _RF_RL_RE.search(text)
+        if rl_m:
+            op = rl_m.group(1)
+            inv_op = {">=": "<=", ">": "<", "<=": ">=", "<": ">", "=": "="}[op]
+            constraints["s11_db"] = (inv_op, -abs(float(rl_m.group(2))))
+
+    s21_m = _RF_S21_RE.search(text)
+    if s21_m:
+        constraints["s21_db"] = (s21_m.group(1), float(s21_m.group(2)))
+
+    bw_m = _RF_BW_RE.search(text)
+    if bw_m:
+        op, val, unit = bw_m.group(1), float(bw_m.group(2)), (bw_m.group(3) or "%").lower()
+        if unit in ("%", "pct"):
+            constraints["bw_pct"] = (op, val)
+        elif unit in ("ghz", "mhz"):
+            constraints["bw_ghz"] = (op, val * _RF_UNIT_SCALE_GHZ[unit])
+
+    q_m = _RF_Q_RE.search(text)
+    if q_m:
+        constraints["q_loaded"] = (q_m.group(1), float(q_m.group(2)))
+
+    er_m = _RF_ER_RE.search(text)
+    if er_m:
+        constraints["er"] = (er_m.group(1), float(er_m.group(2)))
+
+    return constraints
+
+
+def _cmp_num(actual: float, op: str, target: float) -> bool:
+    if op == "<=":
+        return actual <= target
+    if op == "<":
+        return actual < target
+    if op == ">=":
+        return actual >= target
+    if op == ">":
+        return actual > target
+    return abs(actual - target) <= max(1e-6, 0.02 * abs(target))
+
+
+def _structured_rf_rank(
+    store: Store,
+    constraints: dict[str, Any],
+    *,
+    allowed_ids: set[str] | None = None,
+    limit: int = 60,
+    exclude_nda: bool = True,
+) -> list[tuple[str, float]]:
+    """Rank ``design_facets`` and ``waveform_features`` rows matching unit-aware RF constraints."""
+    if not constraints or limit <= 0:
+        return []
+    nda_blocked: set[str] = set()
+    if exclude_nda:
+        try:
+            from .causal_graph import nda_asset_ids
+
+            nda_blocked = nda_asset_ids(store)
+        except Exception:
+            nda_blocked = set()
+
+    rows_by_id: dict[str, dict[str, Any]] = {}
+    try:
+        for row in store.conn.execute(
+            "SELECT df.asset_id, df.f_min_ghz, df.f_max_ghz, df.bw_pct, "
+            "df.s11_max_db, df.s11_min_db, df.s21_min_db, df.er, "
+            "wf.f_res_ghz, wf.s11_min_db AS wf_s11_min_db, wf.fbw_10db_pct, "
+            "wf.q_loaded, wf.s21_min_db AS wf_s21_min_db "
+            "FROM design_facets df "
+            "LEFT JOIN waveform_features wf ON wf.asset_id = df.asset_id"
+        ).fetchall():
+            aid = str(row["asset_id"])
+            if aid in nda_blocked or (allowed_ids is not None and aid not in allowed_ids):
+                continue
+            rows_by_id[aid] = dict(row)
+    except Exception:
+        pass
+
+    try:
+        for row in store.conn.execute(
+            "SELECT asset_id, f_res_ghz, s11_min_db AS wf_s11_min_db, "
+            "fbw_10db_pct, q_loaded, s21_min_db AS wf_s21_min_db "
+            "FROM waveform_features"
+        ).fetchall():
+            aid = str(row["asset_id"])
+            if aid in rows_by_id or aid in nda_blocked or (allowed_ids is not None and aid not in allowed_ids):
+                continue
+            rows_by_id[aid] = dict(row)
+    except Exception:
+        pass
+
+    if not rows_by_id:
+        return []
+
+    scored: list[tuple[str, float]] = []
+    total_checks = 0
+    for key in ("f_range_ghz", "f_ghz", "s11_db", "s21_db", "bw_pct", "bw_ghz", "q_loaded", "er"):
+        if key in constraints:
+            if key == "f_ghz" and "f_range_ghz" in constraints:
+                continue
+            total_checks += 1
+    if total_checks <= 0:
+        return []
+
+    for aid, r in rows_by_id.items():
+        pts = 0.0
+        f_lo = r.get("f_min_ghz")
+        f_hi = r.get("f_max_ghz")
+        f_res = r.get("f_res_ghz")
+        if "f_range_ghz" in constraints:
+            q_lo, q_hi = constraints["f_range_ghz"]
+            if f_lo is not None and f_hi is not None and float(f_hi) >= q_lo and float(f_lo) <= q_hi:
+                pts += 1.0
+            elif f_res is not None and q_lo <= float(f_res) <= q_hi:
+                pts += 1.0
+        elif "f_ghz" in constraints:
+            q_f = constraints["f_ghz"]
+            if f_lo is not None and f_hi is not None:
+                c_lo, c_hi = float(f_lo), float(f_hi)
+                if c_lo <= q_f <= c_hi:
+                    pts += 1.0
+                else:
+                    center = 0.5 * (c_lo + c_hi)
+                    if center > 0.0:
+                        rel = abs(q_f - center) / max(center, q_f)
+                        if rel <= 0.25:
+                            pts += max(0.0, 1.0 - rel / 0.25)
+            elif f_res is not None and float(f_res) > 0.0:
+                rel = abs(q_f - float(f_res)) / max(float(f_res), q_f)
+                if rel <= 0.25:
+                    pts += max(0.0, 1.0 - rel / 0.25)
+
+        if "s11_db" in constraints:
+            op, tgt = constraints["s11_db"]
+            cand = r.get("s11_max_db") if op in ("<=", "<") else r.get("s11_min_db")
+            if cand is None:
+                cand = r.get("wf_s11_min_db")
+            if cand is None:
+                cand = r.get("s11_min_db")
+            if cand is not None and _cmp_num(float(cand), op, tgt):
+                pts += 1.0
+
+        if "s21_db" in constraints:
+            op, tgt = constraints["s21_db"]
+            cand = r.get("s21_min_db") if r.get("s21_min_db") is not None else r.get("wf_s21_min_db")
+            if cand is not None and _cmp_num(float(cand), op, tgt):
+                pts += 1.0
+
+        if "bw_pct" in constraints:
+            op, tgt = constraints["bw_pct"]
+            cand = r.get("bw_pct") if r.get("bw_pct") is not None else r.get("fbw_10db_pct")
+            if cand is not None and _cmp_num(float(cand), op, tgt):
+                pts += 1.0
+
+        if "bw_ghz" in constraints:
+            op, tgt = constraints["bw_ghz"]
+            if f_lo is not None and f_hi is not None:
+                bw_g = max(0.0, float(f_hi) - float(f_lo))
+                if _cmp_num(bw_g, op, tgt):
+                    pts += 1.0
+
+        if "q_loaded" in constraints:
+            op, tgt = constraints["q_loaded"]
+            cand = r.get("q_loaded")
+            if cand is not None and _cmp_num(float(cand), op, tgt):
+                pts += 1.0
+
+        if "er" in constraints:
+            op, tgt = constraints["er"]
+            cand = r.get("er")
+            if cand is not None and _cmp_num(float(cand), op, tgt):
+                pts += 1.0
+
+        if pts > 0.0:
+            scored.append((aid, round(pts / total_checks, 6)))
+
+    scored.sort(key=lambda item: (-item[1], item[0]))
+    return scored[:limit]
+
+
 def _classify_query_weights(query_text: str) -> tuple[float, float, float, float]:
     """Query-type adaptive RRF weights: ``(w_word, w_vec, w_alias_word, w_alias_vec)``.
 
@@ -2264,6 +2510,7 @@ def _hybrid_search_impl(
         return hits, total
 
     t_exp = time.perf_counter() if _xray is not None else 0.0
+    rf_constraints = _extract_rf_numeric_constraints(query.text)
     expansion = expand_terms(query.text, extra_groups=extra_synonyms) if expand else None
     expanded_terms = list(expansion.added_terms) if expansion and expansion.added_terms else []
     alias_text = " ".join(expanded_terms) if expanded_terms else ""
@@ -2273,16 +2520,56 @@ def _hybrid_search_impl(
     has_vectors = encoder is not None and store.vector_count(encoder.name) > 0
     if mode == "word" or (mode == "auto" and not has_vectors):
         t0 = time.perf_counter() if _xray is not None else 0.0
+        allowed_w = matching_asset_ids(store, query) if rf_constraints else None
+        struct_w = (
+            _structured_rf_rank(
+                store,
+                rf_constraints,
+                allowed_ids=allowed_w,
+                limit=max(max(query.limit + query.offset, 1) * 2, 60),
+                exclude_nda=query.exclude_nda,
+            )
+            if rf_constraints
+            else []
+        )
         hits, total = _word_page(store, query, alias_text, _fts_meta=fts_meta)
+        if struct_w:
+            w_by_id = {h["asset_id"]: h for h in hits}
+            s_by_id = dict(struct_w)
+            w_votes: dict[str, float] = {}
+            for pos, h in enumerate(hits):
+                cov = float(h["coverage"]) if h.get("coverage") is not None else 1.0
+                w_votes[h["asset_id"]] = w_votes.get(h["asset_id"], 0.0) + (1.6 * (cov ** 2)) / (60 + pos + 1)
+            for pos, (aid, sc) in enumerate(struct_w):
+                w_votes[aid] = w_votes.get(aid, 0.0) + (0.9 * float(sc)) / (60 + pos + 1)
+            ordered = sorted(w_votes.items(), key=lambda item: -item[1])
+            n_t = len(match_terms(query.text))
+            fused_hits: list[dict[str, Any]] = []
+            for aid, sc in ordered[: query.limit]:
+                if aid in w_by_id:
+                    item = dict(w_by_id[aid])
+                    item["score"] = round(sc, 6)
+                    if aid in s_by_id:
+                        item["rf_constraint_score"] = s_by_id[aid]
+                    fused_hits.append(item)
+                else:
+                    item = _hit_from_asset(store, aid, query.text, score=sc, terms=n_t, mode="hybrid")
+                    if item is not None:
+                        item["rf_constraint_score"] = s_by_id[aid]
+                        fused_hits.append(item)
+            hits = fused_hits
+            total = max(total, len(ordered))
         if _xray is not None:
             stages_ms["word_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
             stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
+            struct_rank_map = {aid: idx for idx, (aid, _sc) in enumerate(struct_w, start=1)}
             _xray.update({
                 "query": query.text,
                 "mode": "word",
                 "fts_stage": (fts_meta or {}).get("fts_stage", "full"),
                 **({"fts_narrow_terms": fts_meta["fts_narrow_terms"]} if fts_meta and "fts_narrow_terms" in fts_meta else {}),
-                "weights": {"word": 1.0, "vec": 0.0, "alias_word": 0.0, "alias_vec": 0.0, "sparse": 0.0},
+                **({"rf_constraints": rf_constraints} if rf_constraints else {}),
+                "weights": {"word": 1.0, "vec": 0.0, "alias_word": 0.0, "alias_vec": 0.0, "sparse": 0.0, "struct": 0.9 if struct_w else 0.0},
                 "expanded_aliases": expanded_terms,
                 "pruned_aliases": [],
                 "stages_ms": stages_ms,
@@ -2298,6 +2585,7 @@ def _hybrid_search_impl(
                         "vec_sim": None,
                         "alias_word_rank": None,
                         "alias_vec_rank": None,
+                        "struct_rank": struct_rank_map.get(h["asset_id"]),
                         "sparse_score": None,
                         "colbert_score": None,
                         "rrf_score": 0.0,
@@ -2443,7 +2731,17 @@ def _hybrid_search_impl(
         if _xray is not None:
             stages_ms["sparse_ms"] = round((time.perf_counter() - t_sp) * 1000.0, 3)
 
-    if not vec_ranked and not alias_vec and not sparse_ranked and effective_reranker is None:
+    struct_ranked: list[tuple[str, float]] = []
+    if rf_constraints:
+        struct_ranked = _structured_rf_rank(
+            store,
+            rf_constraints,
+            allowed_ids=allowed,
+            limit=pool,
+            exclude_nda=query.exclude_nda,
+        )
+
+    if not vec_ranked and not alias_vec and not sparse_ranked and not struct_ranked and effective_reranker is None:
         hits = fold_copies(store, word_hits)[query.offset : query.offset + query.limit]
         if _xray is not None:
             stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
@@ -2490,6 +2788,7 @@ def _hybrid_search_impl(
         + [hit["asset_id"] for hit in alias_hits]
         + [aid for aid, _sim in alias_vec]
         + ([aid for aid, _sc in sparse_ranked] if sparse_ranked else [])
+        + ([aid for aid, _sc in struct_ranked] if struct_ranked else [])
     )
     texts_map = _asset_texts(store, all_ids)
     # Copies marked by the near-duplicate pass fold into one candidate, whichever list they came from.
@@ -2499,6 +2798,7 @@ def _hybrid_search_impl(
     awh_dedup = _dedupe_items(alias_hits, lambda h: h["asset_id"], texts_map, clusters)
     avec_dedup = _dedupe_items(alias_vec, lambda item: item[0], texts_map, clusters)
     sp_dedup = _dedupe_items(sparse_ranked, lambda item: item[0], texts_map, clusters) if sparse_ranked else []
+    st_dedup = _dedupe_items(struct_ranked, lambda item: item[0], texts_map, clusters) if struct_ranked else []
 
     word_by_id = {hit["asset_id"]: hit for hit in wh_dedup}
     cov_by_id = {
@@ -2528,6 +2828,9 @@ def _hybrid_search_impl(
     if sp_dedup:
         for pos, (aid, _sc) in enumerate(sp_dedup):
             votes[aid] = votes.get(aid, 0.0) + 0.6 / (60 + pos + 1)
+    if st_dedup:
+        for pos, (aid, sc) in enumerate(st_dedup):
+            votes[aid] = votes.get(aid, 0.0) + (1.1 * float(sc)) / (60 + pos + 1)
     fused_raw = sorted(votes.items(), key=lambda item: -item[1])
     fused = _dedupe_items(fused_raw, lambda item: item[0], texts_map, clusters)
     if _xray is not None:
@@ -2868,6 +3171,7 @@ def _hybrid_search_impl(
         vec_rank_map = {aid: idx for idx, (aid, _s) in enumerate(vec_dedup, start=1)}
         alias_word_rank_map = {h["asset_id"]: idx for idx, h in enumerate(awh_dedup, start=1)}
         alias_vec_rank_map = {aid: idx for idx, (aid, _s) in enumerate(avec_dedup, start=1)}
+        struct_rank_map = {aid: idx for idx, (aid, _s) in enumerate(st_dedup, start=1)}
         sparse_score_map = dict(sp_dedup)
         rrf_map = dict(fused)
         candidates: list[dict[str, Any]] = []
@@ -2885,6 +3189,7 @@ def _hybrid_search_impl(
                 "vec_sim": sim_by_id.get(aid),
                 "alias_word_rank": alias_word_rank_map.get(aid),
                 "alias_vec_rank": alias_vec_rank_map.get(aid),
+                "struct_rank": struct_rank_map.get(aid),
                 "sparse_score": sparse_score_map.get(aid),
                 "colbert_score": round(rr_val, 4) if (using_colbert and rr_val is not None) else None,
                 "rrf_score": round(rrf_map.get(aid, 0.0), 6),
@@ -2901,12 +3206,14 @@ def _hybrid_search_impl(
             "mode": "hybrid",
             "fts_stage": (fts_meta or {}).get("fts_stage", "full"),
             **({"fts_narrow_terms": fts_meta["fts_narrow_terms"]} if fts_meta and "fts_narrow_terms" in fts_meta else {}),
+            **({"rf_constraints": rf_constraints} if rf_constraints else {}),
             "weights": {
                 "word": w_word,
                 "vec": w_vec,
                 "alias_word": w_alias_word,
                 "alias_vec": w_alias_vec,
                 "sparse": 0.6 if use_sparse else 0.0,
+                "struct": 1.1 if st_dedup else 0.0,
             },
             "expanded_aliases": expanded_terms,
             "pruned_aliases": pruned_alias_terms,

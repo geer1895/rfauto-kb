@@ -34,23 +34,15 @@ _RFPACK_V2_OPTIONAL_KEYS = (
     "calibration_profile",
     "causal_receipt",
 )
-_RFPACK_V3_OPTIONAL_KEYS = (
-    "formal_proof",
-    "si_pi_com",
-    "pdn_signoff",
-    "xparam_nonlinear",
-    "quantum_epr",
-    "multiphysics_stress",
-    "multipactor_margin",
-    "hil_measurement",
-    "merkle_lineage",
-    "tapeout_certificate",
-)
 _RFPACK_RECEIPT_OPTIONAL_KEYS = (
     "hb_receipt",
+    "load_pull_receipt",
+    "layout_ports",
     "poynting_audit",
 )
-_STRICT_RECEIPT_KEYS = frozenset({"hb_receipt", "calibration_profile", "poynting_audit"})
+_STRICT_RECEIPT_KEYS = frozenset(
+    {"hb_receipt", "load_pull_receipt", "calibration_profile", "poynting_audit"}
+)
 _OPTIONAL_RFPACK_FILES = (
     "accuracy_certificate",
     "contract_report",
@@ -63,7 +55,6 @@ _OPTIONAL_RFPACK_FILES = (
     "geometry_spec",
     *_RFPACK_V2_OPTIONAL_KEYS,
     *_RFPACK_RECEIPT_OPTIONAL_KEYS,
-    *_RFPACK_V3_OPTIONAL_KEYS,
 )
 
 
@@ -175,6 +166,168 @@ def _extract_ranking(params_block: Any) -> list[dict[str, Any]]:
         )
     ranked.sort(key=lambda item: (-(item["max_abs_dS"] if item["max_abs_dS"] is not None else -1.0), item["param"]))
     return ranked
+
+
+def _extract_hb_adjoint_ranking(grad_block: Any) -> list[dict[str, Any]]:
+    if not isinstance(grad_block, Mapping):
+        return []
+    ranked: list[dict[str, Any]] = []
+    for name, entry in grad_block.items():
+        if isinstance(entry, Mapping):
+            sensitivities: dict[str, float] = {}
+            max_abs = -1.0
+            for k, v in entry.items():
+                fv = _finite_float(v)
+                if fv is not None:
+                    sensitivities[str(k)] = fv
+                    if abs(fv) > max_abs:
+                        max_abs = abs(fv)
+            if not sensitivities:
+                continue
+            ranked.append(
+                {
+                    "param": str(name),
+                    "max_abs_grad": max_abs,
+                    **sensitivities,
+                }
+            )
+        else:
+            fv = _finite_float(entry)
+            if fv is not None:
+                ranked.append(
+                    {
+                        "param": str(name),
+                        "grad": fv,
+                        "max_abs_grad": abs(fv),
+                    }
+                )
+    ranked.sort(key=lambda item: (-float(item["max_abs_grad"]), item["param"]))
+    return ranked
+
+
+def _build_hb_adjoint_gradients_draft(
+    hb_receipt: Mapping[str, Any],
+    *,
+    template: str,
+    tier: str,
+    title: str,
+    locator: str,
+    source_name: str,
+) -> AssetDraft | None:
+    grad_block = hb_receipt.get("layout_adjoint_gradients")
+    ranking = _extract_hb_adjoint_ranking(grad_block)
+    if not ranking:
+        return None
+    f0_ghz = _finite_float(hb_receipt.get("f0_ghz"))
+    if f0_ghz is None:
+        fund_hz = _finite_float(hb_receipt.get("fund_freq_hz") or hb_receipt.get("f0_hz"))
+        if fund_hz is not None and fund_hz > 0:
+            f0_ghz = round(fund_hz / 1e9, 6)
+    top_names = [item["param"] for item in ranking[:10]]
+    fields: dict[str, Any] = {
+        "template_family": template or None,
+        "schema_version": str(hb_receipt.get("schema_version") or "1.0"),
+        "provenance": "hb_layout_adjoint_helm",
+        "derived": False,
+        "not_a_solver_result": False,
+        "f0_ghz": f0_ghz,
+        "params": redact(dict(grad_block)) if isinstance(grad_block, Mapping) else {},
+        "ranking": ranking,
+        "fidelity_tier": tier,
+        "real_solver": tier != "fake",
+    }
+    text = " ".join(
+        part
+        for part in (
+            title,
+            template,
+            "hb_receipt",
+            "layout_adjoint_gradients",
+            "hb_layout_adjoint_helm",
+            *top_names,
+        )
+        if part
+    )
+    return AssetDraft(
+        kind="sensitivity_ranking",
+        title=title,
+        locator=locator,
+        text=text,
+        fields=fields,
+        tags=["rfauto", "rfauto_helm", "hb_receipt", "layout_adjoint_gradients", "sensitivity_ranking"],
+        level=Level.PARSED,
+        evidence={"file": source_name},
+    )
+
+
+def _promote_rfpack_metrics(
+    extracted_files: Mapping[str, Any],
+    fields: dict[str, Any],
+    text_parts: list[str],
+) -> None:
+    """Promote scalar metrics and ``f0_ghz`` from receipts into ``fields['metrics']`` and FTS text."""
+    metrics: dict[str, Any] = (
+        dict(fields["metrics"]) if isinstance(fields.get("metrics"), Mapping) else {}
+    )
+    promoted_keys = ("hb_receipt", "load_pull_receipt", "farfield", "thermal_drift")
+    f0_candidates: list[float] = []
+    skip_keys = frozenset({"schema_version", "layout_adjoint_gradients", "harmonics", "spectrum", "schema"})
+
+    def _absorb(section: str, payload: Mapping[str, Any]) -> None:
+        text_parts.append(section)
+        for key, val in payload.items():
+            key_s = str(key)
+            if key_s in skip_keys:
+                continue
+            key_low = key_s.lower()
+            if isinstance(val, bool):
+                metrics.setdefault(key_s, val)
+                continue
+            fv = _finite_float(val)
+            if fv is not None:
+                metrics.setdefault(key_s, fv)
+                if key_low in ("f0_ghz", "freq_ghz", "f0_nominal_ghz", "center_ghz") and fv > 0:
+                    f0_candidates.append(fv)
+                elif key_low in ("f0_hz", "fund_freq_hz", "freq_hz") and fv > 0:
+                    f0_candidates.append(round(fv / 1e9, 6))
+                if len(text_parts) < 96:
+                    text_parts.append(f"{key_s} {fv:g}")
+            elif isinstance(val, Mapping) and section == "load_pull_receipt" and key_low in (
+                "opt_pae", "opt_pout", "best_pae", "best_pout", "optimal_load",
+            ):
+                for sk, sv in val.items():
+                    sfv = _finite_float(sv)
+                    if sfv is not None:
+                        flat_k = f"{key_s}_{sk}"
+                        metrics.setdefault(flat_k, sfv)
+                        if len(text_parts) < 96:
+                            text_parts.append(f"{flat_k} {sfv:g}")
+
+    for sec in promoted_keys:
+        payload = extracted_files.get(sec)
+        if isinstance(payload, Mapping):
+            _absorb(sec, payload)
+
+    lp = extracted_files.get("layout_ports")
+    if isinstance(lp, Mapping):
+        text_parts.append("layout_ports")
+        ports_raw = lp.get("ports")
+        if isinstance(ports_raw, (list, tuple)):
+            fields.setdefault("n_ports", len(ports_raw))
+            for p_item in ports_raw[:16]:
+                if isinstance(p_item, Mapping) and p_item.get("name"):
+                    text_parts.append(str(p_item["name"]))
+                elif isinstance(p_item, str) and p_item.strip():
+                    text_parts.append(p_item.strip())
+        elif lp.get("n_ports") is not None:
+            n_p = _finite_float(lp.get("n_ports"))
+            if n_p is not None and n_p > 0:
+                fields.setdefault("n_ports", int(n_p))
+
+    if metrics:
+        fields["metrics"] = metrics
+    if fields.get("f0_ghz") is None and f0_candidates:
+        fields["f0_ghz"] = f0_candidates[0]
 
 
 def _is_helm_run_json(data: Any) -> bool:
@@ -467,16 +620,13 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "thermal_drift": redact(dict(extracted_files["thermal_drift"])) if "thermal_drift" in extracted_files else None,
         "calibration_profile": redact(dict(extracted_files["calibration_profile"])) if "calibration_profile" in extracted_files else None,
         "hb_receipt": redact(dict(extracted_files["hb_receipt"])) if "hb_receipt" in extracted_files else None,
+        "load_pull_receipt": redact(dict(extracted_files["load_pull_receipt"])) if "load_pull_receipt" in extracted_files else None,
+        "layout_ports": redact(dict(extracted_files["layout_ports"])) if "layout_ports" in extracted_files else None,
         "poynting_audit": redact(dict(extracted_files["poynting_audit"])) if "poynting_audit" in extracted_files else None,
         "causal_receipt": redact(dict(extracted_files["causal_receipt"])) if "causal_receipt" in extracted_files else None,
         "optional_file_sha256": optional_file_sha256,
         "v2_keys_present": [k for k in _RFPACK_V2_OPTIONAL_KEYS if k in extracted_files],
-        "v3_keys_present": [k for k in _RFPACK_V3_OPTIONAL_KEYS if k in extracted_files],
     }
-    for v3_key in _RFPACK_V3_OPTIONAL_KEYS:
-        summary[v3_key] = (
-            redact(dict(extracted_files[v3_key])) if v3_key in extracted_files else None
-        )
 
     fields: dict[str, Any] = {
         "run_id": f"rfpack:{Path(source_name).stem}",
@@ -508,7 +658,6 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "geometry_spec",
         *_RFPACK_V2_OPTIONAL_KEYS,
         *_RFPACK_RECEIPT_OPTIONAL_KEYS,
-        *_RFPACK_V3_OPTIONAL_KEYS,
     ):
         if summary.get(extra_key) is not None:
             fields[extra_key] = summary[extra_key]
@@ -548,6 +697,9 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         *active_plugins,
         *summary["present_files"],
     ]
+    _promote_rfpack_metrics(extracted_files, fields, text_parts)
+    if fields.get("f0_ghz") is not None:
+        text_parts.append(f"f0_ghz {fields['f0_ghz']:g}")
     bundle_draft = AssetDraft(
         kind="design_run",
         title=f"{Path(source_name).name} · rfpack",
@@ -568,16 +720,59 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
                 source_name=str(raw_files.get("gradients") or "gradients.json"),
             )
         )
+    hb_receipt = extracted_files.get("hb_receipt")
+    if isinstance(hb_receipt, Mapping) and hb_receipt.get("layout_adjoint_gradients"):
+        hb_grad_draft = _build_hb_adjoint_gradients_draft(
+            hb_receipt,
+            template=template,
+            tier=tier,
+            title=f"{Path(source_name).name} · hb layout adjoint gradients",
+            locator="rfpack:hb_layout_adjoint_gradients",
+            source_name=str(raw_files.get("hb_receipt") or "hb_receipt.json"),
+        )
+        if hb_grad_draft is not None:
+            drafts.append(hb_grad_draft)
     return summary, drafts
 
 
+def _build_sidecar_receipt_draft(
+    receipt_key: str,
+    data: Mapping[str, Any],
+    *,
+    title: str,
+    locator: str,
+    source_name: str,
+) -> AssetDraft:
+    template = str(data.get("case") or data.get("template_family") or data.get("template") or "").strip()
+    fields: dict[str, Any] = {
+        "run_shape": f"rfauto_helm_{receipt_key}",
+        "template_family": template or None,
+        "channel": "rfauto-helm",
+        "fidelity_tier": "helm",
+        "real_solver": True,
+        receipt_key: redact(dict(data)),
+    }
+    text_parts = [title, template, "rfauto-helm", receipt_key]
+    _promote_rfpack_metrics({receipt_key: data}, fields, text_parts)
+    return AssetDraft(
+        kind="design_run",
+        title=title,
+        locator=locator,
+        text=" ".join(part for part in text_parts if part),
+        fields=fields,
+        tags=["rfauto", "rfauto_helm", receipt_key, *([template] if template else [])],
+        level=Level.PARSED,
+        evidence={"file": source_name},
+    )
+
+
 class RfautoHelmConnector:
-    """Connector for ``rfauto-helm`` ``run.json``, ``gradients.json``, and ``.rfpack.zip``."""
+    """Connector for ``rfauto-helm`` ``run.json``, ``gradients.json``, receipts, and ``.rfpack.zip``."""
 
     id = "rfauto_helm"
     version = "1"
     extensions = ("zip",)
-    triggers = ("run.json", "gradients.json")
+    triggers = ("run.json", "gradients.json", "load_pull_receipt.json", "layout_ports.json")
 
     def accepts(self, path: Path) -> bool:
         target = Path(path)
@@ -590,6 +785,9 @@ class RfautoHelmConnector:
         if name == "gradients.json":
             data, err = load_json(target)
             return not err and _is_helm_gradients_json(data)
+        if name in ("load_pull_receipt.json", "layout_ports.json"):
+            data, err = load_json(target)
+            return not err and isinstance(data, Mapping)
         return False
 
     def extract(self, ctx: ExtractContext) -> list[AssetDraft]:
@@ -627,6 +825,18 @@ class RfautoHelmConnector:
                     data,
                     title=f"{folder_label} · exact adjoint gradients",
                     locator="helm_gradients",
+                    source_name=target.name,
+                )
+            ]
+        if name in ("load_pull_receipt.json", "layout_ports.json"):
+            receipt_key = name[:-5]
+            folder_label = target.parent.name or target.name
+            return [
+                _build_sidecar_receipt_draft(
+                    receipt_key,
+                    data,
+                    title=f"{folder_label} · {receipt_key}",
+                    locator=f"helm_{receipt_key}",
                     source_name=target.name,
                 )
             ]

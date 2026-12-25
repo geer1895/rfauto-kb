@@ -279,19 +279,131 @@ def _outline(root: list) -> list[float] | None:
 def _board(root: list) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
     footprints = _kids(root, "footprint", "module")
     nets, layers = _nets(root), _layers(root)
+    net_names_by_id: dict[str, str] = {}
+    for net in _kids(root, "net"):
+        words = _args(net)
+        if len(words) > 1 and words[1]:
+            net_names_by_id[words[0]] = words[1][:120]
+
     placed: list[dict[str, Any]] = []
+    pad_to_net: list[dict[str, Any]] = []
     for footprint in footprints:
         reference = _property(footprint, "Reference", "reference")
         if not reference:
             continue  # a logo or a mounting hole: placed, but there is no part to look up by it
         names = _args(footprint)
-        placed.append({
+        fp_pads: list[dict[str, Any]] = []
+        for pad_node in _kids(footprint, "pad"):
+            p_args = _args(pad_node)
+            pad_num = p_args[0][:40] if p_args else ""
+            pad_type = p_args[1][:40] if len(p_args) > 1 else ""
+            net_nodes = _kids(pad_node, "net")
+            net_id: str | None = None
+            net_name = ""
+            if net_nodes:
+                nw = _args(net_nodes[0])
+                if nw:
+                    net_id = nw[0]
+                    net_name = nw[1][:120] if len(nw) > 1 else net_names_by_id.get(nw[0], "")
+            size_nodes = _kids(pad_node, "size")
+            pad_size = [_number(w) for w in _args(size_nodes[0])[:2]] if size_nodes else None
+            layer_nodes = _kids(pad_node, "layers")
+            pad_layers = _args(layer_nodes[0])[:8] if layer_nodes else []
+            pad_entry: dict[str, Any] = {
+                "pad": pad_num,
+                "type": pad_type,
+                "net": net_name,
+            }
+            if net_id is not None:
+                pad_entry["net_id"] = _number(net_id)
+            if pad_size:
+                pad_entry["size_mm"] = pad_size
+            if pad_layers:
+                pad_entry["layers"] = pad_layers
+            if len(fp_pads) < 128:
+                fp_pads.append(pad_entry)
+            if pad_type.lower() == "smd" or net_name:
+                if len(pad_to_net) < MAX_NAMES:
+                    conn_entry: dict[str, Any] = {
+                        "reference": reference[:80],
+                        "pad": pad_num,
+                        "type": pad_type,
+                        "net": net_name,
+                    }
+                    if pad_layers:
+                        conn_entry["layers"] = pad_layers
+                    pad_to_net.append(conn_entry)
+        placed_entry: dict[str, Any] = {
             "reference": reference[:80],
             "value": (_property(footprint, "Value", "value") or "")[:200],
             "footprint": (names[0] if names else "")[:120],
             "layer": _value(footprint, "layer"),
             "at": [_number(word) for word in _args(_kids(footprint, "at")[0])[:3]] if _kids(footprint, "at") else None,
-        })
+        }
+        if fp_pads:
+            placed_entry["pads"] = fp_pads
+        placed.append(placed_entry)
+
+    # Extract copper segments (trace widths / layers) and vias.
+    segments = _kids(root, "segment")
+    trace_widths_set: set[float] = set()
+    trace_layers_set: set[str] = set()
+    trace_samples: list[dict[str, Any]] = []
+    for seg in segments:
+        w_val = _number(_value(seg, "width"))
+        layer_val = _value(seg, "layer") or ""
+        net_raw = _value(seg, "net")
+        net_label = net_names_by_id.get(net_raw, net_raw) if net_raw is not None else ""
+        if isinstance(w_val, (int, float)) and not isinstance(w_val, bool) and w_val > 0:
+            trace_widths_set.add(round(float(w_val), 6))
+        if layer_val:
+            trace_layers_set.add(layer_val[:60])
+        if len(trace_samples) < MAX_NAMES:
+            s_entry: dict[str, Any] = {}
+            if isinstance(w_val, (int, float)) and not isinstance(w_val, bool):
+                s_entry["width_mm"] = float(w_val)
+            if layer_val:
+                s_entry["layer"] = layer_val[:60]
+            if net_label:
+                s_entry["net"] = net_label[:120]
+            if s_entry:
+                trace_samples.append(s_entry)
+    trace_widths_mm = sorted(trace_widths_set)
+
+    via_nodes = _kids(root, "via")
+    via_drills_set: set[float] = set()
+    via_sizes_set: set[float] = set()
+    via_items: list[dict[str, Any]] = []
+    for via in via_nodes:
+        sz = _number(_value(via, "size"))
+        dr = _number(_value(via, "drill"))
+        at_nodes = _kids(via, "at")
+        at_xy = [_number(w) for w in _args(at_nodes[0])[:2]] if at_nodes else None
+        layer_nodes = _kids(via, "layers")
+        v_layers = _args(layer_nodes[0])[:8] if layer_nodes else []
+        net_raw = _value(via, "net")
+        net_label = net_names_by_id.get(net_raw, net_raw) if net_raw is not None else ""
+        if isinstance(dr, (int, float)) and not isinstance(dr, bool) and dr > 0:
+            via_drills_set.add(round(float(dr), 6))
+        if isinstance(sz, (int, float)) and not isinstance(sz, bool) and sz > 0:
+            via_sizes_set.add(round(float(sz), 6))
+        if len(via_items) < MAX_NAMES:
+            v_entry: dict[str, Any] = {}
+            if at_xy:
+                v_entry["at"] = at_xy
+            if isinstance(sz, (int, float)) and not isinstance(sz, bool):
+                v_entry["size_mm"] = float(sz)
+            if isinstance(dr, (int, float)) and not isinstance(dr, bool):
+                v_entry["drill_mm"] = float(dr)
+            if v_layers:
+                v_entry["layers"] = v_layers
+            if net_label:
+                v_entry["net"] = net_label[:120]
+            if v_entry:
+                via_items.append(v_entry)
+    via_drill_sizes_mm = sorted(via_drills_set)
+    via_sizes_mm = sorted(via_sizes_set)
+
     derived: dict[str, Any] = {
         "method": _COUNTED + "; outline_bbox_mm, outline_width_mm and outline_height_mm are the smallest and the "
                   "largest of the points written on Edge.Cuts items (start, mid, end, centre, polygon corners): "
@@ -304,6 +416,7 @@ def _board(root: list) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]
         derived |= {"outline_bbox_mm": box, "outline_width_mm": round(box[2] - box[0], 4),
                     "outline_height_mm": round(box[3] - box[1], 4)}
     stackup = _stackup(root)
+    substrate: dict[str, Any] | None = None
     if stackup:
         derived["n_stackup_layers"] = len(stackup)
         derived["n_copper_layers"] = sum(
@@ -312,14 +425,69 @@ def _board(root: list) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]
         derived["n_dielectric_layers"] = sum(
             1 for layer in stackup if "core" in str(layer.get("type", "")).lower()
             or "prepreg" in str(layer.get("type", "")).lower()
+            or "dielectric" in str(layer.get("name", "")).lower()
         )
-    fields = {
+        for layer in stackup:
+            ltype = str(layer.get("type", "")).lower()
+            lname = str(layer.get("name", "")).lower()
+            is_diel = "core" in ltype or "prepreg" in ltype or "dielectric" in lname or "epsilon_r" in layer
+            if not is_diel:
+                continue
+            cand_sub: dict[str, Any] = {}
+            if layer.get("material"):
+                cand_sub["name"] = str(layer["material"])[:60]
+            elif layer.get("name"):
+                cand_sub["name"] = str(layer["name"])[:60]
+            er_num = _number(layer.get("epsilon_r"))
+            if isinstance(er_num, (int, float)) and not isinstance(er_num, bool) and er_num > 0:
+                cand_sub["er"] = float(er_num)
+            tan_num = _number(layer.get("loss_tangent"))
+            if isinstance(tan_num, (int, float)) and not isinstance(tan_num, bool) and tan_num >= 0:
+                cand_sub["tan_delta"] = float(tan_num)
+            h_num = _number(layer.get("thickness"))
+            if isinstance(h_num, (int, float)) and not isinstance(h_num, bool) and h_num > 0:
+                cand_sub["h_mm"] = float(h_num)
+            if any(k in cand_sub for k in ("er", "tan_delta", "h_mm")):
+                substrate = cand_sub
+                break
+
+    if segments:
+        derived["n_segments"] = len(segments)
+        if trace_widths_mm:
+            derived["trace_widths_mm"] = trace_widths_mm
+    if via_nodes:
+        derived["n_vias"] = len(via_nodes)
+        if via_drill_sizes_mm:
+            derived["via_drill_sizes_mm"] = via_drill_sizes_mm
+
+    fields: dict[str, Any] = {
         "format": "KiCad board", **_stated(root), "title_block": _title_block(root), "layers": layers,
         "stackup": stackup,
         "footprints": [{"reference": part["reference"], "value": part["value"]} for part in placed[:MAX_NAMES]],
         "nets": nets[:MAX_NAMES], "derived": derived,
     }
-    names = [*fields["title_block"].values(), *(layer["name"] for layer in layers), *nets,
+    if substrate is not None:
+        fields["substrate"] = substrate
+    if pad_to_net:
+        fields["pad_to_net"] = pad_to_net
+    if segments:
+        fields["traces"] = {
+            "n_segments": len(segments),
+            "trace_widths_mm": trace_widths_mm,
+            "min_trace_width_mm": trace_widths_mm[0] if trace_widths_mm else None,
+            "max_trace_width_mm": trace_widths_mm[-1] if trace_widths_mm else None,
+            "layers": sorted(trace_layers_set),
+            "segments": trace_samples,
+        }
+    if via_nodes:
+        fields["vias"] = {
+            "n_vias": len(via_nodes),
+            "drill_sizes_mm": via_drill_sizes_mm,
+            "sizes_mm": via_sizes_mm,
+            "items": via_items,
+        }
+    sub_names = [substrate["name"]] if (substrate and substrate.get("name")) else []
+    names = [*fields["title_block"].values(), *(layer["name"] for layer in layers), *sub_names, *nets,
              *(f"{part['reference']} {part['value']}".strip() for part in placed)]
     return fields, placed, names
 
@@ -624,3 +792,374 @@ def _components(rec: FileRecord, parts: list[dict[str, Any]], prefix: str, sourc
             fields={**base, **part}, tags=["component", rec.ext], level=Level.PARSED, method="deterministic",
             evidence={"source": source}, parent="root",
         )
+
+
+# ----------------------------------------------------------- IPC-2581 Rev B/C XML
+_IPC_UNIT_TO_MM = {
+    "mm": 1.0,
+    "millimeter": 1.0,
+    "millimeters": 1.0,
+    "mil": 0.0254,
+    "mils": 0.0254,
+    "inch": 25.4,
+    "inches": 25.4,
+    "in": 25.4,
+    "micron": 0.001,
+    "microns": 0.001,
+    "um": 0.001,
+    "cm": 10.0,
+}
+
+
+def _xml_local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _xml_attrs_ci(elem: ElementTree.Element) -> dict[str, str]:
+    return {k.lower(): v.strip() for k, v in elem.attrib.items() if v is not None and v.strip()}
+
+
+def _to_mm(raw: Any, unit: str = "mm") -> float | None:
+    val = _number(str(raw)) if raw is not None else None
+    if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(float(val)):
+        return None
+    factor = _IPC_UNIT_TO_MM.get((unit or "mm").strip().lower(), 1.0)
+    return round(float(val) * factor, 6)
+
+
+def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
+    """Clean-room stdlib parser for IPC-2581 Rev B/C XML PCB exchange files.
+
+    Extracts board metadata, numeric dielectric ``substrate`` (``er``,
+    ``tan_delta``, ``h_mm``), stackup layers, pad-to-net SMD connectivity,
+    trace widths, vias, impedance constraints, components, and nets.
+    Rejects ``<!ENTITY`` declarations before XML parsing.
+    """
+    if not data or not data.strip():
+        raise ValueError("IPC-2581 file could not be read: the file is empty")
+    if _ENTITY.search(data):
+        raise ValueError("IPC-2581 file declares XML entities: refused")
+    root = ElementTree.fromstring(data)
+    root_tag = _xml_local(root.tag)
+    if root_tag.lower() != "ipc-2581":
+        raise ValueError(f"IPC-2581 file could not be read: unexpected root element <{root_tag}>")
+
+    root_attrs = _xml_attrs_ci(root)
+    revision = root_attrs.get("revision") or None
+
+    # Default coordinate unit from <CadHeader units="..."/>.
+    default_unit = "mm"
+    for elem in root.iter():
+        if _xml_local(elem.tag).lower() == "cadheader":
+            u = _xml_attrs_ci(elem).get("units")
+            if u and u.lower() in _IPC_UNIT_TO_MM:
+                default_unit = u.lower()
+                break
+
+    board_name = ""
+    layer_meta: dict[str, dict[str, str]] = {}
+    spec_props: dict[str, dict[str, Any]] = {}
+    impedances: list[dict[str, Any]] = []
+    line_descs: dict[str, float] = {}
+
+    for elem in root.iter():
+        tag = _xml_local(elem.tag).lower()
+        attrs = _xml_attrs_ci(elem)
+        if tag in ("ecad", "step", "board", "design") and not board_name:
+            board_name = attrs.get("name") or attrs.get("stepname") or ""
+        elif tag == "layer":
+            lname = attrs.get("name") or ""
+            if lname:
+                meta = layer_meta.setdefault(lname, {})
+                if attrs.get("layerfunction") or attrs.get("type"):
+                    meta["type"] = attrs.get("layerfunction") or attrs["type"]
+                if attrs.get("material"):
+                    meta["material"] = attrs["material"]
+        elif tag == "linedesc" and attrs.get("id"):
+            w_mm = _to_mm(attrs.get("linewidth") or attrs.get("width"), attrs.get("units") or default_unit)
+            if w_mm is not None and w_mm > 0:
+                line_descs[attrs["id"]] = w_mm
+        elif tag == "spec":
+            sname = attrs.get("name") or ""
+            info: dict[str, Any] = {}
+            for child in elem.iter():
+                ctag = _xml_local(child.tag).lower()
+                ca = _xml_attrs_ci(child)
+                if ctag == "dielectric":
+                    for k in ("material", "dielectricmaterial"):
+                        if ca.get(k):
+                            info["material"] = ca[k][:80]
+                    for k in ("er", "dk", "dielectricconstant", "permittivity"):
+                        num = _number(ca.get(k))
+                        if isinstance(num, (int, float)) and not isinstance(num, bool) and num > 0:
+                            info["er"] = float(num)
+                    for k in ("tan_delta", "tandelta", "df", "losstangent", "dissipationfactor"):
+                        num = _number(ca.get(k))
+                        if isinstance(num, (int, float)) and not isinstance(num, bool) and num >= 0:
+                            info["tan_delta"] = float(num)
+                    if ca.get("thickness"):
+                        h_val = _to_mm(ca["thickness"], ca.get("units") or default_unit)
+                        if h_val is not None and h_val > 0:
+                            info["h_mm"] = h_val
+                elif ctag == "property":
+                    ptxt = (ca.get("text") or ca.get("name") or "").lower()
+                    pval = ca.get("value") or ca.get("comment") or ""
+                    punit = ca.get("propertyunit") or ca.get("unit") or default_unit
+                    if not pval:
+                        continue
+                    if ptxt in ("er", "dk", "dielectricconstant", "permittivity"):
+                        num = _number(pval)
+                        if isinstance(num, (int, float)) and not isinstance(num, bool) and num > 0:
+                            info["er"] = float(num)
+                    elif ptxt in ("df", "tandelta", "tan_delta", "losstangent", "dissipationfactor"):
+                        num = _number(pval)
+                        if isinstance(num, (int, float)) and not isinstance(num, bool) and num >= 0:
+                            info["tan_delta"] = float(num)
+                    elif ptxt in ("material", "dielectricmaterial"):
+                        info["material"] = pval[:80]
+                    elif ptxt == "thickness":
+                        h_val = _to_mm(pval, punit)
+                        if h_val is not None and h_val > 0:
+                            info["h_mm"] = h_val
+                    elif "impedance" in ptxt and len(impedances) < MAX_NAMES:
+                        impedances.append({
+                            "spec": sname or None,
+                            "property": (ca.get("text") or ca.get("name") or "impedance")[:80],
+                            "value": _number(pval),
+                            "unit": punit[:20] if punit else "ohm",
+                        })
+                elif ctag == "impedance" and len(impedances) < MAX_NAMES:
+                    impedances.append({
+                        "spec": sname or None,
+                        "type": ca.get("type") or ca.get("impedancetype"),
+                        "value": _number(ca.get("value") or ca.get("target") or ca.get("ohms")),
+                        "layer": ca.get("layerref") or ca.get("layer"),
+                        "unit": ca.get("unit") or "ohm",
+                    })
+            if sname and info:
+                spec_props[sname] = info
+
+    stackup_layers: list[dict[str, Any]] = []
+    substrate: dict[str, Any] | None = None
+    for elem in root.iter():
+        if _xml_local(elem.tag).lower() != "stackuplayer":
+            continue
+        if len(stackup_layers) >= 200:
+            break
+        attrs = _xml_attrs_ci(elem)
+        lname = attrs.get("layerorgroupref") or attrs.get("name") or attrs.get("layerref") or ""
+        lm = layer_meta.get(lname, {})
+        ltype = attrs.get("type") or attrs.get("layerfunction") or lm.get("type") or ""
+        material = attrs.get("material") or lm.get("material") or ""
+        l_unit = attrs.get("units") or default_unit
+        h_mm = _to_mm(attrs.get("thickness"), l_unit) if attrs.get("thickness") else None
+        er_raw = _number(attrs.get("er") or attrs.get("dk") or attrs.get("dielectricconstant") or attrs.get("permittivity"))
+        er_val = float(er_raw) if isinstance(er_raw, (int, float)) and not isinstance(er_raw, bool) and er_raw > 0 else None
+        td_raw = _number(attrs.get("tan_delta") or attrs.get("tandelta") or attrs.get("df") or attrs.get("losstangent"))
+        td_val = float(td_raw) if isinstance(td_raw, (int, float)) and not isinstance(td_raw, bool) and td_raw >= 0 else None
+
+        for child in elem.iter():
+            ctag = _xml_local(child.tag).lower()
+            if ctag in ("specref", "spec"):
+                ca = _xml_attrs_ci(child)
+                ref = ca.get("id") or ca.get("ref") or ca.get("name") or ""
+                sp = spec_props.get(ref)
+                if sp:
+                    material = material or str(sp.get("material") or "")
+                    if h_mm is None and sp.get("h_mm") is not None:
+                        h_mm = float(sp["h_mm"])
+                    if er_val is None and sp.get("er") is not None:
+                        er_val = float(sp["er"])
+                    if td_val is None and sp.get("tan_delta") is not None:
+                        td_val = float(sp["tan_delta"])
+
+        layer_entry: dict[str, Any] = {"name": lname}
+        if ltype:
+            layer_entry["type"] = ltype
+        if material:
+            layer_entry["material"] = material
+        if h_mm is not None:
+            layer_entry["thickness_mm"] = h_mm
+        if er_val is not None:
+            layer_entry["er"] = er_val
+        if td_val is not None:
+            layer_entry["tan_delta"] = td_val
+        stackup_layers.append(layer_entry)
+
+        if substrate is None and (er_val is not None or td_val is not None or "diel" in ltype.lower() or "core" in ltype.lower() or "prepreg" in ltype.lower()):
+            cand: dict[str, Any] = {}
+            if material:
+                cand["name"] = material[:80]
+            elif lname:
+                cand["name"] = lname[:80]
+            if er_val is not None:
+                cand["er"] = er_val
+            if td_val is not None:
+                cand["tan_delta"] = td_val
+            if h_mm is not None:
+                cand["h_mm"] = h_mm
+            if any(k in cand for k in ("er", "tan_delta", "h_mm")):
+                substrate = cand
+
+    components: list[dict[str, Any]] = []
+    comp_seen: set[str] = set()
+    nets: list[str] = []
+    net_seen: set[str] = set()
+    pad_to_net: list[dict[str, Any]] = []
+    trace_widths_set: set[float] = set()
+    trace_layers_set: set[str] = set()
+    n_segments = 0
+    via_drills_set: set[float] = set()
+    via_items: list[dict[str, Any]] = []
+
+    for elem in root.iter():
+        tag = _xml_local(elem.tag).lower()
+        attrs = _xml_attrs_ci(elem)
+        if tag == "component":
+            ref = attrs.get("refdes") or attrs.get("name") or ""
+            if ref and ref not in comp_seen:
+                comp_seen.add(ref)
+                if len(components) < MAX_NAMES:
+                    comp: dict[str, Any] = {"reference": ref[:80]}
+                    if attrs.get("part"):
+                        comp["value"] = attrs["part"][:120]
+                    if attrs.get("packageref"):
+                        comp["footprint"] = attrs["packageref"][:120]
+                    if attrs.get("layerref"):
+                        comp["layer"] = attrs["layerref"][:80]
+                    components.append(comp)
+        elif tag in ("logicalnet", "phynet", "net"):
+            nname = attrs.get("name") or ""
+            if nname and nname not in net_seen:
+                net_seen.add(nname)
+                if len(nets) < MAX_NAMES:
+                    nets.append(nname[:120])
+            for child in elem.iter():
+                ctag = _xml_local(child.tag).lower()
+                if ctag in ("pinref", "padref"):
+                    ca = _xml_attrs_ci(child)
+                    cref = ca.get("componentref") or ca.get("refdes") or ""
+                    cpin = ca.get("pin") or ca.get("pad") or ""
+                    if (cref or cpin) and len(pad_to_net) < MAX_NAMES:
+                        pad_to_net.append({
+                            "reference": cref[:80],
+                            "pad": cpin[:40],
+                            "net": nname[:120],
+                            "type": ca.get("padtype") or "smd",
+                        })
+        elif tag == "line":
+            n_segments += 1
+            ld_ref = None
+            for child in elem:
+                if _xml_local(child.tag).lower() == "linedescref":
+                    ld_ref = _xml_attrs_ci(child).get("id")
+                    break
+            w_mm = line_descs.get(ld_ref) if ld_ref else _to_mm(attrs.get("linewidth") or attrs.get("width"), attrs.get("units") or default_unit)
+            if w_mm is not None and w_mm > 0:
+                trace_widths_set.add(w_mm)
+            if attrs.get("layerref"):
+                trace_layers_set.add(attrs["layerref"][:60])
+        elif tag == "hole":
+            plating = (attrs.get("platingstatus") or "").lower()
+            d_mm = _to_mm(attrs.get("diameter") or attrs.get("drill"), attrs.get("units") or default_unit)
+            if d_mm is not None and d_mm > 0 and ("via" in (attrs.get("name") or "").lower() or plating in ("via", "plated", "")):
+                via_drills_set.add(d_mm)
+                if len(via_items) < MAX_NAMES:
+                    v_item: dict[str, Any] = {"drill_mm": d_mm}
+                    if attrs.get("name"):
+                        v_item["name"] = attrs["name"][:60]
+                    via_items.append(v_item)
+        elif tag == "via":
+            d_mm = _to_mm(attrs.get("diameter") or attrs.get("drill"), attrs.get("units") or default_unit)
+            if d_mm is not None and d_mm > 0:
+                via_drills_set.add(d_mm)
+            if len(via_items) < MAX_NAMES:
+                v_item = {}
+                if d_mm is not None:
+                    v_item["drill_mm"] = d_mm
+                if attrs.get("netref") or attrs.get("net"):
+                    v_item["net"] = (attrs.get("netref") or attrs.get("net") or "")[:120]
+                if v_item:
+                    via_items.append(v_item)
+
+    trace_widths_mm = sorted(trace_widths_set)
+    via_drills_mm = sorted(via_drills_set)
+    derived: dict[str, Any] = {
+        "method": _COUNTED + " in the parsed IPC-2581 Rev B/C XML (dimensions normalized to mm)",
+        "n_stackup_layers": len(stackup_layers),
+        "n_components": len(comp_seen),
+        "n_nets": len(net_seen),
+        "n_pad_to_net": len(pad_to_net),
+        "n_segments": n_segments,
+        "n_vias": len(via_items),
+        "n_impedance_constraints": len(impedances),
+    }
+    if trace_widths_mm:
+        derived["trace_widths_mm"] = trace_widths_mm
+    if via_drills_mm:
+        derived["via_drill_sizes_mm"] = via_drills_mm
+
+    out: dict[str, Any] = {
+        "format": "IPC-2581",
+        "revision": revision,
+        "board_name": board_name or None,
+        "units": default_unit,
+        "substrate": substrate,
+        "stackup": stackup_layers,
+        "components": components,
+        "nets": nets,
+        "pad_to_net": pad_to_net,
+        "impedance_constraints": impedances,
+        "derived": derived,
+    }
+    if n_segments or trace_widths_mm:
+        out["traces"] = {
+            "n_segments": n_segments,
+            "trace_widths_mm": trace_widths_mm,
+            "min_trace_width_mm": trace_widths_mm[0] if trace_widths_mm else None,
+            "max_trace_width_mm": trace_widths_mm[-1] if trace_widths_mm else None,
+            "layers": sorted(trace_layers_set),
+        }
+    if via_items:
+        out["vias"] = {
+            "n_vias": len(via_items),
+            "drill_sizes_mm": via_drills_mm,
+            "items": via_items,
+        }
+    return _compact(out)
+
+
+def extract_ipc2581_pcb(ctx: ExtractContext) -> Iterable[AssetDraft]:
+    """Yield a ``pcb`` asset (plus ``component`` children) from an IPC-2581 Rev B/C XML file."""
+    rec = ctx.file
+    if rec.size > MAX_FILE_MB << 20:
+        yield _registered(rec, f"larger than {MAX_FILE_MB} MB: registered, not parsed")
+        return
+    data = ctx.read_bytes()
+    parsed = parse_ipc2581_pcb(data)
+    fields = _compact({**catalog_fields(rec), **parsed})
+    sub = parsed.get("substrate") if isinstance(parsed.get("substrate"), dict) else {}
+    searchable = _text(
+        rec.name,
+        str(parsed.get("board_name") or ""),
+        str(parsed.get("revision") or ""),
+        str(sub.get("name") or ""),
+        *(str(layer.get("name") or "") for layer in parsed.get("stackup") or ()),
+        *(str(layer.get("material") or "") for layer in parsed.get("stackup") or ()),
+        *(str(c.get("reference") or "") for c in parsed.get("components") or ()),
+        *(parsed.get("nets") or ()),
+    )
+    board_name = parsed.get("board_name")
+    title = f"{rec.name} · {board_name}"[:300] if board_name else rec.name
+    yield AssetDraft(
+        kind="pcb",
+        title=title,
+        locator="root",
+        text=searchable,
+        fields=fields,
+        tags=["pcb", "ipc2581", rec.ext],
+        level=Level.PARSED,
+        method="deterministic",
+        evidence={"text_sha256": text_hash(searchable), "derived": parsed["derived"]["method"]},
+    )
+    yield from _components(rec, list(parsed.get("components") or ()), "ref", "ipc2581_component", "footprint")

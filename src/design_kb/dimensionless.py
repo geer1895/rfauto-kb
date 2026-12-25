@@ -60,6 +60,7 @@ DEFAULT_SUBSTRATE_TABLE: dict[str, dict[str, float]] = {
 
 _REAL_SOLVERS = frozenset({
     "hfss", "openems", "ads", "comsol", "elmer", "cst", "sonnet", "palace",
+    "helm", "rfauto-helm",
 })
 
 _H_IN_NAME = re.compile(r"_h(\d+(?:\.\d+)?)(?:mm)?$", re.IGNORECASE)
@@ -325,6 +326,9 @@ def compute_invariants(
 
 
 # ------------------------------------------------------------------ Buckingham-Pi (W2)
+_ETA0_OHM = 119.9169832 * math.pi  # ~376.73031346177 ohm free-space impedance
+
+
 def hammerstad_jensen_eps_eff(u: float, er: float) -> float:
     """Static microstrip effective permittivity via Hammerstad-Jensen (1980), pure stdlib."""
     u_val = _pos_float(u)
@@ -341,6 +345,59 @@ def hammerstad_jensen_eps_eff(u: float, er: float) -> float:
     )
     b_er = 0.564 * ((er_val - 0.9) / (er_val + 3.0)) ** 0.053
     return 0.5 * (er_val + 1.0) + 0.5 * (er_val - 1.0) * (1.0 + 10.0 / u_val) ** (-a_u * b_er)
+
+
+def hammerstad_jensen_z0(u: float, er: float) -> float:
+    """Static microstrip characteristic impedance Z0 (ohm) via Hammerstad-Jensen (1980)."""
+    u_val = _pos_float(u)
+    er_val = _pos_float(er)
+    if u_val is None or er_val is None:
+        raise ValueError(f"u=W/h and er must be finite positive numbers, got u={u!r}, er={er!r}")
+    eps_eff = hammerstad_jensen_eps_eff(u_val, er_val)
+    f_u = 6.0 + (2.0 * math.pi - 6.0) * math.exp(-((30.666 / u_val) ** 0.7528))
+    z_air = (_ETA0_OHM / (2.0 * math.pi)) * math.log(f_u / u_val + math.sqrt(1.0 + (2.0 / u_val) ** 2))
+    return z_air / math.sqrt(eps_eff)
+
+
+def hammerstad_jensen_u_for_z0(z0_ohm: float, er: float) -> float:
+    """Invert Hammerstad-Jensen ``Z0(u, er)`` for ``u = W/h`` via monotone bisection in log-space."""
+    z_target = _pos_float(z0_ohm)
+    er_val = _pos_float(er)
+    if z_target is None or er_val is None:
+        raise ValueError(f"z0_ohm and er must be finite positive numbers, got z0={z0_ohm!r}, er={er!r}")
+    lo_log = math.log(1e-4)
+    hi_log = math.log(1e3)
+    # Z0(u, er) is strictly decreasing in u.
+    if z_target >= hammerstad_jensen_z0(math.exp(lo_log), er_val):
+        return math.exp(lo_log)
+    if z_target <= hammerstad_jensen_z0(math.exp(hi_log), er_val):
+        return math.exp(hi_log)
+    for _ in range(80):
+        mid_log = 0.5 * (lo_log + hi_log)
+        z_mid = hammerstad_jensen_z0(math.exp(mid_log), er_val)
+        if z_mid > z_target:
+            lo_log = mid_log
+        else:
+            hi_log = mid_log
+        if abs(z_mid - z_target) <= 1e-10 * z_target:
+            return math.exp(mid_log)
+    return math.exp(0.5 * (lo_log + hi_log))
+
+
+def hammerstad_jensen_scale_u(src_u: float, src_er: float, target_er: float) -> tuple[float, float]:
+    """Scale ``u = W/h`` from ``src_er`` to ``target_er`` holding microstrip ``Z0`` constant.
+
+    Returns ``(target_u, z0_ohm)``. When ``target_er == src_er``, returns ``(src_u, z0_ohm)``.
+    """
+    u_val = _pos_float(src_u)
+    s_er = _pos_float(src_er)
+    t_er = _pos_float(target_er)
+    if u_val is None or s_er is None or t_er is None:
+        raise ValueError("src_u, src_er, and target_er must be finite positive numbers")
+    z0_src = hammerstad_jensen_z0(u_val, s_er)
+    if abs(t_er - s_er) <= 1e-12:
+        return u_val, z0_src
+    return hammerstad_jensen_u_for_z0(z0_src, t_er), z0_src
 
 
 def kirschning_jansen_eps_eff(u: float, er: float, f_ghz: float, h_mm: float) -> float:
@@ -589,17 +646,37 @@ def search_buckingham_pi_analogs(
             }
         if target_h_val is not None and h_scale is not None:
             for pk, ratio in w_ratios.items():
-                projected_params[pk] = {
-                    "value_mm": round(ratio * target_h_val, 6),
-                    "ratio": ratio,
-                    "basis": "W_over_h",
-                    "scale_factor": round(h_scale, 6),
-                    "source_value": _pos_float(params.get(pk)),
-                    "derived": True,
-                    "not_a_solver_result": True,
-                    "cross_band_projected": True,
-                    "derived_method": DERIVED_METHOD_PI,
-                }
+                is_gap_like = any(cue in pk.lower() for cue in ("gap", "slot", "space", "sep"))
+                if not is_gap_like and src_er is not None and abs(target_er_val - src_er) > 1e-12:
+                    target_u, z0_src = hammerstad_jensen_scale_u(ratio, src_er, target_er_val)
+                    proj_val = target_u * target_h_val
+                    src_val = _pos_float(params.get(pk))
+                    eff_scale = (proj_val / src_val) if (src_val is not None and src_val > 0.0) else (target_u / ratio) * h_scale
+                    projected_params[pk] = {
+                        "value_mm": round(proj_val, 6),
+                        "ratio": round(target_u, 6),
+                        "source_ratio": ratio,
+                        "z0_ohm": round(z0_src, 4),
+                        "basis": "hj_constant_z0",
+                        "scale_factor": round(eff_scale, 6),
+                        "source_value": src_val,
+                        "derived": True,
+                        "not_a_solver_result": True,
+                        "cross_band_projected": True,
+                        "derived_method": DERIVED_METHOD_PI,
+                    }
+                else:
+                    projected_params[pk] = {
+                        "value_mm": round(ratio * target_h_val, 6),
+                        "ratio": ratio,
+                        "basis": "W_over_h",
+                        "scale_factor": round(h_scale, 6),
+                        "source_value": _pos_float(params.get(pk)),
+                        "derived": True,
+                        "not_a_solver_result": True,
+                        "cross_band_projected": True,
+                        "derived_method": DERIVED_METHOD_PI,
+                    }
         # Scale-invariant similarity rewards matching topology, solver fidelity, feasibility, and close electrical thickness h/lambda_0.
         tpl_score = 0.45 if tpl_match else 0.0
         tier_score = _solver_tier_score(str(data.get("solver") or ""), str(data.get("fidelity_tier") or ""), data.get("real_solver"))
@@ -848,7 +925,7 @@ def rebuild_dimensionless_invariants(
 def _solver_tier_score(solver: str, fidelity_tier: str, real_solver: Any) -> float:
     tier_low = (fidelity_tier or "").strip().lower()
     solver_low = (solver or "").strip().lower()
-    if tier_low == "hfss" or solver_low == "hfss" or "hfss" in tier_low:
+    if tier_low in ("hfss", "helm", "rfauto-helm") or solver_low in ("hfss", "helm", "rfauto-helm") or "hfss" in tier_low or "helm" in tier_low:
         return 0.15
     if tier_low == "openems" or solver_low == "openems" or "openems" in tier_low:
         return 0.12

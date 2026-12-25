@@ -88,6 +88,7 @@ def load_tasks(path: Path) -> list[dict[str, Any]]:
             "number": number,
             "id": str(item.get("id") or f"task-{number}"),
             "tool": item["tool"],
+            "query_class": str(item.get("query_class") or item.get("class") or "default").strip() or "default",
             "inputs": item.get("inputs") or {},
             "expect": item.get("expect") or {},
         })
@@ -111,10 +112,20 @@ def run_tasks(
     results = [run_task(store, task, encoder=encoder, reranker=reranker, expand=expand,
                         extra_synonyms=extra_synonyms) for task in tasks]
     passed = sum(1 for item in results if item["status"] == "passed")
+    by_query_class: dict[str, dict[str, Any]] = {}
+    for cname in sorted({str(item.get("query_class") or "default") for item in results}):
+        subset = [item for item in results if str(item.get("query_class") or "default") == cname]
+        sub_passed = sum(1 for item in subset if item["status"] == "passed")
+        by_query_class[cname] = {
+            "tasks": len(subset),
+            "passed": sub_passed,
+            "recall": round(sub_passed / len(subset), 4) if subset else None,
+        }
     return {
         "tasks": len(results),
         "passed": passed,
         "recall": round(passed / len(results), 4) if results else None,
+        "by_query_class": by_query_class,
         "citations_verified": sum(item["citations_verified"] for item in results),
         "citations_total": sum(item["citations_total"] for item in results),
         "results": results,
@@ -180,7 +191,8 @@ def run_task(
             checks.append(f"{len(bad_entries)} citation entries are malformed")
     checks.extend(_failed_checks(outcome, task.get("expect") or {}, inputs=inputs))
     ms_out = round(elapsed_ms, 2) if math.isfinite(elapsed_ms) else 0.0
-    return {"number": task["number"], "id": task["id"], "tool": tool,
+    q_class = str(task.get("query_class") or task.get("class") or "default").strip() or "default"
+    return {"number": task["number"], "id": task["id"], "tool": tool, "query_class": q_class,
             "status": "failed" if checks else "passed", "checks_failed": checks,
             "citations_verified": verified, "citations_total": total, "ms": ms_out}
 
@@ -406,3 +418,147 @@ def _collect(value: Any, parts: list[str], *, anchor: bool = True) -> list[Any]:
 
 def _parts(path: str) -> list[str]:
     return [part for part in str(path).split(".") if part]
+
+
+def evaluate_lobo_analogs(
+    store: Store,
+    *,
+    template: str | None = None,
+    top_k: int = 10,
+    allow_fake: bool = False,
+    dispersive: bool = True,
+) -> dict[str, Any]:
+    """Leave-one-band-out (LOBO) cross-band analog projection evaluation.
+
+    For each recorded design asset whose frequency band is distinct from at least
+    one other design of the same template family, holds out that asset's band
+    and projects parameters from remaining out-of-band analogs using
+    :func:`design_kb.dimensionless.search_buckingham_pi_analogs` (or first-order
+    :func:`design_kb.dimensionless.search_dimensionless_analogs`). Reports
+    mean/median relative parameter projection error honestly without modifying
+    the store.
+    """
+    import statistics
+
+    from .causal_graph import nda_asset_ids
+    from .dimensionless import (
+        _extract_row_inputs,
+        search_buckingham_pi_analogs,
+        search_dimensionless_analogs,
+    )
+
+    nda_blocked = nda_asset_ids(store)
+    where_clauses = [
+        "df.params_json IS NOT NULL",
+        "df.params_json != ''",
+        "df.params_json != '{}'",
+    ]
+    sql_params: list[Any] = []
+    if not allow_fake:
+        where_clauses.append("LOWER(COALESCE(df.fidelity_tier, '')) != 'fake'")
+        where_clauses.append("LOWER(COALESCE(df.solver, '')) != 'fake'")
+    if template:
+        where_clauses.append("LOWER(COALESCE(df.template, '')) = ?")
+        sql_params.append(template.strip().lower())
+
+    rows = store.conn.execute(
+        "SELECT df.asset_id, df.template, df.band, df.substrate, df.er, df.h_mm, "
+        "df.f_min_ghz, df.f_max_ghz, df.params_json, a.fields_json "
+        "FROM design_facets df LEFT JOIN assets a ON a.asset_id = df.asset_id "
+        f"WHERE {' AND '.join(where_clauses)} ORDER BY df.asset_id",
+        sql_params,
+    ).fetchall()
+
+    records: list[dict[str, Any]] = []
+    for row in rows:
+        data = dict(row)
+        aid = str(data["asset_id"])
+        if aid in nda_blocked:
+            continue
+        params, f0, er, h_mm, _src = _extract_row_inputs(data)
+        tpl = str(data.get("template") or "").strip()
+        if not tpl or f0 is None or er is None or not params:
+            continue
+        band_bucket = f"{f0:.1f}GHz"
+        records.append({
+            "asset_id": aid,
+            "template": tpl,
+            "f0_ghz": float(f0),
+            "er": float(er),
+            "h_mm": float(h_mm) if h_mm is not None else None,
+            "band_bucket": band_bucket,
+            "params": params,
+        })
+
+    by_tpl_bands: dict[str, set[str]] = {}
+    for rec in records:
+        by_tpl_bands.setdefault(rec["template"], set()).add(rec["band_bucket"])
+
+    search_fn = search_buckingham_pi_analogs if dispersive else search_dimensionless_analogs
+    item_results: list[dict[str, Any]] = []
+    all_rel_errors: list[float] = []
+    covered_count = 0
+    skipped_count = 0
+
+    for rec in records:
+        if len(by_tpl_bands.get(rec["template"], set())) < 2:
+            skipped_count += 1
+            continue
+        res = search_fn(
+            store,
+            template=rec["template"],
+            target_f0_ghz=rec["f0_ghz"],
+            target_er=rec["er"],
+            target_h_mm=rec["h_mm"],
+            top_k=max(int(top_k) + 5, 10),
+            allow_fake=allow_fake,
+        )
+        # Strictly exclude held-out asset and same-band neighbors (LOBO).
+        oob_analogs = [
+            a for a in (res.get("analogs") or [])
+            if str(a.get("asset_id") or "") != rec["asset_id"]
+            and f"{float(a.get('src_f0_ghz') or 0.0):.1f}GHz" != rec["band_bucket"]
+        ][: max(1, int(top_k))]
+        if not oob_analogs:
+            skipped_count += 1
+            continue
+        covered_count += 1
+        param_errors: dict[str, float] = {}
+        for pk, actual_raw in rec["params"].items():
+            if not _num(actual_raw) or float(actual_raw) <= 0.0:
+                continue
+            preds = [
+                float(a["projected_params"][pk]["value_mm"])
+                for a in oob_analogs
+                if pk in (a.get("projected_params") or {})
+                and _num(a["projected_params"][pk].get("value_mm"))
+            ]
+            if not preds:
+                continue
+            pred_med = float(statistics.median(preds))
+            rel_err = abs(pred_med - float(actual_raw)) / float(actual_raw)
+            param_errors[pk] = round(rel_err, 6)
+            all_rel_errors.append(rel_err)
+        item_results.append({
+            "asset_id": rec["asset_id"],
+            "template": rec["template"],
+            "held_out_band": rec["band_bucket"],
+            "n_oob_analogs": len(oob_analogs),
+            "param_rel_errors": param_errors,
+            "mean_rel_error": (
+                round(statistics.mean(param_errors.values()), 6) if param_errors else None
+            ),
+        })
+
+    return {
+        "protocol": "leave_one_band_out",
+        "dispersive": bool(dispersive),
+        "n_candidates": len(records),
+        "n_evaluated": covered_count,
+        "n_skipped": skipped_count,
+        "mean_rel_error": round(statistics.mean(all_rel_errors), 6) if all_rel_errors else None,
+        "median_rel_error": round(statistics.median(all_rel_errors), 6) if all_rel_errors else None,
+        "derived": True,
+        "not_a_solver_result": True,
+        "results": item_results,
+    }

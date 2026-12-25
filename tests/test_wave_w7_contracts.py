@@ -29,7 +29,7 @@ from design_kb import __version__, mcp_content, orchestrator
 from design_kb import causal_graph as cg
 from design_kb import engineering_assets as ea
 from design_kb import family_exchange as fx
-from design_kb.connectors.rfauto_helm import _RFPACK_V3_OPTIONAL_KEYS
+from design_kb.connectors.rfauto_helm import _RFPACK_RECEIPT_OPTIONAL_KEYS
 from design_kb.contracts import AssetDraft, Level
 from design_kb.mcp_server import build_server
 from design_kb.store import SCHEMA_VERSION, Store, file_id_for
@@ -83,10 +83,10 @@ def _insert_design_asset(
 
 
 def test_w7_version_deps_and_mcp_parity() -> None:
-    assert __version__ == "0.8.0"
+    assert __version__ == "0.9.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.8.0"
+    assert parsed["project"]["version"] == "0.9.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}
@@ -355,46 +355,46 @@ def test_w7_web_server_wal_rwlock_concurrent_reads(tmp_path: Path) -> None:
     assert server._kb_reader_pool.open_connections == 0
 
 
-def test_w7_rfpack_v3_all_10_keys_roundtrip(tmp_path: Path) -> None:
-    assert len(_RFPACK_V3_OPTIONAL_KEYS) == 10
-    expected_keys = {
-        "formal_proof",
-        "si_pi_com",
-        "pdn_signoff",
-        "xparam_nonlinear",
-        "quantum_epr",
-        "multiphysics_stress",
-        "multipactor_margin",
-        "hil_measurement",
-        "merkle_lineage",
-        "tapeout_certificate",
-    }
-    assert set(_RFPACK_V3_OPTIONAL_KEYS) == expected_keys
+def test_w7_rfpack_receipt_keys_roundtrip(tmp_path: Path) -> None:
+    assert "load_pull_receipt" in _RFPACK_RECEIPT_OPTIONAL_KEYS
+    assert "layout_ports" in _RFPACK_RECEIPT_OPTIONAL_KEYS
+    assert not hasattr(fx, "_RFPACK_V3_OPTIONAL_KEYS")
 
-    store = Store.open(tmp_path / "rfpack_v3.sqlite3")
-    v3_payloads = {
-        "formal_proof": {"schema_version": "1.0", "rule_id": "PASSIVE-01", "prover": "sympy", "assumptions": [], "verified": True, "certificate_sha256": "abc123"},
-        "si_pi_com": {"schema_version": "1.0", "standard": "ieee_802_3ck", "modulation": "pam4", "data_rate_gbps": 112, "com_db": 4.2, "erl_db": 15.1, "status": "PASS", "ibis_ami_parsed": True},
-        "pdn_signoff": {"schema_version": "1.0", "z_target_ohm": 0.015, "worst_z_ohm": 0.011, "worst_freq_hz": 1.2e8, "margin_ohm": 0.004, "anti_resonances": [], "status": "PASS"},
-        "xparam_nonlinear": {"schema_version": "1.0", "fund_freq_hz": 1e10, "n_harmonics": 5, "p_in_dbm": 0.0, "large_signal_op": {}, "x_terms": {}, "converged": True},
-        "quantum_epr": {"schema_version": "1.0", "modes_ghz": [5.1, 6.2], "epr_matrix": [[0.9, 0.1], [0.1, 0.9]], "chi_mhz": -1.2, "purcell_t1_us": 120.0, "derived": True},
-        "multiphysics_stress": {"schema_version": "1.0", "t_max_c": 65.0, "von_mises_max_mpa": 12.5, "max_displacement_um": 1.8, "delta_f0_hz": -5e5, "converged": True},
-        "multipactor_margin": {"schema_version": "1.0", "material_sey_model": "copper", "p_threshold_w": 850.0, "margin_db": 6.2, "gap_mm": 0.8, "status": "PASS"},
-        "hil_measurement": {"schema_version": "1.0", "instrument_id": "vna_sim", "cal_method": "solt", "cal_timestamp_utc": "2026-12-23T00:00:00Z", "uncertainty_included": True, "trace_sha256": "def456"},
-        "merkle_lineage": {"schema_version": "1.0", "root_sha256": "789ghi", "nodes": [], "parents": [], "verified_chain": True},
-        "tapeout_certificate": {"schema_version": "1.0", "signoff_status": "PASS", "contract_exit_code": 0, "merkle_root_sha256": "789ghi", "waivers": [], "issued_at_utc": "2026-12-23T00:00:00Z"},
+    store = Store.open(tmp_path / "rfpack_v1.sqlite3")
+    receipt_payloads = {
+        "hb_receipt": {
+            "schema_version": "1.0",
+            "f0_ghz": 3.5,
+            "pae_pct": 52.4,
+            "pout_dbm": 31.2,
+            "layout_adjoint_gradients": {
+                "gate_w_um": {"dPAE_dp": 0.42, "dP1dB_dp": 0.11},
+                "stub_l_mm": {"dPAE_dp": -1.35, "dIMD3_dp": 0.08},
+            },
+        },
+        "load_pull_receipt": {
+            "schema_version": "1.0",
+            "f0_ghz": 3.5,
+            "pae_max_pct": 54.0,
+            "opt_gamma_mag": 0.45,
+        },
+        "layout_ports": {
+            "schema_version": "1.0",
+            "ports": [{"name": "P1_RF_IN"}, {"name": "P2_RF_OUT"}],
+        },
+        "poynting_audit": {"schema_version": "1.0", "max_residual": 1e-14, "passed": True},
     }
     aid = _insert_design_asset(
         store,
         root_name="pub",
-        rel_path="v3_run.json",
+        rel_path="helm_run.json",
         nda=False,
-        fields={"template_family": "hs_channel", **v3_payloads},
+        fields={"template_family": "hemt_pa_match", **receipt_payloads},
     )
-    out_zip = tmp_path / "bundle_v3.rfpack.zip"
+    out_zip = tmp_path / "bundle_v1.rfpack.zip"
     exp = fx.export_rfpack(store, aid, out_zip)
     assert exp["ok"] is True and exp["schema_version"] == "1.0"
-    for key in expected_keys:
+    for key in _RFPACK_RECEIPT_OPTIONAL_KEYS:
         assert exp["files"][key] == f"{key}.json"
 
     with zipfile.ZipFile(out_zip, "r") as zf:
@@ -404,13 +404,16 @@ def test_w7_rfpack_v3_all_10_keys_roundtrip(tmp_path: Path) -> None:
 
     insp = fx.inspect_rfpack(out_zip)
     assert insp["ok"] is True
-    assert set(insp["v3_keys_present"]) == expected_keys
-    assert insp["si_pi_com"]["com_db"] == 4.2
-    assert insp["pdn_signoff"]["margin_ohm"] == 0.004
+    assert insp["load_pull_receipt"]["pae_max_pct"] == 54.0
+    assert len(insp["layout_ports"]["ports"]) == 2
+    assert "v3_keys_present" not in insp
 
     imp = fx.import_rfpack(store, out_zip)
     assert imp["ok"] is True
-    assert set(imp["v3_keys_present"]) == expected_keys
+    assert imp["load_pull_receipt_present"] is True
+    assert imp["layout_ports_present"] is True
+    assert imp["hb_receipt_present"] is True
+    assert "v3_keys_present" not in imp
     store.close()
 
 

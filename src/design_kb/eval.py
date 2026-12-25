@@ -177,6 +177,7 @@ def evaluate(
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         latencies.append(elapsed_ms)
 
+        q_class = str(case.get("query_class") or case.get("class") or "default").strip() or "default"
         if case.get("unanswerable"):
             thr_raw = case.get("abstention_threshold", abstention_threshold)
             thr = float(thr_raw) if _finite_num(thr_raw) else None
@@ -185,6 +186,7 @@ def evaluate(
                 "number": case["number"],
                 **({"id": str(case["id"])} if case.get("id") is not None else {}),
                 "query": case["query"],
+                "query_class": q_class,
                 "unanswerable": True,
                 "abstained": abstained,
                 "abstention_reason": reason,
@@ -229,7 +231,7 @@ def evaluate(
         results.append({
             "number": case["number"],
             **({"id": str(case["id"])} if case.get("id") is not None else {}),
-            "query": case["query"], "status": "passed" if rank else "failed",
+            "query": case["query"], "query_class": q_class, "status": "passed" if rank else "failed",
             "rank": rank, "total_hits": total,
             "ndcg": _clean_round(ndcg, 4),
             "ndcg_10": _clean_round(ndcg_10, 4),
@@ -245,6 +247,27 @@ def evaluate(
     scored = [item for item in scored_all if not item.get("unanswerable")]
     found = [item for item in scored if item["rank"]]
     abstained_count = sum(1 for item in unanswerable_items if item.get("abstained"))
+    by_query_class: dict[str, dict[str, Any]] = {}
+    class_names = sorted({str(item.get("query_class") or "default") for item in scored_all})
+    for cname in class_names:
+        c_all = [item for item in scored_all if str(item.get("query_class") or "default") == cname]
+        c_unans = [item for item in c_all if item.get("unanswerable")]
+        c_scored = [item for item in c_all if not item.get("unanswerable")]
+        c_found = [item for item in c_scored if item["rank"]]
+        c_abs = sum(1 for item in c_unans if item.get("abstained"))
+        by_query_class[cname] = {
+            "count": len(c_all),
+            "scored": len(c_scored),
+            "recall_at_k": _clean_round(len(c_found) / len(c_scored), 4) if c_scored else None,
+            "mrr": _clean_round(sum(1 / item["rank"] for item in c_found) / len(c_scored), 4) if c_scored else None,
+            "ndcg_at_k": _mean(item["ndcg"] for item in c_scored),
+            "ndcg_at_10": _mean(item["ndcg_10"] for item in c_scored),
+            "map": _mean(item["ap"] for item in c_scored),
+            "unanswerable_cases": len(c_unans),
+            "unanswerable_abstention_rate": (
+                _clean_round(c_abs / len(c_unans), 4) if c_unans else None
+            ),
+        }
     return {
         "cases": len(results), "scored": len(scored), "skipped": len(results) - len(scored_all),
         "k": k, "mode": mode, "encoder": getattr(encoder, "name", None),
@@ -259,6 +282,7 @@ def evaluate(
         "unanswerable_abstention_rate": (
             _clean_round(abstained_count / len(unanswerable_items), 4) if unanswerable_items else None
         ),
+        "by_query_class": by_query_class,
         "latency_ms_p50": _round(_percentile(latencies, 0.50)),
         "latency_ms_p95": _round(_percentile(latencies, 0.95)),
         "results": results,

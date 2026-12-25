@@ -486,3 +486,67 @@ def inspect_rfpack_via_contract(
         "source": "absent",
         "reason": "rfauto-contract not installed",
     }
+
+
+def audit_rfpack(
+    bundle_path: str | Path,
+    *,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    """Audit an ``.rfpack.zip`` bundle by wrapping ``rfauto-contract rfpack-inspect --json``.
+
+    Gracefully returns ``available=False`` and ``physics_verified=None`` when the
+    ``rfauto-contract`` CLI is absent or cannot execute. Never fabricates a verdict.
+    """
+    target = Path(bundle_path)
+    if not target.is_file():
+        return {
+            "available": False,
+            "valid": None,
+            "physics_verified": None,
+            "overall_status": None,
+            "source": "missing_file",
+            "reason": f"file not found: {target.name}",
+        }
+    cli_res = _run_contract_cli_json(["rfpack-inspect", str(target), "--json"], timeout_s=timeout_s)
+    if cli_res is None:
+        return {
+            "available": False,
+            "valid": None,
+            "physics_verified": None,
+            "overall_status": None,
+            "source": "absent",
+            "reason": "rfauto-contract CLI not installed",
+        }
+    if not cli_res.get("available"):
+        return {
+            **cli_res,
+            "valid": None,
+            "physics_verified": None,
+            "overall_status": None,
+        }
+    payload = cli_res["payload"]
+    exit_code = cli_res.get("exit_code")
+    valid = exit_code == 0 and bool(payload.get("ok", True))
+    contract_rep = payload.get("contract_report") if isinstance(payload.get("contract_report"), Mapping) else payload
+    overall = str(contract_rep.get("overall_status") or payload.get("overall_status") or "").upper() or None
+    pv: bool | None = None
+    if isinstance(payload.get("physics_verified"), bool):
+        pv = payload["physics_verified"]
+    elif isinstance(contract_rep.get("physics_verified"), bool):
+        pv = contract_rep["physics_verified"]
+    elif isinstance(contract_rep.get("forensics_clean"), bool):
+        pv = contract_rep["forensics_clean"]
+    elif overall == "PASS":
+        pv = True
+    elif overall == "FAIL":
+        pv = False
+    return {
+        "available": True,
+        "valid": valid,
+        "physics_verified": pv,
+        "overall_status": overall,
+        "source": "cli",
+        "exit_code": exit_code,
+        "payload": payload,
+    }

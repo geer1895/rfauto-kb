@@ -34,5 +34,5 @@
 ## 4. 交付入口、交互式工作台与家族可选联动
 
 - **CLI 与渐进式 MCP**：`dkb --home <lib> ... --json`；MCP 默认提供 **`compact`（7 工具）**，可传 `--profile full` 切换至 **56 工具**模式，配合 `dkb_manifest` / `dkb_discover_tools` 按需发现工具。
-- **Loop Bench v6.2 工作台（`dkb serve`，`v0.8.0`）**：纯标准库 `BoundedConcurrentHTTPServer` + 零泄漏只读 WAL 连接池 + 零外部 CDN 内联 W3C `SVG_NS` 界面（`Bench Dark` / `Lab Paper` 双主题、完整中英切换、6 步聚光灯新手导览、3 步快速开始卡片、行内 `?` 提示、14 条双语术语表，以及仅在空库启用的诚实演示模式）。
+- **Loop Bench v6.2 工作台（`dkb serve`，`v0.9.0`）**：纯标准库 `BoundedConcurrentHTTPServer` + 零泄漏只读 WAL 连接池 + 零外部 CDN 内联 W3C `SVG_NS` 界面（`Bench Dark` / `Lab Paper` 双主题、完整中英切换、6 步聚光灯新手导览、3 步快速开始卡片、行内 `?` 提示、14 条双语术语表，以及仅在空库启用的诚实演示模式）。
 - **零耦合家族插件**：导出预实例化无状态单例 `rfauto.hooks:kb`（含 `run_completed` 因果回执与版本化 `calibration_profile_recorded` 持久化）、`rfauto.candidate_gates:rfauto_kb` 与 `rfauto.priors:rfauto-kb`（严格只读 `?mode=ro`、冷启动安全、绝不静默创建 `~/.design-kb`）。

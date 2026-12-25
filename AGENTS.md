@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.8.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.9.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -99,7 +99,7 @@ finally:
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`. Physically invalid records stay indexed with `physics_verified: false` and are excluded by default from priors/finder/dataset exports.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Key Modules (`v0.8.0`, Schema `v15`)
+## Key Modules (`v0.9.0`, Schema `v15`)
 
 - `web/server.py` (`BoundedConcurrentHTTPServer` bounded `ThreadPoolExecutor` pool + WAL RWLock + `?mode=ro` pool + `/api/perf-stats` concurrency telemetry; clean Loop Bench UI with empty-DB Demo Mode only).
 - `citations.py` (BibTeX/arXiv explicit-ID `paper -> equation -> curve -> repro_run` graph — zero Cartesian fake edges — plus opt-in GROBID client).
@@ -107,7 +107,7 @@ finally:
 - `plot_digitizer.py` (HSV + gridline suppression + Viterbi DP multi-trace raster digitizer with honest coverage/smoothness diagnostics and Touchstone v1.1 export).
 - `rational_fingerprint.py` (dominant poles, loaded `Q`, and transmission zeros from recorded S-parameter sweeps).
 - `family_exchange.py` (`solver_hints.json` / `spec_targets.json` v1.0, `.rfpack.zip` v1/v2 inspect/import/export, `diagnose_symptom`, `run_hygiene_audit`).
-- `connectors/rfauto_helm.py` (`run.json`, `exact_adjoint_helm` `gradients.json`, `.rfpack.zip`).
+- `connectors/rfauto_helm.py` (`run.json`, `exact_adjoint_helm` `gradients.json`, `load_pull_receipt.json`, `layout_ports.json`, `.rfpack.zip` v1 with promoted receipt metrics & `hb_receipt["layout_adjoint_gradients"]` sensitivity rankings).
 - `em_manifold.py` (bucket-pruned 9-D dimensionless index with `O(Delta)` incremental updates), `causal_graph.py` (materialized `causal_remediation_edges` with keyset pagination, Wilson 95% LCB, hard NDA exclusion), `engineering_assets.py` (`substrates_dispersion`, `stackups`, `vendor_components`, `pdk_tech_nodes`).
 - `bitemporal.py` (bitemporal conflict detection and closed-interval arithmetic predicate DRC), `muvera.py` (MUVERA FDE encoding for multi-vector retrieval), `multi_head.py` (`SparseInvertedIndex` MaxScore/WAND), `solver_convergence.py`, `datasheet_compare.py`, `orchestrator.py`, and `bench.py`.
 - `ansys_probe.py` (subprocess helper invoked by `connectors/ansys.py` for gated L2 PyAEDT reads).

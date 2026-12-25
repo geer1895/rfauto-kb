@@ -23,7 +23,6 @@ from typing import Any
 from .connectors.rfauto_helm import (
     _RFPACK_RECEIPT_OPTIONAL_KEYS,
     _RFPACK_V2_OPTIONAL_KEYS,
-    _RFPACK_V3_OPTIONAL_KEYS,
     _parse_rfpack_archive,
     is_safe_rfpack_path,
 )
@@ -529,9 +528,10 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         "asset_ids": asset_ids,
         "present_files": summary["present_files"],
         "v2_keys_present": summary.get("v2_keys_present") or [],
-        "v3_keys_present": summary.get("v3_keys_present") or [],
         "optional_file_sha256": summary.get("optional_file_sha256") or {},
         "hb_receipt_present": summary.get("hb_receipt") is not None,
+        "load_pull_receipt_present": summary.get("load_pull_receipt") is not None,
+        "layout_ports_present": summary.get("layout_ports") is not None,
         "calibration_profile_present": summary.get("calibration_profile") is not None,
         "poynting_audit_present": summary.get("poynting_audit") is not None,
         "template_family": summary["template_family"],
@@ -609,8 +609,6 @@ def export_rfpack(
         _attach_json(v2_key, f"{v2_key}.json", fields.get(v2_key))
     for r_key in _RFPACK_RECEIPT_OPTIONAL_KEYS:
         _attach_json(r_key, f"{r_key}.json", fields.get(r_key))
-    for v3_key in _RFPACK_V3_OPTIONAL_KEYS:
-        _attach_json(v3_key, f"{v3_key}.json", fields.get(v3_key))
 
     prov: dict[str, Any] = {
         "asset_id": asset_id,

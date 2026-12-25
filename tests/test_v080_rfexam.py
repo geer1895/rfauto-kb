@@ -537,10 +537,10 @@ def test_idea44_beir_ndcg10_and_unanswerable_abstention(tmp_path: Path) -> None:
 
 # ----------------------------------------------------------------- Invariants
 def test_v080_hard_invariants() -> None:
-    assert __version__ == "0.8.0"
+    assert __version__ == "0.9.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.8.0"
+    assert parsed["project"]["version"] == "0.9.0"
     assert len(parsed["project"]["dependencies"]) == 2
     assert parsed["project"]["dependencies"] == ["typer>=0.12", "pyyaml>=6.0"]
 

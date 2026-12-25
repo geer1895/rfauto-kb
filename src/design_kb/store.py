@@ -31,7 +31,7 @@ SCHEMA_VERSION = 15
 
 FACET_KINDS = frozenset({
     "design_run", "eval_point", "design_point", "s_param", "template",
-    "recipe", "sensitivity_ranking", "verified_design", "em_project", "design",
+    "recipe", "sensitivity_ranking", "verified_design", "em_project", "design", "pcb",
 })
 
 STATUS_OK = "ok"
