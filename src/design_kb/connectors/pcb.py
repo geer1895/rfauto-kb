@@ -827,12 +827,83 @@ def _to_mm(raw: Any, unit: str = "mm") -> float | None:
     return round(float(val) * factor, 6)
 
 
+def _impedance_entry(
+    attrs: dict[str, str],
+    *,
+    spec_name: str | None = None,
+    prop_name: str | None = None,
+    default_unit: str = "mm",
+) -> dict[str, Any]:
+    """Normalize an IPC-2581 ``<Impedance>`` / ``<ImpedanceConstraint>`` record."""
+    imp_type = attrs.get("type") or attrs.get("impedancetype") or ""
+    imp_name = attrs.get("name") or ""
+    val_raw = (
+        attrs.get("value")
+        or attrs.get("target")
+        or attrs.get("ohms")
+        or attrs.get("singleended")
+        or attrs.get("z0")
+    )
+    diff_raw = attrs.get("differential") or attrs.get("zdiff")
+    val_num = _number(val_raw)
+    diff_num = _number(diff_raw)
+    is_diff = "diff" in (imp_type + " " + imp_name + " " + (prop_name or "")).lower() or diff_num is not None
+    entry: dict[str, Any] = {}
+    if spec_name:
+        entry["spec"] = spec_name
+    if imp_name:
+        entry["name"] = imp_name[:120]
+    if prop_name:
+        entry["property"] = prop_name[:120]
+    if imp_type:
+        entry["type"] = imp_type[:60]
+    if val_num is not None:
+        entry["value"] = val_num
+    elif diff_num is not None:
+        entry["value"] = diff_num
+    if isinstance(diff_num, (int, float)) and not isinstance(diff_num, bool):
+        entry["zdiff_ohm"] = float(diff_num)
+    elif isinstance(val_num, (int, float)) and not isinstance(val_num, bool):
+        entry["zdiff_ohm" if is_diff else "z0_ohm"] = float(val_num)
+    tol = _number(attrs.get("tolerance") or attrs.get("tol"))
+    if tol is not None:
+        entry["tolerance"] = tol
+    layer_ref = attrs.get("layerref") or attrs.get("layer")
+    if layer_ref:
+        entry["layer"] = layer_ref[:80]
+    net_ref = attrs.get("netref") or attrs.get("net")
+    if net_ref:
+        entry["net"] = net_ref[:120]
+    width_raw = attrs.get("linewidth") or attrs.get("tracewidth") or attrs.get("width")
+    if width_raw:
+        w_mm = _to_mm(width_raw, attrs.get("widthunit") or attrs.get("units") or default_unit)
+        if w_mm is not None and w_mm > 0:
+            entry["width_mm"] = w_mm
+    unit_s = attrs.get("propertyunit") or attrs.get("unit") or "ohm"
+    entry["unit"] = unit_s[:40]
+    return entry
+
+
+def _as_num_or_str(raw: str | None) -> int | float | str | None:
+    if raw is None:
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    num = _number(s)
+    if isinstance(num, (int, float)) and not isinstance(num, bool):
+        return num
+    return s[:120]
+
+
 def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
-    """Clean-room stdlib parser for IPC-2581 Rev B/C XML PCB exchange files.
+    """Single-pass clean-room stdlib parser for IPC-2581 Rev B/C XML PCB exchange files.
 
     Extracts board metadata, numeric dielectric ``substrate`` (``er``,
-    ``tan_delta``, ``h_mm``), stackup layers, pad-to-net SMD connectivity,
-    trace widths, vias, impedance constraints, components, and nets.
+    ``tan_delta``, ``h_mm``), stackup layers (preserving raw ``thickness``,
+    explicit zero ``tol_plus``/``tol_minus``, and normalized ``thickness_mm``),
+    pad-to-net SMD connectivity, trace widths, vias, controlled-impedance rules
+    (``z0_ohm``, ``zdiff_ohm``, ``layer``, ``width_mm``), components, and nets.
     Rejects ``<!ENTITY`` declarations before XML parsing.
     """
     if not data or not data.strip():
@@ -861,6 +932,7 @@ def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
     spec_props: dict[str, dict[str, Any]] = {}
     impedances: list[dict[str, Any]] = []
     line_descs: dict[str, float] = {}
+    in_spec_impedances: set[int] = set()
 
     for elem in root.iter():
         tag = _xml_local(elem.tag).lower()
@@ -898,13 +970,19 @@ def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
                         if isinstance(num, (int, float)) and not isinstance(num, bool) and num >= 0:
                             info["tan_delta"] = float(num)
                     if ca.get("thickness"):
+                        raw_t = _as_num_or_str(ca["thickness"])
+                        if raw_t is not None:
+                            info["thickness"] = raw_t
                         h_val = _to_mm(ca["thickness"], ca.get("units") or default_unit)
                         if h_val is not None and h_val > 0:
                             info["h_mm"] = h_val
+                elif ctag == "general":
+                    if ca.get("type") == "MATERIAL" and ca.get("comment"):
+                        info.setdefault("material", ca["comment"][:80])
                 elif ctag == "property":
                     ptxt = (ca.get("text") or ca.get("name") or "").lower()
                     pval = ca.get("value") or ca.get("comment") or ""
-                    punit = ca.get("propertyunit") or ca.get("unit") or default_unit
+                    punit = ca.get("propertyunit") or ca.get("unit") or ""
                     if not pval:
                         continue
                     if ptxt in ("er", "dk", "dielectricconstant", "permittivity"):
@@ -918,26 +996,40 @@ def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
                     elif ptxt in ("material", "dielectricmaterial"):
                         info["material"] = pval[:80]
                     elif ptxt == "thickness":
-                        h_val = _to_mm(pval, punit)
+                        info["thickness"] = f"{pval} {punit}".strip() if punit else _as_num_or_str(pval)
+                        h_val = _to_mm(pval, punit or default_unit)
                         if h_val is not None and h_val > 0:
                             info["h_mm"] = h_val
                     elif "impedance" in ptxt and len(impedances) < MAX_NAMES:
-                        impedances.append({
-                            "spec": sname or None,
-                            "property": (ca.get("text") or ca.get("name") or "impedance")[:80],
-                            "value": _number(pval),
-                            "unit": punit[:20] if punit else "ohm",
-                        })
-                elif ctag == "impedance" and len(impedances) < MAX_NAMES:
-                    impedances.append({
-                        "spec": sname or None,
-                        "type": ca.get("type") or ca.get("impedancetype"),
-                        "value": _number(ca.get("value") or ca.get("target") or ca.get("ohms")),
-                        "layer": ca.get("layerref") or ca.get("layer"),
-                        "unit": ca.get("unit") or "ohm",
-                    })
+                        impedances.append(
+                            _impedance_entry(
+                                {**ca, "value": pval, "unit": punit or "ohm"},
+                                spec_name=sname or None,
+                                prop_name=ca.get("text") or ca.get("name") or "impedance",
+                                default_unit=default_unit,
+                            )
+                        )
+                elif ctag in ("impedance", "impedanceconstraint"):
+                    in_spec_impedances.add(id(child))
+                    if len(impedances) < MAX_NAMES:
+                        impedances.append(
+                            _impedance_entry(ca, spec_name=sname or None, default_unit=default_unit)
+                        )
+            if attrs.get("impedance") and len(impedances) < MAX_NAMES:
+                impedances.append(
+                    _impedance_entry(
+                        {"value": attrs["impedance"], "unit": attrs.get("unit") or "ohm"},
+                        spec_name=sname or None,
+                        default_unit=default_unit,
+                    )
+                )
             if sname and info:
                 spec_props[sname] = info
+        elif tag in ("impedance", "impedanceconstraint") and id(elem) not in in_spec_impedances:
+            entry = _impedance_entry(attrs, default_unit=default_unit)
+            if any(entry.get(k) is not None for k in ("value", "type", "name", "z0_ohm", "zdiff_ohm")):
+                if len(impedances) < MAX_NAMES and entry not in impedances:
+                    impedances.append(entry)
 
     stackup_layers: list[dict[str, Any]] = []
     substrate: dict[str, Any] | None = None
@@ -952,6 +1044,9 @@ def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
         ltype = attrs.get("type") or attrs.get("layerfunction") or lm.get("type") or ""
         material = attrs.get("material") or lm.get("material") or ""
         l_unit = attrs.get("units") or default_unit
+        raw_thickness = _as_num_or_str(attrs.get("thickness"))
+        tol_plus = _as_num_or_str(attrs.get("tolplus"))
+        tol_minus = _as_num_or_str(attrs.get("tolminus"))
         h_mm = _to_mm(attrs.get("thickness"), l_unit) if attrs.get("thickness") else None
         er_raw = _number(attrs.get("er") or attrs.get("dk") or attrs.get("dielectricconstant") or attrs.get("permittivity"))
         er_val = float(er_raw) if isinstance(er_raw, (int, float)) and not isinstance(er_raw, bool) and er_raw > 0 else None
@@ -966,6 +1061,8 @@ def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
                 sp = spec_props.get(ref)
                 if sp:
                     material = material or str(sp.get("material") or "")
+                    if raw_thickness is None and sp.get("thickness") is not None:
+                        raw_thickness = sp["thickness"]
                     if h_mm is None and sp.get("h_mm") is not None:
                         h_mm = float(sp["h_mm"])
                     if er_val is None and sp.get("er") is not None:
@@ -978,8 +1075,14 @@ def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
             layer_entry["type"] = ltype
         if material:
             layer_entry["material"] = material
+        if raw_thickness is not None:
+            layer_entry["thickness"] = raw_thickness
         if h_mm is not None:
             layer_entry["thickness_mm"] = h_mm
+        if tol_plus is not None:
+            layer_entry["tol_plus"] = tol_plus
+        if tol_minus is not None:
+            layer_entry["tol_minus"] = tol_minus
         if er_val is not None:
             layer_entry["er"] = er_val
         if td_val is not None:
@@ -1020,11 +1123,11 @@ def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
             if ref and ref not in comp_seen:
                 comp_seen.add(ref)
                 if len(components) < MAX_NAMES:
-                    comp: dict[str, Any] = {"reference": ref[:80]}
+                    comp: dict[str, Any] = {"ref": ref[:80]}
                     if attrs.get("part"):
-                        comp["value"] = attrs["part"][:120]
+                        comp["part"] = attrs["part"][:120]
                     if attrs.get("packageref"):
-                        comp["footprint"] = attrs["packageref"][:120]
+                        comp["package"] = attrs["packageref"][:120]
                     if attrs.get("layerref"):
                         comp["layer"] = attrs["layerref"][:80]
                     components.append(comp)
@@ -1082,17 +1185,29 @@ def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
                 if v_item:
                     via_items.append(v_item)
 
+    if not board_name:
+        for elem in root.iter():
+            tag = _xml_local(elem.tag).lower()
+            if tag in ("step", "content", "header"):
+                attrs = _xml_attrs_ci(elem)
+                if attrs.get("name"):
+                    board_name = attrs["name"]
+                    break
+
     trace_widths_mm = sorted(trace_widths_set)
     via_drills_mm = sorted(via_drills_set)
     derived: dict[str, Any] = {
-        "method": _COUNTED + " in the parsed IPC-2581 Rev B/C XML (dimensions normalized to mm)",
+        "method": "counts of stackup layers, impedance constraints, unique components and nets in the parsed IPC-2581 XML (dimensions normalized to mm)",
+        "n_layers": len(stackup_layers),
         "n_stackup_layers": len(stackup_layers),
+        "n_impedance_constraints": len(impedances),
         "n_components": len(comp_seen),
         "n_nets": len(net_seen),
         "n_pad_to_net": len(pad_to_net),
         "n_segments": n_segments,
         "n_vias": len(via_items),
-        "n_impedance_constraints": len(impedances),
+        "components_capped": len(comp_seen) > len(components),
+        "nets_capped": len(net_seen) > len(nets),
     }
     if trace_widths_mm:
         derived["trace_widths_mm"] = trace_widths_mm

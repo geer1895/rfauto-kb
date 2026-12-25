@@ -747,7 +747,10 @@ def test_a_gerber_is_read_for_its_format_its_function_and_its_apertures(tmp_path
     assert old.fields["format"] == "Gerber RS-274X" and old.tags == ["gerber", "gbr"]
     assert (old.fields["zero_omission"], old.fields["notation"], old.fields["units"]) == (
         "trailing zeros omitted", "incremental", "inch")
-    assert old.fields["derived"]["n_d03"] == 1 and "extents" not in old.fields["derived"]
+    assert old.fields["derived"]["n_d03"] == 1
+    assert old.fields["derived"]["extents"] == {
+        "unit": "inch", "min": [12.34, 56.78], "max": [12.34, 56.78], "size": [0.0, 0.0],
+    }
     assert "file_function" not in old.fields and "comments_redacted" not in old.fields
 
 

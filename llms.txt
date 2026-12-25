@@ -35,5 +35,5 @@
 - `dkb --home <lib> serve --port 8766`
 
 ## Installation (GitHub-Only, No PyPI)
-- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.9.0
+- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.10.0
 - Source: `git clone https://github.com/geer1895/rfauto-kb.git && cd rfauto-kb && pip install -e "."`

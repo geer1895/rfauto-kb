@@ -214,6 +214,45 @@ def _necessity_cues(text: str) -> tuple[list[str], list[str]]:
     return sorted(set(pos)), sorted(set(neg))
 
 
+_METRIC_TAG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("s11", re.compile(r"\bs\s*_?\s*\(?1\s*,?\s*1\)?(?![a-z0-9_])", re.IGNORECASE)),
+    ("s21", re.compile(r"\bs\s*_?\s*\(?2\s*,?\s*1\)?(?![a-z0-9_])", re.IGNORECASE)),
+    ("s12", re.compile(r"\bs\s*_?\s*\(?1\s*,?\s*2\)?(?![a-z0-9_])", re.IGNORECASE)),
+    ("s22", re.compile(r"\bs\s*_?\s*\(?2\s*,?\s*2\)?(?![a-z0-9_])", re.IGNORECASE)),
+    ("p1db", re.compile(r"\b(?:o?p1db)\b", re.IGNORECASE)),
+    ("imd3", re.compile(r"\bimd3\b", re.IGNORECASE)),
+    ("pae", re.compile(r"\bpae\b", re.IGNORECASE)),
+    ("gain", re.compile(r"\bgain\b", re.IGNORECASE)),
+    ("nf", re.compile(r"\b(?:nf|noise\s+figure)\b", re.IGNORECASE)),
+    ("iso", re.compile(r"\b(?:iso|isolation)\b", re.IGNORECASE)),
+    ("il", re.compile(r"\b(?:il|insertion\s+loss)\b", re.IGNORECASE)),
+    ("rl", re.compile(r"\b(?:rl|return\s+loss)\b", re.IGNORECASE)),
+    ("gap", re.compile(r"\bgap\b", re.IGNORECASE)),
+    ("er", re.compile(r"\b(?:er|eps_r|dk)\b", re.IGNORECASE)),
+    ("w", re.compile(r"\b(?:w|width)\b", re.IGNORECASE)),
+    ("h", re.compile(r"\b(?:h|h_mm|height|thickness)\b", re.IGNORECASE)),
+)
+
+
+def _metric_tag_before(text: str, start: int) -> str:
+    """Detect the closest RF/geometry metric tag in the local window before ``start``."""
+    win_start = max(0, start - 24)
+    window = text[win_start:start]
+    # Trim to after the last clause delimiter so earlier metrics do not bleed forward.
+    for sep in (";", ",", "\n", "。", "，", "；"):
+        pos = window.rfind(sep)
+        if pos >= 0:
+            window = window[pos + 1 :]
+    best_tag = ""
+    best_end = -1
+    for tag, pat in _METRIC_TAG_PATTERNS:
+        for m in pat.finditer(window):
+            if m.end() > best_end:
+                best_end = m.end()
+                best_tag = tag
+    return best_tag
+
+
 def _extract_numeric_claims(text: str) -> dict[str, list[float]]:
     out: dict[str, list[float]] = {}
     for match in _NUMERIC_RE.finditer(text):
@@ -228,7 +267,9 @@ def _extract_numeric_claims(text: str) -> dict[str, list[float]]:
             continue
         unit_raw = match.group(2)
         unit = _UNIT_MAP.get(unit_raw.lower(), _UNIT_MAP.get(unit_raw, unit_raw.lower()))
-        out.setdefault(unit, []).append(val)
+        tag = _metric_tag_before(text, start)
+        bucket = f"{tag}:{unit}" if tag else unit
+        out.setdefault(bucket, []).append(val)
     return out
 
 
@@ -245,9 +286,10 @@ def _find_numeric_conflicts(
     nums_b: dict[str, list[float]],
 ) -> list[dict[str, Any]]:
     conflicts: list[dict[str, Any]] = []
-    for unit in sorted(set(nums_a) & set(nums_b)):
-        vals_a = sorted(set(nums_a[unit]))
-        vals_b = sorted(set(nums_b[unit]))
+    for bucket in sorted(set(nums_a) & set(nums_b)):
+        metric_tag, _, unit = bucket.rpartition(":")
+        vals_a = sorted(set(nums_a[bucket]))
+        vals_b = sorted(set(nums_b[bucket]))
         # Values that agree within threshold across notes are shared references (e.g. "at 2.4 GHz").
         unmatched_a = [
             va for va in vals_a if all(_numbers_conflict(va, vb, unit)[0] for vb in vals_b)
@@ -259,14 +301,17 @@ def _find_numeric_conflicts(
             for vb in unmatched_b:
                 bad, rel_diff, abs_diff = _numbers_conflict(va, vb, unit)
                 if bad:
-                    conflicts.append({
+                    entry: dict[str, Any] = {
                         "type": "numeric_conflict",
                         "unit": unit,
                         "value_a": va,
                         "value_b": vb,
                         "abs_diff": round(abs_diff, 4),
                         "rel_diff": round(rel_diff, 4),
-                    })
+                    }
+                    if metric_tag:
+                        entry["metric"] = metric_tag
+                    conflicts.append(entry)
                     break
             else:
                 continue

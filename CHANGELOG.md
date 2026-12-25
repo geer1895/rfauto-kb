@@ -4,6 +4,20 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.10.0 - 2026-12-25
+
+Contract `§50 C-100KB-CAM-SURVEY`: keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full 3-way MCP parity exact (`56 == 56 == 56`), and strictly **87** top-level `src/design_kb/*.py` modules:
+
+### Added, Fixed & Removed
+
+- **Single-Pass IPC-2581 Deduplication & Controlled-Impedance Facets (`KB-F1`, `connectors/pcb.py`, `connectors/ipc2581.py`, `store.py`)**: removed duplicate `_parse_spec_map` / `_parse_ipc2581` from `ipc2581.py` so `Ipc2581Connector` delegates directly to single-pass `pcb.parse_ipc2581_pcb(data)` (preserving explicit zero tolerances, raw `thickness`, and mm-normalized `thickness_mm`), extracts normalized `z0_ohm`/`zdiff_ohm`/`layer`/`width_mm` into `impedance_constraints`, and projects them into `design_facets.params_json` without schema migration.
+- **Gerber `G02/G03` Arc Extents & CAM Indexing (`KB-1`, `connectors/pcb_exchange.py`)**:
+  - `GerberConnector`: tracks incremental coordinates (`notation="incremental"`), computes exact `G02/G03` `(I, J)` circular arc bounding-box extrema (with `G74/G75`), parses `%ADD<code>C|R|O` numeric aperture widths in `mm`, records `%TA.AperFunction` and `G36/G37` region counts in `fields["derived"]`.
+  - `ExcellonConnector`: parses numeric `diameter_mm` (respecting `METRIC`/`M71` vs `INCH`/`M72`), counts `G85` routed slots (`n_slots`), and extracts X2 `;#@! TF.FileFunction` blind/buried/backdrill `drill_span`.
+  - `OdbConnector`: stream-reads `matrix/matrix` (`<= 64 KB`, zero disk unpack) from `.tgz`/`.tar.gz`/`.zip` ODB++ archives to index layer names, `CONTEXT=BOARD`, `TYPE`, and dielectric thicknesses.
+- **Metric-Tagged Bitemporal Numeric Conflict Bucketing (`KB-2`, `bitemporal.py`)**: buckets `_extract_numeric_claims` and `_find_numeric_conflicts` by `(metric_tag, unit)` (`s11`, `s21`, `s12`, `s22`, `il`, `rl`, `iso`, `nf`, `gain`, `pae`, `p1db`, `imd3`, `w`, `gap`, `h`, `er`) so multi-metric sentences never trigger false conflicts.
+- **Laminate Material Metadata & Survey-to-Schematic Seed (`engineering_assets.py`, `datasheet_compare.py`, `prior_export.py`, `cli/design.py`)**: adds optional `foil_type` (`ED`/`RTF`/`HVLP`), `glass_style`, `solder_mask_er`, and `solder_mask_tan_delta` metadata (`SCHEMA_VERSION = 15` unchanged) plus provenance-cited `build_survey_and_schematic_seed()` (`build_prior_spec(..., include_schematic_seed=True)` and `dkb prior --format schematic-seed`, MCP `7/56` unchanged).
+
 ## 0.9.0 - 2026-12-25
 
 Contract `§46 C-090KB-12M`: keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full 3-way MCP parity exact (`56 == 56 == 56`), and strictly **87** top-level `src/design_kb/*.py` modules:

@@ -217,6 +217,18 @@ _PUBLIC_SUBSTRATES: tuple[dict[str, Any], ...] = (
     },
 )
 
+_SUBSTRATE_MATERIAL_META: dict[str, dict[str, Any]] = {
+    "sub_fr4_generic": {"foil_type": "ED", "glass_style": "1080/2116", "solder_mask_er": 3.8, "solder_mask_tan_delta": 0.025},
+    "sub_ro4350b": {"foil_type": "ED", "glass_style": "1080", "solder_mask_er": 3.5, "solder_mask_tan_delta": 0.02},
+    "sub_ro4003c": {"foil_type": "ED", "glass_style": "1080", "solder_mask_er": 3.5, "solder_mask_tan_delta": 0.02},
+    "sub_rt5880": {"foil_type": "RTF", "glass_style": "PTFE_microfiber", "solder_mask_er": None, "solder_mask_tan_delta": None},
+    "sub_ro3003": {"foil_type": "RTF", "glass_style": "ceramic_PTFE", "solder_mask_er": None, "solder_mask_tan_delta": None},
+    "sub_ro3010": {"foil_type": "RTF", "glass_style": "ceramic_PTFE", "solder_mask_er": None, "solder_mask_tan_delta": None},
+    "sub_isola_astra_mt77_class": {"foil_type": "HVLP", "glass_style": "1035_low_dk", "solder_mask_er": 3.3, "solder_mask_tan_delta": 0.015},
+    "sub_isola_fr408hr_class": {"foil_type": "RTF", "glass_style": "2116", "solder_mask_er": 3.7, "solder_mask_tan_delta": 0.022},
+}
+
+
 _PUBLIC_STACKUPS: tuple[dict[str, Any], ...] = (
     {
         "stackup_id": "stk_2l_fr4_ms",
@@ -224,9 +236,9 @@ _PUBLIC_STACKUPS: tuple[dict[str, Any], ...] = (
         "layer_count": 2,
         "total_thickness_mm": 1.67,
         "layers": [
-            {"name": "L1_TOP", "kind": "conductor", "thickness_mm": 0.035, "material": "copper"},
-            {"name": "CORE_FR4", "kind": "dielectric", "thickness_mm": 1.6, "substrate_id": "sub_fr4_generic"},
-            {"name": "L2_GND", "kind": "conductor", "thickness_mm": 0.035, "material": "copper"},
+            {"name": "L1_TOP", "kind": "conductor", "thickness_mm": 0.035, "material": "copper", "foil_type": "ED"},
+            {"name": "CORE_FR4", "kind": "dielectric", "thickness_mm": 1.6, "substrate_id": "sub_fr4_generic", "glass_style": "1080/2116", "solder_mask_er": 3.8, "solder_mask_tan_delta": 0.025},
+            {"name": "L2_GND", "kind": "conductor", "thickness_mm": 0.035, "material": "copper", "foil_type": "ED"},
         ],
         "freq_min_ghz": 0.1,
         "freq_max_ghz": 6.0,
@@ -241,13 +253,13 @@ _PUBLIC_STACKUPS: tuple[dict[str, Any], ...] = (
         "layer_count": 4,
         "total_thickness_mm": 1.54,
         "layers": [
-            {"name": "L1_RF", "kind": "conductor", "thickness_mm": 0.035, "material": "copper"},
-            {"name": "DIEL_RF", "kind": "dielectric", "thickness_mm": 0.254, "substrate_id": "sub_ro4350b"},
-            {"name": "L2_GND", "kind": "conductor", "thickness_mm": 0.035, "material": "copper"},
-            {"name": "CORE_FR4", "kind": "dielectric", "thickness_mm": 0.9, "substrate_id": "sub_fr4_generic"},
-            {"name": "L3_PWR", "kind": "conductor", "thickness_mm": 0.035, "material": "copper"},
-            {"name": "PP_FR4", "kind": "dielectric", "thickness_mm": 0.246, "substrate_id": "sub_fr4_generic"},
-            {"name": "L4_BOT", "kind": "conductor", "thickness_mm": 0.035, "material": "copper"},
+            {"name": "L1_RF", "kind": "conductor", "thickness_mm": 0.035, "material": "copper", "foil_type": "HVLP"},
+            {"name": "DIEL_RF", "kind": "dielectric", "thickness_mm": 0.254, "substrate_id": "sub_ro4350b", "glass_style": "1080", "solder_mask_er": 3.5, "solder_mask_tan_delta": 0.02},
+            {"name": "L2_GND", "kind": "conductor", "thickness_mm": 0.035, "material": "copper", "foil_type": "RTF"},
+            {"name": "CORE_FR4", "kind": "dielectric", "thickness_mm": 0.9, "substrate_id": "sub_fr4_generic", "glass_style": "2116"},
+            {"name": "L3_PWR", "kind": "conductor", "thickness_mm": 0.035, "material": "copper", "foil_type": "ED"},
+            {"name": "PP_FR4", "kind": "dielectric", "thickness_mm": 0.246, "substrate_id": "sub_fr4_generic", "glass_style": "1080"},
+            {"name": "L4_BOT", "kind": "conductor", "thickness_mm": 0.035, "material": "copper", "foil_type": "ED"},
         ],
         "freq_min_ghz": 1.0,
         "freq_max_ghz": 40.0,
@@ -782,7 +794,15 @@ def query_substrates(
         f"SELECT * FROM substrates_dispersion {where_sql} ORDER BY er_nominal ASC, name ASC LIMIT ?",
         params,
     ).fetchall()
-    rows = [dict(r) | {"is_synthetic": bool(r["is_synthetic"])} for r in raw]
+    rows = []
+    for r in raw:
+        item = dict(r) | {"is_synthetic": bool(r["is_synthetic"])}
+        ext = _SUBSTRATE_MATERIAL_META.get(str(r["substrate_id"]))
+        if ext is not None:
+            for k, v in ext.items():
+                if v is not None:
+                    item.setdefault(k, v)
+        rows.append(item)
     return _wrap_result("substrates_dispersion", rows)
 
 

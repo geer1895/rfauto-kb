@@ -70,27 +70,46 @@ def register(app: typer.Typer) -> None:
         allow_fake: Annotated[
             bool, typer.Option("--allow-fake", help="Include stand-in channel points (smoke tests only).")
         ] = False,
+        fmt: Annotated[
+            str, typer.Option("--format", help="Output format: pack | schematic-seed")
+        ] = "pack",
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the pack as JSON.")] = True,
     ) -> None:
         """Historical design points of one template family, ranked, with provenance.
 
         Values are copied from the records; nothing is rescaled. Points from the
-        stand-in channel are left out unless --allow-fake is given.
+        stand-in channel are left out unless --allow-fake is given. Use
+        --format schematic-seed for a provenance-cited survey-to-schematic seed.
         """
+        from ..prior_export import build_survey_and_schematic_seed
         from ..service import prior_pack
 
         session: Session = ctx.obj
         try:
-            pack = prior_pack(
-                session.store(),
-                template_family,
-                band_ghz=list(band) if band else None,
-                f0_ghz=f0,
-                substrate=substrate,
-                top_k=top,
-                fidelity=fidelity,
-                allow_fake=allow_fake,
-            )
+            if fmt.strip().lower() == "schematic-seed":
+                pack = build_survey_and_schematic_seed(
+                    session.store(),
+                    template_family,
+                    band_ghz=list(band) if band else None,
+                    f0_ghz=f0,
+                    substrate=substrate,
+                    top_k=top,
+                    allow_fake=allow_fake,
+                )
+            elif fmt.strip().lower() == "pack":
+                pack = prior_pack(
+                    session.store(),
+                    template_family,
+                    band_ghz=list(band) if band else None,
+                    f0_ghz=f0,
+                    substrate=substrate,
+                    top_k=top,
+                    fidelity=fidelity,
+                    allow_fake=allow_fake,
+                )
+            else:
+                typer.secho(f"unsupported --format {fmt!r}; expected 'pack' or 'schematic-seed'", err=True)
+                raise typer.Exit(code=2)
         finally:
             session.close()
         _emit(pack, json_output)

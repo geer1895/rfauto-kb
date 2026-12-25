@@ -408,6 +408,112 @@ def collect_negative_priors(
     return out[: max(0, int(limit))], n_nda_excluded
 
 
+def build_survey_and_schematic_seed(
+    store: Store,
+    template_family: str,
+    *,
+    band_ghz: list[float] | None = None,
+    f0_ghz: float | None = None,
+    substrate: str | None = None,
+    er: float | None = None,
+    h_mm: float | None = None,
+    top_k: int = 10,
+    allow_fake: bool = False,
+) -> dict[str, Any]:
+    """Assemble a provenance-cited paper-survey & schematic seed bundle (no solver calls).
+
+    Combines recorded parameter priors, indexed PCB/IPC-2581 controlled-impedance
+    constraints, substrate/stackup metadata (including optional ``foil_type``,
+    ``glass_style``, ``solder_mask_er``, ``solder_mask_tan_delta``), component BOM
+    hints, and NDA-safe ``negative_priors`` cautions. Always marked
+    ``derived=True, not_a_solver_result=True, is_health_verdict=False``.
+    """
+    from .causal_graph import nda_asset_ids
+    from .engineering_assets import query_stackups, query_substrates
+
+    nda_blocked = nda_asset_ids(store)
+    spec = build_prior_spec(
+        store,
+        template_family,
+        band_ghz=band_ghz,
+        f0_ghz=f0_ghz,
+        substrate=substrate,
+        er=er,
+        h_mm=h_mm,
+        top_k=top_k,
+        allow_fake=allow_fake,
+        include_schematic_seed=False,
+    )
+    target_f0 = f0_ghz
+    if target_f0 is None and band_ghz and len(band_ghz) == 2 and _is_num(band_ghz[0]) and _is_num(band_ghz[1]):
+        target_f0 = 0.5 * (float(band_ghz[0]) + float(band_ghz[1]))
+
+    sub_rows = query_substrates(store, name=substrate or None, limit=5).get("rows") or []
+    stk_rows = query_stackups(store, freq_ghz=target_f0, limit=5).get("rows") or []
+
+    # Collect PCB/IPC-2581 impedance constraints & component hints (strictly NDA-filtered).
+    impedance_rules: list[dict[str, Any]] = []
+    bom_hints: list[dict[str, Any]] = []
+    pcb_citations: list[dict[str, Any]] = []
+    seen_bom: set[tuple[str, str]] = set()
+    rows = store.conn.execute(
+        "SELECT asset_id, kind, title, fields_json FROM assets "
+        "WHERE kind IN ('pcb', 'pcb_stackup') ORDER BY created_at DESC LIMIT 25"
+    ).fetchall()
+    for row in rows:
+        aid = str(row["asset_id"])
+        if aid in nda_blocked:
+            continue
+        try:
+            fields = json.loads(row["fields_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(fields, dict):
+            continue
+        used = False
+        for imp in fields.get("impedance_constraints") or ():
+            if isinstance(imp, dict) and len(impedance_rules) < 20:
+                impedance_rules.append({**imp, "asset_id": aid})
+                used = True
+        for comp in fields.get("components") or fields.get("footprints") or ():
+            if not isinstance(comp, dict) or len(bom_hints) >= 25:
+                continue
+            ref = str(comp.get("ref") or comp.get("reference") or "").strip()
+            val = str(comp.get("part") or comp.get("value") or "").strip()
+            pkg = str(comp.get("package") or comp.get("footprint") or "").strip()
+            key = (val, pkg)
+            if ref and key not in seen_bom:
+                seen_bom.add(key)
+                bom_hints.append({"ref": ref, "value": val, "package": pkg, "asset_id": aid})
+                used = True
+        if used:
+            pcb_citations.append({"asset_id": aid, "claim": f"PCB/stackup seed from {row['title']}"})
+
+    citations = list(spec.get("citations") or []) + pcb_citations
+    return {
+        "schema": "dkb.schematic_seed.v1",
+        "template_family": template_family,
+        "band_ghz": band_ghz,
+        "f0_ghz": target_f0,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+        "cross_band_projected": bool(spec.get("cross_band_projected", False)),
+        "param_starting_space": spec.get("optuna_search_space") or {},
+        "diverse_seeds": spec.get("diverse_seeds") or [],
+        "substrate_candidates": sub_rows,
+        "stackup_candidates": stk_rows,
+        "impedance_constraints": impedance_rules,
+        "component_bom_hints": bom_hints,
+        "cautions_negative_priors": spec.get("negative_priors") or [],
+        "citations": citations,
+        "notes": [
+            "Derived survey-to-schematic seed from recorded precedents, public substrates, and PCB assets; "
+            "verify dimensions, impedance targets, and parasitics in an EM/circuit solver."
+        ],
+    }
+
+
 def build_prior_spec(
     store: Store,
     template_family: str,
@@ -419,6 +525,7 @@ def build_prior_spec(
     er: float | None = None,
     h_mm: float | None = None,
     enable_pi_cold_start: bool = True,
+    include_schematic_seed: bool = False,
     fidelity: str | None = None,
     allow_fake: bool = False,
     include_unverified: bool = False,
@@ -822,4 +929,16 @@ def build_prior_spec(
     }
     if pi_projection is not None:
         result["pi_projection"] = pi_projection
+    if include_schematic_seed:
+        result["schematic_seed"] = build_survey_and_schematic_seed(
+            store,
+            template_family,
+            band_ghz=band_ghz,
+            f0_ghz=f0_ghz,
+            substrate=substrate,
+            er=er,
+            h_mm=h_mm,
+            top_k=top_k,
+            allow_fake=allow_fake,
+        )
     return result

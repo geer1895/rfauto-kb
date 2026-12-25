@@ -42,6 +42,8 @@ _METRIC_SPECS: dict[str, tuple[tuple[str, ...], str, bool]] = {
     "vswr": (("vswr",), "", True),
     "tg_c": (("tg_c", "tg"), "C", True),
     "cte": (("cte", "cte_ppm_c"), "ppm/C", True),
+    "solder_mask_er": (("solder_mask_er", "mask_er", "lpi_er"), "", True),
+    "solder_mask_tan_delta": (("solder_mask_tan_delta", "mask_tan_delta", "mask_df", "lpi_df"), "", True),
 }
 
 _ALIAS_TO_CANONICAL: dict[str, str] = {
@@ -220,6 +222,23 @@ _TEXT_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
             re.IGNORECASE,
         ),
         "ppm/C",
+    ),
+    (
+        "solder_mask_er",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:solder_?mask_?er|mask_?er|lpi_?er)\s*[:=]\s*{_FLOAT_PAT}(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "",
+    ),
+    (
+        "solder_mask_tan_delta",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:solder_?mask_?(?:tan_?delta|df)|mask_?(?:tan_?delta|df)|lpi_?df)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "",
     ),
 ]
 

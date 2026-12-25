@@ -765,6 +765,20 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
                 if isinstance(pv, float) and not math.isfinite(pv):
                     continue
                 params_clean[str(pk)] = pv
+    imp_raw = _pick_field("impedance_constraints")
+    if isinstance(imp_raw, list):
+        for item in imp_raw:
+            if not isinstance(item, dict):
+                continue
+            z0 = _finite_float(item.get("z0_ohm"))
+            if z0 is not None and "z0_ohm" not in params_clean:
+                params_clean["z0_ohm"] = z0
+            zdiff = _finite_float(item.get("zdiff_ohm"))
+            if zdiff is not None and "zdiff_ohm" not in params_clean:
+                params_clean["zdiff_ohm"] = zdiff
+            w_mm = _finite_float(item.get("width_mm"))
+            if w_mm is not None and "impedance_width_mm" not in params_clean:
+                params_clean["impedance_width_mm"] = w_mm
 
     return {
         "kind": kind,

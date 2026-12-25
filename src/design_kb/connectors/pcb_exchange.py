@@ -48,9 +48,46 @@ _FORMAT = re.compile(r"FS([LT])([AI])")
 _DIGITS = re.compile(r"([XY])(\d)(\d)")
 _UNITS = {"MM": "mm", "IN": "inch"}
 _APERTURE = re.compile(r"ADD(\d+)([A-Za-z_.$][\w.$]*)(?:,(.*))?", re.DOTALL)
-_WORD = re.compile(r"(X|Y)([+-]?[\d.]+)")
+_WORD = re.compile(r"(X|Y|I|J)([+-]?[\d.]+)")
+_G_CODE = re.compile(r"G(0?[123]|36|37|74|75)(?!\d)")
 _FIELDS = re.compile(r'"[^"]*"|[^,]+')
 _GAP = re.compile(r"\s")
+
+
+def _angle_on_arc(angle: float, start: float, end: float, *, cw: bool) -> bool:
+    """Return True if ``angle`` lies on the circular arc from ``start`` to ``end``."""
+    two_pi = 2.0 * math.pi
+    if cw:
+        sweep = (start - end) % two_pi
+        delta = (start - angle) % two_pi
+    else:
+        sweep = (end - start) % two_pi
+        delta = (angle - start) % two_pi
+    if sweep <= 1e-12:
+        return True  # full circle
+    return delta <= sweep + 1e-9
+
+
+def _parse_aperture_dims_mm(template: str, modifiers: str, units: str | None) -> tuple[float | None, float | None]:
+    """Parse numeric ``(width_mm, height_mm)`` for standard ``C``/``R``/``O`` Gerber apertures."""
+    t_up = template.upper()
+    if t_up not in ("C", "R", "O") or not modifiers:
+        return None, None
+    scale = 25.4 if units == "inch" else 1.0
+    parts = [p.strip() for p in modifiers.split("X") if p.strip()]
+    try:
+        vals = [float(p) for p in parts]
+    except ValueError:
+        return None, None
+    if not vals or not all(math.isfinite(v) and v >= 0 for v in vals):
+        return None, None
+    if t_up == "C":
+        d_mm = round(vals[0] * scale, 6)
+        return d_mm, d_mm
+    if len(vals) >= 2:
+        return round(vals[0] * scale, 6), round(vals[1] * scale, 6)
+    w_mm = round(vals[0] * scale, 6)
+    return w_mm, None
 
 
 # ------------------------------------------------------------------------- Gerber
@@ -120,6 +157,11 @@ class _Gerber:
         self.polarity = self.mirror = 0
         self.redacted = False
         self.last_op: str | None = None
+        self.interp_mode = "G01"  # G01 linear, G02 CW arc, G03 CCW arc
+        self.quad_mode = "G75"    # G74 single quadrant, G75 multi quadrant (RS-274X default)
+        self.cur_x: float | None = None
+        self.cur_y: float | None = None
+        self.regions = 0
         self.bounds = [math.inf, math.inf, -math.inf, -math.inf]
 
     def read(self, text: str) -> None:
@@ -194,24 +236,75 @@ class _Gerber:
             if comment and len(self.comments) < MAX_COMMENTS:
                 self.comments.setdefault(comment, None)
             return
+        for gm in _G_CODE.finditer(block):
+            gcode = gm.group(1).lstrip("0") or "0"
+            if gcode in ("1", "2", "3"):
+                self.interp_mode = f"G0{gcode}"
+            elif gcode == "36":
+                self.regions += 1
+            elif gcode in ("74", "75"):
+                self.quad_mode = f"G{gcode}"
         op = _OPS.get(block[-3:])
         if op:
             self.last_op = op
-        elif block[:1] in ("X", "Y") and self.last_op is not None:
+        elif block[:1] in ("X", "Y", "I", "J") and self.last_op is not None:
             op = self.last_op  # Gerber RS-274X: D01/D02/D03 are modal
-        if op:
-            self.drawn[op] += 1
-            if self.notation == "absolute":
-                for axis, word in _WORD.findall(block):
-                    digits = self.digits.get(axis) or self.digits.get("X")
-                    if not digits:
-                        continue
-                    try:
-                        val = _scaled(word, digits, self.zero_omission == "leading zeros omitted")
-                    except (ValueError, OverflowError):
-                        continue
-                    if math.isfinite(val):
-                        self.widen("XY".index(axis), val)
+        if not op:
+            return
+        self.drawn[op] += 1
+        coords: dict[str, float] = {}
+        for axis, word in _WORD.findall(block):
+            digits = self.digits.get("X" if axis in ("X", "I") else "Y") or self.digits.get("X")
+            if not digits:
+                continue
+            try:
+                val = _scaled(word, digits, self.zero_omission == "leading zeros omitted")
+            except (ValueError, OverflowError):
+                continue
+            if math.isfinite(val):
+                coords[axis] = val
+        prev_x = self.cur_x if self.cur_x is not None else 0.0
+        prev_y = self.cur_y if self.cur_y is not None else 0.0
+        if self.notation == "incremental":
+            next_x = prev_x + coords.get("X", 0.0)
+            next_y = prev_y + coords.get("Y", 0.0)
+        else:
+            next_x = coords["X"] if "X" in coords else prev_x
+            next_y = coords["Y"] if "Y" in coords else prev_y
+        if coords:
+            if "X" in coords or self.cur_x is not None:
+                self.widen(0, next_x)
+            if "Y" in coords or self.cur_y is not None:
+                self.widen(1, next_y)
+        if op == "n_d01" and self.interp_mode in ("G02", "G03") and ("I" in coords or "J" in coords):
+            i_off = coords.get("I", 0.0)
+            j_off = coords.get("J", 0.0)
+            cx = prev_x + i_off
+            cy = prev_y + j_off
+            radius = math.hypot(prev_x - cx, prev_y - cy)
+            if radius > 0.0 and math.isfinite(radius):
+                self.widen(0, prev_x)
+                self.widen(1, prev_y)
+                a0 = math.atan2(prev_y - cy, prev_x - cx)
+                a1 = math.atan2(next_y - cy, next_x - cx)
+                cw = self.interp_mode == "G02"
+                full_circle = (
+                    self.quad_mode == "G75"
+                    and abs(next_x - prev_x) <= 1e-12
+                    and abs(next_y - prev_y) <= 1e-12
+                )
+                for ang, axis, sign in (
+                    (0.0, 0, 1.0),
+                    (0.5 * math.pi, 1, 1.0),
+                    (math.pi, 0, -1.0),
+                    (-0.5 * math.pi, 1, -1.0),
+                ):
+                    if full_circle or _angle_on_arc(ang, a0, a1, cw=cw):
+                        self.widen(axis, (cx if axis == 0 else cy) + sign * radius)
+        if "X" in coords or self.notation == "incremental":
+            self.cur_x = next_x
+        if "Y" in coords or self.notation == "incremental":
+            self.cur_y = next_y
 
     def widen(self, axis: int, value: float) -> None:
         if not math.isfinite(value):
@@ -262,13 +355,33 @@ class GerberConnector:
         if not (scan.drawn or scan.apertures or scan.format or scan.mo or scan.attributes):
             raise ValueError("Gerber file could not be read: no format, unit, aperture or coordinate command was found")
         function = scan.attributes.get("FileFunction", [])
+        ap_widths_set: set[float] = set()
+        ap_dims_mm: dict[str, dict[str, float]] = {}
+        for ap in scan.apertures:
+            w_mm, h_mm = _parse_aperture_dims_mm(ap["template"], ap["modifiers"], scan.units)
+            if w_mm is not None:
+                ap_widths_set.add(w_mm)
+                entry_dim: dict[str, float] = {"width_mm": w_mm}
+                if h_mm is not None:
+                    entry_dim["height_mm"] = h_mm
+                ap_dims_mm[f"D{ap['code']}"] = entry_dim
+        ap_widths_mm = sorted(ap_widths_set)
         derived: dict[str, Any] = {
             "method": "draws, moves and flashes are counted from the D01, D02 and D03 words of the parsed file; polarity "
                       "and mirror changes are counted from the LP and LM commands; extents are the smallest and the "
-                      "largest coordinate of those words, scaled with FS and MO, only when the notation is absolute",
+                      "largest coordinate of those words (absolute or incremental) including G02/G03 (I, J) arc extrema, "
+                      "scaled with FS and MO; aperture widths are normalized to mm from %ADD C/R/O modifiers",
             **scan.drawn, "n_polarity_changes": scan.polarity, "n_mirror_changes": scan.mirror,
             "n_apertures": len(scan.apertures), "n_macros": len(scan.macros),
+            "n_regions": scan.regions,
         }
+        if ap_widths_mm:
+            derived["aperture_widths_mm"] = ap_widths_mm
+            derived["min_aperture_width_mm"] = ap_widths_mm[0]
+            derived["max_aperture_width_mm"] = ap_widths_mm[-1]
+            derived["aperture_dims_mm"] = ap_dims_mm
+        if scan.functions:
+            derived["aperture_functions"] = list(scan.functions)
         if (extents := scan.extents()) is not None:
             derived["extents"] = extents
         fields = _compact({
@@ -329,12 +442,39 @@ def _drill_comment(comment: str, out: dict[str, Any]) -> str | None:
     return stated
 
 
+def _parse_drill_span(file_function: list[str] | None) -> dict[str, Any] | None:
+    """Parse IPC/X2 ``TF.FileFunction`` blind, buried, backdrill, or through spans."""
+    if not file_function:
+        return None
+    joined = ",".join(file_function)
+    low = joined.lower()
+    drill_kind = None
+    for kw in ("backdrill", "blind", "buried", "pth", "npth", "mixedplating"):
+        if kw in low:
+            drill_kind = kw
+            break
+    span: dict[str, Any] = {"plating": file_function[0]}
+    nums: list[int] = []
+    for tok in file_function[1:]:
+        if tok.strip().isdigit():
+            nums.append(int(tok.strip()))
+    if len(nums) >= 2:
+        span["from_layer"] = nums[0]
+        span["to_layer"] = nums[1]
+    if drill_kind:
+        span["drill_type"] = drill_kind
+    if len(span) <= 1 and drill_kind is None:
+        return None
+    return span
+
+
 def _excellon(body: str) -> dict[str, Any]:
     tools: dict[int, dict[str, Any]] = {}
     holes: Counter[int | None] = Counter()
     out: dict[str, Any] = {"header": {}, "attributes": {}}
     plating: str | None = None
     current: int | None = None
+    n_slots = 0
     dropped: set[int] = set()  # tools past the cap: their holes are counted, the tools themselves are not kept
     for raw in body.splitlines():
         line = raw.strip()
@@ -360,6 +500,10 @@ def _excellon(body: str) -> dict[str, Any]:
                     dropped.add(number)
                     current = None
             continue
+        if "G85" in line and line[0] in "XYG":
+            n_slots += 1
+            holes[current] += 1
+            continue
         if line[0] in "XY":
             holes[current] += 1
             continue
@@ -374,6 +518,24 @@ def _excellon(body: str) -> dict[str, Any]:
                     out["number_format"] = token
     if not tools and not holes:
         raise ValueError("Excellon file could not be read: no tool and no hole was found")
+    unit_raw = str(out.get("units") or "").upper()
+    scale_mm = 25.4 if unit_raw in ("INCH", "M72") else (1.0 if unit_raw in ("METRIC", "M71") else None)
+    diam_mm_set: set[float] = set()
+    tool_diam_mm: dict[str, float] = {}
+    for tool in tools.values():
+        d_raw = tool.get("diameter")
+        if d_raw is not None and scale_mm is not None:
+            try:
+                d_val = float(d_raw) * scale_mm
+            except ValueError:
+                d_val = math.nan
+            if math.isfinite(d_val) and d_val > 0:
+                d_mm = round(d_val, 6)
+                tool_diam_mm[tool["tool"]] = d_mm
+                diam_mm_set.add(d_mm)
+    drill_span = _parse_drill_span(out.get("file_function"))
+    if drill_span is not None:
+        out["drill_span"] = drill_span
     numbered = sorted(number for number in holes if number is not None)
     hits = {tools[number]["tool"]: holes[number] for number in numbered if number in tools}
     if holes[None]:
@@ -381,9 +543,11 @@ def _excellon(body: str) -> dict[str, Any]:
     out["tools"] = [tools[number] for number in sorted(tools)][:MAX_NAMES]
     out["type"] = plating
     out["derived"] = {
-        "method": "hits count the coordinate lines written after each tool selection, up to M30; a slot written on "
-                  "one line counts once",
-        "n_hits": sum(holes.values()), "hits": hits,
+        "method": "hits count the coordinate lines written after each tool selection, up to M30; G85 slots are "
+                  "counted in n_slots and once in hits; diameter_mm respects METRIC/M71 vs INCH/M72",
+        "n_hits": sum(holes.values()), "n_slots": n_slots, "hits": hits,
+        **({"drill_diameters_mm": sorted(diam_mm_set), "tool_diameters_mm": tool_diam_mm} if diam_mm_set else {}),
+        **({"drill_span": drill_span} if drill_span is not None else {}),
         **({"tools_omitted": len(dropped)} if dropped else {}),
     }
     return out
@@ -522,26 +686,84 @@ def _parts(name: str) -> list[str]:
     return [part for part in name.replace("\\", "/").split("/") if part and part != "."]
 
 
-def _zip(path: Path) -> tuple[list[str], bytes | None]:
+def _parse_odb_matrix(raw: bytes | None) -> list[dict[str, Any]]:
+    """Parse ODB++ ``matrix/matrix`` LAYER blocks (streamed in memory, <= 64 KB)."""
+    if not raw:
+        return []
+    layers: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for line in raw.decode("utf-8", "replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.upper().startswith("LAYER") and "{" in s:
+            current = {}
+            continue
+        if s == "}" and current is not None:
+            if current.get("name"):
+                layers.append(current)
+            current = None
+            if len(layers) >= MAX_NAMES:
+                break
+            continue
+        if current is not None and "=" in s:
+            k, _, v = s.partition("=")
+            key = k.strip().upper()
+            val = v.strip().strip('"')
+            if key == "NAME":
+                current["name"] = val[:120]
+            elif key == "CONTEXT":
+                current["context"] = val.upper()[:40]
+            elif key == "TYPE":
+                current["type"] = val.upper()[:40]
+            elif key == "POLARITY":
+                current["polarity"] = val.upper()[:20]
+            elif key in ("THICKNESS", "DIELECTRIC_THICKNESS", "DIELECTRIC_CONSTANT"):
+                try:
+                    num = float(val)
+                    if math.isfinite(num):
+                        current[key.lower()] = num
+                except ValueError:
+                    pass
+    return layers
+
+
+def _is_odb_matrix_path(parts: list[str]) -> bool:
+    return (
+        parts[-2:] == ["matrix", "matrix"]
+        or (len(parts) >= 4 and parts[-4] == "steps" and parts[-2:] == ["matrix", "matrix"])
+    )
+
+
+def _zip(path: Path) -> tuple[list[str], bytes | None, bytes | None]:
     with zipfile.ZipFile(path) as archive:
         names: list[str] = []
         info = None
+        matrix = None
         for item in archive.infolist():
             if item.is_dir():
                 continue
             if len(names) >= MAX_MEMBERS:
                 raise _TooMany  # counted while listing: a hostile archive is cut off, not walked to the end
             names.append(item.filename)
-            if info is None and _parts(item.filename)[-2:] == ["misc", "info"]:
+            parts = _parts(item.filename)
+            if info is None and parts[-2:] == ["misc", "info"]:
                 info = item
-        if info is None:
-            return names, None
-        with archive.open(info) as stream:
-            return names, stream.read(MAX_INFO_BYTES)
+            elif matrix is None and _is_odb_matrix_path(parts):
+                matrix = item
+        info_bytes = None
+        if info is not None:
+            with archive.open(info) as stream:
+                info_bytes = stream.read(MAX_INFO_BYTES)
+        matrix_bytes = None
+        if matrix is not None:
+            with archive.open(matrix) as stream:
+                matrix_bytes = stream.read(MAX_INFO_BYTES)
+        return names, info_bytes, matrix_bytes
 
 
-def _odb(path: Path) -> tuple[list[str], bytes | None]:
-    """The file members of an ODB++ archive and the bytes of its ``misc/info``.
+def _odb(path: Path) -> tuple[list[str], bytes | None, bytes | None]:
+    """The file members of an ODB++ archive and the bytes of its ``misc/info`` & ``matrix/matrix``.
 
     The archive is read straight from the file and only in memory: nothing is
     unpacked. It is a tar, compressed or not, or else a zip.
@@ -555,6 +777,7 @@ def _odb(path: Path) -> tuple[list[str], bytes | None]:
             raise _NotAnArchive from exc
     names: list[str] = []
     info = None
+    matrix = None
     with archive:
         for member in archive:
             if not member.isfile():
@@ -562,15 +785,21 @@ def _odb(path: Path) -> tuple[list[str], bytes | None]:
             if len(names) >= MAX_MEMBERS:
                 raise _TooMany
             names.append(member.name)
-            if info is None and _parts(member.name)[-2:] == ["misc", "info"]:
+            parts = _parts(member.name)
+            if info is None and parts[-2:] == ["misc", "info"]:
                 extracted = archive.extractfile(member)
                 if extracted is not None:
                     with extracted:
                         info = extracted.read(MAX_INFO_BYTES)
-    return names, info
+            elif matrix is None and _is_odb_matrix_path(parts):
+                extracted = archive.extractfile(member)
+                if extracted is not None:
+                    with extracted:
+                        matrix = extracted.read(MAX_INFO_BYTES)
+    return names, info, matrix
 
 
-def _job(names: list[str], info: bytes | None) -> dict[str, Any]:
+def _job(names: list[str], info: bytes | None, matrix: bytes | None = None) -> dict[str, Any]:
     steps: dict[str, dict[str, Any]] = {}
     folders = data_files = 0
     for name in names:
@@ -600,20 +829,40 @@ def _job(names: list[str], info: bytes | None) -> dict[str, Any]:
             stated["header"] = " ".join(words)[:80]
         elif len(stated) < 40:
             stated.setdefault(words[0], words[1].strip()[:80] if len(words) > 1 else "")
-    return {
+    matrix_layers = _parse_odb_matrix(matrix)
+    board_layers = [ly for ly in matrix_layers if ly.get("context") == "BOARD"]
+    dielectric_thicknesses = [
+        {"name": ly["name"], "thickness": ly.get("dielectric_thickness", ly.get("thickness"))}
+        for ly in board_layers
+        if ly.get("type") == "DIELECTRIC"
+        and (ly.get("dielectric_thickness") is not None or ly.get("thickness") is not None)
+    ]
+    layer_types = dict(Counter(ly.get("type", "") for ly in board_layers if ly.get("type")))
+    derived: dict[str, Any] = {
+        "method": "steps, layer folders and eda/data files are counted from the paths of the files inside the "
+                  "archive; matrix/matrix LAYER blocks (<= 64 KB) are streamed in memory without unpacking",
+        "n_members": len(names), "n_steps": len(steps), "n_layer_folders": folders, "n_eda_data": data_files,
+    }
+    if matrix_layers:
+        derived["n_matrix_layers"] = len(matrix_layers)
+        derived["n_board_layers"] = len(board_layers)
+        if layer_types:
+            derived["board_layer_types"] = layer_types
+        if dielectric_thicknesses:
+            derived["dielectric_thicknesses"] = dielectric_thicknesses
+    out: dict[str, Any] = {
         "format": "ODB++", "job": stated.get("JOB"), "units": stated.get("UNITS"), "info": stated,
         "steps": list(steps.values())[:100],
-        "derived": {
-            "method": "steps, layer folders and eda/data files are counted from the paths of the files inside the "
-                      "archive",
-            "n_members": len(names), "n_steps": len(steps), "n_layer_folders": folders, "n_eda_data": data_files,
-        },
+        "derived": derived,
     }
+    if matrix_layers:
+        out["matrix_layers"] = matrix_layers
+    return out
 
 
 class OdbConnector:
     id = "odb"
-    version = "2"
+    version = "3"
     extensions = ("odb",)
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
@@ -622,7 +871,7 @@ class OdbConnector:
             yield _registered(rec, f"larger than {MAX_FILE_MB} MB: registered, not parsed")
             return
         try:
-            names, info = _odb(rec.path)
+            names, info, matrix = _odb(rec.path)
         except _TooMany:
             yield _registered(rec, f"more than {MAX_MEMBERS} files: registered, not parsed")
             return
@@ -632,10 +881,11 @@ class OdbConnector:
             raise ValueError(f"ODB++ file could not be read: {type(exc).__name__}: {str(exc)[:120]}") from exc
         if not names:
             raise ValueError("ODB++ file could not be read: the archive holds no file")
-        fields = _compact({**catalog_fields(rec), **_job(names, info)})
+        fields = _compact({**catalog_fields(rec), **_job(names, info, matrix)})
         text = _text(rec.name, fields.get("job"), *([fields["units"]] if fields.get("units") else []),
-                     *(step["name"] for step in fields["steps"]),
-                     *(layer for step in fields["steps"] for layer in step["layers"]))
+                     *(step["name"] for step in fields.get("steps", ())),
+                     *(layer for step in fields.get("steps", ()) for layer in step["layers"]),
+                     *(str(ly.get("name") or "") for ly in fields.get("matrix_layers") or ()))
         yield AssetDraft(
             kind="pcb", title=rec.name, locator="root", text=text, fields=fields, tags=["pcb", "odb++", rec.ext],
             level=Level.PARSED, method="deterministic",

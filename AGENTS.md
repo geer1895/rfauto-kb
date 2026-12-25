@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.9.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.10.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -47,7 +47,7 @@ dkb --home /path/to/lib compare-parts RO4350B FR4 --json
 dkb --home /path/to/lib design-brief wilkinson_power_divider --band 2.3-2.5 --json
 dkb --home /path/to/lib manifest --json
 dkb --home /path/to/lib bench --iterations 3 --json
-dkb --home /path/to/lib solver-hints cavity_2p5d --json
+dkb --home /path/to/lib prior wilkinson_power_divider --format schematic-seed --json
 dkb --home /path/to/lib export-targets filter --json
 dkb --home /path/to/lib import-rfpack bundle.rfpack.zip --json
 dkb --home /path/to/lib export-rfpack ASSET_ID --out out.rfpack.zip --json
@@ -99,7 +99,7 @@ finally:
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`. Physically invalid records stay indexed with `physics_verified: false` and are excluded by default from priors/finder/dataset exports.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Key Modules (`v0.9.0`, Schema `v15`)
+## Key Modules (`v0.10.0`, Schema `v15`)
 
 - `web/server.py` (`BoundedConcurrentHTTPServer` bounded `ThreadPoolExecutor` pool + WAL RWLock + `?mode=ro` pool + `/api/perf-stats` concurrency telemetry; clean Loop Bench UI with empty-DB Demo Mode only).
 - `citations.py` (BibTeX/arXiv explicit-ID `paper -> equation -> curve -> repro_run` graph — zero Cartesian fake edges — plus opt-in GROBID client).

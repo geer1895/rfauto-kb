@@ -781,10 +781,10 @@ def test_digitize_pdf_figures_config_wires_through_dkb_scan(tmp_path: Path) -> N
 
 
 def test_v070_version_and_no_new_top_level_modules(tmp_path: Path) -> None:
-    assert __version__ == "0.9.0"
+    assert __version__ == "0.10.0"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.9.0"
+    assert parsed["project"]["version"] == "0.10.0"
     assert len(parsed["project"]["dependencies"]) == 2
     # Assert no new top-level src/design_kb/*.py modules were added relative to baseline v0.6.0 (7ccf0ef).
     current_top = {p.name for p in (REPO_ROOT / "src" / "design_kb").glob("*.py")}
