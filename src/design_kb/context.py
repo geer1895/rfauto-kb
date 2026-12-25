@@ -36,7 +36,7 @@ _FREQ = re.compile(
     re.IGNORECASE,
 )
 _TO_GHZ = {"ghz": 1.0, "g": 1.0, "mhz": 1e-3, "khz": 1e-6, "hz": 1e-9}
-_REAL = {"hfss", "openems", "ads", "comsol", "elmer", "cst", "mixed"}
+_REAL = {"hfss", "openems", "ads", "comsol", "elmer", "cst", "helm", "rfauto-helm", "mixed"}
 _SUBSTRATES = (
     ("fr4", r"\bfr[-_ ]?4\b"),
     ("ro4350b", r"\brogers\s*4350\s*b?\b|\bro4350b?\b|\b4350\s*b\b"),

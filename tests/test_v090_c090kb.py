@@ -315,13 +315,60 @@ def test_v090_pcb_substrate_connectivity_and_ipc2581(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="entities"):
         pcb.parse_ipc2581_pcb(b'<!DOCTYPE x [<!ENTITY a "b">]><IPC-2581 revision="B"/>')
 
+    # End-to-end registry resolution (.xml and .cvg) -> Ipc2581Connector -> Store design_facets
+    from design_kb.connectors import default_registry
+
+    reg = default_registry()
+    for ext in ("xml", "cvg"):
+        f_path = tmp_path / f"rev_c_mil.{ext}"
+        f_path.write_bytes(ipc_xml)
+        conn = reg.resolve(ext, f_path)
+        assert conn is not None and conn.id == "ipc2581"
+        (ipc_draft,) = list(conn.extract(_make_ctx(f_path, tmp_path / f"reg_{ext}")))
+        assert ipc_draft.kind == "pcb_stackup"
+        assert ipc_draft.fields["substrate"]["name"] == "RO4003C"
+        assert ipc_draft.fields["substrate"]["er"] == pytest.approx(3.55)
+        assert ipc_draft.fields["substrate"]["tan_delta"] == pytest.approx(0.0027)
+        assert ipc_draft.fields["substrate"]["h_mm"] == pytest.approx(0.508, abs=1e-4)
+        assert ipc_draft.fields["pad_to_net"][0]["net"] == "RF_OUT"
+        assert ipc_draft.fields["traces"]["trace_widths_mm"] == [pytest.approx(0.3048, abs=1e-4)]
+        assert ipc_draft.fields["vias"]["drill_sizes_mm"] == [pytest.approx(0.254, abs=1e-4)]
+        s2 = Store.open(tmp_path / f"ipc_facet_{ext}.sqlite3")
+        try:
+            fid = _insert_facet_asset(s2, f_path.name, kind=ipc_draft.kind, fields=ipc_draft.fields)
+            frow = s2.conn.execute(
+                "SELECT kind, substrate, er, h_mm FROM design_facets WHERE asset_id = ?", (fid,)
+            ).fetchone()
+            assert frow is not None
+            assert frow["kind"] == "pcb_stackup"
+            assert frow["er"] == pytest.approx(3.55)
+            assert frow["h_mm"] == pytest.approx(0.508, abs=1e-4)
+        finally:
+            s2.close()
+
 
 # ------------------------------------------------------------------ Item 3
 def test_v090_helm_in_tier_order_and_real_solvers() -> None:
+    from design_kb import context as ctx_mod
+    from design_kb import store as store_mod
+    from design_kb.connectors.rfauto_common import fidelity_tier
+
     assert "helm" in service._TIER_ORDER
     assert "rfauto-helm" in service._TIER_ORDER
     assert "helm" in dim._REAL_SOLVERS
     assert "rfauto-helm" in dim._REAL_SOLVERS
+    assert "helm" in store_mod._REAL_SOLVERS
+    assert "rfauto-helm" in store_mod._REAL_SOLVERS
+    assert "helm" in ctx_mod._REAL
+    assert "rfauto-helm" in ctx_mod._REAL
+    assert fidelity_tier("helm") == "helm"
+    assert fidelity_tier("rfauto-helm") == "helm"
+
+    for tier_name in ("helm", "rfauto-helm"):
+        facet = store_mod.extract_design_facet(
+            "design_run", {"template_family": "cavity", "fidelity_tier": tier_name}
+        )
+        assert facet is not None and facet["real_solver"] == 1
 
 
 # ------------------------------------------------------------------ Item 4

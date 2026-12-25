@@ -1127,39 +1127,3 @@ def parse_ipc2581_pcb(data: bytes) -> dict[str, Any]:
             "items": via_items,
         }
     return _compact(out)
-
-
-def extract_ipc2581_pcb(ctx: ExtractContext) -> Iterable[AssetDraft]:
-    """Yield a ``pcb`` asset (plus ``component`` children) from an IPC-2581 Rev B/C XML file."""
-    rec = ctx.file
-    if rec.size > MAX_FILE_MB << 20:
-        yield _registered(rec, f"larger than {MAX_FILE_MB} MB: registered, not parsed")
-        return
-    data = ctx.read_bytes()
-    parsed = parse_ipc2581_pcb(data)
-    fields = _compact({**catalog_fields(rec), **parsed})
-    sub = parsed.get("substrate") if isinstance(parsed.get("substrate"), dict) else {}
-    searchable = _text(
-        rec.name,
-        str(parsed.get("board_name") or ""),
-        str(parsed.get("revision") or ""),
-        str(sub.get("name") or ""),
-        *(str(layer.get("name") or "") for layer in parsed.get("stackup") or ()),
-        *(str(layer.get("material") or "") for layer in parsed.get("stackup") or ()),
-        *(str(c.get("reference") or "") for c in parsed.get("components") or ()),
-        *(parsed.get("nets") or ()),
-    )
-    board_name = parsed.get("board_name")
-    title = f"{rec.name} · {board_name}"[:300] if board_name else rec.name
-    yield AssetDraft(
-        kind="pcb",
-        title=title,
-        locator="root",
-        text=searchable,
-        fields=fields,
-        tags=["pcb", "ipc2581", rec.ext],
-        level=Level.PARSED,
-        method="deterministic",
-        evidence={"text_sha256": text_hash(searchable), "derived": parsed["derived"]["method"]},
-    )
-    yield from _components(rec, list(parsed.get("components") or ()), "ref", "ipc2581_component", "footprint")

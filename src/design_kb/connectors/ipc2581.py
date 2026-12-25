@@ -357,15 +357,35 @@ class Ipc2581Connector:
             return
         try:
             parsed = _parse_ipc2581(data)
+            from .pcb import parse_ipc2581_pcb
+
+            pcb_parsed = parse_ipc2581_pcb(data)
         except ElementTree.ParseError as exc:
             raise ValueError(f"IPC-2581 file could not be read: {str(exc)[:160]}") from exc
+        except ValueError as exc:
+            raise ValueError(f"IPC-2581 file could not be read: {str(exc)[:160]}") from exc
+
+        for key in ("units", "substrate", "pad_to_net", "traces", "vias"):
+            if pcb_parsed.get(key) is not None and key not in parsed:
+                parsed[key] = pcb_parsed[key]
+        pcb_stackup = pcb_parsed.get("stackup") or []
+        for idx, layer in enumerate(parsed.get("stackup") or []):
+            if idx < len(pcb_stackup) and "thickness_mm" in pcb_stackup[idx]:
+                layer.setdefault("thickness_mm", pcb_stackup[idx]["thickness_mm"])
+        pcb_derived = pcb_parsed.get("derived") or {}
+        if isinstance(parsed.get("derived"), dict) and isinstance(pcb_derived, dict):
+            for dkey in ("n_pad_to_net", "n_segments", "n_vias", "trace_widths_mm", "via_drill_sizes_mm"):
+                if dkey in pcb_derived:
+                    parsed["derived"][dkey] = pcb_derived[dkey]
 
         fields = _compact({**catalog_fields(rec), **parsed})
+        sub = parsed.get("substrate") if isinstance(parsed.get("substrate"), dict) else {}
         searchable = " ".join(
             [
                 rec.name,
                 parsed.get("board_name") or "",
                 parsed.get("revision") or "",
+                str(sub.get("name") or ""),
                 *(str(layer.get("name", "")) for layer in parsed.get("stackup", [])),
                 *(str(layer.get("material", "")) for layer in parsed.get("stackup", []) if layer.get("material")),
                 *(str(c.get("ref", "")) for c in parsed.get("components", [])),
