@@ -1319,9 +1319,7 @@ class SParamFileConnector:
         if _is_touchstone_ext(ext):
             draft = _touchstone(ctx, text, np)
             if ctx.settings.get("contract_check") and rec.path is not None:
-                from ..contract_bridge import audit_touchstone
-
-                draft.fields["contract_audit"] = audit_touchstone(rec.path)
+                _attach_contract_quality_tags(draft, rec.path)
             yield draft
             return
         parsed = {"ts": _touchstone_two, "mdf": _mdif}.get(ext, _citifile)(text, np)
@@ -1332,10 +1330,35 @@ class SParamFileConnector:
             return
         draft = _asset(ctx, parsed)
         if ctx.settings.get("contract_check") and ext == "ts" and rec.path is not None:
-            from ..contract_bridge import audit_touchstone
-
-            draft.fields["contract_audit"] = audit_touchstone(rec.path)
+            _attach_contract_quality_tags(draft, rec.path)
         yield draft
+
+
+def _attach_contract_quality_tags(draft: AssetDraft, path: Path) -> None:
+    """Record optional ``rfauto-contract`` quality tags without failing ingestion."""
+    from ..contract_bridge import audit_touchstone
+
+    audit = audit_touchstone(path)
+    draft.fields["contract_audit"] = audit
+    if not audit.get("available"):
+        return
+    for key in ("passivity_ok", "reciprocity_ok", "detected_active"):
+        val = audit.get(key)
+        if isinstance(val, bool):
+            draft.fields[key] = val
+    span = audit.get("freq_span_ghz")
+    if isinstance(span, list) and len(span) == 2:
+        draft.fields["freq_span_ghz"] = span
+    else:
+        f_lo = draft.fields.get("f_min_hz")
+        f_hi = draft.fields.get("f_max_hz")
+        if (
+            isinstance(f_lo, (int, float))
+            and not isinstance(f_lo, bool)
+            and isinstance(f_hi, (int, float))
+            and not isinstance(f_hi, bool)
+        ):
+            draft.fields["freq_span_ghz"] = [round(float(f_lo) / 1e9, 6), round(float(f_hi) / 1e9, 6)]
 
 
 def _touchstone(ctx: ExtractContext, text: str, np: Any) -> AssetDraft:

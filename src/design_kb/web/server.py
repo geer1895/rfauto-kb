@@ -2033,6 +2033,15 @@ def build_app(
                     min_coverage = 0.8 if min_cov_parsed is None else max(0.0, min(1.0, min_cov_parsed))
                     allow_oob_raw = (qs.get("allow_out_of_band") or [""])[0].strip().lower()
                     allow_out_of_band = allow_oob_raw in ("1", "true", "yes", "on")
+                    si_raw = (qs.get("scale_invariant") or [""])[0].strip().lower()
+                    scale_invariant = si_raw in ("1", "true", "yes", "on")
+                    reactance_sign = (qs.get("reactance_sign") or [""])[0].strip().lower() or None
+                    gamma_re = _parse_float((qs.get("gamma_re") or [""])[0])
+                    gamma_im = _parse_float((qs.get("gamma_im") or [""])[0])
+                    gamma_radius = _parse_float((qs.get("gamma_radius") or [""])[0])
+                    if (gamma_re is None) != (gamma_im is None):
+                        raise ValueError("gamma_re and gamma_im must be supplied together")
+                    gamma_target = (gamma_re, gamma_im) if (gamma_re is not None and gamma_im is not None) else None
                     ports_raw = (qs.get("ports") or [""])[0].strip()
                     n_ports = int(ports_raw) if ports_raw else None
                     limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
@@ -2056,22 +2065,31 @@ def build_app(
                             f_max_ghz=f_max,
                             s11_max_db=s11_max,
                             s21_min_db=s21_min,
+                            scale_invariant=scale_invariant,
                         ),
                     )
                     return
-                with lock:
-                    rows = search_by_mask(
-                        store,
-                        f_min_ghz=f_min,
-                        f_max_ghz=f_max,
-                        s11_max_db=s11_max,
-                        s21_min_db=s21_min,
-                        s21_max_db=s21_max,
-                        n_ports=n_ports,
-                        min_coverage=min_coverage,
-                        allow_out_of_band=allow_out_of_band,
-                        limit=limit,
-                    )
+                try:
+                    with lock:
+                        rows = search_by_mask(
+                            store,
+                            f_min_ghz=f_min,
+                            f_max_ghz=f_max,
+                            s11_max_db=s11_max,
+                            s21_min_db=s21_min,
+                            s21_max_db=s21_max,
+                            n_ports=n_ports,
+                            min_coverage=min_coverage,
+                            allow_out_of_band=allow_out_of_band,
+                            scale_invariant=scale_invariant,
+                            reactance_sign=reactance_sign,
+                            gamma_target=gamma_target,
+                            gamma_radius=gamma_radius,
+                            limit=limit,
+                        )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -2085,6 +2103,10 @@ def build_app(
                             "n_ports": n_ports,
                             "min_coverage": min_coverage,
                             "allow_out_of_band": allow_out_of_band,
+                            "scale_invariant": scale_invariant,
+                            "reactance_sign": reactance_sign,
+                            "gamma_target": list(gamma_target) if gamma_target is not None else None,
+                            "gamma_radius": gamma_radius,
                         },
                         "derived": True,
                     },

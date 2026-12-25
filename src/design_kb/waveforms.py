@@ -1422,6 +1422,116 @@ def _channel_coverage(
     return max(0.0, min(1.0, covered / (req_hi - req_lo)))
 
 
+def _parse_gamma_target(raw: Any) -> tuple[float, float] | None:
+    """Parse target reflection coefficient Gamma as ``(re, im)`` tuple."""
+    if raw is None:
+        return None
+    if isinstance(raw, complex):
+        re_val, im_val = float(raw.real), float(raw.imag)
+    elif isinstance(raw, dict):
+        re_opt = _to_finite_float(raw.get("re"))
+        im_opt = _to_finite_float(raw.get("im"))
+        if re_opt is None or im_opt is None:
+            raise ValueError("gamma_target dict must contain finite numeric 're' and 'im' keys")
+        re_val, im_val = re_opt, im_opt
+    elif isinstance(raw, (list, tuple)) and len(raw) == 2:
+        re_opt = _to_finite_float(raw[0])
+        im_opt = _to_finite_float(raw[1])
+        if re_opt is None or im_opt is None:
+            raise ValueError("gamma_target pair must contain two finite numbers (re, im)")
+        re_val, im_val = re_opt, im_opt
+    else:
+        raise ValueError("gamma_target must be a complex number, (re, im) pair, or {'re', 'im'} dict")
+    if not (math.isfinite(re_val) and math.isfinite(im_val)):
+        raise ValueError("gamma_target components must be finite")
+    return re_val, im_val
+
+
+def _estimate_cand_center_ghz(
+    row_lo: float,
+    row_hi: float,
+    s11_vals: list[float] | None,
+    s21_vals: list[float] | None,
+    meta: dict[str, Any],
+) -> float:
+    """Estimate a candidate waveform's center frequency (GHz) for scale-invariant search."""
+    meta_f0 = _to_finite_float(meta.get("s11_min_freq_ghz"))
+    if meta_f0 is not None and meta_f0 > 0.0 and row_lo * 0.999 <= meta_f0 <= row_hi * 1.001:
+        return meta_f0
+    if s11_vals and len(s11_vals) >= 2:
+        xs = _linspace(row_lo, row_hi, len(s11_vals))
+        finite = [(x, y) for x, y in zip(xs, s11_vals, strict=True) if math.isfinite(y)]
+        if finite:
+            dip_x, _ = min(finite, key=lambda pair: pair[1])
+            if dip_x > 0.0:
+                return dip_x
+    if s21_vals and len(s21_vals) >= 2:
+        xs = _linspace(row_lo, row_hi, len(s21_vals))
+        finite = [(x, y) for x, y in zip(xs, s21_vals, strict=True) if math.isfinite(y)]
+        if finite:
+            peak_x, _ = max(finite, key=lambda pair: pair[1])
+            if peak_x > 0.0:
+                return peak_x
+    return 0.5 * (row_lo + row_hi)
+
+
+def _sample_complex_gamma_window(
+    f_lo: float,
+    f_hi: float,
+    s11_db_vals: list[float],
+    s11_ph_vals: list[float],
+    win_lo: float,
+    win_hi: float,
+    np: Any | None = None,
+    *,
+    min_samples: int = 9,
+) -> list[tuple[float, float]]:
+    """Sample complex S11 ``(re, im)`` points inside ``[win_lo, win_hi]`` avoiding NaN gaps."""
+    if len(s11_db_vals) < 2 or len(s11_ph_vals) < 2:
+        return []
+    xs_db = _linspace(f_lo, f_hi, len(s11_db_vals))
+    xs_ph = _linspace(f_lo, f_hi, len(s11_ph_vals))
+    segs_db = _finite_segments(xs_db, s11_db_vals)
+    segs_ph = _finite_segments(xs_ph, s11_ph_vals)
+    if not segs_db or not segs_ph:
+        return []
+
+    out: list[tuple[float, float]] = []
+    for dx, dy in segs_db:
+        if len(dx) < 2:
+            continue
+        for px, py in segs_ph:
+            if len(px) < 2:
+                continue
+            ov_lo = max(win_lo, dx[0], px[0])
+            ov_hi = min(win_hi, dx[-1], px[-1])
+            if ov_hi < ov_lo:
+                continue
+            targets = _linspace(ov_lo, ov_hi, min_samples) if ov_hi > ov_lo else [ov_lo]
+            db_s = _linear_resample(dx, dy, targets, np=np)
+            ph_s = _linear_resample(px, py, targets, np=np)
+            for db_v, ph_v in zip(db_s, ph_s, strict=True):
+                if math.isfinite(db_v) and math.isfinite(ph_v):
+                    mag = 10.0 ** (db_v / 20.0)
+                    out.append((mag * math.cos(ph_v), mag * math.sin(ph_v)))
+    return out
+
+
+def _query_all_candidates(store: Store, n_ports: int | None) -> list[sqlite3.Row]:
+    if n_ports is not None:
+        return store.conn.execute(
+            "SELECT asset_id, kind, n_ports, f_min_ghz, f_max_ghz, n_points, n_bins, "
+            "s11_db, s21_db, s11_phase_rad, meta_json "
+            "FROM waveform_signatures WHERE n_ports = ?",
+            (int(n_ports),),
+        ).fetchall()
+    return store.conn.execute(
+        "SELECT asset_id, kind, n_ports, f_min_ghz, f_max_ghz, n_points, n_bins, "
+        "s11_db, s21_db, s11_phase_rad, meta_json "
+        "FROM waveform_signatures"
+    ).fetchall()
+
+
 def _query_candidates(
     store: Store,
     f_min_ghz: float,
@@ -1456,6 +1566,10 @@ def search_by_mask(
     n_ports: int | None = None,
     min_coverage: float = 0.8,
     allow_out_of_band: bool = False,
+    scale_invariant: bool = False,
+    reactance_sign: str | None = None,
+    gamma_target: complex | Sequence[float] | dict[str, float] | None = None,
+    gamma_radius: float | None = None,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Rank stored waveforms against an S-parameter specification mask.
@@ -1471,12 +1585,44 @@ def search_by_mask(
     requested channel lacking finite in-band samples are excluded. Partial
     overlaps (``0 < coverage_ratio < min_coverage``) remain included with
     ``satisfied=False``.
+
+    When ``scale_invariant`` is ``True``, matches normalized frequency
+    ``f / f_center`` and fractional bandwidth across bands, returning
+    ``scale_factor = f_query_center / f_hit_center`` on every hit.
+
+    When ``reactance_sign`` (``"inductive"`` | ``"capacitive"``) or
+    ``gamma_target`` / ``gamma_radius`` are specified, evaluates stored complex
+    S11 fingerprints (``s11_db`` + ``s11_phase_rad``) and gracefully skips
+    assets lacking complex data.
     """
     if limit <= 0:
         return []
     lo = _to_finite_float(f_min_ghz)
     hi = _to_finite_float(f_max_ghz)
     if lo is None or hi is None or hi < lo:
+        return []
+
+    norm_reactance: str | None = None
+    if reactance_sign is not None:
+        tok = str(reactance_sign).strip().lower()
+        if tok:
+            if tok not in ("inductive", "capacitive"):
+                raise ValueError(
+                    f"unsupported reactance_sign {reactance_sign!r} (expected 'inductive' or 'capacitive')"
+                )
+            norm_reactance = tok
+
+    parsed_gamma = _parse_gamma_target(gamma_target)
+    g_rad: float | None = None
+    if gamma_radius is not None:
+        g_rad = _to_finite_float(gamma_radius)
+        if g_rad is None or g_rad < 0.0:
+            raise ValueError(f"gamma_radius must be a finite non-negative number, got {gamma_radius!r}")
+    need_complex = norm_reactance is not None or parsed_gamma is not None
+
+    f_q_center = 0.5 * (lo + hi)
+    fbw_q = ((hi - lo) / f_q_center) if f_q_center > 0.0 else 0.0
+    if scale_invariant and f_q_center <= 0.0:
         return []
 
     s11_ub = _to_finite_float(s11_max_db)
@@ -1490,7 +1636,7 @@ def search_by_mask(
     from .causal_graph import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
-    rows = _query_candidates(store, lo, hi, n_ports)
+    rows = _query_all_candidates(store, n_ports) if scale_invariant else _query_candidates(store, lo, hi, n_ports)
     results: list[dict[str, Any]] = []
 
     for row in rows:
@@ -1498,19 +1644,80 @@ def search_by_mask(
             continue
         row_lo = float(row["f_min_ghz"])
         row_hi = float(row["f_max_ghz"])
-        win_lo = max(lo, row_lo)
-        win_hi = min(hi, row_hi)
+        meta = _load_meta(row["meta_json"])
+
+        s11_vals: list[float] | None = decode_f32(row["s11_db"]) if (need_s11 or need_complex or scale_invariant) else None
+        s21_vals: list[float] | None = decode_f32(row["s21_db"]) if (need_s21 or scale_invariant) else None
+
+        scale_factor: float | None = None
+        cand_f_center: float | None = None
+        eval_lo = lo
+        eval_hi = hi
+        if scale_invariant:
+            cand_f_center = _estimate_cand_center_ghz(row_lo, row_hi, s11_vals, s21_vals, meta)
+            if not math.isfinite(cand_f_center) or cand_f_center <= 0.0:
+                continue
+            scale_factor = f_q_center / cand_f_center
+            eval_lo = lo / scale_factor
+            eval_hi = hi / scale_factor
+
+        win_lo = max(eval_lo, row_lo)
+        win_hi = min(eval_hi, row_hi)
         if win_hi < win_lo:
             continue
-        if not allow_out_of_band and hi > lo and win_hi <= win_lo:
+        if not allow_out_of_band and eval_hi > eval_lo and win_hi <= win_lo:
             continue
 
-        s11_vals = decode_f32(row["s11_db"]) if need_s11 else None
-        s21_vals = decode_f32(row["s21_db"]) if need_s21 else None
         if need_s11 and (not s11_vals or len(s11_vals) < 2):
             continue
         if need_s21 and (not s21_vals or len(s21_vals) < 2):
             continue
+
+        smith_info: dict[str, Any] | None = None
+        gamma_dist: float | None = None
+        if need_complex:
+            s11_ph_vals = decode_f32(row["s11_phase_rad"])
+            if not s11_vals or len(s11_vals) < 2 or not s11_ph_vals or len(s11_ph_vals) < 2:
+                continue
+            gamma_pts = _sample_complex_gamma_window(
+                row_lo, row_hi, s11_vals, s11_ph_vals, win_lo, win_hi, np=np
+            )
+            if not gamma_pts:
+                continue
+            mean_re = sum(p[0] for p in gamma_pts) / len(gamma_pts)
+            mean_im = sum(p[1] for p in gamma_pts) / len(gamma_pts)
+            mean_mag = math.hypot(mean_re, mean_im)
+            obs_sign = (
+                "inductive" if mean_im > 1e-9 else ("capacitive" if mean_im < -1e-9 else "resistive")
+            )
+            if norm_reactance is not None and obs_sign != norm_reactance:
+                continue
+            if norm_reactance == "inductive":
+                sign_frac = sum(1 for _r, im in gamma_pts if im > 0.0) / len(gamma_pts)
+            elif norm_reactance == "capacitive":
+                sign_frac = sum(1 for _r, im in gamma_pts if im < 0.0) / len(gamma_pts)
+            else:
+                sign_frac = 1.0
+            smith_info = {
+                "mean_gamma_re": round(mean_re, 5),
+                "mean_gamma_im": round(mean_im, 5),
+                "mean_gamma_mag": round(mean_mag, 5),
+                "phase_deg": round(math.degrees(math.atan2(mean_im, mean_re)), 3),
+                "reactance_sign": obs_sign,
+                "sign_match_fraction": round(sign_frac, 4),
+                "n_complex_samples": len(gamma_pts),
+            }
+            if parsed_gamma is not None:
+                t_re, t_im = parsed_gamma
+                gamma_dist = math.hypot(mean_re - t_re, mean_im - t_im)
+                smith_info["gamma_target"] = [round(t_re, 5), round(t_im, 5)]
+                smith_info["gamma_distance"] = round(gamma_dist, 5)
+                if g_rad is not None:
+                    within = gamma_dist <= g_rad
+                    smith_info["gamma_radius"] = round(g_rad, 5)
+                    smith_info["gamma_within_radius"] = within
+                    if not within:
+                        continue
 
         margins: list[float] = []
         violations: list[float] = []
@@ -1518,7 +1725,7 @@ def search_by_mask(
         missing_in_band_channel = False
 
         if need_s11 and s11_vals is not None and s11_ub is not None:
-            ch_cov = _channel_coverage(row_lo, row_hi, s11_vals, lo, hi)
+            ch_cov = _channel_coverage(row_lo, row_hi, s11_vals, eval_lo, eval_hi)
             cov_ratios.append(ch_cov)
             sampled = _uniform_sample_window(row_lo, row_hi, s11_vals, win_lo, win_hi, np=np)
             if ch_cov <= 0.0 or not sampled:
@@ -1529,7 +1736,7 @@ def search_by_mask(
                 violations.append(max(0.0, -margin))
 
         if need_s21 and s21_vals is not None:
-            ch_cov = _channel_coverage(row_lo, row_hi, s21_vals, lo, hi)
+            ch_cov = _channel_coverage(row_lo, row_hi, s21_vals, eval_lo, eval_hi)
             cov_ratios.append(ch_cov)
             sampled = _uniform_sample_window(row_lo, row_hi, s21_vals, win_lo, win_hi, np=np)
             if ch_cov <= 0.0 or not sampled:
@@ -1546,7 +1753,7 @@ def search_by_mask(
                     violations.append(max(0.0, -margin))
 
         if not need_s11 and not need_s21:
-            span = hi - lo
+            span = eval_hi - eval_lo
             coverage_ratio = 1.0 if span <= 0.0 else max(0.0, min(1.0, (win_hi - win_lo) / span))
             if not allow_out_of_band and coverage_ratio <= 0.0:
                 continue
@@ -1565,28 +1772,43 @@ def search_by_mask(
             violation_db = max(violations)
             satisfied = violation_db == 0.0 and coverage_ratio >= cov_req
 
-        results.append(
-            {
-                "asset_id": str(row["asset_id"]),
-                "kind": str(row["kind"]),
-                "n_ports": int(row["n_ports"]),
-                "f_min_ghz": row_lo,
-                "f_max_ghz": row_hi,
-                "satisfied": satisfied,
-                "coverage_ratio": round(coverage_ratio, 4),
-                "violation_db": round(violation_db, 4),
-                "margin_db": round(margin_db, 4),
-                "meta": _load_meta(row["meta_json"]),
-                "derived": True,
-            }
-        )
+        item: dict[str, Any] = {
+            "asset_id": str(row["asset_id"]),
+            "kind": str(row["kind"]),
+            "n_ports": int(row["n_ports"]),
+            "f_min_ghz": row_lo,
+            "f_max_ghz": row_hi,
+            "satisfied": satisfied,
+            "coverage_ratio": round(coverage_ratio, 4),
+            "violation_db": round(violation_db, 4),
+            "margin_db": round(margin_db, 4),
+            "meta": meta,
+            "derived": True,
+        }
+        if scale_invariant and scale_factor is not None and cand_f_center is not None:
+            cand_bw = _to_finite_float(meta.get("s11_bw_10db_ghz"))
+            item["scale_invariant"] = True
+            item["scale_factor"] = round(scale_factor, 6)
+            item["query_f_center_ghz"] = round(f_q_center, 6)
+            item["cand_f_center_ghz"] = round(cand_f_center, 6)
+            item["query_fbw"] = round(fbw_q, 6)
+            item["mapped_band_ghz"] = [round(eval_lo, 6), round(eval_hi, 6)]
+            if cand_bw is not None and cand_bw > 0.0:
+                item["cand_fbw_10db"] = round(cand_bw / cand_f_center, 6)
+        if smith_info is not None:
+            item["smith_region"] = smith_info
+            if gamma_dist is not None:
+                item["gamma_distance"] = round(gamma_dist, 5)
+        results.append(item)
 
     results.sort(
         key=lambda item: (
             0 if item["satisfied"] else 1,
             item["violation_db"],
+            float(item["gamma_distance"]) if parsed_gamma is not None and "gamma_distance" in item else 0.0,
             -item["coverage_ratio"],
             -item["margin_db"],
+            abs(math.log(max(float(item["scale_factor"]), 1e-9))) if scale_invariant and "scale_factor" in item else 0.0,
             item["asset_id"],
         )
     )

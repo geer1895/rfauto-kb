@@ -204,7 +204,7 @@ def compare_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
             cite["expected_path"] = item["files"][0]["path"]
         citations.append(cite)
 
-    return {
+    res: dict[str, Any] = {
         "n_assets": len(entries),
         "shared_template_family": shared_template,
         "items": entries,
@@ -215,4 +215,259 @@ def compare_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
         "empirical_deltas": empirical_deltas[:20],
         "sensitivities": sensitivities,
         "citations": citations,
+    }
+    if len(unique_ids) == 2:
+        from .causal_graph import nda_asset_ids
+
+        blocked = nda_asset_ids(store)
+        if unique_ids[0] not in blocked and unique_ids[1] not in blocked:
+            res["physical_diff"] = diff_design_runs(store, unique_ids[0], unique_ids[1])
+    return res
+
+
+def _resolve_run_asset(store: Store, ref: str, blocked: set[str]) -> dict[str, Any]:
+    """Resolve an ``asset_id`` or ``fields.run_id`` to a non-NDA asset dict."""
+    token = str(ref or "").strip()
+    if not token:
+        raise ValueError("run reference must be a non-empty asset_id or run_id")
+    if token in blocked:
+        raise ValueError(f"asset is restricted by NDA root: {token}")
+    direct = store.get_asset(token)
+    if direct is not None:
+        return direct
+    rows = store.conn.execute(
+        "SELECT asset_id FROM assets WHERE kind = 'design_run' "
+        "AND json_extract(fields_json, '$.run_id') = ? ORDER BY asset_id ASC LIMIT 5",
+        (token,),
+    ).fetchall()
+    for row in rows:
+        aid = str(row["asset_id"])
+        if aid in blocked:
+            raise ValueError(f"run {token!r} is restricted by NDA root")
+        asset = store.get_asset(aid)
+        if asset is not None:
+            return asset
+    raise ValueError(f"run or asset not found: {token}")
+
+
+def _contract_summary_of(fields: dict[str, Any]) -> dict[str, Any]:
+    audit = fields.get("contract_audit")
+    audit_map = audit if isinstance(audit, dict) else {}
+    failed_raw = audit_map.get("failed_checks") or fields.get("failed_checks") or []
+    failed = sorted({str(x) for x in failed_raw if str(x).strip()}) if isinstance(failed_raw, list) else []
+    roots_raw = audit_map.get("root_causes") or fields.get("root_causes") or []
+    roots = list(dict.fromkeys(str(x) for x in roots_raw if str(x).strip())) if isinstance(roots_raw, list) else []
+    passivity_ok = audit_map.get("passivity_ok")
+    if not isinstance(passivity_ok, bool):
+        p_top = fields.get("passivity_ok")
+        passivity_ok = p_top if isinstance(p_top, bool) else None
+    reciprocity_ok = audit_map.get("reciprocity_ok")
+    if not isinstance(reciprocity_ok, bool):
+        r_top = fields.get("reciprocity_ok")
+        reciprocity_ok = r_top if isinstance(r_top, bool) else None
+    detected_active = audit_map.get("detected_active")
+    if not isinstance(detected_active, bool):
+        d_top = fields.get("detected_active")
+        detected_active = d_top if isinstance(d_top, bool) else None
+    return {
+        "overall_status": audit_map.get("overall_status"),
+        "physics_verified": audit_map.get("physics_verified") if isinstance(audit_map.get("physics_verified"), bool) else None,
+        "passivity_ok": passivity_ok,
+        "reciprocity_ok": reciprocity_ok,
+        "detected_active": detected_active,
+        "failed_checks": failed,
+        "root_causes": roots,
+    }
+
+
+def _find_linked_waveform_id(store: Store, asset: dict[str, Any], blocked: set[str]) -> str | None:
+    aid = str(asset["asset_id"])
+    row = store.conn.execute(
+        "SELECT asset_id FROM waveform_signatures WHERE asset_id = ?", (aid,)
+    ).fetchone()
+    if row is not None and aid not in blocked:
+        return aid
+    edge_rows = store.conn.execute(
+        "SELECT dst_id AS target FROM asset_edges WHERE src_id = ? "
+        "UNION SELECT src_id AS target FROM asset_edges WHERE dst_id = ?",
+        (aid, aid),
+    ).fetchall()
+    for er in edge_rows:
+        cand = str(er["target"])
+        if cand in blocked:
+            continue
+        found = store.conn.execute(
+            "SELECT asset_id FROM waveform_signatures WHERE asset_id = ?", (cand,)
+        ).fetchone()
+        if found is not None:
+            return cand
+    return None
+
+
+def _compare_stored_waveforms(
+    store: Store,
+    wf_a_id: str | None,
+    wf_b_id: str | None,
+) -> dict[str, Any] | None:
+    if not wf_a_id or not wf_b_id:
+        return None
+    from .waveforms import _finite_segments, _linear_resample, _linspace, _rmse, decode_f32
+
+    row_a = store.conn.execute(
+        "SELECT f_min_ghz, f_max_ghz, s11_db, s21_db FROM waveform_signatures WHERE asset_id = ?",
+        (wf_a_id,),
+    ).fetchone()
+    row_b = store.conn.execute(
+        "SELECT f_min_ghz, f_max_ghz, s11_db, s21_db FROM waveform_signatures WHERE asset_id = ?",
+        (wf_b_id,),
+    ).fetchone()
+    if row_a is None or row_b is None:
+        return None
+    ov_lo = max(float(row_a["f_min_ghz"]), float(row_b["f_min_ghz"]))
+    ov_hi = min(float(row_a["f_max_ghz"]), float(row_b["f_max_ghz"]))
+    if ov_hi <= ov_lo:
+        return {
+            "waveform_a": wf_a_id,
+            "waveform_b": wf_b_id,
+            "overlap_ghz": None,
+            "s11_rmse_db": None,
+            "s21_rmse_db": None,
+            "derived": True,
+        }
+    grid = _linspace(ov_lo, ov_hi, 32)
+    out: dict[str, Any] = {
+        "waveform_a": wf_a_id,
+        "waveform_b": wf_b_id,
+        "overlap_ghz": [round(ov_lo, 6), round(ov_hi, 6)],
+        "s11_rmse_db": None,
+        "s21_rmse_db": None,
+        "derived": True,
+    }
+    for ch in ("s11_db", "s21_db"):
+        va = decode_f32(row_a[ch])
+        vb = decode_f32(row_b[ch])
+        if not va or not vb or len(va) < 2 or len(vb) < 2:
+            continue
+        xa = _linspace(float(row_a["f_min_ghz"]), float(row_a["f_max_ghz"]), len(va))
+        xb = _linspace(float(row_b["f_min_ghz"]), float(row_b["f_max_ghz"]), len(vb))
+        sa_segs = _finite_segments(xa, va)
+        sb_segs = _finite_segments(xb, vb)
+        if not sa_segs or not sb_segs:
+            continue
+        # Sample on contiguous segments covering grid points.
+        ea: list[float] = []
+        eb: list[float] = []
+        for sxa, sya in sa_segs:
+            for sxb, syb in sb_segs:
+                s_lo = max(ov_lo, sxa[0], sxb[0])
+                s_hi = min(ov_hi, sxa[-1], sxb[-1])
+                if s_hi <= s_lo:
+                    continue
+                sub_grid = [g for g in grid if s_lo <= g <= s_hi]
+                if not sub_grid:
+                    continue
+                ya = _linear_resample(sxa, sya, sub_grid)
+                yb = _linear_resample(sxb, syb, sub_grid)
+                for pa, pb in zip(ya, yb, strict=True):
+                    if math.isfinite(pa) and math.isfinite(pb):
+                        ea.append(pa)
+                        eb.append(pb)
+        if ea:
+            key = "s11_rmse_db" if ch == "s11_db" else "s21_rmse_db"
+            out[key] = round(_rmse(ea, eb), 4)
+    return out
+
+
+def diff_design_runs(
+    store: Store,
+    run_a: str,
+    run_b: str,
+) -> dict[str, Any]:
+    """Produce a run-to-run geometric, S-parameter, and contract verdict diff (NDA-safe)."""
+    from .causal_graph import nda_asset_ids
+
+    blocked = nda_asset_ids(store)
+    asset_a = _resolve_run_asset(store, run_a, blocked)
+    asset_b = _resolve_run_asset(store, run_b, blocked)
+    fields_a = asset_a.get("fields") or {}
+    fields_b = asset_b.get("fields") or {}
+
+    params_a = _extract_params(fields_a)
+    params_b = _extract_params(fields_b)
+    all_p = sorted(set(params_a) | set(params_b))
+    param_deltas: dict[str, dict[str, Any]] = {}
+    added_params: dict[str, Any] = {}
+    removed_params: dict[str, Any] = {}
+    for pk in all_p:
+        in_a = pk in params_a
+        in_b = pk in params_b
+        if in_a and not in_b:
+            removed_params[pk] = params_a[pk]
+            continue
+        if in_b and not in_a:
+            added_params[pk] = params_b[pk]
+            continue
+        va, vb = params_a[pk], params_b[pk]
+        if _is_num(va) and _is_num(vb):
+            fa, fb = float(va), float(vb)
+            delta = fb - fa
+            rel = round(100.0 * delta / max(abs(fa), 1e-9), 3) if abs(fa) > 1e-12 else None
+            param_deltas[pk] = {
+                "a": round(fa, 6),
+                "b": round(fb, 6),
+                "delta": round(delta, 6),
+                "rel_pct": rel,
+            }
+        elif va != vb:
+            param_deltas[pk] = {"a": va, "b": vb, "changed": True}
+
+    metrics_a = _extract_metrics(fields_a)
+    metrics_b = _extract_metrics(fields_b)
+    metric_deltas: dict[str, dict[str, Any]] = {}
+    for mk in sorted(set(metrics_a) | set(metrics_b)):
+        ma = metrics_a.get(mk)
+        mb = metrics_b.get(mk)
+        metric_deltas[mk] = {
+            "a": round(ma, 6) if ma is not None else None,
+            "b": round(mb, 6) if mb is not None else None,
+            "delta": round(mb - ma, 6) if (ma is not None and mb is not None) else None,
+        }
+
+    wf_diff = _compare_stored_waveforms(
+        store,
+        _find_linked_waveform_id(store, asset_a, blocked),
+        _find_linked_waveform_id(store, asset_b, blocked),
+    )
+
+    verdict_a = fields_a.get("verdict")
+    verdict_b = fields_b.get("verdict")
+    ca = _contract_summary_of(fields_a)
+    cb = _contract_summary_of(fields_b)
+    set_fa = set(ca["failed_checks"])
+    set_fb = set(cb["failed_checks"])
+
+    return {
+        "run_a": {"asset_id": asset_a["asset_id"], "run_id": fields_a.get("run_id"), "title": asset_a["title"]},
+        "run_b": {"asset_id": asset_b["asset_id"], "run_id": fields_b.get("run_id"), "title": asset_b["title"]},
+        "param_deltas": param_deltas,
+        "added_params": added_params,
+        "removed_params": removed_params,
+        "metric_deltas": metric_deltas,
+        "sparam_diff": wf_diff,
+        "verdict_diff": {
+            "verdict_a": verdict_a,
+            "verdict_b": verdict_b,
+            "changed": verdict_a != verdict_b,
+            "contract_a": ca,
+            "contract_b": cb,
+            "new_failed_checks": sorted(set_fb - set_fa),
+            "resolved_failed_checks": sorted(set_fa - set_fb),
+        },
+        "citations": [
+            {"asset_id": asset_a["asset_id"], "quote": _pick_quote(asset_a, fields_a.get("run_id"))},
+            {"asset_id": asset_b["asset_id"], "quote": _pick_quote(asset_b, fields_b.get("run_id"))},
+        ],
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
     }

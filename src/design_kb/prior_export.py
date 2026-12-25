@@ -286,6 +286,128 @@ def _select_diverse_seeds(
     return chosen_out, meta
 
 
+_FAIL_VERDICTS = frozenset({"fail", "failed", "infeasible", "rejected", "hard_violation", "error"})
+
+
+def collect_negative_priors(
+    store: Store,
+    *,
+    template_family: str | None = None,
+    f0_ghz: float | None = None,
+    band_ghz: list[float] | None = None,
+    substrate: str | None = None,
+    allow_fake: bool = False,
+    limit: int = 10,
+) -> tuple[list[dict[str, Any]], int]:
+    """Collect failed ``design_run`` post-mortems strictly excluding NDA roots BEFORE aggregation.
+
+    Returns ``(negative_priors, n_nda_excluded)``.
+    """
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
+    n_nda_excluded = 0
+    tpl_norm = str(template_family or "").strip().lower()
+    want_sub = substrate_key(substrate) if substrate else ""
+    want_band: tuple[float, float] | None = None
+    if band_ghz and len(band_ghz) == 2 and _is_num(band_ghz[0]) and _is_num(band_ghz[1]):
+        want_band = (
+            min(float(band_ghz[0]), float(band_ghz[1])),
+            max(float(band_ghz[0]), float(band_ghz[1])),
+        )
+    elif f0_ghz is not None and _is_num(f0_ghz):
+        want_band = (float(f0_ghz), float(f0_ghz))
+
+    rows = store.conn.execute(
+        "SELECT asset_id, title, fields_json FROM assets WHERE kind = 'design_run' ORDER BY asset_id ASC"
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        aid = str(row["asset_id"])
+        if aid in nda_blocked:
+            n_nda_excluded += 1
+            continue
+        try:
+            fields = json.loads(row["fields_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(fields, dict):
+            continue
+        verdict = str(fields.get("verdict") or "").strip().lower()
+        status = str(fields.get("status") or "").strip().lower()
+        if verdict not in _FAIL_VERDICTS and status not in _FAIL_VERDICTS:
+            continue
+        tier = str(fields.get("fidelity_tier") or fields.get("channel") or "").strip().lower()
+        if not allow_fake and tier == "fake":
+            continue
+        rec_tpl = str(fields.get("template_family") or fields.get("template") or "").strip()
+        if tpl_norm and rec_tpl.lower() != tpl_norm:
+            continue
+        if want_sub:
+            rec_sub = fields.get("substrate")
+            if not rec_sub or want_sub not in substrate_key(rec_sub):
+                continue
+        band_val = fields.get("band_ghz") or fields.get("freq_range_ghz")
+        if want_band is not None:
+            if (
+                isinstance(band_val, (list, tuple))
+                and len(band_val) == 2
+                and _is_num(band_val[0])
+                and _is_num(band_val[1])
+            ):
+                p_lo = min(float(band_val[0]), float(band_val[1]))
+                p_hi = max(float(band_val[0]), float(band_val[1]))
+                if p_hi < want_band[0] - 1e-6 or p_lo > want_band[1] + 1e-6:
+                    continue
+
+        root_causes: list[str] = []
+        for lk in ("root_causes", "root_cause_rule_ids", "failed_checks"):
+            raw = fields.get(lk)
+            if isinstance(raw, list):
+                for item in raw:
+                    tok = str(item or "").strip()
+                    if tok and tok not in root_causes:
+                        root_causes.append(tok)
+        audit = fields.get("contract_audit")
+        if isinstance(audit, dict):
+            for lk in ("root_causes", "failed_checks"):
+                raw = audit.get(lk)
+                if isinstance(raw, list):
+                    for item in raw:
+                        tok = str(item or "").strip()
+                        if tok and tok not in root_causes:
+                            root_causes.append(tok)
+        for rk in ("failure_reason", "verdict_reason", "error", "reason"):
+            rv = str(fields.get(rk) or "").strip()
+            if rv and rv not in root_causes:
+                root_causes.append(rv[:200])
+
+        f_row = store.conn.execute(
+            "SELECT f.rel_path FROM file_assets fa JOIN files f ON f.file_id = fa.file_id "
+            "WHERE fa.asset_id = ? ORDER BY fa.ordinal LIMIT 1",
+            (aid,),
+        ).fetchone()
+        entry: dict[str, Any] = {
+            "asset_id": aid,
+            "run_id": fields.get("run_id"),
+            "title": str(row["title"] or aid),
+            "template_family": rec_tpl or None,
+            "verdict": verdict or status,
+            "fidelity_tier": tier or None,
+            "substrate": fields.get("substrate"),
+            "band_ghz": band_val if isinstance(band_val, list) else None,
+            "cost": float(fields["cost"]) if _is_num(fields.get("cost")) else None,
+            "params": fields.get("params") if isinstance(fields.get("params"), dict) else {},
+            "root_causes": root_causes,
+            "derived": True,
+            "is_health_verdict": False,
+        }
+        if f_row and f_row["rel_path"]:
+            entry["expected_path"] = str(f_row["rel_path"])
+        out.append(entry)
+    return out[: max(0, int(limit))], n_nda_excluded
+
+
 def build_prior_spec(
     store: Store,
     template_family: str,
@@ -580,6 +702,17 @@ def build_prior_spec(
     mixture_prior = _build_mixture_prior(correlated_basins)
     confidence = _leave_one_run_out_confidence(accel_rows) if accel_rows else None
 
+    negative_priors, n_neg_nda = collect_negative_priors(
+        store,
+        template_family=template_family,
+        f0_ghz=f0_ghz,
+        band_ghz=band_ghz,
+        substrate=substrate,
+        allow_fake=allow_fake,
+        limit=10,
+    )
+    map_elites_meta["n_nda_excluded"] = n_nda_excluded + n_neg_nda
+
     return {
         "template_family": template_family,
         "derived": True,
@@ -601,6 +734,7 @@ def build_prior_spec(
         "confidence": confidence,
         "map_elites": map_elites_meta,
         "diverse_seeds": diverse_seeds,
+        "negative_priors": negative_priors,
         "sources": derived["sources"],
         "citations": citations,
         "notes": enriched.get("notes") or [],

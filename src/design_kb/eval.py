@@ -63,7 +63,14 @@ from .search import SearchQuery, hybrid_search
 from .store import Store
 
 _SUMMARY_METRICS = (
-    "recall_at_k", "mrr", "ndcg_at_k", "map", "latency_ms_p50", "latency_ms_p95",
+    "recall_at_k",
+    "mrr",
+    "ndcg_at_k",
+    "ndcg_at_10",
+    "map",
+    "unanswerable_abstention_rate",
+    "latency_ms_p50",
+    "latency_ms_p95",
 )
 
 
@@ -73,7 +80,15 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
         raise ValueError("an evaluation set is a YAML list of cases")
     cases = []
     for number, item in enumerate(data, start=1):
-        if not isinstance(item, dict) or not item.get("query") or not isinstance(item.get("expect"), dict):
+        if not isinstance(item, dict) or not item.get("query"):
+            raise ValueError(f"case {number} needs a query and an expect block")
+        unanswerable = bool(item.get("unanswerable", False))
+        expect = item.get("expect")
+        if unanswerable:
+            if expect is not None and not isinstance(expect, dict):
+                raise ValueError(f"case {number}: expect must be a mapping when provided")
+            expect = expect if isinstance(expect, dict) else {}
+        elif not isinstance(expect, dict):
             raise ValueError(f"case {number} needs a query and an expect block")
         relevant = item.get("relevant") or []
         if not isinstance(relevant, list):
@@ -84,8 +99,30 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
             grade = entry.get("grade", 1)
             if isinstance(grade, bool) or not isinstance(grade, int) or not 1 <= grade <= 3:
                 raise ValueError(f"case {number}: a relevant grade is an integer from 1 to 3, not {grade!r}")
-        cases.append({**item, "number": number})
+        cases.append({**item, "expect": expect, "unanswerable": unanswerable, "number": number})
     return cases
+
+
+def _did_abstain(
+    hits: list[dict[str, Any]],
+    *,
+    abstention_threshold: float | None = None,
+) -> tuple[bool, str]:
+    """Return ``(abstained, reason)`` for an out-of-domain / unanswerable query."""
+    if not hits:
+        return True, "empty_results"
+    top = hits[0]
+    cov = top.get("coverage")
+    score = top.get("score")
+    if abstention_threshold is not None and _finite_num(score):
+        if float(score) < float(abstention_threshold):
+            return True, "below_score_threshold"
+    if _finite_num(cov) and float(cov) <= 0.0:
+        return True, "zero_lexical_coverage"
+    conf = top.get("confidence")
+    if _finite_num(conf) and float(conf) < 0.2:
+        return True, "low_confidence"
+    return False, "returned_confident_hit"
 
 
 def evaluate(
@@ -98,23 +135,27 @@ def evaluate(
     mode: str = "auto",
     expand: bool = True,
     extra_synonyms: tuple[tuple[str, ...], ...] = (),
+    abstention_threshold: float | None = None,
 ) -> dict[str, Any]:
     """Answer every case with word, vector, or hybrid search and see whether what was expected came back in the first k.
 
-    Beside recall@k and MRR this reports nDCG@k and MAP over the grades of the
-    first k hits (the required ``expect`` is grade 3, the ``relevant`` entries
-    carry their own grade), and the wall time of each search call after one
+    Beside recall@k and MRR this reports nDCG@k, BEIR-aligned nDCG@10 (always
+    evaluated at cutoff 10), MAP over the grades of the first k hits (the
+    required ``expect`` is grade 3, the ``relevant`` entries carry their own
+    grade), ``unanswerable_abstention_rate`` for ``unanswerable: true``
+    out-of-domain queries, and the wall time of each search call after one
     warm-up call.
     """
     texts: dict[str, str] = {}
     results: list[dict[str, Any]] = []
     latencies: list[float] = []
     warmed_up = False
+    fetch_limit = max(int(k), 10)
 
     def run(case: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
         return hybrid_search(
             store,
-            SearchQuery(text=case["query"], limit=k),
+            SearchQuery(text=case["query"], limit=fetch_limit),
             encoder=encoder,
             reranker=reranker,
             mode=mode,
@@ -135,10 +176,38 @@ def evaluate(
         hits, total = run(case)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         latencies.append(elapsed_ms)
+
+        if case.get("unanswerable"):
+            thr_raw = case.get("abstention_threshold", abstention_threshold)
+            thr = float(thr_raw) if _finite_num(thr_raw) else None
+            abstained, reason = _did_abstain(hits, abstention_threshold=thr)
+            results.append({
+                "number": case["number"],
+                **({"id": str(case["id"])} if case.get("id") is not None else {}),
+                "query": case["query"],
+                "unanswerable": True,
+                "abstained": abstained,
+                "abstention_reason": reason,
+                "status": "passed" if abstained else "failed",
+                "rank": None,
+                "total_hits": total,
+                "ndcg": None,
+                "ndcg_10": None,
+                "ap": None,
+                "ms": _clean_round(elapsed_ms, 2),
+                "top": [{"kind": hit["kind"], "title": hit["title"],
+                         "file": hit["files"][0]["rel_path"] if hit.get("files") else None,
+                         "via": hit.get("retrieval_mode")}
+                        for hit in hits[:k]],
+            })
+            continue
+
         entries = _graded_entries(case)
         page = hits[:k]
+        page_10 = hits[:10]
         rank = None
         cutoff = len(page)  # how much of the page still counts for the graded metrics
+        cutoff_10 = len(page_10)
         for position, hit in enumerate(page, start=1):
             if _matches(store, hit, case["expect"], texts):
                 rank = position
@@ -146,14 +215,24 @@ def evaluate(
             if case["expect"].get("not_file") and _in_files(hit, case["expect"]["not_file"]):
                 cutoff = position - 1  # the look-alike came first: it and the rest count as nothing
                 break
+        for position, hit in enumerate(page_10, start=1):
+            if _matches(store, hit, case["expect"], texts):
+                break
+            if case["expect"].get("not_file") and _in_files(hit, case["expect"]["not_file"]):
+                cutoff_10 = position - 1
+                break
         grades = _graded_page(store, page[:cutoff], entries, texts)
-        ndcg, ap = _ndcg_at_k(grades, entries, k), _average_precision(grades, len(entries), k)
+        grades_10 = _graded_page(store, page_10[:cutoff_10], entries, texts)
+        ndcg = _ndcg_at_k(grades, entries, k)
+        ndcg_10 = _ndcg_at_k(grades_10, entries, 10)
+        ap = _average_precision(grades, len(entries), k)
         results.append({
             "number": case["number"],
             **({"id": str(case["id"])} if case.get("id") is not None else {}),
             "query": case["query"], "status": "passed" if rank else "failed",
             "rank": rank, "total_hits": total,
             "ndcg": _clean_round(ndcg, 4),
+            "ndcg_10": _clean_round(ndcg_10, 4),
             "ap": _clean_round(ap, 4),
             "ms": _clean_round(elapsed_ms, 2),
             "top": [{"kind": hit["kind"], "title": hit["title"],
@@ -161,16 +240,25 @@ def evaluate(
                      "via": hit.get("retrieval_mode")}
                     for hit in hits[:k]],
         })
-    scored = [item for item in results if item["status"] != "skipped"]
+    scored_all = [item for item in results if item["status"] != "skipped"]
+    unanswerable_items = [item for item in scored_all if item.get("unanswerable")]
+    scored = [item for item in scored_all if not item.get("unanswerable")]
     found = [item for item in scored if item["rank"]]
+    abstained_count = sum(1 for item in unanswerable_items if item.get("abstained"))
     return {
-        "cases": len(results), "scored": len(scored), "skipped": len(results) - len(scored),
+        "cases": len(results), "scored": len(scored), "skipped": len(results) - len(scored_all),
         "k": k, "mode": mode, "encoder": getattr(encoder, "name", None),
         "reranker": getattr(reranker, "name", None),
         "recall_at_k": _clean_round(len(found) / len(scored), 4) if scored else None,
         "mrr": _clean_round(sum(1 / item["rank"] for item in found) / len(scored), 4) if scored else None,
         "ndcg_at_k": _mean(item["ndcg"] for item in scored),
+        "ndcg_at_10": _mean(item["ndcg_10"] for item in scored),
         "map": _mean(item["ap"] for item in scored),
+        "unanswerable_cases": len(unanswerable_items),
+        "unanswerable_abstained": abstained_count,
+        "unanswerable_abstention_rate": (
+            _clean_round(abstained_count / len(unanswerable_items), 4) if unanswerable_items else None
+        ),
         "latency_ms_p50": _round(_percentile(latencies, 0.50)),
         "latency_ms_p95": _round(_percentile(latencies, 0.95)),
         "results": results,

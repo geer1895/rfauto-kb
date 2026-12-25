@@ -164,7 +164,7 @@ _TEXT_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     (
         "s11_min_db",
         re.compile(
-            rf"(?<![A-Za-z0-9_])(?:s11_min_db|s11_min|s11|return\s+loss)"
+            rf"(?<![A-Za-z0-9_])(?:s11_min_db|s11_db|s11_min|s11|return[_\s]+loss(?:_db)?)"
             rf"\s*[:=]\s*{_FLOAT_PAT}\s*(db)?(?![A-Za-z0-9_])",
             re.IGNORECASE,
         ),
@@ -173,7 +173,7 @@ _TEXT_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     (
         "s21_min_db",
         re.compile(
-            rf"(?<![A-Za-z0-9_])(?:s21_min_db|s21_min|s21|insertion\s+loss)"
+            rf"(?<![A-Za-z0-9_])(?:s21_min_db|s21_db|s21_min|s21|insertion[_\s]+loss(?:_db)?)"
             rf"\s*[:=]\s*{_FLOAT_PAT}\s*(db)?(?![A-Za-z0-9_])",
             re.IGNORECASE,
         ),
@@ -774,6 +774,7 @@ def compare_parts(
         matrix[out_key] = row
 
     coverage: dict[str, dict[str, Any]] = {}
+    tradeoff_matrix: list[dict[str, Any]] = []
     for part_name in cleaned_names:
         missing = [m for m in out_metrics if matrix[m][part_name] is None]
         coverage[part_name] = {
@@ -781,11 +782,54 @@ def compare_parts(
             "populated_metrics": len(out_metrics) - len(missing),
             "missing_metrics": missing,
         }
+        part_obs = observations[part_name]
+
+        def _val(canon: str, _obs: dict[str, list[dict[str, Any]]] = part_obs) -> float | None:
+            lst = _obs.get(canon)
+            return float(lst[0]["value"]) if lst else None
+
+        f_lo = _val("f_min_ghz")
+        f_hi = _val("f_max_ghz")
+        bw_ghz = round(f_hi - f_lo, 6) if (f_lo is not None and f_hi is not None and f_hi > f_lo) else None
+        il_obs = _val("s21_min_db")
+        s11_obs = _val("s11_min_db")
+        src_ids: list[str] = []
+        topology: str | None = None
+        substrate_val: str | None = None
+        area_mm2: float | None = None
+        for canon_list in part_obs.values():
+            for obs in canon_list:
+                aid = str(obs.get("asset_id") or "")
+                if aid and aid not in src_ids:
+                    src_ids.append(aid)
+        tradeoff_matrix.append({
+            "part": part_name,
+            "substrate": substrate_val or part_name,
+            "topology": topology,
+            "dk": _val("dk"),
+            "df": _val("df"),
+            "h_mm": _val("h_mm"),
+            "il_db": il_obs,
+            "s11_min_db": s11_obs,
+            "bw_ghz": bw_ghz,
+            "f_min_ghz": f_lo,
+            "f_max_ghz": f_hi,
+            "area_mm2": area_mm2,
+            "gain_db": _val("gain_db"),
+            "nf_db": _val("nf_db"),
+            "matched_assets": matched_counts[part_name],
+            "populated_metrics": len(out_metrics) - len(missing),
+            "has_conflict": any(c["part"] == part_name for c in conflicts),
+            "source_asset_ids": src_ids[:10],
+            "derived": True,
+            "not_a_solver_result": True,
+        })
 
     return {
         "parts": cleaned_names,
         "metrics": out_metrics,
         "matrix": matrix,
+        "tradeoff_matrix": tradeoff_matrix,
         "coverage": coverage,
         "conflicts": conflicts,
         "derived": True,

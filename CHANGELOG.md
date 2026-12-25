@@ -4,6 +4,19 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.8.0 - 2026-12-25
+
+Contract `§42 C-080KB-RFEXAM`: keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full 3-way MCP parity exact (`56 == 56 == 56`), and strictly **87** top-level `src/design_kb/*.py` modules:
+
+### Added & Enhanced
+
+- **`IDEA-41` Wavelength/Frequency Scale-Invariant Waveform Retrieval (`waveforms.py`, `service.py`, `cli/search.py`, `mcp_server.py`, `web/server.py`, `web/demo_fallback.py`)**: added `scale_invariant: bool = False` matching normalized `f / f_center` and fractional bandwidth across bands with explicit `scale_factor = f_query_center / f_hit_center` (preserving `allow_out_of_band=False` when `scale_invariant=False`).
+- **`IDEA-98` Complex Impedance / Smith-Region Retrieval (`waveforms.py`, `service.py`, `cli/search.py`, `mcp_server.py`, `web/server.py`)**: added `reactance_sign` (`"inductive"` | `"capacitive"`), `gamma_target`, and `gamma_radius` filtering over stored complex S11 fingerprints, gracefully skipping assets lacking complex phase data.
+- **`IDEA-42` Contract-on-Ingest Quality Tagging (`contract_bridge.py`, `connectors/sparam_file.py`)**: enriched `contract_check` ingestion to record lightweight `passivity_ok`, `reciprocity_ok`, `detected_active`, and `freq_span_ghz` in existing asset `fields` (graceful no-op when `rfauto-contract` is unavailable, no schema bump).
+- **`IDEA-46` Negative Prior / Failure Post-Mortem Recall (`prior_export.py`, `context.py`)**: added `collect_negative_priors` (strictly NDA-filtered via `nda_asset_ids` before aggregation) surfacing failed `design_run` records and `root_causes` as `negative_priors` in `build_prior_spec` and `context_pack`.
+- **`IDEA-94` + `IDEA-96` + `IDEA-97` Trade-off Matrix, Component Lineage & Physical Diff (`datasheet_compare.py`, `causal_graph.py`, `compare.py`, `mcp_server.py`)**: added structured `tradeoff_matrix` to `compare_parts`, NDA-safe BFS `component_lineage` to `causal_graph` (wired via optional `component` on `dkb_design_lineage`), and `diff_design_runs` to `compare` (attached as `physical_diff` on 2-asset `compare_assets`).
+- **`IDEA-44` BEIR-Aligned Retrieval Eval (`eval.py`)**: added cutoff-10 `ndcg_at_10` and `unanswerable_abstention_rate` for out-of-domain `unanswerable: true` queries (including `_SUMMARY_METRICS` support for `dkb eval --diff`).
+
 ## 0.7.0 - 2026-12-24
 
 Wave A (`C-070KB-PDF-WAVE`): keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full 3-way MCP parity exact (`56 == 56 == 56`), and zero new top-level `src/design_kb/*.py` modules:

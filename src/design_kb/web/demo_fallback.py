@@ -1238,6 +1238,7 @@ def demo_wave_search(
     f_max_ghz: float,
     s11_max_db: float | None = None,
     s21_min_db: float | None = None,
+    scale_invariant: bool = False,
 ) -> dict[str, Any]:
     s11_obs = -24.6
     s21_obs = -3.12
@@ -1253,23 +1254,32 @@ def demo_wave_search(
         viols.append(max(0.0, -m))
     margin_db = min(margins) if margins else 0.0
     viol_db = max(viols) if viols else 0.0
+    row: dict[str, Any] = {
+        "asset_id": _DEMO_CURVE_ID,
+        "kind": "s_param",
+        "n_ports": 2,
+        "f_min_ghz": 1.5,
+        "f_max_ghz": 3.3,
+        "satisfied": viol_db == 0.0,
+        "violation_db": round(viol_db, 4),
+        "margin_db": round(margin_db, 4),
+        "meta": {"s11_min_db": -27.96, "s11_min_freq_ghz": 2.4, "s11_bw_10db_ghz": 0.68},
+        "derived": True,
+        "demo_fallback": True,
+    }
+    if scale_invariant:
+        f_q = 0.5 * (f_min_ghz + f_max_ghz)
+        row["scale_invariant"] = True
+        row["scale_factor"] = round(f_q / 2.4, 6) if f_q > 0 else 1.0
     return {
-        "results": [
-            {
-                "asset_id": _DEMO_CURVE_ID,
-                "kind": "s_param",
-                "n_ports": 2,
-                "f_min_ghz": 1.5,
-                "f_max_ghz": 3.3,
-                "satisfied": viol_db == 0.0,
-                "violation_db": round(viol_db, 4),
-                "margin_db": round(margin_db, 4),
-                "meta": {"s11_min_db": -27.96, "s11_min_freq_ghz": 2.4, "s11_bw_10db_ghz": 0.68},
-                "derived": True,
-                "demo_fallback": True,
-            }
-        ],
-        "query": {"f_min_ghz": f_min_ghz, "f_max_ghz": f_max_ghz, "s11_max_db": s11_max_db, "s21_min_db": s21_min_db},
+        "results": [row],
+        "query": {
+            "f_min_ghz": f_min_ghz,
+            "f_max_ghz": f_max_ghz,
+            "s11_max_db": s11_max_db,
+            "s21_min_db": s21_min_db,
+            "scale_invariant": bool(scale_invariant),
+        },
         "demo_fallback": True,
         "not_a_solver_result": True,
     }

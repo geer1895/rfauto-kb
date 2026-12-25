@@ -27,19 +27,51 @@ def _extract_summary(report_dict: Mapping[str, Any]) -> dict[str, Any]:
         verified = False
     else:
         verified = None
-    root_causes = report_dict.get("metadata", {}).get("root_causes", []) if isinstance(
-        report_dict.get("metadata"), Mapping
-    ) else []
+    meta = report_dict.get("metadata") if isinstance(report_dict.get("metadata"), Mapping) else {}
+    root_causes = meta.get("root_causes", [])
+    detected_active_raw = meta.get("detected_active")
+    detected_active = detected_active_raw if isinstance(detected_active_raw, bool) else None
+    f_min_raw = meta.get("f_min_ghz")
+    f_max_raw = meta.get("f_max_ghz")
+    freq_span_ghz: list[float] | None = None
+    if (
+        isinstance(f_min_raw, (int, float))
+        and not isinstance(f_min_raw, bool)
+        and isinstance(f_max_raw, (int, float))
+        and not isinstance(f_max_raw, bool)
+    ):
+        freq_span_ghz = [round(float(f_min_raw), 6), round(float(f_max_raw), 6)]
+
+    passivity_ok: bool | None = None
+    reciprocity_ok: bool | None = None
     failed_checks: list[str] = []
     for item in report_dict.get("results", ()) or ():
-        if isinstance(item, Mapping) and str(item.get("status", "")).upper() == "FAIL":
-            cid = str(item.get("rule_id") or item.get("check_id") or item.get("name") or "unknown")
+        if not isinstance(item, Mapping):
+            continue
+        status_up = str(item.get("status", "")).upper()
+        cid = str(item.get("rule_id") or item.get("check_id") or item.get("name") or "unknown")
+        cid_low = cid.lower()
+        if "passivity" in cid_low:
+            if status_up == "PASS":
+                passivity_ok = True
+            elif status_up == "FAIL":
+                passivity_ok = False
+        elif "reciprocity" in cid_low:
+            if status_up == "PASS":
+                reciprocity_ok = True
+            elif status_up == "FAIL":
+                reciprocity_ok = False
+        if status_up == "FAIL":
             failed_checks.append(cid)
     return {
         "available": True,
         "physics_verified": verified,
         "overall_status": overall or "UNKNOWN",
         "forensics_clean": forensics_clean if isinstance(forensics_clean, bool) else None,
+        "passivity_ok": passivity_ok,
+        "reciprocity_ok": reciprocity_ok,
+        "detected_active": detected_active,
+        "freq_span_ghz": freq_span_ghz,
         "failed_checks": failed_checks,
         "root_causes": list(root_causes) if isinstance(root_causes, list) else [],
     }

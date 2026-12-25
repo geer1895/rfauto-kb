@@ -916,6 +916,10 @@ def waveform_search(
     s11_db: list[float] | None = None,
     s21_db: list[float] | None = None,
     normalized: bool = False,
+    scale_invariant: bool = False,
+    reactance_sign: str | None = None,
+    gamma_target: complex | list[float] | tuple[float, float] | dict[str, float] | None = None,
+    gamma_radius: float | None = None,
     f0_ghz: float | None = None,
     bw_ghz: float | None = None,
     kind: str = "similar",
@@ -928,7 +932,7 @@ def waveform_search(
     from .waveforms import search_by_curve, search_by_mask, search_by_normalized_shape
 
     if query_freqs_hz:
-        if normalized:
+        if normalized or scale_invariant:
             hits = search_by_normalized_shape(
                 store,
                 query_freqs_hz,
@@ -944,6 +948,7 @@ def waveform_search(
                 "mode": "normalized_shape",
                 "kind": kind,
                 "normalized": True,
+                "scale_invariant": bool(scale_invariant),
                 "total": len(hits),
                 "hits": hits,
                 "derived": True,
@@ -971,9 +976,18 @@ def waveform_search(
         n_ports=n_ports,
         min_coverage=min_coverage,
         allow_out_of_band=allow_out_of_band,
+        scale_invariant=scale_invariant,
+        reactance_sign=reactance_sign,
+        gamma_target=gamma_target,
+        gamma_radius=gamma_radius,
         limit=limit,
     )
-    return {"mode": "mask", "total": len(hits), "hits": hits}
+    return {
+        "mode": "mask",
+        "scale_invariant": bool(scale_invariant),
+        "total": len(hits),
+        "hits": hits,
+    }
 
 
 def wave_fingerprint(

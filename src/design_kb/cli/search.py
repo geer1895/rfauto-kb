@@ -906,6 +906,26 @@ def register(app: typer.Typer) -> None:
             bool,
             typer.Option("--allow-out-of-band", help="Include zero-coverage / endpoint-touch out-of-band candidates."),
         ] = False,
+        scale_invariant: Annotated[
+            bool,
+            typer.Option("--scale-invariant", help="Match normalized f/f_center and fractional bandwidth across bands."),
+        ] = False,
+        reactance_sign: Annotated[
+            str | None,
+            typer.Option("--reactance-sign", help="Complex S11 reactance filter: inductive | capacitive."),
+        ] = None,
+        gamma_re: Annotated[
+            float | None,
+            typer.Option("--gamma-re", help="Real part of target S11 reflection coefficient on Smith chart."),
+        ] = None,
+        gamma_im: Annotated[
+            float | None,
+            typer.Option("--gamma-im", help="Imaginary part of target S11 reflection coefficient on Smith chart."),
+        ] = None,
+        gamma_radius: Annotated[
+            float | None,
+            typer.Option("--gamma-radius", help="Max Smith-chart distance |Gamma - Gamma_target|."),
+        ] = None,
         limit: Annotated[int, typer.Option("--limit", help="Maximum matches to return.")] = 20,
         json_output: JsonFlag = False,
     ) -> None:
@@ -927,6 +947,9 @@ def register(app: typer.Typer) -> None:
 
         session: Session = ctx.obj
         try:
+            if (gamma_re is None) != (gamma_im is None):
+                raise ValueError("--gamma-re and --gamma-im must be supplied together")
+            gamma_target = (gamma_re, gamma_im) if (gamma_re is not None and gamma_im is not None) else None
             if has_feature_flags and curve_file is not None:
                 raise ValueError("cannot combine --curve-file with derived waveform feature flags")
             if has_feature_flags:
@@ -943,6 +966,7 @@ def register(app: typer.Typer) -> None:
                     s11_db=s11_db,
                     s21_db=s21_db,
                     normalized=normalized,
+                    scale_invariant=scale_invariant,
                     kind=kind,
                     n_ports=ports if ports is not None else detected_ports,
                     limit=limit,
@@ -958,6 +982,10 @@ def register(app: typer.Typer) -> None:
                     n_ports=ports,
                     min_coverage=min_coverage,
                     allow_out_of_band=allow_out_of_band,
+                    scale_invariant=scale_invariant,
+                    reactance_sign=reactance_sign,
+                    gamma_target=gamma_target,
+                    gamma_radius=gamma_radius,
                     limit=limit,
                 )
         except (ValueError, FileNotFoundError, OSError) as exc:

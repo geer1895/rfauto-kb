@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.7.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.8.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -30,7 +30,8 @@ dkb --home /path/to/lib accelerate wilkinson_power_divider --json
 dkb --home /path/to/lib jacobian wilkinson_power_divider [--adjoint-gradients g.json] --json
 dkb --home /path/to/lib consolidate wilkinson_power_divider --json
 dkb --home /path/to/lib nearest-eval wilkinson_power_divider arm_len_mm=19.0 --json
-dkb --home /path/to/lib wave-search --f-min 2.3 --f-max 2.5 --s11-max=-15 --min-coverage 0.8 --json
+dkb --home /path/to/lib wave-search --f-min 9.5 --f-max 10.5 --s11-max=-10 --scale-invariant --json
+dkb --home /path/to/lib wave-search --f-min 2.3 --f-max 2.5 --reactance-sign inductive --json
 dkb --home /path/to/lib wave-search --curve-file filter.s2p --normalized --json
 dkb --home /path/to/lib wave-fingerprint filter.s2p --port-pair 2,1 --json
 dkb --home /path/to/lib wave-features ASSET_ID --json
@@ -98,7 +99,7 @@ finally:
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`. Physically invalid records stay indexed with `physics_verified: false` and are excluded by default from priors/finder/dataset exports.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Key Modules (`v0.7.0`, Schema `v15`)
+## Key Modules (`v0.8.0`, Schema `v15`)
 
 - `web/server.py` (`BoundedConcurrentHTTPServer` bounded `ThreadPoolExecutor` pool + WAL RWLock + `?mode=ro` pool + `/api/perf-stats` concurrency telemetry; clean Loop Bench UI with empty-DB Demo Mode only).
 - `citations.py` (BibTeX/arXiv explicit-ID `paper -> equation -> curve -> repro_run` graph — zero Cartesian fake edges — plus opt-in GROBID client).

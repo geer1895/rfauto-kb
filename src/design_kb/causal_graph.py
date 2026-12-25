@@ -796,11 +796,192 @@ def rank_remediations_for_symptom(
     return ranked[: max(1, min(int(limit), 50))]
 
 
+_BOARD_KINDS = frozenset({"board", "layout", "pcb", "verified_design", "design_run", "project", "assembly"})
+
+
+def component_lineage(
+    store: Store,
+    query: str,
+    *,
+    max_hops: int = 4,
+    direction: str = "both",
+    max_nodes: int = 60,
+) -> dict[str, Any]:
+    """Trace component-to-board provenance lineage across ``asset_edges`` (NDA-safe).
+
+    Accepts either an exact ``asset_id`` or a component/part name substring.
+    NDA-restricted assets (and notes backed by NDA evidence) are hard-excluded
+    before and during traversal.
+    """
+    from collections import deque
+
+    target = str(query or "").strip()
+    if not target:
+        raise ValueError("component lineage query must be non-empty")
+    dir_norm = str(direction or "both").strip().lower()
+    if dir_norm not in ("out", "in", "both"):
+        raise ValueError(f"unsupported direction {direction!r} (expected 'out', 'in', or 'both')")
+    hops_cap = max(1, min(int(max_hops), 8))
+    node_cap = max(1, min(int(max_nodes), 200))
+
+    blocked_ids = nda_asset_ids(store)
+    n_nda_excluded = 0
+    seeds: list[str] = []
+
+    if target in blocked_ids:
+        n_nda_excluded += 1
+    else:
+        exact = store.conn.execute(
+            "SELECT asset_id FROM assets WHERE asset_id = ?", (target,)
+        ).fetchone()
+        if exact is not None:
+            seeds.append(str(exact["asset_id"]))
+        else:
+            like = f"%{target}%"
+            rows = store.conn.execute(
+                "SELECT asset_id FROM assets "
+                "WHERE title LIKE ? OR fields_json LIKE ? "
+                "ORDER BY asset_id ASC LIMIT 25",
+                (like, like),
+            ).fetchall()
+            for r in rows:
+                aid = str(r["asset_id"])
+                if aid in blocked_ids:
+                    n_nda_excluded += 1
+                    continue
+                if aid not in seeds:
+                    seeds.append(aid)
+                    if len(seeds) >= 10:
+                        break
+
+    def _note_is_nda(note_id: str) -> bool:
+        if not _table_exists(store, "design_note_evidence"):
+            return False
+        ev_rows = store.conn.execute(
+            "SELECT asset_id FROM design_note_evidence WHERE note_id = ?", (note_id,)
+        ).fetchall()
+        return any(str(r[0]) in blocked_ids for r in ev_rows)
+
+    def _node_record(node_id: str, hop: int, path: list[dict[str, str]]) -> dict[str, Any] | None:
+        if node_id.startswith("note:"):
+            nid = node_id[5:]
+            if _note_is_nda(nid):
+                return None
+            if not _table_exists(store, "design_notes"):
+                return None
+            nrow = store.conn.execute(
+                "SELECT note_id, claim, status FROM design_notes WHERE note_id = ?", (nid,)
+            ).fetchone()
+            if nrow is None:
+                return None
+            return {
+                "id": node_id,
+                "kind": "design_note",
+                "title": str(nrow["claim"] or "")[:160],
+                "status": str(nrow["status"] or ""),
+                "hop": hop,
+                "path": path,
+            }
+        arow = store.conn.execute(
+            "SELECT asset_id, kind, title, fields_json FROM assets WHERE asset_id = ?",
+            (node_id,),
+        ).fetchone()
+        if arow is None:
+            return None
+        try:
+            fmap = json.loads(arow["fields_json"] or "{}")
+        except (ValueError, TypeError):
+            fmap = {}
+        if not isinstance(fmap, dict):
+            fmap = {}
+        return {
+            "id": str(arow["asset_id"]),
+            "kind": str(arow["kind"] or ""),
+            "title": str(arow["title"] or ""),
+            "template_family": fmap.get("template_family") or fmap.get("template"),
+            "run_id": fmap.get("run_id"),
+            "substrate": fmap.get("substrate"),
+            "hop": hop,
+            "path": path,
+        }
+
+    visited: set[str] = set()
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, str]] = []
+    seen_edges: set[tuple[str, str, str]] = set()
+    queue: deque[tuple[str, int, list[dict[str, str]]]] = deque()
+
+    for seed in seeds:
+        if seed in visited or len(nodes) >= node_cap:
+            continue
+        rec = _node_record(seed, 0, [])
+        if rec is None:
+            continue
+        visited.add(seed)
+        nodes.append(rec)
+        queue.append((seed, 0, []))
+
+    has_edges = _table_exists(store, "asset_edges")
+    while queue and has_edges and len(nodes) < node_cap:
+        cur, depth, path = queue.popleft()
+        if depth >= hops_cap:
+            continue
+        neighbors: list[tuple[str, str, str, str]] = []
+        if dir_norm in ("out", "both"):
+            for r in store.conn.execute(
+                "SELECT dst_id, rel FROM asset_edges WHERE src_id = ? LIMIT 64", (cur,)
+            ).fetchall():
+                neighbors.append((cur, str(r["dst_id"]), str(r["rel"]), str(r["dst_id"])))
+        if dir_norm in ("in", "both"):
+            for r in store.conn.execute(
+                "SELECT src_id, rel FROM asset_edges WHERE dst_id = ? LIMIT 64", (cur,)
+            ).fetchall():
+                neighbors.append((str(r["src_id"]), cur, str(r["rel"]), str(r["src_id"])))
+        for src_id, dst_id, rel, nxt in neighbors:
+            if nxt in blocked_ids:
+                n_nda_excluded += 1
+                continue
+            if nxt.startswith("note:") and _note_is_nda(nxt[5:]):
+                n_nda_excluded += 1
+                continue
+            ekey = (src_id, dst_id, rel)
+            if ekey not in seen_edges:
+                seen_edges.add(ekey)
+                edges.append({"src_id": src_id, "dst_id": dst_id, "rel": rel})
+            if nxt in visited or len(nodes) >= node_cap:
+                continue
+            next_path = [*path, {"id": nxt, "rel": rel}]
+            rec = _node_record(nxt, depth + 1, next_path)
+            if rec is None:
+                continue
+            visited.add(nxt)
+            nodes.append(rec)
+            queue.append((nxt, depth + 1, next_path))
+
+    # Drop any dangling edges whose endpoint was excluded or not recorded.
+    kept_edges = [e for e in edges if e["src_id"] in visited and e["dst_id"] in visited]
+    boards = [n for n in nodes if n["kind"] in _BOARD_KINDS]
+    return {
+        "query": target,
+        "direction": dir_norm,
+        "max_hops": hops_cap,
+        "seeds": seeds,
+        "nodes": nodes,
+        "edges": kept_edges,
+        "boards": boards,
+        "n_nda_excluded": n_nda_excluded,
+        "derived": True,
+        "not_a_solver_result": True,
+        "is_health_verdict": False,
+    }
+
+
 __all__ = [
     "SCHEMA_VERSION",
     "WILSON_Z_95",
     "build_causal_remediation_graph",
     "canonical_action_key",
+    "component_lineage",
     "evaluate_adjoint_alignment",
     "nda_asset_ids",
     "rank_remediations_for_symptom",

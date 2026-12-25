@@ -92,6 +92,10 @@ dkb --home dkb-demo-library serve --port 8780
 
 > 请始终把 `--home <library_dir>` 放在子命令**之前**。
 
+## 0.8.0 主要更新
+
+新增波长/频率尺度不变波形检索（`scale_invariant=True`，输出 `scale_factor = f_query_center / f_hit_center`，关闭时保持 `allow_out_of_band=False` 默认过滤）、复阻抗/史密斯区域检索（`reactance_sign="inductive"|"capacitive"`、`gamma_target`、`gamma_radius`，缺失复相位时平滑跳过）、入库可选契约质量标签（`passivity_ok`、`reciprocity_ok`、`detected_active`、`freq_span_ghz`）、先经 `roots.nda = 1` 隔离的失败先验 `negative_priors` 回溯（`context_pack` 与 `prior_export`）、`compare_parts` 结构化 `tradeoff_matrix`、`causal_graph.component_lineage` 器件到板级溯源、`compare.diff_design_runs` 运行间几何/S 参数/契约裁决差异汇总，以及 `eval.py` 中的 BEIR 对齐 `nDCG@10` 与 `unanswerable_abstention_rate`。严格保持 Schema `v15`、2 项核心必选依赖、默认 MCP `compact` `7` 工具、`full` `56 == 56 == 56` 及 `87` 个顶层 `src/design_kb/*.py` 模块。
+
 ## 0.7.0 主要更新
 
 补齐 `wave-search` 默认零覆盖/端点擦边/`NaN` 断档带外过滤（`allow_out_of_band=False`，逐层透传 `min_coverage` 与 `allow_out_of_band`，保留部分重叠并标 `satisfied=False`），全面加固 IEEE / 射频期刊 PDF 抽取（`[docs]` 补全 `pypdfium2>=4`、XY-cut 双栏阅读序、上下标/希腊字母合并、罗马数字三线表与多行图题、正文字号加粗标题、基板/S 参数结构化写入 `design_facets`、矢量图图题回退与可选 `extract_pdf_figure_curves`），在 `eval_tasks._TOOLS` 中注册 `search_assets`/`context_pack`/`compare_parts`/`wave_fingerprint`，并新增多格式冷启动 AI Agent 目录评测基准。严格保持 Schema `v15`、2 项核心必选依赖、默认 MCP `compact` `7` 工具与 `full` `56 == 56 == 56`。
@@ -196,4 +200,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.7.0`（Wave A `C-070KB-PDF-WAVE`）中的 `wave-search` 默认带外过滤（`allow_out_of_band=False`，逐层透传至 `service`/CLI/MCP/Web，剔除零覆盖/端点擦边/`NaN` 断档候选，同时保留部分重叠并标 `satisfied=False`）与多格式冷启动 AI Agent 目录评测基准（`tests/test_v070_pdf_wave_bench.py`），优化了 IEEE / 射频期刊 PDF 抽取链路（`[docs]` 补全 `pypdfium2>=4`、XY-cut 双栏分栏与上下标合并、罗马数字三线表与多行图题、正文字号加粗标题、矢量图回退与按需 `extract_pdf_figure_curves`），以及对于基板与 S 参数指标实现了自动结构化抽取并写入既有 `design_facets`（供 `find_designs_by_spec` 与 `context_pack` 检索），并在 `eval_tasks._TOOLS` 中注册 `search_assets`/`context_pack`/`compare_parts`/`wave_fingerprint`（Schema 严格保持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，默认 MCP `compact` `7` 工具、`full` `56 == 56 == 56`，零新增顶层 `src/design_kb/*.py` 模块）。目前版本 v0.7.0。
+更新日志：本次更新了 `v0.8.0`（契约 `§42 C-080KB-RFEXAM`）中的波长/频率尺度不变波形检索（`waveforms.py`/`service.waveform_search`/CLI `--scale-invariant`/MCP `dkb_wave_search`/Web `/api/wave-search`，显式输出 `scale_factor = f_query_center / f_hit_center` 且关闭时维持 `allow_out_of_band=False`）与复阻抗/史密斯圆图区域检索（`reactance_sign`/`gamma_target`/`gamma_radius`，缺复相位资产平滑跳过），优化了可选入库契约审计标签（`passivity_ok`、`reciprocity_ok`、`detected_active`、`freq_span_ghz`），以及对于失败教训回溯（`negative_priors`，严格先做 NDA 隔离再聚合）、`compare_parts` 权衡矩阵（`tradeoff_matrix`）、器件到板级谱系溯源（`component_lineage`）、运行间物理差异对比（`diff_design_runs`）与 `eval.py` 的 BEIR 对齐评测（`ndcg_at_10` 与 `unanswerable_abstention_rate`）实现了模块内原位增强（Schema 严格保持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，默认 MCP `compact` `7` 工具、`full` `56 == 56 == 56`，顶层 `src/design_kb/*.py` 模块严格保持 `87` 个）。目前版本 v0.8.0。

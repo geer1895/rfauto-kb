@@ -290,6 +290,22 @@ def context_pack(
     items.extend(design_note_items(store, facets=facets, query=query))
     items.extend(_linked_items(store, items, template=facets.template))
 
+    # Surface negative priors (failed design_runs with root_causes, strictly NDA-filtered first).
+    from .prior_export import collect_negative_priors
+
+    negative_priors, n_neg_nda = collect_negative_priors(
+        store,
+        template_family=facets.template,
+        f0_ghz=facets.f0_ghz,
+        substrate=facets.substrate,
+        allow_fake=(allow_fake or facets.fake_only) and not facets.real_only,
+        limit=5,
+    ) if looked_up else ([], 0)
+    if negative_priors:
+        notes.append(f"negative_priors: {len(negative_priors)} failed design_run(s) surfaced as trap warnings")
+    if n_neg_nda:
+        notes.append(f"negative_priors: {n_neg_nda} NDA-restricted design_run(s) excluded")
+
     chosen: list[dict[str, Any]] = []
     left = budget_chars
     for item in items:
@@ -307,6 +323,7 @@ def context_pack(
         "query": query,
         "facets": {**asdict(facets), "summary": facets.summary()},
         "items": chosen,
+        "negative_priors": negative_priors,
         "budget_chars": budget_chars,
         "candidates": len(items),
         "omitted": max(0, len(items) - len(chosen)),

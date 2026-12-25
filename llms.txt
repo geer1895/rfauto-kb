@@ -26,7 +26,7 @@
 - `dkb --home <lib> import-rfpack bundle.rfpack.zip --json`
 - `dkb --home <lib> dimensionless wilkinson_power_divider --f0 10 --er 3.55 --dispersive --json`
 - `dkb --home <lib> wave-fingerprint filter.s2p --port-pair 2,1 --json`
-- `dkb --home <lib> wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --min-coverage 0.8 --json`
+- `dkb --home <lib> wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --min-coverage 0.8 [--scale-invariant] [--reactance-sign inductive|capacitive] --json`
 - `dkb --home <lib> diagnose-symptom --symptom passivity [--template tpl] [--adjoint-gradients g.json] --json`
 - `dkb --home <lib> jacobian wilkinson_power_divider [--adjoint-gradients g.json] --json`
 - `dkb --home <lib> export-trajectories --format sft --out trajectories.jsonl --json`
@@ -35,5 +35,5 @@
 - `dkb --home <lib> serve --port 8766`
 
 ## Installation (GitHub-Only, No PyPI)
-- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.7.0
+- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.8.0
 - Source: `git clone https://github.com/geer1895/rfauto-kb.git && cd rfauto-kb && pip install -e "."`

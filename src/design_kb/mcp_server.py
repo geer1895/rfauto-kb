@@ -470,6 +470,10 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         s11_db: list[float] | None = None,
         s21_db: list[float] | None = None,
         normalized: bool = False,
+        scale_invariant: bool = False,
+        reactance_sign: str | None = None,
+        gamma_target: list[float] | None = None,
+        gamma_radius: float | None = None,
         f0_ghz: float | None = None,
         bw_ghz: float | None = None,
         kind: str = "similar",
@@ -484,6 +488,10 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         ``s21_min_db``, ``s21_max_db``) for specification mask search, or
         ``query_freqs_hz`` with ``s11_db``/``s21_db`` for curve similarity
         (set ``normalized=True`` for cross-band ``(f - f0) / BW`` matching).
+        Set ``scale_invariant=True`` for wavelength-scaled ``f / f_center`` mask
+        retrieval returning explicit ``scale_factor``. Optionally filter complex
+        S11 fingerprints via ``reactance_sign`` (``"inductive"`` |
+        ``"capacitive"``) or ``gamma_target=[re, im]`` + ``gamma_radius``.
         By default, zero-coverage / endpoint-touch out-of-band candidates are
         excluded unless ``allow_out_of_band=True``.
         """
@@ -500,6 +508,10 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                     s11_db=s11_db,
                     s21_db=s21_db,
                     normalized=normalized,
+                    scale_invariant=scale_invariant,
+                    reactance_sign=reactance_sign,
+                    gamma_target=gamma_target,
+                    gamma_radius=gamma_radius,
                     f0_ghz=f0_ghz,
                     bw_ghz=bw_ghz,
                     kind=kind,
@@ -1503,9 +1515,10 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             limit: int = 60,
             base_params: dict[str, float] | None = None,
             what_if_deltas: dict[str, float] | None = None,
+            component: str | None = None,
             allow_fake: bool = False,
         ) -> dict[str, Any]:
-            """Build the design evolution timeline and optional first-order what-if preview."""
+            """Build the design evolution timeline, optional what-if preview, and component-to-board lineage."""
             with lock:
                 try:
                     res = design_lineage_timeline(
@@ -1523,6 +1536,10 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                             deltas=what_if_deltas,
                             allow_fake=allow_fake,
                         )
+                    if component:
+                        from .causal_graph import component_lineage
+
+                        res["component_lineage"] = component_lineage(store, component)
                     return {"ok": True, **res}
                 except (ValueError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc), "template": template}
