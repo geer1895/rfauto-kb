@@ -168,13 +168,43 @@ def _extract_ranking(params_block: Any) -> list[dict[str, Any]]:
     return ranked
 
 
+def _is_metric_deriv_key(key: str) -> bool:
+    low = key.lower()
+    return (low.startswith("d_") or low.startswith("d")) and low.endswith("_dp")
+
+
 def _extract_hb_adjoint_ranking(grad_block: Any) -> list[dict[str, Any]]:
     if not isinstance(grad_block, Mapping):
         return []
     ranked: list[dict[str, Any]] = []
+    metric_entries = [
+        (str(k), v)
+        for k, v in grad_block.items()
+        if isinstance(v, Mapping) and _is_metric_deriv_key(str(k))
+    ]
+    if metric_entries:
+        # Canonical CONTRACT_MATRIX.md §34.1 shape: {d_<metric>_dp: {param: float}}.
+        by_param: dict[str, dict[str, float]] = {}
+        for metric_name, param_map in metric_entries:
+            for p_name, p_val in param_map.items():
+                fv = _finite_float(p_val)
+                if fv is not None:
+                    by_param.setdefault(str(p_name), {})[metric_name] = fv
+        for p_name, sensitivities in by_param.items():
+            max_abs = max(abs(v) for v in sensitivities.values())
+            ranked.append(
+                {
+                    "param": p_name,
+                    "max_abs_grad": max_abs,
+                    **sensitivities,
+                }
+            )
+        ranked.sort(key=lambda item: (-float(item["max_abs_grad"]), item["param"]))
+        return ranked
+
     for name, entry in grad_block.items():
         if isinstance(entry, Mapping):
-            sensitivities: dict[str, float] = {}
+            sensitivities = {}
             max_abs = -1.0
             for k, v in entry.items():
                 fv = _finite_float(v)
@@ -292,8 +322,24 @@ def _promote_rfpack_metrics(
                     f0_candidates.append(round(fv / 1e9, 6))
                 if len(text_parts) < 96:
                     text_parts.append(f"{key_s} {fv:g}")
+            elif isinstance(val, Mapping) and section == "hb_receipt" and key_low == "metrics":
+                for sk, sv in val.items():
+                    sk_s = str(sk)
+                    sk_low = sk_s.lower()
+                    if isinstance(sv, bool):
+                        metrics.setdefault(sk_s, sv)
+                        continue
+                    sfv = _finite_float(sv)
+                    if sfv is not None:
+                        metrics.setdefault(sk_s, sfv)
+                        if sk_low in ("f0_ghz", "freq_ghz", "f0_nominal_ghz", "center_ghz") and sfv > 0:
+                            f0_candidates.append(sfv)
+                        elif sk_low in ("f0_hz", "fund_freq_hz", "freq_hz") and sfv > 0:
+                            f0_candidates.append(round(sfv / 1e9, 6))
+                        if len(text_parts) < 96:
+                            text_parts.append(f"{sk_s} {sfv:g}")
             elif isinstance(val, Mapping) and section == "load_pull_receipt" and key_low in (
-                "opt_pae", "opt_pout", "best_pae", "best_pout", "optimal_load",
+                "opt_pae", "opt_pout", "best_pae", "best_pout", "optimal_load", "thermal_summary",
             ):
                 for sk, sv in val.items():
                     sfv = _finite_float(sv)

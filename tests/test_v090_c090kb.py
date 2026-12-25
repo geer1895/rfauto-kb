@@ -227,6 +227,125 @@ def test_v090_rfpack_receipts_promotion_and_hb_adjoint_ranking(tmp_path: Path) -
     assert "v3_keys_present" not in insp
 
 
+def test_v090_rfpack_canonical_matrix_34_1_hb_and_load_pull(tmp_path: Path) -> None:
+    """Regression test matching exact CONTRACT_MATRIX.md §34.1 & rfauto-helm nested shapes."""
+    snp_bytes = b"# GHz S MA R 50\n3.5 0.1 10 0.9 -20 0.9 -20 0.1 10\n3.6 0.08 5 0.92 -22 0.92 -22 0.08 5\n"
+    hb_bytes = json.dumps({
+        "schema_version": "1.0",
+        "converged": True,
+        "f0_ghz": 3.5,
+        "metrics": {
+            "p_in_dbm": 15.0,
+            "p_out_dbm": 31.4,
+            "gain_db": 16.4,
+            "pae_pct": 54.6,
+            "p_dc_w": 2.46,
+            "h2_dbm": -12.0,
+            "h3_dbm": -24.5,
+            "p1db_dbm": 30.1,
+            "imd3_dbc": -31.2,
+            "t_j_c": 78.4,
+            "delta_t_k": 51.4,
+            "rth_k_per_w": 25.0,
+            "t_amb_c": 27.0,
+        },
+        "layout_adjoint_gradients": {
+            "d_pae_dp": {"stub_l_mm": -1.8, "gate_w_um": 0.45},
+            "d_pout_dbm_dp": {"stub_l_mm": 0.35, "gate_w_um": 0.22},
+            "d_p1db_dp": {"stub_l_mm": 0.12, "gate_w_um": 0.08},
+            "d_imd3_dp": {"stub_l_mm": -0.5, "gate_w_um": 0.15},
+            "d_tj_c_dp": {"stub_l_mm": 0.9, "gate_w_um": -0.3},
+        },
+    }).encode("utf-8")
+    lp_bytes = json.dumps({
+        "schema_version": "1.0",
+        "gamma_max": 0.85,
+        "n_points": 25,
+        "n_converged": 25,
+        "opt_pae": {
+            "gamma_re": 0.32,
+            "gamma_im": 0.28,
+            "z_re_ohm": 68.5,
+            "z_im_ohm": 41.2,
+            "pae_pct": 56.2,
+            "p_out_dbm": 31.1,
+            "gain_db": 16.1,
+            "t_j_c": 74.0,
+        },
+        "opt_pout": {
+            "gamma_re": 0.21,
+            "gamma_im": 0.18,
+            "z_re_ohm": 62.0,
+            "z_im_ohm": 25.4,
+            "pae_pct": 51.0,
+            "p_out_dbm": 32.3,
+            "gain_db": 17.3,
+            "t_j_c": 85.2,
+        },
+        "thermal_summary": {
+            "t_j_max_c": 89.5,
+            "t_j_min_c": 61.2,
+        },
+    }).encode("utf-8")
+    manifest = {
+        "schema_version": "1.0",
+        "bundle_type": "rfauto_rfpack",
+        "created_by": "rfauto-helm",
+        "case": "hemt_pa_match",
+        "touchstone": "pa.s2p",
+        "touchstone_sha256": hashlib.sha256(snp_bytes).hexdigest(),
+        "files": {
+            "hb_receipt": "hb_receipt.json",
+            "load_pull_receipt": "load_pull_receipt.json",
+        },
+        "files_sha256": {
+            "hb_receipt": hashlib.sha256(hb_bytes).hexdigest(),
+            "load_pull_receipt": hashlib.sha256(lp_bytes).hexdigest(),
+        },
+    }
+    zip_path = tmp_path / "canonical_pa.rfpack.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("pa.s2p", snp_bytes)
+        zf.writestr("hb_receipt.json", hb_bytes)
+        zf.writestr("load_pull_receipt.json", lp_bytes)
+
+    drafts = helm_conn.RfautoHelmConnector().extract(_make_ctx(zip_path, tmp_path / "h_canon"))
+    assert len(drafts) == 2
+    primary, sens = drafts
+    m = primary.fields["metrics"]
+    assert m["p_in_dbm"] == pytest.approx(15.0)
+    assert m["p_out_dbm"] == pytest.approx(31.4)
+    assert m["gain_db"] == pytest.approx(16.4)
+    assert m["pae_pct"] == pytest.approx(54.6)
+    assert m["p_dc_w"] == pytest.approx(2.46)
+    assert m["h2_dbm"] == pytest.approx(-12.0)
+    assert m["h3_dbm"] == pytest.approx(-24.5)
+    assert m["p1db_dbm"] == pytest.approx(30.1)
+    assert m["imd3_dbc"] == pytest.approx(-31.2)
+    assert m["t_j_c"] == pytest.approx(78.4)
+    assert m["delta_t_k"] == pytest.approx(51.4)
+    assert m["rth_k_per_w"] == pytest.approx(25.0)
+    assert m["t_amb_c"] == pytest.approx(27.0)
+    assert m["opt_pae_pae_pct"] == pytest.approx(56.2)
+    assert m["opt_pout_p_out_dbm"] == pytest.approx(32.3)
+    assert m["thermal_summary_t_j_max_c"] == pytest.approx(89.5)
+    assert "pae_pct 54.6" in primary.text
+    assert "t_j_c 78.4" in primary.text
+    assert "thermal_summary_t_j_max_c 89.5" in primary.text
+
+    assert sens.kind == "sensitivity_ranking"
+    ranking = sens.fields["ranking"]
+    assert [item["param"] for item in ranking] == ["stub_l_mm", "gate_w_um"]
+    assert ranking[0]["max_abs_grad"] == pytest.approx(1.8)
+    assert ranking[0]["d_pae_dp"] == pytest.approx(-1.8)
+    assert ranking[0]["d_p1db_dp"] == pytest.approx(0.12)
+    assert ranking[0]["d_tj_c_dp"] == pytest.approx(0.9)
+    assert ranking[1]["d_pae_dp"] == pytest.approx(0.45)
+    assert ranking[1]["d_imd3_dp"] == pytest.approx(0.15)
+    assert "stub_l_mm" in sens.text and "gate_w_um" in sens.text
+
+
 # ------------------------------------------------------------------ Item 2
 def test_v090_pcb_substrate_connectivity_and_ipc2581(tmp_path: Path) -> None:
     assert "pcb" in FACET_KINDS
