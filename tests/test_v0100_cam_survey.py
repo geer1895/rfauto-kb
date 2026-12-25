@@ -156,6 +156,38 @@ def test_v0100_gerber_arcs_incremental_apertures_and_regions(tmp_path: Path) -> 
     assert idraft.fields["notation"] == "incremental"
     assert idraft.fields["derived"]["extents"]["max"] == [pytest.approx(1.5), pytest.approx(2.0)]
 
+    # G74 single-quadrant unsigned (I, J): quarter-circle in [0, 10] x [0, 10]
+    gbr_g74 = "\n".join([
+        "%FSLAX24Y24*%",
+        "%MOMM*%",
+        "G74*",
+        "X100000Y0D02*",
+        "G03X0Y100000I100000J0D01*",
+        "M02*",
+    ])
+    pg74 = tmp_path / "g74_q.gbr"
+    pg74.write_text(gbr_g74, encoding="utf-8")
+    (gdraft,) = list(pcb_exchange.GerberConnector().extract(_ctx(pg74, tmp_path / "hg74")))
+    assert gdraft.fields["derived"]["extents"] == {
+        "unit": "mm", "min": [0.0, 0.0], "max": [10.0, 10.0], "size": [10.0, 10.0],
+    }
+
+    # G74 0-degree degenerate arc (start == end) must NOT inflate to a full circle
+    gbr_g74_deg = "\n".join([
+        "%FSLAX24Y24*%",
+        "%MOMM*%",
+        "G74*",
+        "X100000Y0D02*",
+        "G03X100000Y0I100000J0D01*",
+        "M02*",
+    ])
+    pg74d = tmp_path / "g74_deg.gbr"
+    pg74d.write_text(gbr_g74_deg, encoding="utf-8")
+    (gddraft,) = list(pcb_exchange.GerberConnector().extract(_ctx(pg74d, tmp_path / "hg74d")))
+    assert gddraft.fields["derived"]["extents"] == {
+        "unit": "mm", "min": [10.0, 0.0], "max": [10.0, 0.0], "size": [0.0, 0.0],
+    }
+
 
 def test_v0100_excellon_diameters_slots_and_drill_span(tmp_path: Path) -> None:
     drl = "\n".join([

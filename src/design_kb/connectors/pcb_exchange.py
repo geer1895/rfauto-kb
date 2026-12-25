@@ -55,7 +55,11 @@ _GAP = re.compile(r"\s")
 
 
 def _angle_on_arc(angle: float, start: float, end: float, *, cw: bool) -> bool:
-    """Return True if ``angle`` lies on the circular arc from ``start`` to ``end``."""
+    """Return True if ``angle`` lies on the circular arc from ``start`` to ``end``.
+
+    A zero-length sweep returns ``False``; full circles in ``G75`` mode are
+    handled explicitly by the caller via ``full_circle``.
+    """
     two_pi = 2.0 * math.pi
     if cw:
         sweep = (start - end) % two_pi
@@ -64,8 +68,42 @@ def _angle_on_arc(angle: float, start: float, end: float, *, cw: bool) -> bool:
         sweep = (end - start) % two_pi
         delta = (angle - start) % two_pi
     if sweep <= 1e-12:
-        return True  # full circle
+        return False
     return delta <= sweep + 1e-9
+
+
+def _select_g74_center(
+    prev_x: float,
+    prev_y: float,
+    next_x: float,
+    next_y: float,
+    i_abs: float,
+    j_abs: float,
+    *,
+    cw: bool,
+) -> tuple[float, float, float]:
+    """Select the valid RS-274X ``G74`` single-quadrant arc center from 4 sign candidates."""
+    two_pi = 2.0 * math.pi
+    best: tuple[int, float, float, float, float] | None = None
+    for sx, sy in ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)):
+        cx = prev_x + sx * i_abs
+        cy = prev_y + sy * j_abs
+        r0 = math.hypot(prev_x - cx, prev_y - cy)
+        r1 = math.hypot(next_x - cx, next_y - cy)
+        if r0 <= 0.0 or not math.isfinite(r0) or not math.isfinite(r1):
+            continue
+        a0 = math.atan2(prev_y - cy, prev_x - cx)
+        a1 = math.atan2(next_y - cy, next_x - cx)
+        sweep = ((a0 - a1) if cw else (a1 - a0)) % two_pi
+        quad_penalty = 0 if (0.0 < sweep <= 0.5 * math.pi + 1e-6) else 1
+        rad_err = abs(r1 - r0)
+        cand = (quad_penalty, rad_err, cx, cy, r0)
+        if best is None or (cand[0], cand[1]) < (best[0], best[1]):
+            best = cand
+    if best is None:
+        cx, cy = prev_x + i_abs, prev_y + j_abs
+        return cx, cy, math.hypot(prev_x - cx, prev_y - cy)
+    return best[2], best[3], best[4]
 
 
 def _parse_aperture_dims_mm(template: str, modifiers: str, units: str | None) -> tuple[float | None, float | None]:
@@ -279,20 +317,29 @@ class _Gerber:
         if op == "n_d01" and self.interp_mode in ("G02", "G03") and ("I" in coords or "J" in coords):
             i_off = coords.get("I", 0.0)
             j_off = coords.get("J", 0.0)
-            cx = prev_x + i_off
-            cy = prev_y + j_off
-            radius = math.hypot(prev_x - cx, prev_y - cy)
+            cw = self.interp_mode == "G02"
+            same_pt = abs(next_x - prev_x) <= 1e-12 and abs(next_y - prev_y) <= 1e-12
+            if self.quad_mode == "G74" and same_pt:
+                # Per RS-274X, a G74 arc with start == end is a 0-degree degenerate arc.
+                self.widen(0, prev_x)
+                self.widen(1, prev_y)
+                radius = 0.0
+                cx = prev_x
+                cy = prev_y
+            elif self.quad_mode == "G74":
+                cx, cy, radius = _select_g74_center(
+                    prev_x, prev_y, next_x, next_y, abs(i_off), abs(j_off), cw=cw
+                )
+            else:
+                cx = prev_x + i_off
+                cy = prev_y + j_off
+                radius = math.hypot(prev_x - cx, prev_y - cy)
             if radius > 0.0 and math.isfinite(radius):
                 self.widen(0, prev_x)
                 self.widen(1, prev_y)
                 a0 = math.atan2(prev_y - cy, prev_x - cx)
                 a1 = math.atan2(next_y - cy, next_x - cx)
-                cw = self.interp_mode == "G02"
-                full_circle = (
-                    self.quad_mode == "G75"
-                    and abs(next_x - prev_x) <= 1e-12
-                    and abs(next_y - prev_y) <= 1e-12
-                )
+                full_circle = self.quad_mode == "G75" and same_pt
                 for ang, axis, sign in (
                     (0.0, 0, 1.0),
                     (0.5 * math.pi, 1, 1.0),
