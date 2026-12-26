@@ -15,6 +15,10 @@
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
 </p>
 
+<p align="center">
+  <strong>技术白皮书：</strong> <a href="docs/TECHNICAL_OVERVIEW_zh.md">论文式图文技术白皮书（架构 · 实测 · 成功与证伪复盘）</a> · <a href="docs/TECHNICAL_OVERVIEW.md">Technical Monograph (EN)</a> · <a href="AGENTS.md">AGENTS.md</a>
+</p>
+
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
 ## 30 秒看懂：它是干什么的？

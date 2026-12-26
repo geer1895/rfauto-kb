@@ -15,6 +15,10 @@
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
 </p>
 
+<p align="center">
+  <strong>Technical Paper:</strong> <a href="docs/TECHNICAL_OVERVIEW.md">Paper-Style Illustrated Monograph (EN)</a> · <a href="docs/TECHNICAL_OVERVIEW_zh.md">论文式图文技术白皮书 (中文)</a> · <a href="AGENTS.md">AGENTS.md</a>
+</p>
+
 <p align="center">English | <a href="README_zh.md">简体中文</a></p>
 
 ## What Is This in 30 Seconds?

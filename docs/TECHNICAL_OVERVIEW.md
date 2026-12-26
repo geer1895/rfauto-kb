@@ -1,38 +1,112 @@
-# `rfauto-kb` (`design-kb`) Technical Overview
+# `rfauto-kb` (`design-kb`): Offline Read-Only RF Design Memory, Structured Indexing, and Cited Prior Retrieval
+
+**Version:** `0.10.0` · **License:** Apache-2.0 · **Stack:** Python 3.11+ (`typer` + `pyyaml` core deps, SQLite WAL + FTS5 Schema v15) · **Companion:** [简体中文版](TECHNICAL_OVERVIEW_zh.md)
+
+## Abstract
+
+`rfauto-kb` (Python package `design-kb`, CLI `dkb`) converts heterogeneous, dark-data RF/EDA engineering directories—Touchstone sweeps, static `.aedt` archives, KiCad/Gerber/Excellon/IPC-2581/ODB++ fabrication files, two-column IEEE journal PDFs, datasheets, and `.rfpack.zip` solver bundles—into a single-file, air-gapped SQLite knowledge library with provenance citations. Keeping core dependencies strictly to `typer` and `pyyaml` (`87` top-level modules, zero LLM runtime required), it pairs OS-level write-guard hooks with `41` license-free connectors, L0–L4 progressive indexing, hybrid `BM25F` + formula/bilingual synonym search, scale-invariant and Smith-chart waveform retrieval, pre-aggregation NDA isolation (`roots.nda = 1`), and MAP-Elites prior export (`schematic-seed`). This paper summarizes the architecture, verified retrieval quality, and empirical lessons including retired designs.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../assets/kb-architecture-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="../assets/kb-architecture-light.svg" />
-    <img alt="rfauto-kb architecture" src="../assets/kb-architecture-light.svg" width="100%" />
+    <img alt="rfauto-kb offline engineering knowledge base architecture" src="../assets/kb-architecture-light.svg" width="100%" />
   </picture>
 </p>
-
-This guide summarizes **how `rfauto-kb` (`design-kb` / `dkb`) organizes historical RF and EDA project files into a searchable, citation-locked local knowledge base**—using only two mandatory core dependencies (`typer`, `pyyaml`) and zero runtime model downloads. For deeper details, see [`architecture.md`](architecture.md), [`search.md`](search.md), [`connectors.md`](connectors.md), and [`privacy.md`](privacy.md).
+<p align="center"><em>Fig. 1. Architecture of <code>rfauto-kb</code> (v0.10.0): write-guarded read-only ingestion through 41 connectors into a single-file SQLite WAL/FTS5 library serving CLI, Loop Bench UI, and progressive MCP (7 compact / 56 full tools).</em></p>
 
 ---
 
-## 1. Strictly Read-Only Ingestion & 41 Built-In Connectors
+## 1. Problem Statement & Motivation
 
-- **Write-guard protection (`design_kb.guard`)**: registered source folders are strictly read-only. During scans, an audit hook intercepts any accidental write targeting source roots before it reaches the OS, alongside a subprocess guard (`design_kb.process_guard`).
-- **41 zero-license built-in connectors**: covers Touchstone 1.0/2.0, CITIfile, MDIF, CSV tables, static ASCII `.aedt`/`.aedtz` (no AEDT license needed for L1), `.son`, antenna far-field patterns, KiCad/Gerber/GDS/IPC-2581, PDF/Office/HTML/EPUB, safe TAR/ZIP expanders, and **`rfauto-helm` / `.rfpack.zip` v1.0** bundles (with path-traversal rejection and SHA-256 checks).
-- **Safe fallbacks**: if an optional extra (e.g. PDF/OCR/vectors) is not installed, affected files fall back gracefully to catalog entries without breaking the scan.
+Historical RF/microwave projects rarely reuse past effort effectively for three structural reasons:
 
-## 2. Five-Level Progressive Indexing in Single-File SQLite
+1. **Fragmented multi-format artifacts**: Critical design facts live across S-parameter curves, nested CAD archives, PCB fabrication files (`Gerber`, `Excellon`, `IPC-2581`, `ODB++`), tabular vendor datasheets, and two-column PDF papers where naive text scrapers scramble substrates and `S11` subscripts.
+2. **Confidentiality & read-only requirements**: Engineering directories often mix open references with NDA-protected customer or tapeout assets; cloud vector APIs or mutating indexers are unacceptable in air-gapped labs.
+3. **LLM hallucination without citations or physical tags**: Naive RAG retrieves out-of-band curves (`coverage_ratio == 0`), mixes metric units in conflict detection, or silently invents parameter values lacking source provenance.
 
-All extracted data lives in one library directory you choose (`--home <lib>` or `DKB_HOME`), backed by **SQLite WAL + FTS5 (Schema v15)**:
+---
 
-- **L0–L4 depth ladder**: `L0` catalog (name/size/SHA-256) → `L1` deterministic structured parsing → `L2` gated vendor-tool read on a copy → `L3` document headings/tables/figures → `L4` human-approved model output behind a review queue.
-- **Structured RF projections**: `design_facets` for millisecond SQL filtering, `em_manifold_index` (bucket-pruned 9-D dimensionless index with `O(Δ)` incremental updates), `waveform_signatures` & `rational_fingerprint` (dominant poles, loaded `Q`, and transmission zeros), `outcome_receipts` (`validated_by` / `refuted_by` surviving full rebuilds), `pack_sync_cursors`, and `hyperedges` for cohort comparisons.
+## 2. System Architecture & Core Methods
 
-## 3. Hybrid Search & Deterministic RF Analysis Helpers
+`rfauto-kb` enforces a strict read-only boundary around every registered source root and routes deterministic extraction through five progressive understanding levels (Fig. 2).
 
-- **Zero-LLM retrieval stack**: `BM25F` column weighting, contextual heading breadcrumbs, formula/unit normalization (`formula_normalizer`), 75 bilingual RF synonym groups, and two-stage high-IDF FTS5 narrowing. Optional extras add local ONNX embeddings (`[vectors]`) and `muvera_fde` multi-vector compression.
-- **RF analysis & planning helpers**: `dkb case` (evidence-locked Case Summaries), `dkb accelerate` (robust quantiles, basin clustering, LORO confidence), `dkb wave-search` (default out-of-band filtering, wavelength/frequency `scale_invariant=True` with explicit `scale_factor`, and complex S11 Smith-region `reactance_sign`/`gamma_target`/`gamma_radius` retrieval), `dkb dimensionless --dispersive` (Buckingham-Pi `Hammerstad-Jensen` + `Kirschning-Jansen` cross-band prior fallback), `dkb wave-fingerprint`, `dkb compare-parts` (citation-locked matrix + structured `tradeoff_matrix`), `dkb compare` (2-asset `physical_diff` run-to-run geometric/S-param/contract summary), `component_lineage` BFS (`dkb_design_lineage`), NDA-isolated `negative_priors` in `context_pack`/`prior_export`, enriched opt-in `contract_check` quality tags (`passivity_ok`, `reciprocity_ok`, `detected_active`, `freq_span_ghz`), BEIR-aligned `nDCG@10` + `unanswerable_abstention_rate` in `dkb eval`, `dkb diagnose-symptom` (PPR + EM manifold + Wilson 95% LCB Causal Remediation Graph + adjoint Jacobian alignment), `dkb sparam-hygiene --port-map 12_34|13_24` (factual causality & mixed-mode telemetry, explicitly `is_health_verdict=False`), `dkb export-trajectories --format sft|dpo` (NDA-filtered, SHA-256 deduplicated, failure-mode stratified, 0-byte-refusal sanitized SFT/DPO exporter), and `dkb digitize --out-snp` (HSV + gridline suppression + Viterbi DP multi-trace raster digitizer with honest coverage/smoothness diagnostics and Touchstone v1.1 export).
-- **Honesty invariant**: every derived summary carries `derived=True` and `not_a_solver_result=True` with verbatim source `asset_id` citations—never replacing an EM solver or `rfauto-contract`.
+```mermaid
+flowchart LR
+  SRC["Read-Only Source Roots (.sNp, .aedt, KiCad, Gerber, IPC-2581, PDF, .rfpack)"] --> GRD["Audit-Hook Write Guard + 41 Connectors (L0-L4)"]
+  GRD --> DB["SQLite WAL + FTS5 Schema v15 (facets, waveforms, receipts)"]
+  DB --> RET["BM25F + Formula/Synonym Norm + Scale-Invariant / Smith Wave Search"]
+  RET --> NDA["Pre-Aggregation NDA Filter (roots.nda = 1 Fail-Closed)"]
+  NDA --> OUT["Cited Case / Priors / schematic-seed / UI / MCP (7 or 56)"]
+```
+<p align="center"><em>Fig. 2. Read-only ingestion, progressive SQLite WAL/FTS5 indexing, hybrid deterministic retrieval, pre-aggregation NDA isolation, and cited output surfaces.</em></p>
 
-## 4. Interfaces, Guided Web UI & Composable Family Hooks
+### 2.1 Write-Guarded Ingestion & 41 License-Free Connectors
+- **Hard write protection (`guard.py`, `process_guard.py`)**: Python audit hooks block any write attempt targeting registered source roots before touching disk. Optional missing extras (PDF, OCR, local ONNX vectors) gracefully fall back to L0 cataloging without aborting scans.
+- **Fabrication & literature hardening**:
+  - **IEEE/journal PDFs (`connectors/pdf.py`)**: XY-cut column separation, subscript merging (`ε_r`, `S_11`, `S_21`, `tan δ`), IEEE Roman-numeral captions (`TABLE I/II/III`), unruled booktabs tables, bold same-size headings, and structured extraction of substrate (`er`, `tan_delta`, `h_mm`) and S-parameter specs directly into `design_facets`.
+  - **PCB/CAM exchange (`pcb_exchange.py`, `ipc2581.py`)**: Single-pass `IPC-2581` XML parser with `<Impedance>` facets, RS-274X/X2 Gerber parser with `G74/G75` arc extrema and aperture mm normalization, Excellon `G85`/backdrill span extraction, and in-memory ODB++ `matrix` archive indexing.
+  - **Neutral solver bundles**: Safe `.rfpack.zip` (`manifest.schema_version = "1.0"`) extraction with path-traversal guards and SHA-256 verification, indexing nested `hb_receipt.metrics`, `load_pull_receipt`, `layout_ports`, and inverted `d_*_dp` sensitivity rankings.
 
-- **CLI & progressive MCP**: `dkb --home <lib> ... --json` plus MCP `--profile compact` (**7 tools**, default) and `--profile full` (**56 tools** with SEP-1821-style `dkb_manifest` / `dkb_discover_tools`).
-- **Loop Bench v6.2 (`dkb serve`, `v0.10.0`)**: pure-stdlib `BoundedConcurrentHTTPServer` with zero-leak read-only WAL pooling and zero-CDN inline W3C `SVG_NS` UI (`Bench Dark` / `Lab Paper` themes, full ZH/EN parity, WCAG-aligned terminology, 6-step interactive spotlight walkthrough, 3-step quickstart card, inline `?` tooltips, 14-term glossary, and honest empty-library Demo Mode).
-- **Optional zero-coupling family hooks**: exports stateless singletons for `rfauto.hooks:kb` (incl. `run_completed` causal receipts & versioned `calibration_profile_recorded` persistence), `rfauto.candidate_gates:rfauto_kb`, and `rfauto.priors:rfauto-kb` (`?mode=ro`, cold-start safe, never silently creates `~/.design-kb`).
+### 2.2 Schema v15 Indexing & Deterministic RF Retrieval
+- **L0–L4 depth tiers**: `L0` file fingerprint -> `L1` deterministic parse -> `L2` controlled vendor copy read -> `L3` document heading/table/figure anchors -> `L4` review-gated model extraction.
+- **Zero-LLM hybrid search**: Weighted `BM25F`, `formula_normalizer`, 75 bilingual RF synonyms, two-stage high-IDF FTS5 pruning, `em_manifold_index` 9D bucketed pruning (`O(Δ)` updates), `rational_fingerprint` (dominant poles, loaded `Q`, transmission zeros), and Buckingham-Pi dispersive scaling (`Hammerstad-Jensen` + `Kirschning-Jansen`).
+- **Wave-search & physical diffing**: Default out-of-band rejection (`coverage_ratio <= 0.0` excluded unless `--allow-out-of-band`), frequency/wavelength `scale_invariant=True` matching, Smith-chart complex impedance queries (`reactance_sign`, `gamma_target`, `gamma_radius`), `compare-parts` `tradeoff_matrix`, `component_lineage` BFS, and metric/unit-bucketed `bitemporal.py` conflict detection.
+
+### 2.3 NDA-Safe Priors, `schematic-seed` & Progressive MCP
+- **Pre-aggregation NDA isolation**: `roots.nda = 1` filters execute *before* clustering, MAP-Elites grid construction, or `negative_priors` export—guaranteeing zero cross-project leakage and zero `top_k` starvation.
+- **Survey & schematic seeding (`prior_export.py`)**: `dkb prior --format schematic-seed` emits cited FoM tradeoff tables, stackup/BOM seeds, and diverse MAP-Elites warm-start seeds—every derived field stamped `derived=True, not_a_solver_result=True`.
+- **Agent-friendly MCP scaling**: Defaults to `compact` (`7` tools) with `dkb_discover_tools` revealing the full `56`-tool catalog on demand (`--profile full`), avoiding context-window bloat.
+
+### 2.4 Core Schema v15 Tables & Connector Families
+
+| Store / Connector Group | Representative Formats / Tables | Primary Engineering Use |
+| :--- | :--- | :--- |
+| Full-text & structured facets | `assets`, `fts_assets`, `design_facets` | Sub-second hybrid `BM25F` + SI-normalized SQL filtering |
+| Waveform & rational indices | `waveform_signatures`, `rational_fingerprint` | Band/mask `wave-search`, scale invariance, Smith impedance queries |
+| Manifold & verification receipts | `em_manifold_index`, `outcome_receipts`, `hyperedges` | 9D bucketed neighborhood lookup & durable `validated_by` lineage |
+| EM, PCB & CAM connectors | `.sNp`, `.cti`, `.mdf`, static `.aedt`, KiCad, Gerber, Excellon, IPC-2581, ODB++ | License-free deterministic extraction (`L1`) with zero source writes |
+| Docs & solver-bundle connectors | IEEE PDFs, Office, HTML, EPUB, `.rfpack.zip` (`v1.0`) | XY-cut table/substrate capture & SHA-256 verified solver receipts |
+
+---
+
+## 3. Quantitative Validation & Benchmarks
+
+| Evaluation Metric | Verified Result | Notes |
+| :--- | :--- | :--- |
+| Packaging & structural footprint | **`2` core deps**, **`87` modules**, **`SCHEMA_VERSION = 15`** | Only `typer` & `pyyaml` required at core |
+| MCP progressive catalog parity | **`compact 7` / `full 56 == 56 == 56`** | Identical tool count across server, docs & tests |
+| BEIR-aligned retrieval & abstention | **`nDCG@10 = 1.0`**, **`abstention = 1.0`** | Zero fabricated hits on unanswerable queries |
+| Multi-format RF ingestion eval | **`Recall@5 >= 0.95`**, **`MRR@5 >= 0.88`** | `0` out-of-band leaks, `0` NDA leaks |
+| Gerber `G74` arc-extrema verification | **`200/200`** randomized quarter-circle cases | Exact 4-candidate center & `0 deg` degenerate handling |
+| Automated test suites | **`1,342` Python passed (`5` skipped)**, **`19/19` JS** | Zero banned marketing terms, `secret_scan` 0 new hits |
+| Loop Bench UI (`dkb serve`) | Zero external CDN, `Bench Dark` / `Lab Paper` | `ZH`/`EN`, 6-step tour, 14-term glossary, read-only WAL pool |
+
+---
+
+## 4. Empirical Lessons: What Worked & Negative Results
+
+### 4.1 What Worked
+1. **Minimal deterministic core**: SQLite WAL + FTS5 + `BM25F` + formula/unit normalization outperformed heavy mandatory LLM/vector stacks on exact part numbers, tolerances, substrates, and reproducibility while keeping install footprint tiny.
+2. **Progressive MCP discovery**: Starting agents with `7` compact tools and letting them discover the remaining `49` kept tool-selection accurate and token cost low.
+3. **Pre-aggregation NDA gating**: Moving `roots.nda = 1` filtering ahead of MAP-Elites and negative-prior aggregation closed both leakage and `top_k` starvation bugs simultaneously.
+4. **Explicit provenance stamping**: Tagging every statistical summary, scaling rule, and hygiene telemetry record with `derived=True` and `not_a_solver_result=True` prevented downstream agents from mistaking priors for EM truth.
+
+### 4.2 Negative Results & Falsified Paths
+
+| Falsified / Retired Approach | Observed Failure Mode | Adopted Replacement |
+| :--- | :--- | :--- |
+| Mandatory dense-vector / LLM runtime | Bloated offline footprint, network risk, and brittle exact-token recall on RF part IDs | 2-dep SQLite WAL + `BM25F` core with opt-in local ONNX `[vectors]` |
+| Exposing all `56` MCP tools upfront | Wasted agent prompt budget and increased tool-routing confusion | Default `compact` (`7` tools) + on-demand `dkb_discover_tools` |
+| Post-aggregation NDA filtering | Leaked aggregate statistics or starved `top_k` results when NDA roots dominated scores | Fail-closed `roots.nda = 1` exclusion prior to aggregation |
+| Line-order PDF parsing & missing `pypdfium2` extra | Scrambled 2-column IEEE tables and split `ε_r`/`S_11` subscripts; `.[docs]` silently fell to L0 | XY-cut columns, subscript merge, booktabs tables & pinned `pypdfium2>=4` |
+| Endpoint-only Gerber arcs & dual-pass IPC-2581 | Wrong arc bounding boxes on `G74` arcs; double memory footprint on `48 MB` XML | 4-candidate `G74` extrema + unified single-pass `ipc2581.py` (`318 -> 116` LOC) |
+| Returning `coverage_ratio == 0` & unbucketed conflicts | Flooded `wave-search` with out-of-band `.sNp` noise; raised false cross-unit conflict alerts | Default zero-overlap drop + `(metric_tag, unit)` bucketing in `bitemporal.py` |
+
+---
+
+## 5. Scope, Honest Boundaries & Deep-Spec Pointers
+
+- **Not a physics engine or health referee**: `rfauto-kb` never computes electromagnetic fields and never issues pass/fail physics verdicts (`is_health_verdict=False` on `sparam-hygiene`). All physical passivity/reciprocity verdicts belong to `rfauto-contract`.
+- **No external calls by default**: Zero cloud uploads, zero auto-downloaded model weights, zero reverse `import rfauto`, and read-only `?mode=ro` plugin access that never silently creates user-home directories.
+- **Deep references**: [`architecture.md`](architecture.md) · [`search.md`](search.md) · [`connectors.md`](connectors.md) · [`privacy.md`](privacy.md) · [`mcp.md`](mcp.md).
