@@ -1,6 +1,6 @@
 # rfauto-kb (design-kb)
 
-> Local-first, read-only RF/EDA engineering knowledge base and prior store (Apache-2.0, 2 mandatory core deps, 41 built-in connectors, zero runtime downloads, GitHub-only distribution — no PyPI).
+> Local-first, read-only RF/EDA engineering knowledge base and prior store (Apache-2.0, **feature-complete `v0.10.0` maintenance mode**, 2 mandatory core deps, 41 built-in connectors, zero runtime downloads, GitHub-only distribution — no PyPI).
 
 ## Agent Entry Points
 - [AGENTS.md](AGENTS.md): Task-to-command table, exit codes (`0/1/2`), MCP profiles, family hooks, and repo rules.
@@ -18,8 +18,10 @@
 ## Key CLI Commands (Always pass `--home <lib>` BEFORE subcommand)
 - `dkb demo --folder dkb-demo`
 - `dkb --home <lib> doctor`
+- `dkb --home <lib> scan [--fast] [--ocr|--no-ocr] [--workers N]`
 - `dkb --home <lib> manifest --json`
-- `dkb --home <lib> search "isolation resistor" --json`
+- `dkb --home <lib> search "isolation resistor" [--include-nda] --json`
+- `dkb --home <lib> prior wilkinson_power_divider --format schematic-seed --json`
 - `dkb --home <lib> design-brief wilkinson_power_divider --band 2.3-2.5 --json`
 - `dkb --home <lib> case wilkinson_power_divider --json`
 - `dkb --home <lib> accelerate wilkinson_power_divider --json`

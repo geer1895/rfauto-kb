@@ -13,13 +13,16 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Memory%20Plane-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
+  <img alt="Status: Feature-Complete v0.10.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.0)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
-  <strong>Technical Paper:</strong> <a href="docs/TECHNICAL_OVERVIEW.md">Paper-Style Illustrated Monograph (EN)</a> · <a href="docs/TECHNICAL_OVERVIEW_zh.md">论文式图文技术白皮书 (中文)</a> · <a href="AGENTS.md">AGENTS.md</a>
+  <strong>Technical Paper:</strong> <a href="docs/TECHNICAL_OVERVIEW.md">Paper-Style Illustrated Monograph (EN)</a> · <a href="docs/TECHNICAL_OVERVIEW_zh.md">论文式图文技术白皮书 (中文)</a> · <a href="AGENTS.md">AGENTS.md</a> · <a href="llms.txt">llms.txt</a>
 </p>
 
 <p align="center">English | <a href="README_zh.md">简体中文</a></p>
+
+> **Project Status — Feature-Complete Final Release (`v0.10.0`, Maintenance Mode):** Core local-first capabilities—write-guarded ingestion across `41` connectors, SQLite WAL/FTS5 Schema `v15`, hybrid `BM25F`/formula/synonym search, scale-invariant & Smith-chart waveform retrieval, fail-closed NDA isolation with local-only `--include-nda`, `scan --fast`, PCB/CAM indexing (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP (`7` compact / `56` full)—are mature and complete. No further major feature expansions are planned; future updates will focus strictly on bug fixes and compatibility. For heavy scanned/image-table PDFs, enable the existing optional `docling` backend without altering the core. Read the [Technical Monograph (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文白皮书](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), [connectors.md](docs/connectors.md), [privacy.md](docs/privacy.md), [AGENTS.md](AGENTS.md), and [SKILL.md](skills/rfauto-kb/SKILL.md).
 
 ## What Is This in 30 Seconds?
 
@@ -70,6 +73,13 @@ Think of **`rfauto-kb`** as **a private, offline library of your past RF designs
 - **Standalone install** (zero `rfauto`, zero `rfauto-contract`, zero `rfauto-helm` required):
 
 ```bash
+# Option A: Install directly from a downloaded GitHub Release wheel (zero-config, offline-ready)
+pip install design_kb-0.10.0-py3-none-any.whl
+
+# Option B: Unzip the GitHub source archive (ZIP/tar.gz) and install non-editably
+pip install .                          # or: pip install ".[mcp]" / ".[docs,ocr]"
+
+# Option C: Standalone editable install from a git clone
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # core: catalog, FTS5, structured facets, priors, waveforms, family exchange v1.0
@@ -98,7 +108,7 @@ dkb --home dkb-demo-library serve --port 8780
 
 ## What's New in 0.10.0
 
-Deduplicates IPC-2581 XML parsing into a single clean-room pass across `connectors/pcb.py` and `connectors/ipc2581.py` with normalized controlled-impedance target rules (`z0_ohm`, `zdiff_ohm`, `layer`, `width_mm`) indexed in `design_facets` (`SCHEMA_VERSION = 15`). Fixes Gerber `G02/G03` `(I, J)` circular arc bounding-box extents and incremental coordinate tracking; adds numeric mm aperture widths (`C`/`R`/`O`), `%TA.AperFunction`, and `G36/G37` region counts in `GerberConnector`; adds numeric `diameter_mm`, `G85` routed slot counts, and X2 `TF.FileFunction` blind/backdrill spans in `ExcellonConnector`; and stream-reads `matrix/matrix` (`<= 64 KB`, zero disk unpack) from ODB++ `.tgz`/`.zip` archives. Buckets bitemporal numeric conflict detection by `(metric_tag, unit)` to eliminate false multi-metric conflicts. Adds optional `foil_type`/`glass_style`/`solder_mask_er`/`solder_mask_tan_delta` laminate metadata and provenance-cited `build_survey_and_schematic_seed()` (`dkb prior --format schematic-seed`). Keeps SQLite Schema `v15`, strictly 2 core deps, default MCP `compact` (`7` tools), `full` `56 == 56 == 56`, and strictly `87` top-level `src/design_kb/*.py` modules.
+Deduplicates IPC-2581 XML parsing into a single clean-room pass across `connectors/pcb.py` and `connectors/ipc2581.py` with normalized controlled-impedance target rules (`z0_ohm`, `zdiff_ohm`, `layer`, `width_mm`) indexed in `design_facets` (`SCHEMA_VERSION = 15`). Fixes Gerber `G02/G03` `(I, J)` circular arc bounding-box extents and incremental coordinate tracking; adds numeric mm aperture widths (`C`/`R`/`O`), `%TA.AperFunction`, and `G36/G37` region counts in `GerberConnector`; adds numeric `diameter_mm`, `G85` routed slot counts, and X2 `TF.FileFunction` blind/backdrill spans in `ExcellonConnector`; and stream-reads `matrix/matrix` (`<= 64 KB`, zero disk unpack) from ODB++ `.tgz`/`.zip` archives. Buckets bitemporal numeric conflict detection by `(metric_tag, unit)` to eliminate false multi-metric conflicts. Adds optional `foil_type`/`glass_style`/`solder_mask_er`/`solder_mask_tan_delta` laminate metadata and provenance-cited `build_survey_and_schematic_seed()` (`dkb prior --format schematic-seed`). Hardens messy real-world engineering folders: skips standalone EM scratch dirs (`*.aedtresults`, `*.hfssresults`, `*.maxwellresults`, `*.q3dresults`) and editor/agent noise dirs (`.zcode`, `.cursor`, `.vscode`, `.idea`, `.rf_kb`, `.design-kb`), raises static `.aedt` limit to `128 MB`, disambiguates TypeScript `.ts` from Touchstone 2.0 `.ts`, adds `dkb scan --fast` / `--ocr` / `--no-ocr` (keeping `IngestSettings.ocr = True` default), lazy-loads heavy CLI imports for faster cold start, adds PDF thin-rectangle & caption-anchored table fallback, threads `exclude_nda=True` across all waveform search paths with local-CLI-only `--include-nda` + `nda_roots_excluded` hints (MCP/Web/export/federation remain fail-closed), and folds matching archive-nested duplicates (`duplicate_archive_copies_folded`). Keeps SQLite Schema `v15`, strictly 2 core deps, default MCP `compact` (`7` tools), `full` `56 == 56 == 56`, and strictly `87` top-level `src/design_kb/*.py` modules.
 
 ## What's New in 0.9.0
 
@@ -208,8 +218,8 @@ See [docs/connectors.md](docs/connectors.md) for the generated registry table.
 ## License & Documentation
 
 - **License**: Apache-2.0 — see [LICENSE](LICENSE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
-- **Guides**: [docs/cli.md](docs/cli.md) · [docs/mcp.md](docs/mcp.md) · [docs/agents.md](docs/agents.md) · [docs/configuration.md](docs/configuration.md) · [docs/connectors.md](docs/connectors.md) · [docs/search.md](docs/search.md) · [docs/models.md](docs/models.md) · [docs/limits.md](docs/limits.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md).
+- **Guides**: [docs/TECHNICAL_OVERVIEW.md](docs/TECHNICAL_OVERVIEW.md) · [docs/TECHNICAL_OVERVIEW_zh.md](docs/TECHNICAL_OVERVIEW_zh.md) · [AGENTS.md](AGENTS.md) · [llms.txt](llms.txt) · [docs/cli.md](docs/cli.md) · [docs/mcp.md](docs/mcp.md) · [docs/agents.md](docs/agents.md) · [docs/configuration.md](docs/configuration.md) · [docs/connectors.md](docs/connectors.md) · [docs/search.md](docs/search.md) · [docs/models.md](docs/models.md) · [docs/limits.md](docs/limits.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md).
 
 ## Release Notes
 
-Release Notes: This release (`v0.10.0`, Contract `§50 C-100KB-CAM-SURVEY`) deduplicates IPC-2581 XML parsing into a single clean-room pass with controlled-impedance targets (`z0_ohm`, `zdiff_ohm`, `layer`, `width_mm`) projected into `design_facets`; fixes Gerber `G02/G03` `(I, J)` circular arc extents and incremental notation tracking; adds mm aperture widths, `%TA.AperFunction`, and `G36/G37` region counts in `GerberConnector`; adds `diameter_mm`, `G85` slots, and X2 `TF.FileFunction` blind/backdrill spans in `ExcellonConnector`; adds in-memory ODB++ `matrix/matrix` streaming (`<= 64 KB`, zero disk unpack); buckets bitemporal numeric conflicts by `(metric_tag, unit)`; adds optional `foil_type`/`glass_style`/`solder_mask_er`/`solder_mask_tan_delta` laminate metadata; and adds provenance-cited `build_survey_and_schematic_seed()` (`dkb prior --format schematic-seed` / `build_prior_spec(..., include_schematic_seed=True)`). Keeps SQLite Schema `v15`, strictly 2 mandatory core deps (`typer`, `pyyaml`), default MCP `compact` (`7` tools), `full` 3-way parity (`56 == 56 == 56`), and strictly `87` top-level `src/design_kb/*.py` modules. Current version: `v0.10.0`.
+Release Notes: This feature-complete final release (`v0.10.0`, Contract `§50 C-100KB-CAM-SURVEY`) marks `design-kb` (`rfauto-kb`) as mature and complete (entering bug-fix/compatibility maintenance mode). It adds single-pass IPC-2581 XML parsing with controlled-impedance targets projected into `design_facets`, mm aperture widths / `%TA.AperFunction` / `G36/G37` counts in `GerberConnector`, `diameter_mm` / `G85` slots / X2 `TF.FileFunction` blind/backdrill spans in `ExcellonConnector`, in-memory ODB++ `matrix/matrix` streaming (`<= 64 KB`), optional laminate metadata, provenance-cited `build_survey_and_schematic_seed()` (`dkb prior --format schematic-seed`), `dkb scan --fast` / `--ocr` / `--no-ocr` (preserving `IngestSettings.ocr = True` default), local-CLI-only `--include-nda` + `nda_roots_excluded` hints on `search` and `wave-search` (MCP/Web/export/federation remain 100% fail-closed), and archive-copy duplicate folding (`duplicate_archive_copies_folded`); optimizes CLI cold start via lazy imports, messy-folder filtering (`.aedtresults`/`.hfssresults`/`.maxwellresults`/`.q3dresults`, `.rf_kb`/`.design-kb`, `.zcode`/`.cursor`/`.vscode`/`.idea`), `STATIC_MAX_MB = 128`, PDF thin-rect/caption-anchored table fallback, and packaging (`Development Status :: 5 - Production/Stable`, `llms.txt` in sdist); and fixes Gerber `G02/G03` `(I, J)` arc extents, TypeScript `.ts` vs Touchstone 2.0 `.ts` disambiguation, and `(metric_tag, unit)` bitemporal conflict bucketing. Verified with `1,351` Python tests passed (`5` skipped), `19/19` JS tests, SQLite Schema `v15`, strictly 2 core deps (`typer`, `pyyaml`), default MCP `compact` (`7` tools), `full` `56 == 56 == 56`, and strictly `87` top-level `src/design_kb/*.py` modules. Current version: `v0.10.0`.

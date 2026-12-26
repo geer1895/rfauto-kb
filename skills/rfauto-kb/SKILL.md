@@ -41,7 +41,9 @@ Always place `--home <library_dir>` **before** the subcommand:
 
 - `dkb --home <lib> status` / `dkb --home <lib> doctor`
 - `dkb --home <lib> compat` / `dkb --home <lib> models doctor`
-- `dkb --home <lib> search "<query>" --json`
+- `dkb --home <lib> scan [--fast] [--ocr|--no-ocr] [--workers N]`
+- `dkb --home <lib> search "<query>" [--include-nda] --json`  (`--include-nda` is local CLI only, refused with `--attach-lib`; MCP/Web/export remain fail-closed)
+- `dkb --home <lib> prior <template> --format schematic-seed --json`
 - `dkb --home <lib> read <root> <rel_path> [--force] [--allow-aedt] --json`
 - `dkb --home <lib> case <template> [--band LO-HI] --json`
 - `dkb --home <lib> accelerate <template> [--band LO-HI] --json`

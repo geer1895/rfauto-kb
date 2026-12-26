@@ -13,13 +13,16 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Memory%20Plane-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
+  <img alt="状态: 功能完备封板 v0.10.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.0)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
-  <strong>技术白皮书：</strong> <a href="docs/TECHNICAL_OVERVIEW_zh.md">论文式图文技术白皮书（架构 · 实测 · 成功与证伪复盘）</a> · <a href="docs/TECHNICAL_OVERVIEW.md">Technical Monograph (EN)</a> · <a href="AGENTS.md">AGENTS.md</a>
+  <strong>技术白皮书：</strong> <a href="docs/TECHNICAL_OVERVIEW_zh.md">论文式图文技术白皮书（架构 · 实测 · 成功与证伪复盘）</a> · <a href="docs/TECHNICAL_OVERVIEW.md">Technical Monograph (EN)</a> · <a href="AGENTS.md">AGENTS.md</a> · <a href="llms.txt">llms.txt</a>
 </p>
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
+
+> **项目状态说明 — 功能完备封板（`v0.10.0`，维护模式）：** 本项目的核心功能已经开发完善并经过真实杂乱工程目录压测——涵盖 `41` 个免许可只读连接器、SQLite WAL/FTS5 Schema `v15`、混合 `BM25F`/公式/双语同义词检索、尺度不变与史密斯区域波形检索、聚合前 NDA 隔离与本地专属 `--include-nda`、`scan --fast` 极速扫描、PCB/CAM 制造文件索引（`IPC-2581`/`Gerber`/`Excellon`/`ODB++`）以及渐进式 MCP（`7` 精简 / `56` 完整）。后续基本不再进行大的功能扩展，仅保留必要的 Bug 修复与兼容性维护；对于重度扫描件或图片化表格 PDF，可直接启用仓内预留的可选 `docling` 视觉版面后端。欢迎直接阅读 [论文式图文技术白皮书（中文）](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术白皮书](docs/TECHNICAL_OVERVIEW.md)、[架构文档](docs/architecture.md)、[检索指南](docs/search.md)、[连接器清单](docs/connectors.md)、[隐私与安全边界](docs/privacy.md)、[AGENTS.md](AGENTS.md) 与 [SKILL.md](skills/rfauto-kb/SKILL.md)。
 
 ## 30 秒看懂：它是干什么的？
 
@@ -70,6 +73,13 @@
 - **独立安装**（零 `rfauto`、零 `rfauto-contract`、零 `rfauto-helm` 依赖）：
 
 ```bash
+# 方式 A：直接安装 GitHub Release 发布的 wheel 包（下载即用、零配置离线可用）
+pip install design_kb-0.10.0-py3-none-any.whl
+
+# 方式 B：下载 GitHub 源码压缩包（ZIP/tar.gz）解压后直接安装
+pip install .                          # 或：pip install ".[mcp]" / ".[docs,ocr]"
+
+# 方式 C：克隆仓库源码可编辑安装
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # 核心：目录、FTS5、结构化分面、先验、波形指纹、中性交换 v1.0
@@ -98,7 +108,7 @@ dkb --home dkb-demo-library serve --port 8780
 
 ## 0.10.0 主要更新
 
-合并去重 `connectors/pcb.py` 与 `connectors/ipc2581.py` 中的 IPC-2581 XML 双重解析为单遍净室解析，提取归一化受控阻抗规则（`z0_ohm`、`zdiff_ohm`、`layer`、`width_mm`）并写入 `design_facets`；修复 Gerber `G02/G03` 圆弧 `(I, J)` 外包框与增量坐标追踪，补充 `%ADD C/R/O` 毫米孔径宽度、`%TA.AperFunction` 与 `G36/G37` 填充区计数；补充 Excellon 毫米孔径 `diameter_mm`、`G85` 铣槽计数与 X2 `TF.FileFunction` 盲埋/背钻层跨信息；在 `OdbConnector` 中免解压流式读取 ODB++ 归档内 `matrix/matrix`（`<= 64 KB`）；在 `bitemporal.py` 中按 `(metric_tag, unit)` 分桶消除多指标误报冲突；补充可选 `foil_type`/`glass_style`/`solder_mask_er`/`solder_mask_tan_delta` 板材元数据与带溯源的调研转原理图种子（`build_survey_and_schematic_seed()` / `dkb prior --format schematic-seed`）。严格保持 Schema `v15`、2 项核心必选依赖、默认 MCP `compact` `7` 工具、`full` `56 == 56 == 56` 及 `87` 个顶层 `src/design_kb/*.py` 模块。
+合并去重 `connectors/pcb.py` 与 `connectors/ipc2581.py` 中的 IPC-2581 XML 双重解析为单遍净室解析，提取归一化受控阻抗规则（`z0_ohm`、`zdiff_ohm`、`layer`、`width_mm`）并写入 `design_facets`；修复 Gerber `G02/G03` 圆弧 `(I, J)` 外包框与增量坐标追踪，补充 `%ADD C/R/O` 毫米孔径宽度、`%TA.AperFunction` 与 `G36/G37` 填充区计数；补充 Excellon 毫米孔径 `diameter_mm`、`G85` 铣槽计数与 X2 `TF.FileFunction` 盲埋/背钻层跨信息；在 `OdbConnector` 中免解压流式读取 ODB++ 归档内 `matrix/matrix`（`<= 64 KB`）；在 `bitemporal.py` 中按 `(metric_tag, unit)` 分桶消除多指标误报冲突；补充可选 `foil_type`/`glass_style`/`solder_mask_er`/`solder_mask_tan_delta` 板材元数据与带溯源的调研转原理图种子（`build_survey_and_schematic_seed()` / `dkb prior --format schematic-seed`）。完成真实杂乱工程目录加固：跳过独立 EM 缓存目录（`*.aedtresults`、`*.hfssresults`、`*.maxwellresults`、`*.q3dresults`）与编辑器/缓存目录（`.zcode`、`.cursor`、`.vscode`、`.idea`、`.rf_kb`、`.design-kb`），将静态 `.aedt` 上限提至 `128 MB`，区分 TypeScript `.ts` 与 Touchstone 2.0 `.ts`，新增 `dkb scan --fast` / `--ocr` / `--no-ocr`（保持 `IngestSettings.ocr = True` 默认），懒加载 CLI 重依赖降低冷启动耗时，补充 PDF 细矩形与图题锚定表格兜底，在全部波形路径透传 `exclude_nda=True` 并在本地 CLI 提供 `--include-nda` 与 `nda_roots_excluded` 提示（MCP/Web/导出/联邦仍 100% 默认 fail-closed），同时自动折叠重复归档副本（`duplicate_archive_copies_folded`）。严格保持 Schema `v15`、2 项核心必选依赖、默认 MCP `compact` `7` 工具、`full` `56 == 56 == 56` 及 `87` 个顶层 `src/design_kb/*.py` 模块。
 
 ## 0.9.0 主要更新
 
@@ -208,8 +218,8 @@ auto_dossier = false
 ## 许可证与文档
 
 - **许可证**：Apache-2.0 —— 见 [LICENSE](LICENSE) 与 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
-- **文档索引**：[docs/cli.md](docs/cli.md) · [docs/mcp.md](docs/mcp.md) · [docs/agents.md](docs/agents.md) · [docs/configuration.md](docs/configuration.md) · [docs/connectors.md](docs/connectors.md) · [docs/search.md](docs/search.md) · [docs/models.md](docs/models.md) · [docs/limits.md](docs/limits.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)。
+- **文档索引**：[docs/TECHNICAL_OVERVIEW_zh.md](docs/TECHNICAL_OVERVIEW_zh.md) · [docs/TECHNICAL_OVERVIEW.md](docs/TECHNICAL_OVERVIEW.md) · [AGENTS.md](AGENTS.md) · [llms.txt](llms.txt) · [docs/cli.md](docs/cli.md) · [docs/mcp.md](docs/mcp.md) · [docs/agents.md](docs/agents.md) · [docs/configuration.md](docs/configuration.md) · [docs/connectors.md](docs/connectors.md) · [docs/search.md](docs/search.md) · [docs/models.md](docs/models.md) · [docs/limits.md](docs/limits.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)。
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.10.0`（契约 `§50 C-100KB-CAM-SURVEY`）中的单遍 IPC-2581 XML 解析与受控阻抗规则提取（`z0_ohm`/`zdiff_ohm`/`layer`/`width_mm` 写入 `design_facets`），修复了 Gerber `G02/G03` `(I, J)` 圆弧外包框与增量坐标追踪并补充毫米孔径宽度、`%TA.AperFunction` 与 `G36/G37` 计数，优化了 Excellon 钻孔解析（`diameter_mm`、`G85` 槽孔、X2 盲埋/背钻层跨）与 ODB++ `matrix/matrix` 免解压流式索引（`<= 64 KB`），以及对于双时态数值冲突按 `(metric_tag, unit)` 分桶、可选板材元数据（`foil_type`/`glass_style`/`solder_mask_er`/`solder_mask_tan_delta`）与带溯源的调研转原理图种子（`build_survey_and_schematic_seed()` / `dkb prior --format schematic-seed`）实现了模块内原位增强（Schema 严格保持 `v15`，核心必选依赖严格维持 2 项 `typer`/`pyyaml`，默认 MCP `compact` `7` 工具、`full` `56 == 56 == 56`，顶层 `src/design_kb/*.py` 模块严格保持 `87` 个）。目前版本 v0.10.0。
+更新日志：本次更新了 `v0.10.0` 最终功能封板版本（后续仅做 Bug 修复与兼容性维护）：新增了单遍 IPC-2581 XML 解析与受控阻抗规则提取（`z0_ohm`/`zdiff_ohm`/`layer`/`width_mm` 写入 `design_facets`）、Gerber 毫米孔径宽度/`%TA.AperFunction`/`G36/G37` 计数、Excellon `diameter_mm`/`G85` 槽孔/X2 盲埋与背钻层跨、ODB++ `matrix/matrix` 免解压流式索引（`<= 64 KB`）、可选板材元数据、带溯源的调研转原理图种子（`build_survey_and_schematic_seed()` / `dkb prior --format schematic-seed`）、`dkb scan --fast`/`--ocr`/`--no-ocr`（保持 `IngestSettings.ocr = True` 默认）、本地 CLI 专属 `--include-nda` 与零命中 `nda_roots_excluded` 提示（MCP/Web/导出/联邦仍 100% fail-closed）以及归档副本折叠（`duplicate_archive_copies_folded`）；优化了 CLI 懒加载冷启动、真实杂乱目录过滤（`*.aedtresults` 等 EM 缓存与 `.zcode`/`.cursor`/`.vscode`/`.idea`/`.rf_kb`/`.design-kb`）、静态 `.aedt` 上限 `128 MB`、PDF 细矩形/图题锚定表格兜底及发布打包（升级为 `Development Status :: 5 - Production/Stable`，sdist 补齐 `llms.txt`）；以及对于 Gerber `G02/G03` `(I, J)` 圆弧外包框、TypeScript `.ts` 与 Touchstone 2.0 `.ts` 区分、双时态数值冲突按 `(metric_tag, unit)` 分桶实现了更改。已通过 `1,351` 项 Python 测试（`5` 跳过）、`19/19` 项 JS 测试验证，严格维持 Schema `v15`、2 项核心必选依赖（`typer`/`pyyaml`）、默认 MCP `compact` `7` 工具、`full` `56 == 56 == 56` 及 `87` 个顶层 `src/design_kb/*.py` 模块。目前版本 v0.10.0。

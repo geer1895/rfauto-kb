@@ -4,7 +4,7 @@
 
 ## Abstract
 
-`rfauto-kb` (Python package `design-kb`, CLI `dkb`) converts heterogeneous, dark-data RF/EDA engineering directories—Touchstone sweeps, static `.aedt` archives, KiCad/Gerber/Excellon/IPC-2581/ODB++ fabrication files, two-column IEEE journal PDFs, datasheets, and `.rfpack.zip` solver bundles—into a single-file, air-gapped SQLite knowledge library with provenance citations. Keeping core dependencies strictly to `typer` and `pyyaml` (`87` top-level modules, zero LLM runtime required), it pairs OS-level write-guard hooks with `41` license-free connectors, L0–L4 progressive indexing, hybrid `BM25F` + formula/bilingual synonym search, scale-invariant and Smith-chart waveform retrieval, pre-aggregation NDA isolation (`roots.nda = 1`), and MAP-Elites prior export (`schematic-seed`). This paper summarizes the architecture, verified retrieval quality, and empirical lessons including retired designs.
+`rfauto-kb` (Python package `design-kb`, CLI `dkb`) converts heterogeneous, dark-data RF/EDA engineering directories—Touchstone sweeps, static `.aedt` archives, KiCad/Gerber/Excellon/IPC-2581/ODB++ fabrication files, two-column IEEE journal PDFs, datasheets, and `.rfpack.zip` solver bundles—into a single-file, air-gapped SQLite knowledge library with provenance citations. Keeping core dependencies strictly to `typer` and `pyyaml` (`87` top-level modules, zero LLM runtime required), it pairs OS-level write-guard hooks with `41` license-free connectors, L0–L4 progressive indexing, hybrid `BM25F` + formula/bilingual synonym search, scale-invariant and Smith-chart waveform retrieval, pre-aggregation NDA isolation (`roots.nda = 1`, with local-CLI-only `--include-nda`), fast parallel ingestion (`scan --fast`), and MAP-Elites prior export (`schematic-seed`). This monograph summarizes the final feature-complete `v0.10.0` architecture, verified retrieval quality, and empirical lessons including retired designs and honest ceilings.
 
 <p align="center">
   <picture>
@@ -44,7 +44,8 @@ flowchart LR
 ### 2.1 Write-Guarded Ingestion & 41 License-Free Connectors
 - **Hard write protection (`guard.py`, `process_guard.py`)**: Python audit hooks block any write attempt targeting registered source roots before touching disk. Optional missing extras (PDF, OCR, local ONNX vectors) gracefully fall back to L0 cataloging without aborting scans.
 - **Fabrication & literature hardening**:
-  - **IEEE/journal PDFs (`connectors/pdf.py`)**: XY-cut column separation, subscript merging (`ε_r`, `S_11`, `S_21`, `tan δ`), IEEE Roman-numeral captions (`TABLE I/II/III`), unruled booktabs tables, bold same-size headings, and structured extraction of substrate (`er`, `tan_delta`, `h_mm`) and S-parameter specs directly into `design_facets`.
+  - **IEEE/journal PDFs (`connectors/pdf.py`)**: XY-cut column separation, subscript merging (`ε_r`, `S_11`, `S_21`, `tan δ`), IEEE Roman-numeral captions (`TABLE I/II/III`), unruled booktabs and thin-rectangle/caption-anchored fallback tables, bold same-size headings, and structured extraction of substrate (`er`, `tan_delta`, `h_mm`) and S-parameter specs directly into `design_facets`.
+  - **Messy-directory hardening & fast scan**: Skips standalone EM solver scratch folders (`*.aedtresults`, `*.hfssresults`, `*.maxwellresults`, `*.q3dresults`) and editor/agent noise folders (`.zcode`, `.cursor`, `.vscode`, `.idea`, `.rf_kb`, `.design-kb`); raises static `.aedt` parsing cap to `128 MB`; disambiguates TypeScript `.ts` from Touchstone 2.0 `.ts`; adds `dkb scan --fast` / `--ocr` / `--no-ocr` (preserving `IngestSettings.ocr = True` default) and lazy CLI imports cutting cold-start latency.
   - **PCB/CAM exchange (`pcb_exchange.py`, `ipc2581.py`)**: Single-pass `IPC-2581` XML parser with `<Impedance>` facets, RS-274X/X2 Gerber parser with `G74/G75` arc extrema and aperture mm normalization, Excellon `G85`/backdrill span extraction, and in-memory ODB++ `matrix` archive indexing.
   - **Neutral solver bundles**: Safe `.rfpack.zip` (`manifest.schema_version = "1.0"`) extraction with path-traversal guards and SHA-256 verification, indexing nested `hb_receipt.metrics`, `load_pull_receipt`, `layout_ports`, and inverted `d_*_dp` sensitivity rankings.
 
@@ -54,7 +55,7 @@ flowchart LR
 - **Wave-search & physical diffing**: Default out-of-band rejection (`coverage_ratio <= 0.0` excluded unless `--allow-out-of-band`), frequency/wavelength `scale_invariant=True` matching, Smith-chart complex impedance queries (`reactance_sign`, `gamma_target`, `gamma_radius`), `compare-parts` `tradeoff_matrix`, `component_lineage` BFS, and metric/unit-bucketed `bitemporal.py` conflict detection.
 
 ### 2.3 NDA-Safe Priors, `schematic-seed` & Progressive MCP
-- **Pre-aggregation NDA isolation**: `roots.nda = 1` filters execute *before* clustering, MAP-Elites grid construction, or `negative_priors` export—guaranteeing zero cross-project leakage and zero `top_k` starvation.
+- **Pre-aggregation NDA isolation & local escape hatch**: `roots.nda = 1` filters execute *before* clustering, MAP-Elites grid construction, waveform/feature retrieval, or `negative_priors` export—guaranteeing zero cross-project leakage and zero `top_k` starvation. Only the local CLI (`dkb search` / `dkb wave-search`) exposes `--include-nda` (refused with `--attach-lib`, bypassing the daemon), returning `nda_roots_excluded` hints on zero-hit default queries; MCP/Web/export/federation remain 100% fail-closed. Archive-nested duplicates matching a non-archive `(content_sha256, kind, locator)` hit are folded with `duplicate_archive_copies_folded`.
 - **Survey & schematic seeding (`prior_export.py`)**: `dkb prior --format schematic-seed` emits cited FoM tradeoff tables, stackup/BOM seeds, and diverse MAP-Elites warm-start seeds—every derived field stamped `derived=True, not_a_solver_result=True`.
 - **Agent-friendly MCP scaling**: Defaults to `compact` (`7` tools) with `dkb_discover_tools` revealing the full `56`-tool catalog on demand (`--profile full`), avoiding context-window bloat.
 
@@ -79,7 +80,8 @@ flowchart LR
 | BEIR-aligned retrieval & abstention | **`nDCG@10 = 1.0`**, **`abstention = 1.0`** | Zero fabricated hits on unanswerable queries |
 | Multi-format RF ingestion eval | **`Recall@5 >= 0.95`**, **`MRR@5 >= 0.88`** | `0` out-of-band leaks, `0` NDA leaks |
 | Gerber `G74` arc-extrema verification | **`200/200`** randomized quarter-circle cases | Exact 4-candidate center & `0 deg` degenerate handling |
-| Automated test suites | **`1,342` Python passed (`5` skipped)**, **`19/19` JS** | Zero banned marketing terms, `secret_scan` 0 new hits |
+| Automated test suites | **`1,351` Python passed (`5` skipped)**, **`19/19` JS** | Zero banned marketing terms, `secret_scan` 0 new hits |
+| Real-world messy-folder cold scan (`--fast`) | **`139.30 s`** (vs `274.29 s`, **`1.97x`**) | `0` failed, `25.43 MB` DB, `203` waveforms, `635` facets |
 | Loop Bench UI (`dkb serve`) | Zero external CDN, `Bench Dark` / `Lab Paper` | `ZH`/`EN`, 6-step tour, 14-term glossary, read-only WAL pool |
 
 ---
@@ -105,8 +107,10 @@ flowchart LR
 
 ---
 
-## 5. Scope, Honest Boundaries & Deep-Spec Pointers
+## 5. Feature-Complete Maturity, Honest Boundaries & Deep-Spec Pointers
 
+- **Status — Feature-Complete (`v0.10.0`, Maintenance Mode)**: The core architecture is mature and complete for local, read-only RF engineering memory and prior retrieval. No further major feature expansions are planned; future updates focus strictly on bug fixes and format compatibility.
+- **Honest rule-based PDF ceiling**: Pure rule-based parsing (`pdfplumber` + thin horizontal rects + caption-anchored gutters) handles native vector tables cleanly but does not extract complex scanned or screenshot tables reliably. For heavy scanned literature tables, enable the existing optional `docling` visual layout backend rather than adding fragile regex heuristics.
 - **Not a physics engine or health referee**: `rfauto-kb` never computes electromagnetic fields and never issues pass/fail physics verdicts (`is_health_verdict=False` on `sparam-hygiene`). All physical passivity/reciprocity verdicts belong to `rfauto-contract`.
 - **No external calls by default**: Zero cloud uploads, zero auto-downloaded model weights, zero reverse `import rfauto`, and read-only `?mode=ro` plugin access that never silently creates user-home directories.
 - **Deep references**: [`architecture.md`](architecture.md) · [`search.md`](search.md) · [`connectors.md`](connectors.md) · [`privacy.md`](privacy.md) · [`mcp.md`](mcp.md).
