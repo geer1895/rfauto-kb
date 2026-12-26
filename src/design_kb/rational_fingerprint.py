@@ -70,13 +70,18 @@ def _base_empty(skip_reason: str, *, mode: str = "auto", n_points: int = 0) -> d
     }
 
 
-def _to_complex_list(s_values: Sequence[complex]) -> list[complex] | None:
+def _to_complex_list(s_values: Sequence[complex | tuple[float, float] | list[float]]) -> list[complex] | None:
     out: list[complex] = []
     for raw in s_values:
         if isinstance(raw, bool):
             return None
         try:
-            c = complex(raw)
+            if isinstance(raw, (tuple, list)):
+                if len(raw) != 2 or isinstance(raw[0], bool) or isinstance(raw[1], bool):
+                    return None
+                c = complex(float(raw[0]), float(raw[1]))
+            else:
+                c = complex(raw)
         except (TypeError, ValueError):
             return None
         if not (math.isfinite(c.real) and math.isfinite(c.imag)):

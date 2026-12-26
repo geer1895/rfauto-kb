@@ -323,8 +323,14 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         its root. A design note (id starting with "note:") is returned with its
         claim, status and evidence in the same shape."""
         with lock:
+            from .causal_graph import nda_asset_ids, nda_note_ids
+
+            nda_blocked = nda_asset_ids(store)
             if asset_id.startswith("note:"):
-                note = store.get_note(asset_id[len("note:"):])
+                nid = asset_id[len("note:"):]
+                if nid in nda_note_ids(store, nda_blocked):
+                    return {"error": f"no such note: {asset_id}", "asset_id": asset_id}
+                note = store.get_note(nid)
                 if note is None:
                     return {"error": f"no such note: {asset_id}", "asset_id": asset_id}
                 out = {"asset_id": asset_id, "kind": "design_note", **note}
@@ -333,6 +339,8 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                     out.update(page)
                     out["claim"] = page["text"]
                 return out
+            if asset_id in nda_blocked:
+                return {"error": f"no such asset: {asset_id}", "asset_id": asset_id}
             asset = store.get_asset(asset_id)
             if asset is None:
                 return {"error": f"no such asset: {asset_id}", "asset_id": asset_id}
@@ -382,6 +390,10 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         try:
             # Use a dedicated SQLite connection so heavy file I/O does not hold the server lock.
             local_store = Store.open(db_path, threaded=False)
+            from .causal_graph import nda_root_names
+
+            if root in nda_root_names(local_store):
+                return {"ok": False, "error": f"root is NDA-restricted: {root}", "root": root, "rel_path": rel_path}
             result = read_single_file(
                 local_store,
                 config,
@@ -879,7 +891,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         @server.tool()
         def dkb_pareto_front(
             template_family: str,
-            objectives: list[dict[str, Any]],
+            objectives: list[dict[str, Any] | str],
             allow_fake: bool = False,
             limit: int | None = None,
         ) -> dict[str, Any]:
@@ -888,7 +900,8 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             Args:
                 template_family: The model name runs record, e.g. wilkinson_power_divider.
                 objectives: At least two, each {"metric": "<recorded metric name>",
-                    "direction": "min" | "max"}, e.g. s11_db_max_in_band:min.
+                    "direction": "min" | "max"} or "<metric>:<min|max>",
+                    e.g. s11_db_max_in_band:min.
                 allow_fake: Include points from the analytic stand-in channel.
                 limit: At most this many points (defaults to 50 when omitted).
 
@@ -899,10 +912,22 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             with lock:
                 from .pareto import compute_pareto_front
 
+                normalized_objectives: list[dict[str, Any]] = []
+                for obj in objectives:
+                    if isinstance(obj, str):
+                        metric, sep, direction = obj.partition(":")
+                        if not sep or not metric.strip() or not direction.strip():
+                            return {
+                                "error": f"invalid objective string {obj!r}; expected '<metric>:<min|max>'",
+                                "template_family": template_family,
+                            }
+                        normalized_objectives.append({"metric": metric.strip(), "direction": direction.strip().lower()})
+                    else:
+                        normalized_objectives.append(obj)
                 effective_limit = 50 if limit is None else limit
                 try:
                     return compute_pareto_front(
-                        store, template_family, objectives, real_only=not allow_fake, limit=effective_limit
+                        store, template_family, normalized_objectives, real_only=not allow_fake, limit=effective_limit
                     )
                 except ValueError as exc:
                     return {"error": str(exc), "template_family": template_family, "front": [], "ranks": []}
@@ -1001,15 +1026,22 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 return note
 
         def _allowed_roots() -> list[Path]:
+            from .causal_graph import nda_root_names
+
+            nda_names = nda_root_names(store)
+            nda_paths: set[str] = set()
+            for r in store.list_roots():
+                if r["name"] in nda_names:
+                    nda_paths.add(os.path.normcase(str(Path(r["path"]).resolve())))
             roots: list[Path] = []
             seen: set[str] = set()
             for raw_dir in (
-                *(r.path for r in config.roots),
-                *(r["path"] for r in store.list_roots()),
+                *(r.path for r in config.roots if r.name not in nda_names),
+                *(r["path"] for r in store.list_roots() if r["name"] not in nda_names),
             ):
                 resolved = Path(raw_dir).resolve()
                 key = os.path.normcase(str(resolved))
-                if key not in seen:
+                if key not in seen and key not in nda_paths:
                     seen.add(key)
                     roots.append(resolved)
             return roots
@@ -1028,6 +1060,10 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
 
         def _resolve_curve_file(asset_id: str | None, raw_path: str | None, allowed: list[Path]) -> Path:
             if asset_id:
+                from .causal_graph import nda_asset_ids
+
+                if asset_id in nda_asset_ids(store):
+                    raise ValueError(f"no such asset: {asset_id}")
                 asset = store.get_asset(asset_id)
                 if asset is None:
                     raise ValueError(f"no such asset: {asset_id}")

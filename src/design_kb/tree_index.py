@@ -439,30 +439,33 @@ def browse_tree(
     path_query: str | None = None,
     max_depth: int = 3,
     limit_files: int = 10,
+    include_nda: bool = False,
 ) -> dict[str, Any]:
     """Inspect compact TOC skeletons without loading full chunk bodies."""
+    from .causal_graph import nda_file_ids
+
     depth_limit = max(1, int(max_depth))
     cap = max(1, int(limit_files))
+    blocked_files = set() if include_nda else nda_file_ids(store)
 
     if file_id:
-        file_ids = [file_id]
+        file_ids = [] if str(file_id) in blocked_files else [file_id]
     elif path_query is not None and path_query.strip():
         pattern = f"%{path_query.strip()}%"
         rows = store.conn.execute(
             "SELECT f.file_id FROM files f "
             "WHERE f.rel_path LIKE ? AND f.n_assets > 0 "
-            "ORDER BY f.rel_path ASC LIMIT ?",
-            (pattern, cap),
+            "ORDER BY f.rel_path ASC",
+            (pattern,),
         ).fetchall()
-        file_ids = [str(r["file_id"]) for r in rows]
+        file_ids = [str(r["file_id"]) for r in rows if str(r["file_id"]) not in blocked_files][:cap]
     else:
         rows = store.conn.execute(
             "SELECT f.file_id FROM files f "
             "WHERE f.n_assets > 0 "
-            "ORDER BY f.rel_path ASC LIMIT ?",
-            (cap,),
+            "ORDER BY f.rel_path ASC",
         ).fetchall()
-        file_ids = [str(r["file_id"]) for r in rows]
+        file_ids = [str(r["file_id"]) for r in rows if str(r["file_id"]) not in blocked_files][:cap]
 
     results: list[dict[str, Any]] = []
     for fid in file_ids:
@@ -530,9 +533,30 @@ def drill_down(
     locator: str | None = None,
     include_children: bool = True,
     max_chars: int = 4000,
+    include_nda: bool = False,
 ) -> dict[str, Any]:
     """Return verbatim stored text and citations for a selected tree node."""
     budget = max(0, int(max_chars))
+    if not include_nda:
+        from .causal_graph import nda_file_ids
+
+        if str(file_id) in nda_file_ids(store):
+            return {
+                "file_id": file_id,
+                "rel_path": "",
+                "root_name": "",
+                "found": False,
+                "error": f"file not found: {file_id}",
+                "text": "",
+                "chunks": [],
+                "citations": [],
+                "total_chars": 0,
+                "returned_chars": 0,
+                "max_chars": budget,
+                "truncated": False,
+                "derived": True,
+                "not_a_solver_result": True,
+            }
     if not node_id and not locator:
         return {
             "file_id": file_id,

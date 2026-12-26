@@ -86,26 +86,33 @@ def _parse_numeric_params(raw_params: Any) -> dict[str, float]:
     return out
 
 
-def _load_sibling_templates_by_run(store: Store, run_ids: list[str]) -> dict[str, str]:
+def _load_sibling_templates_by_run(
+    store: Store,
+    run_ids: list[str],
+    *,
+    nda_blocked: set[str] | None = None,
+) -> dict[str, str]:
     if not run_ids:
         return {}
     df_cols = _table_columns(store, "design_facets")
     if "run_id" not in df_cols:
         return {}
+    blocked = nda_blocked or set()
     counts: dict[str, Counter[str]] = {}
     chunk_size = 400
     for i in range(0, len(run_ids), chunk_size):
         chunk = run_ids[i : i + chunk_size]
         placeholders = ",".join("?" for _ in chunk)
         sql = (
-            "SELECT run_id, trim(coalesce(template, '')) AS tpl "
+            "SELECT asset_id, run_id, trim(coalesce(template, '')) AS tpl "
             "FROM design_facets "
             f"WHERE run_id IN ({placeholders}) AND trim(coalesce(template, '')) != ''"
         )
         for row in store.conn.execute(sql, chunk):
-            rid = str(row[0] or "").strip()
-            tpl = str(row[1] or "").strip()
-            if rid and tpl:
+            src_aid = str(row[0] or "")
+            rid = str(row[1] or "").strip()
+            tpl = str(row[2] or "").strip()
+            if rid and tpl and src_aid not in blocked:
                 counts.setdefault(rid, Counter())[tpl] += 1
     return {
         rid: sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
@@ -113,16 +120,22 @@ def _load_sibling_templates_by_run(store: Store, run_ids: list[str]) -> dict[str
     }
 
 
-def _load_sibling_templates_by_file(store: Store, asset_ids: list[str]) -> dict[str, str]:
+def _load_sibling_templates_by_file(
+    store: Store,
+    asset_ids: list[str],
+    *,
+    nda_blocked: set[str] | None = None,
+) -> dict[str, str]:
     if not asset_ids or not _table_exists(store, "file_assets"):
         return {}
+    blocked = nda_blocked or set()
     counts: dict[str, Counter[str]] = {}
     chunk_size = 400
     for i in range(0, len(asset_ids), chunk_size):
         chunk = asset_ids[i : i + chunk_size]
         placeholders = ",".join("?" for _ in chunk)
         sql = (
-            "SELECT fa1.asset_id, trim(coalesce(df2.template, '')) AS tpl "
+            "SELECT fa1.asset_id, fa2.asset_id, trim(coalesce(df2.template, '')) AS tpl "
             "FROM file_assets fa1 "
             "JOIN file_assets fa2 ON fa2.file_id = fa1.file_id AND fa2.asset_id != fa1.asset_id "
             "JOIN design_facets df2 ON df2.asset_id = fa2.asset_id "
@@ -130,8 +143,9 @@ def _load_sibling_templates_by_file(store: Store, asset_ids: list[str]) -> dict[
         )
         for row in store.conn.execute(sql, chunk):
             aid = str(row[0])
-            tpl = str(row[1] or "").strip()
-            if tpl:
+            src_aid = str(row[1])
+            tpl = str(row[2] or "").strip()
+            if tpl and aid not in blocked and src_aid not in blocked:
                 counts.setdefault(aid, Counter())[tpl] += 1
     return {
         aid: sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
@@ -338,7 +352,10 @@ def compute_robustness_atlas(
         "ORDER BY df.asset_id"
     )
 
-    raw_rows = [dict(r) for r in store.conn.execute(sql)]
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
+    raw_rows = [dict(r) for r in store.conn.execute(sql) if str(r["asset_id"] or "") not in nda_blocked]
 
     need_tpl_ids: list[str] = []
     need_tpl_runs: list[str] = []
@@ -352,8 +369,8 @@ def compute_robustness_atlas(
         if rid:
             need_tpl_runs.append(rid)
 
-    tpl_by_run = _load_sibling_templates_by_run(store, sorted(set(need_tpl_runs)))
-    tpl_by_file = _load_sibling_templates_by_file(store, sorted(set(need_tpl_ids)))
+    tpl_by_run = _load_sibling_templates_by_run(store, sorted(set(need_tpl_runs)), nda_blocked=nda_blocked)
+    tpl_by_file = _load_sibling_templates_by_file(store, sorted(set(need_tpl_ids)), nda_blocked=nda_blocked)
 
     pool: list[dict[str, Any]] = []
     for row in raw_rows:

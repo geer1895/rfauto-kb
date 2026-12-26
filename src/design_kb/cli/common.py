@@ -55,12 +55,22 @@ class Session:
                 err=True,
             )
 
-    def store(self) -> Store:
+    def store(self, *, require_existing: bool = False, suppress_hint: bool = False) -> Store:
         if self._store is None:
             config = self.config()
-            self.hint_if_missing_library()
+            db_path = config.home / "dkb.sqlite3"
+            if require_existing and not db_path.is_file():
+                if not suppress_hint:
+                    self.hint_if_missing_library()
+                typer.secho(
+                    f"no initialized library at {config.home}; run 'dkb --home {config.home} init' first.",
+                    err=True,
+                )
+                raise typer.Exit(code=1)
+            if not suppress_hint:
+                self.hint_if_missing_library()
             config.home.mkdir(parents=True, exist_ok=True)
-            self._store = Store.open(config.home / "dkb.sqlite3")
+            self._store = Store.open(db_path)
         return self._store
 
     def close(self) -> None:

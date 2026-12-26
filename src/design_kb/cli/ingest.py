@@ -46,7 +46,7 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
         try:
             config = session.config()
             config.home.mkdir(parents=True, exist_ok=True)
-            session.store()
+            session.store(suppress_hint=True)
             if not config.path.exists():
                 config.save()
             typer.echo(f"library ready at {config.home}")

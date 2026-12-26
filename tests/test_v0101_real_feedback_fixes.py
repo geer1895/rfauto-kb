@@ -452,4 +452,4 @@ def test_cli_hygiene_audit_and_rfpack_close_sessions(tmp_path: Path) -> None:
     assert res3.exit_code == 2
     assert res4.exit_code == 0
     assert len(closed) >= 4
-    assert __version__ == "0.10.1"
+    assert __version__ == "0.10.2"

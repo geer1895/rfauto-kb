@@ -164,15 +164,20 @@ def register(app: typer.Typer) -> None:
     @app.command()
     def compare(
         ctx: typer.Context,
-        asset_ids: Annotated[list[str], typer.Argument(help="Two to ten asset_id values to compare.")],
+        asset_ids: Annotated[list[str], typer.Argument(help="Two to ten asset_id values to compare (comma-separated allowed).")],
+        include_nda: Annotated[
+            bool,
+            typer.Option("--include-nda", help="Local CLI only: allow comparing assets from roots marked --nda."),
+        ] = False,
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the comparison as JSON.")] = True,
     ) -> None:
         """Compare parameters, recorded metrics, and empirical trends across recorded assets."""
         from ..service import compare_design_assets
 
+        expanded_ids = [part.strip() for raw in asset_ids for part in raw.split(",") if part.strip()]
         session: Session = ctx.obj
         try:
-            rep = compare_design_assets(session.store(), asset_ids)
+            rep = compare_design_assets(session.store(require_existing=True), expanded_ids, include_nda=include_nda)
         except ValueError as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=2) from exc
@@ -1307,11 +1312,12 @@ def register(app: typer.Typer) -> None:
         session: Session = ctx.obj
         target_home = session.home or session.config().home
         session.close()
+        expanded_names = [part.strip() for raw in names for part in raw.split(",") if part.strip()]
         metric_list = [m.strip() for m in metrics.split(",") if m.strip()] if metrics else None
         try:
             report = compare_library_parts(
                 target_home,
-                names,
+                expanded_names,
                 metrics=metric_list,
                 limit_per_part=limit,
             )

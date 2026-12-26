@@ -67,13 +67,23 @@ def _table_exists(store: Store, name: str) -> bool:
     return row is not None
 
 
-def _matching_raw_templates(store: Store, requested: str) -> list[str]:
+def _matching_raw_templates(
+    store: Store,
+    requested: str,
+    *,
+    nda_blocked: set[str] | None = None,
+) -> list[str]:
     if not _table_exists(store, "design_facets"):
         return []
     if requested.strip() and not _norm_template_family(requested):
         return []
-    rows = store.conn.execute("SELECT DISTINCT template FROM design_facets").fetchall()
-    return [str(r[0]) for r in rows if _template_matches(str(r[0] or ""), requested)]
+    blocked = nda_blocked or set()
+    rows = store.conn.execute("SELECT asset_id, template FROM design_facets").fetchall()
+    return sorted({
+        str(r[1])
+        for r in rows
+        if str(r[0]) not in blocked and _template_matches(str(r[1] or ""), requested)
+    })
 
 
 def _in_clause(column: str, values: list[str]) -> tuple[str, list[Any]]:
@@ -88,8 +98,10 @@ def _sample_cell_asset_ids(
     band_val: str,
     substrate_val: str,
     allow_fake: bool,
+    nda_blocked: set[str] | None = None,
     limit: int = 5,
 ) -> list[str]:
+    blocked = nda_blocked or set()
     clauses = [
         "COALESCE(NULLIF(TRIM(template), ''), '(unspecified)') = ?",
         "COALESCE(NULLIF(TRIM(band), ''), '(unspecified)') = ?",
@@ -100,10 +112,17 @@ def _sample_cell_asset_ids(
         clauses.append(f"NOT ({_FAKE_EXPR})")
     sql = (
         f"SELECT asset_id FROM design_facets WHERE {' AND '.join(clauses)} "
-        "ORDER BY updated_at DESC, asset_id ASC LIMIT ?"
+        "ORDER BY updated_at DESC, asset_id ASC"
     )
-    params.append(int(limit))
-    return [str(r[0]) for r in store.conn.execute(sql, params).fetchall()]
+    out: list[str] = []
+    for r in store.conn.execute(sql, params):
+        aid = str(r[0])
+        if aid in blocked:
+            continue
+        out.append(aid)
+        if len(out) >= int(limit):
+            break
+    return out
 
 
 def _find_parameter_voids(
@@ -111,13 +130,19 @@ def _find_parameter_voids(
     *,
     base_clauses: list[str],
     base_params: list[Any],
+    nda_blocked: set[str] | None = None,
     gap_ratio_threshold: float = 0.35,
 ) -> list[dict[str, Any]]:
+    blocked = nda_blocked or set()
     where_sql = f"WHERE {' AND '.join(base_clauses)}" if base_clauses else ""
-    rows = store.conn.execute(
-        f"SELECT asset_id, template, band, substrate, params_json FROM design_facets {where_sql}",
-        base_params,
-    ).fetchall()
+    rows = [
+        row
+        for row in store.conn.execute(
+            f"SELECT asset_id, template, band, substrate, params_json FROM design_facets {where_sql}",
+            base_params,
+        ).fetchall()
+        if str(row["asset_id"]) not in blocked
+    ]
 
     # Map (template, param_name) -> observation metadata
     obs_values: dict[tuple[str, str], dict[float, list[str]]] = defaultdict(lambda: defaultdict(list))
@@ -257,10 +282,13 @@ def analyze_knowledge_gaps(
         }
         return empty_missing
 
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     scope_clauses: list[str] = []
     scope_params: list[Any] = []
     if tpl_filter:
-        matched_tpls = _matching_raw_templates(store, tpl_filter)
+        matched_tpls = _matching_raw_templates(store, tpl_filter, nda_blocked=nda_blocked)
         if not matched_tpls:
             empty_result: dict[str, Any] = {
                 "coverage_matrix": [],
@@ -284,35 +312,59 @@ def analyze_knowledge_gaps(
     if not allow_fake:
         active_clauses.append(f"NOT ({_FAKE_EXPR})")
 
-    # Exact fake count within the requested scope.
+    # Exact fake count within the requested scope (NDA-filtered).
     if allow_fake:
         n_excluded_fake = 0
     else:
         fake_clauses = [*scope_clauses, _FAKE_EXPR]
-        fake_sql = f"SELECT COUNT(*) FROM design_facets WHERE {' AND '.join(fake_clauses)}"
-        n_excluded_fake = int(store.conn.execute(fake_sql, scope_params).fetchone()[0])
+        fake_sql = f"SELECT asset_id FROM design_facets WHERE {' AND '.join(fake_clauses)}"
+        n_excluded_fake = sum(
+            1 for r in store.conn.execute(fake_sql, scope_params) if str(r[0]) not in nda_blocked
+        )
 
     where_sql = f"WHERE {' AND '.join(active_clauses)}" if active_clauses else ""
-    n_real_facets = int(
-        store.conn.execute(f"SELECT COUNT(*) FROM design_facets {where_sql}", active_params).fetchone()[0]
-    )
-
-    matrix_sql = f"""
+    facet_sql = f"""
         SELECT
+            asset_id,
             COALESCE(NULLIF(TRIM(template), ''), '(unspecified)') AS tpl,
             COALESCE(NULLIF(TRIM(band), ''), '(unspecified)') AS bnd,
             COALESCE(NULLIF(TRIM(substrate), ''), '(unspecified)') AS sub,
-            COUNT(*) AS total_real,
-            SUM(CASE WHEN {_OPENEMS_EXPR} THEN 1 ELSE 0 END) AS openems_count,
-            SUM(CASE WHEN {_HIGH_FID_EXPR} THEN 1 ELSE 0 END) AS high_fidelity_count,
-            SUM(CASE WHEN {_MEASURED_EXPR} THEN 1 ELSE 0 END) AS measured_count,
-            SUM(CASE WHEN feasible = 1 THEN 1 ELSE 0 END) AS feasible_count
+            CASE WHEN {_OPENEMS_EXPR} THEN 1 ELSE 0 END AS is_openems,
+            CASE WHEN {_HIGH_FID_EXPR} THEN 1 ELSE 0 END AS is_high_fid,
+            CASE WHEN {_MEASURED_EXPR} THEN 1 ELSE 0 END AS is_measured,
+            CASE WHEN feasible = 1 THEN 1 ELSE 0 END AS is_feasible
         FROM design_facets
         {where_sql}
-        GROUP BY tpl, bnd, sub
-        ORDER BY total_real DESC, tpl ASC, bnd ASC, sub ASC
     """
-    cell_rows = store.conn.execute(matrix_sql, active_params).fetchall()
+    n_real_facets = 0
+    grouped_cells: dict[tuple[str, str, str], list[int]] = {}
+    for raw_r in store.conn.execute(facet_sql, active_params):
+        if str(raw_r["asset_id"]) in nda_blocked:
+            continue
+        n_real_facets += 1
+        key = (str(raw_r["tpl"]), str(raw_r["bnd"]), str(raw_r["sub"]))
+        acc = grouped_cells.get(key)
+        if acc is None:
+            acc = [0, 0, 0, 0, 0]
+            grouped_cells[key] = acc
+        acc[0] += 1
+        acc[1] += int(raw_r["is_openems"] or 0)
+        acc[2] += int(raw_r["is_high_fid"] or 0)
+        acc[3] += int(raw_r["is_measured"] or 0)
+        acc[4] += int(raw_r["is_feasible"] or 0)
+    cell_rows = [
+        {
+            "tpl": k[0],
+            "bnd": k[1],
+            "sub": k[2],
+            "total_real": v[0],
+            "openems_count": v[1],
+            "high_fidelity_count": v[2],
+            "measured_count": v[3],
+            "feasible_count": v[4],
+        }
+        for k, v in sorted(grouped_cells.items(), key=lambda kv: (-kv[1][0], kv[0][0], kv[0][1], kv[0][2]))
+    ]
 
     coverage_matrix: list[dict[str, Any]] = []
     bands_set: set[str] = set()
@@ -370,6 +422,7 @@ def analyze_knowledge_gaps(
                 band_val=bnd_val,
                 substrate_val=sub_val,
                 allow_fake=allow_fake,
+                nda_blocked=nda_blocked,
             )
             score = round(
                 70.0
@@ -431,6 +484,7 @@ def analyze_knowledge_gaps(
             store,
             base_clauses=active_clauses,
             base_params=active_params,
+            nda_blocked=nda_blocked,
             gap_ratio_threshold=0.35,
         )
     )

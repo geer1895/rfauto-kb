@@ -587,10 +587,13 @@ def _wf_has_signal(wf_map: Mapping[str, Any]) -> bool:
 def _load_sibling_wf_by_file(
     store: Store,
     asset_ids: list[str],
+    *,
+    nda_blocked: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Map asset_id -> sibling waveform_features row sharing the same file_assets.file_id."""
     if not asset_ids or not _table_exists(store, "file_assets") or not _table_exists(store, "waveform_features"):
         return {}
+    blocked = nda_blocked or set()
     result: dict[str, dict[str, Any]] = {}
     chunk_size = 400
     for i in range(0, len(asset_ids), chunk_size):
@@ -610,7 +613,8 @@ def _load_sibling_wf_by_file(
         )
         for row in store.conn.execute(sql, chunk):
             aid = str(row[0])
-            if aid in result:
+            src_aid = str(row[7] or "")
+            if aid in result or aid in blocked or src_aid in blocked:
                 continue
             result[aid] = {
                 "f_res_ghz": row[1],
@@ -619,7 +623,7 @@ def _load_sibling_wf_by_file(
                 "s21_min_db": row[4],
                 "gd_ripple_ns": row[5],
                 "n_ports": row[6],
-                "_source_asset_id": str(row[7] or ""),
+                "_source_asset_id": src_aid,
             }
     return result
 
@@ -627,6 +631,8 @@ def _load_sibling_wf_by_file(
 def _load_sibling_wf_by_run(
     store: Store,
     run_ids: list[str],
+    *,
+    nda_blocked: set[str] | None = None,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Map (run_id, template_norm) -> unique/s_param sibling waveform_features row.
 
@@ -639,6 +645,7 @@ def _load_sibling_wf_by_run(
     df_cols = _table_columns(store, "design_facets")
     if "run_id" not in df_cols:
         return {}
+    blocked = nda_blocked or set()
     buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
     chunk_size = 400
     for i in range(0, len(run_ids), chunk_size):
@@ -658,7 +665,8 @@ def _load_sibling_wf_by_run(
         )
         for row in store.conn.execute(sql, chunk):
             rid = str(row[0] or "").strip()
-            if not rid:
+            src_aid = str(row[9] or "")
+            if not rid or src_aid in blocked:
                 continue
             tpl_norm = str(row[1] or "").strip()
             kind_norm = str(row[2] or "").strip()
@@ -670,7 +678,7 @@ def _load_sibling_wf_by_run(
                 "s21_min_db": row[6],
                 "gd_ripple_ns": row[7],
                 "n_ports": row[8],
-                "_source_asset_id": str(row[9] or ""),
+                "_source_asset_id": src_aid,
             })
     result: dict[tuple[str, str], dict[str, Any]] = {}
     for key, candidates in buckets.items():
@@ -685,17 +693,20 @@ def _load_sibling_wf_by_run(
 def _load_sibling_templates_by_file(
     store: Store,
     asset_ids: list[str],
+    *,
+    nda_blocked: set[str] | None = None,
 ) -> dict[str, str]:
     """Backfill template from sibling design_facets sharing the same file_id."""
     if not asset_ids or not _table_exists(store, "file_assets"):
         return {}
+    blocked = nda_blocked or set()
     counts: dict[str, Counter[str]] = {}
     chunk_size = 400
     for i in range(0, len(asset_ids), chunk_size):
         chunk = asset_ids[i : i + chunk_size]
         placeholders = ",".join("?" for _ in chunk)
         sql = (
-            "SELECT fa1.asset_id, trim(coalesce(df2.template, '')) AS tpl "
+            "SELECT fa1.asset_id, fa2.asset_id, trim(coalesce(df2.template, '')) AS tpl "
             "FROM file_assets fa1 "
             "JOIN file_assets fa2 ON fa2.file_id = fa1.file_id AND fa2.asset_id != fa1.asset_id "
             "JOIN design_facets df2 ON df2.asset_id = fa2.asset_id "
@@ -703,8 +714,9 @@ def _load_sibling_templates_by_file(
         )
         for row in store.conn.execute(sql, chunk):
             aid = str(row[0])
-            tpl = str(row[1] or "").strip()
-            if tpl:
+            src_aid = str(row[1])
+            tpl = str(row[2] or "").strip()
+            if tpl and aid not in blocked and src_aid not in blocked:
                 counts.setdefault(aid, Counter())[tpl] += 1
     out: dict[str, str] = {}
     for aid, counter in counts.items():
@@ -746,9 +758,10 @@ def _load_asset_meta(store: Store, asset_ids: list[str]) -> dict[str, dict[str, 
     return meta
 
 
-def _load_rules(store: Store) -> list[dict[str, Any]]:
+def _load_rules(store: Store, *, nda_blocked: set[str] | None = None) -> list[dict[str, Any]]:
     if not _table_exists(store, "assets"):
         return []
+    blocked = nda_blocked or set()
     has_files = _table_exists(store, "file_assets") and _table_exists(store, "files")
     if has_files:
         sql = (
@@ -766,6 +779,9 @@ def _load_rules(store: Store) -> list[dict[str, Any]]:
         )
     rules: list[dict[str, Any]] = []
     for row in store.conn.execute(sql):
+        aid = str(row[0])
+        if aid in blocked:
+            continue
         title = str(row[1] or "")
         text = str(row[2] or "")
         tags_raw = row[3] or "[]"
@@ -902,7 +918,14 @@ def build_failure_radar(
         "ORDER BY df.asset_id"
     )
 
-    raw_rows = [dict(raw_row) for raw_row in store.conn.execute(sql)]
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
+    raw_rows = [
+        dict(raw_row)
+        for raw_row in store.conn.execute(sql)
+        if str(raw_row["asset_id"] or "") not in nda_blocked
+    ]
 
     # Identify rows needing sibling waveform lookup or sibling template backfill.
     need_wf_ids: list[str] = []
@@ -932,9 +955,9 @@ def build_failure_radar(
             if aid:
                 need_tpl_ids.append(aid)
 
-    sibling_wf_by_file = _load_sibling_wf_by_file(store, sorted(set(need_wf_ids)))
-    sibling_wf_by_run = _load_sibling_wf_by_run(store, sorted(set(need_wf_runs)))
-    sibling_tpl_by_file = _load_sibling_templates_by_file(store, sorted(set(need_tpl_ids)))
+    sibling_wf_by_file = _load_sibling_wf_by_file(store, sorted(set(need_wf_ids)), nda_blocked=nda_blocked)
+    sibling_wf_by_run = _load_sibling_wf_by_run(store, sorted(set(need_wf_runs)), nda_blocked=nda_blocked)
+    sibling_tpl_by_file = _load_sibling_templates_by_file(store, sorted(set(need_tpl_ids)), nda_blocked=nda_blocked)
 
     grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     n_scanned = 0
@@ -1023,7 +1046,7 @@ def build_failure_radar(
                 rep_ids.append(aid)
 
     meta_map = _load_asset_meta(store, sorted(set(rep_ids)))
-    rules = _load_rules(store)
+    rules = _load_rules(store, nda_blocked=nda_blocked)
 
     archetypes: list[dict[str, Any]] = []
     used_ids: set[str] = set()

@@ -623,10 +623,36 @@ def _pack_point(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def verify_answer_citations(store: Store, claims: list[dict[str, Any]]) -> dict[str, Any]:
+def verify_answer_citations(
+    store: Store,
+    claims: list[dict[str, Any]],
+    *,
+    include_nda: bool = False,
+) -> dict[str, Any]:
     """Verify answer citations and quotes against stored assets and structured fields."""
     from .citations import verify_citations
 
+    if not include_nda and claims:
+        from .causal_graph import nda_asset_ids, nda_note_ids
+
+        nda_blocked = nda_asset_ids(store)
+        blocked_notes = nda_note_ids(store, nda_blocked)
+        sanitized: list[dict[str, Any]] = []
+        for c in claims:
+            if not isinstance(c, dict):
+                sanitized.append(c)
+                continue
+            aid = str(c.get("asset_id") or "")
+            is_nda = (
+                aid[len("note:"):] in blocked_notes
+                if aid.startswith("note:")
+                else aid in nda_blocked
+            )
+            if is_nda:
+                sanitized.append({**c, "asset_id": "__nda_blocked__"})
+            else:
+                sanitized.append(c)
+        claims = sanitized
     return verify_citations(store, claims)
 
 
@@ -761,11 +787,16 @@ def export_prior_spec(
     )
 
 
-def compare_design_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
+def compare_design_assets(
+    store: Store,
+    asset_ids: list[str],
+    *,
+    include_nda: bool = False,
+) -> dict[str, Any]:
     """Compare parameters, recorded metrics, and empirical trends across multiple assets."""
     from .compare import compare_assets
 
-    return compare_assets(store, asset_ids)
+    return compare_assets(store, asset_ids, include_nda=include_nda)
 
 
 def find_designs_by_spec(
@@ -802,9 +833,25 @@ def find_designs_by_spec(
     )
 
 
-def get_asset_or_note(store: Store, asset_id: str) -> dict[str, Any] | None:
+def get_asset_or_note(
+    store: Store,
+    asset_id: str,
+    *,
+    include_nda: bool = False,
+) -> dict[str, Any] | None:
     """Unified getter for both regular assets and ``note:<id>`` design notes."""
     from pathlib import Path
+
+    if not include_nda:
+        from .causal_graph import nda_asset_ids, nda_note_ids
+
+        nda_blocked = nda_asset_ids(store)
+        if asset_id.startswith("note:"):
+            nid = asset_id[len("note:"):]
+            if nid in nda_note_ids(store, nda_blocked):
+                return None
+        elif asset_id in nda_blocked:
+            return None
 
     if asset_id.startswith("note:"):
         note = store.get_note(asset_id[len("note:"):])
@@ -973,7 +1020,10 @@ def waveform_search(
         )
         return {"mode": "curve", "kind": kind, "total": len(hits), "hits": hits}
     if f_min_ghz is None or f_max_ghz is None:
-        raise ValueError("waveform_search requires f_min_ghz and f_max_ghz (or query_freqs_hz)")
+        if gamma_target is None and not (reactance_sign and str(reactance_sign).strip()):
+            raise ValueError(
+                "waveform_search requires f_min_ghz and f_max_ghz (or query_freqs_hz, gamma_target, or reactance_sign)"
+            )
     hits = search_by_mask(
         store,
         f_min_ghz=f_min_ghz,
@@ -1007,6 +1057,7 @@ def wave_fingerprint(
     mode: str = "auto",
     max_poles: int = 6,
     max_zeros: int = 6,
+    include_nda: bool = False,
 ) -> dict[str, Any]:
     """Extract or retrieve a dominant pole/Q/zero rational fingerprint."""
     from .rational_fingerprint import (
@@ -1016,6 +1067,19 @@ def wave_fingerprint(
 
     candidate = Path(target)
     if candidate.is_file():
+        if store is not None and not include_nda:
+            from .causal_graph import nda_root_names
+
+            resolved = candidate.resolve()
+            for rname in nda_root_names(store):
+                rec = store.get_root(rname)
+                if rec is not None and rec["path"]:
+                    rpath = Path(rec["path"]).resolve()
+                    try:
+                        resolved.relative_to(rpath)
+                        raise KeyError(f"no Touchstone file or indexed waveform for {target!r}")
+                    except ValueError:
+                        pass
         return extract_rational_from_touchstone(
             candidate,
             port_pair=port_pair,
@@ -1025,6 +1089,11 @@ def wave_fingerprint(
         )
     if store is None:
         raise FileNotFoundError(f"Touchstone file not found: {target}")
+    if not include_nda:
+        from .causal_graph import nda_asset_ids
+
+        if str(target) in nda_asset_ids(store):
+            raise KeyError(f"no Touchstone file or indexed waveform for {target!r}")
 
     # Check stored waveform_features.features_json first.
     row = store.conn.execute(
@@ -1096,8 +1165,18 @@ def read_single_file(
     )
 
 
-def waveform_features(store: Store, asset_id: str) -> dict[str, Any] | None:
+def waveform_features(
+    store: Store,
+    asset_id: str,
+    *,
+    include_nda: bool = False,
+) -> dict[str, Any] | None:
     """Return derived RF waveform features for ``asset_id``, or ``None`` if absent."""
+    if not include_nda:
+        from .causal_graph import nda_asset_ids
+
+        if str(asset_id) in nda_asset_ids(store):
+            return None
     from .waveform_features import get_waveform_features
 
     return get_waveform_features(store, asset_id)
@@ -1264,10 +1343,14 @@ def antenna_patterns(
     asset_id: str | None = None,
     *,
     limit: int = 50,
+    include_nda: bool = False,
 ) -> dict[str, Any]:
     """List indexed ``antenna_pattern`` summaries or fetch one pattern with full fields."""
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = set() if include_nda else nda_asset_ids(store)
     if asset_id:
-        asset = store.get_asset(asset_id)
+        asset = None if str(asset_id) in nda_blocked else store.get_asset(asset_id)
         if asset is None or asset.get("kind") != "antenna_pattern":
             return {
                 "found": False,
@@ -1300,16 +1383,17 @@ def antenna_patterns(
         }
 
     capped = max(1, int(limit))
-    total_row = store.conn.execute(
-        "SELECT COUNT(*) FROM assets WHERE kind = 'antenna_pattern'"
-    ).fetchone()
-    total = int(total_row[0]) if total_row else 0
-    rows = store.conn.execute(
-        "SELECT asset_id, title, locator, fields_json "
-        "FROM assets WHERE kind = 'antenna_pattern' "
-        "ORDER BY created_at DESC, asset_id LIMIT ?",
-        (capped,),
-    ).fetchall()
+    all_rows = [
+        row
+        for row in store.conn.execute(
+            "SELECT asset_id, title, locator, fields_json "
+            "FROM assets WHERE kind = 'antenna_pattern' "
+            "ORDER BY created_at DESC, asset_id"
+        ).fetchall()
+        if str(row["asset_id"]) not in nda_blocked
+    ]
+    total = len(all_rows)
+    rows = all_rows[:capped]
     ids = [str(row["asset_id"]) for row in rows]
     files_map = store.asset_files(ids) if ids else {}
     patterns: list[dict[str, Any]] = []
@@ -1549,6 +1633,7 @@ def sparam_hygiene_report(
     path: Path | str | None = None,
     use_numpy: bool = True,
     diff_port_map: str = "12_34",
+    include_nda: bool = False,
 ) -> dict[str, Any]:
     """Audit S-parameter passivity, reciprocity, and sweep hygiene for an asset or file."""
     from .sparam_hygiene import inspect_sparam_asset, inspect_sparam_file
@@ -1558,6 +1643,11 @@ def sparam_hygiene_report(
     elif target:
         if store is None:
             raise ValueError("store is required when inspecting by asset_id")
+        if not include_nda:
+            from .causal_graph import nda_asset_ids
+
+            if str(target) in nda_asset_ids(store):
+                raise KeyError(f"no such s_param asset: {target}")
         report = inspect_sparam_asset(store, target, use_numpy=use_numpy, diff_port_map=diff_port_map)
     else:
         raise ValueError("either target asset_id or path must be provided")

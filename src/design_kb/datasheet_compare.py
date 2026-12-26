@@ -34,7 +34,9 @@ _METRIC_SPECS: dict[str, tuple[tuple[str, ...], str, bool]] = {
     "gain_db": (("gain_db", "gain"), "dB", True),
     "nf_db": (("nf_db", "nf", "noise_figure", "noise_figure_db"), "dB", True),
     "p1db_dbm": (("p1db_dbm", "p1db", "op1db_dbm", "op1db"), "dBm", True),
-    "ip3_dbm": (("ip3_dbm", "ip3", "oip3_dbm", "oip3", "iip3_dbm", "iip3"), "dBm", True),
+    "oip3_dbm": (("oip3_dbm", "oip3"), "dBm", True),
+    "iip3_dbm": (("iip3_dbm", "iip3"), "dBm", True),
+    "ip3_dbm": (("ip3_dbm", "ip3"), "dBm", True),
     "s11_min_db": (("s11_min_db", "s11_db", "return_loss_db"), "dB", False),
     "s21_min_db": (("s21_min_db", "s21_db", "insertion_loss_db"), "dB", False),
     "power_w": (("power_w", "pout_w", "power"), "W", True),
@@ -155,9 +157,27 @@ _TEXT_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         "dBm",
     ),
     (
+        "oip3_dbm",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:oip3_dbm|oip3)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(dbm)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "dBm",
+    ),
+    (
+        "iip3_dbm",
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:iip3_dbm|iip3)"
+            rf"\s*[:=]\s*{_FLOAT_PAT}\s*(dbm)?(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "dBm",
+    ),
+    (
         "ip3_dbm",
         re.compile(
-            rf"(?<![A-Za-z0-9_])(?:ip3_dbm|oip3_dbm|iip3_dbm|oip3|iip3|ip3)"
+            rf"(?<![A-Za-z0-9_])(?:ip3_dbm|ip3)"
             rf"\s*[:=]\s*{_FLOAT_PAT}\s*(dbm)?(?![A-Za-z0-9_])",
             re.IGNORECASE,
         ),
@@ -437,35 +457,82 @@ def _nearest_anchor_for_span(
     return preceding[-1][2] == part_name
 
 
+_PART_HEADER_RE = re.compile(
+    r"^\s*(?:[-*+]\s*)?(?:\*{1,2})?(?:part(?:\s+number|\s+no\.?|\s+name)?|model|device|laminate|substrate)(?:\*{1,2})?\s*[:=]",
+    re.IGNORECASE,
+)
+
+
 def _extract_from_text_lines(
     text: str,
     part_name: str,
     part_pat: re.Pattern[str],
     all_part_pats: list[tuple[str, re.Pattern[str]]],
     allowed_canon: set[str] | None,
+    *,
+    asset_belongs_to_part: bool = False,
 ) -> list[tuple[str, float, str, str]]:
-    """Extract ``(canonical_metric, value, unit, snippet)`` anchored to ``part_name``."""
+    """Extract ``(canonical_metric, value, unit, snippet)`` anchored to ``part_name``.
+
+    Supports both single-line ``PART: metric = value`` entries and real multi-line
+    datasheets / Markdown sections where ``Part Number: PART`` (or a heading / asset
+    identity) establishes the active part for subsequent metric lines.
+    """
     results: list[tuple[str, float, str, str]] = []
+    other_pats = [(n, p) for n, p in all_part_pats if n != part_name]
+    has_other_in_text = any(p.search(text) for _, p in other_pats)
+    active_for_part = bool(asset_belongs_to_part and not has_other_in_text)
+
     for raw_line in text.splitlines():
         line = raw_line.strip()
-        if not line or not part_pat.search(line):
+        if not line:
             continue
-        for canon, pat, _ in _TEXT_PATTERNS:
-            if allowed_canon is not None and canon not in allowed_canon:
-                continue
-            for match in pat.finditer(line):
-                if not _nearest_anchor_for_span(
-                    line, match.start(), part_pat, all_part_pats, part_name
-                ):
+        is_heading = line.startswith("#")
+        is_part_decl = bool(_PART_HEADER_RE.match(line))
+        has_self = bool(part_pat.search(line))
+        matched_others = [n for n, p in other_pats if p.search(line)]
+
+        if is_heading or is_part_decl:
+            if has_self and not matched_others:
+                active_for_part = True
+            elif matched_others:
+                active_for_part = False
+            elif is_part_decl:
+                # A different Part Number / Device / Substrate declaration started.
+                active_for_part = False
+            elif is_heading and not asset_belongs_to_part:
+                active_for_part = False
+
+        if has_self:
+            for canon, pat, _ in _TEXT_PATTERNS:
+                if allowed_canon is not None and canon not in allowed_canon:
                     continue
-                num = _to_finite_float(match.group(1))
-                if num is None:
+                for match in pat.finditer(line):
+                    if not _nearest_anchor_for_span(
+                        line, match.start(), part_pat, all_part_pats, part_name
+                    ):
+                        continue
+                    num = _to_finite_float(match.group(1))
+                    if num is None:
+                        continue
+                    raw_unit = match.group(2) if match.lastindex and match.lastindex >= 2 else None
+                    conv_val, unit = _convert_unit(canon, num, raw_unit)
+                    if not math.isfinite(conv_val):
+                        continue
+                    results.append((canon, conv_val, unit, _clip_snippet(line)))
+        elif active_for_part and not matched_others:
+            for canon, pat, _ in _TEXT_PATTERNS:
+                if allowed_canon is not None and canon not in allowed_canon:
                     continue
-                raw_unit = match.group(2) if match.lastindex and match.lastindex >= 2 else None
-                conv_val, unit = _convert_unit(canon, num, raw_unit)
-                if not math.isfinite(conv_val):
-                    continue
-                results.append((canon, conv_val, unit, _clip_snippet(line)))
+                for match in pat.finditer(line):
+                    num = _to_finite_float(match.group(1))
+                    if num is None:
+                        continue
+                    raw_unit = match.group(2) if match.lastindex and match.lastindex >= 2 else None
+                    conv_val, unit = _convert_unit(canon, num, raw_unit)
+                    if not math.isfinite(conv_val):
+                        continue
+                    results.append((canon, conv_val, unit, _clip_snippet(line)))
     return results
 
 
@@ -474,10 +541,16 @@ def _query_candidate_assets(
     name: str,
     part_pat: re.Pattern[str],
     limit: int,
+    *,
+    nda_blocked: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch matching assets for ``name`` using escaped parameterized SQL LIKE."""
     if not _table_exists(store, "assets"):
         return []
+    if nda_blocked is None:
+        from .causal_graph import nda_asset_ids
+
+        nda_blocked = nda_asset_ids(store)
     has_facets = _table_exists(store, "design_facets")
     has_files = _table_exists(store, "file_assets") and _table_exists(store, "files")
     like_arg = f"%{_escape_like(name)}%"
@@ -539,6 +612,9 @@ def _query_candidate_assets(
 
     matched: list[dict[str, Any]] = []
     for row in rows:
+        aid = str(row["asset_id"])
+        if aid in nda_blocked:
+            continue
         title = str(row["title"] or "")
         text = str(row["text"] or "")
         fields_raw = str(row["fields_json"] or "{}")
@@ -689,23 +765,34 @@ def compare_parts(
     # part_name -> canonical_metric -> list[observation]
     observations: dict[str, dict[str, list[dict[str, Any]]]] = {name: {} for name in cleaned_names}
     matched_counts: dict[str, int] = {name: 0 for name in cleaned_names}
+    part_substrates: dict[str, str | None] = {name: None for name in cleaned_names}
+
+    nda_blocked: set[str] | None = None
+    if _table_exists(store, "assets"):
+        from .causal_graph import nda_asset_ids
+
+        nda_blocked = nda_asset_ids(store)
 
     for part_name, part_pat in part_pats:
-        assets = _query_candidate_assets(store, part_name, part_pat, limit)
+        assets = _query_candidate_assets(store, part_name, part_pat, limit, nda_blocked=nda_blocked)
         matched_counts[part_name] = len(assets)
         for asset in assets:
             aid = asset["asset_id"]
             title = asset["title"]
             rel_path = asset["rel_path"]
-
-            if _asset_fields_belong_to_part(
+            belongs = _asset_fields_belong_to_part(
                 part_pat,
                 part_pats,
                 part_name,
                 title,
                 asset["fields"],
                 asset["facet_substrate"],
-            ):
+            )
+            if belongs:
+                if part_substrates[part_name] is None:
+                    raw_sub = asset["facet_substrate"] or asset["fields"].get("substrate")
+                    if isinstance(raw_sub, str) and raw_sub.strip():
+                        part_substrates[part_name] = raw_sub.strip()
                 for canon, _raw_k, num, unit, snippet in _flatten_metric_fields(asset["fields"]):
                     if allowed_canon is not None and canon not in allowed_canon:
                         continue
@@ -720,8 +807,21 @@ def compare_parts(
                     })
 
             if asset["text"]:
+                if part_substrates[part_name] is None and belongs:
+                    m_sub = re.search(
+                        r"^\s*(?:[-*+]\s*)?(?:\*{1,2})?substrate(?:\*{1,2})?\s*[:=]\s*([A-Za-z0-9][A-Za-z0-9._/\- ]{0,48}?)\s*$",
+                        asset["text"],
+                        re.IGNORECASE | re.MULTILINE,
+                    )
+                    if m_sub:
+                        part_substrates[part_name] = m_sub.group(1).strip()
                 for canon, num, unit, snippet in _extract_from_text_lines(
-                    asset["text"], part_name, part_pat, part_pats, allowed_canon
+                    asset["text"],
+                    part_name,
+                    part_pat,
+                    part_pats,
+                    allowed_canon,
+                    asset_belongs_to_part=belongs,
                 ):
                     observations[part_name].setdefault(canon, []).append({
                         "value": num,
@@ -814,7 +914,7 @@ def compare_parts(
         s11_obs = _val("s11_min_db")
         src_ids: list[str] = []
         topology: str | None = None
-        substrate_val: str | None = None
+        substrate_val: str | None = part_substrates.get(part_name)
         area_mm2: float | None = None
         for canon_list in part_obs.values():
             for obs in canon_list:
@@ -823,7 +923,7 @@ def compare_parts(
                     src_ids.append(aid)
         tradeoff_matrix.append({
             "part": part_name,
-            "substrate": substrate_val or part_name,
+            "substrate": substrate_val,
             "topology": topology,
             "dk": _val("dk"),
             "df": _val("df"),

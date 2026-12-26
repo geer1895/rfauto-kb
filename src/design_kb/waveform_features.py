@@ -489,19 +489,24 @@ def _extract_resonance(
     fbw_10db_pct: float | None = None
     if s11_min_db <= -10.0:
         f_low, f_high = _crossing_span(freqs_ghz, s11_db, primary_idx, -10.0)
-        clipped = False
-        if f_low is None:
-            f_low = freqs_ghz[0]
-            clipped = True
-        if f_high is None:
-            f_high = freqs_ghz[-1]
-            clipped = True
-        if f_high > f_low:
-            bw_10db_ghz = round(f_high - f_low, 6)
-            if f_res_ghz > 0.0:
-                fbw_10db_pct = round(100.0 * bw_10db_ghz / f_res_ghz, 4)
-        if clipped:
-            warnings.append("bw_10db_clipped_at_sweep_edge")
+        if f_low is None and f_high is None:
+            # Wideband matched channel stays below -10 dB across the whole sweep:
+            # never fabricate an enormous fractional bandwidth from sweep edges.
+            warnings.append("bw_10db_unavailable_no_crossings_in_sweep")
+        else:
+            clipped = False
+            if f_low is None:
+                f_low = freqs_ghz[0]
+                clipped = True
+            if f_high is None:
+                f_high = freqs_ghz[-1]
+                clipped = True
+            if f_high > f_low:
+                bw_10db_ghz = round(f_high - f_low, 6)
+                if f_res_ghz > 0.0:
+                    fbw_10db_pct = round(100.0 * bw_10db_ghz / f_res_ghz, 4)
+            if clipped:
+                warnings.append("bw_10db_clipped_at_sweep_edge")
 
     # Loaded Q = f_res / df from -3 dB above dip return-loss width.
     # Never guess if dip is shallow (> -6 dB) or either crossing is outside sweep.

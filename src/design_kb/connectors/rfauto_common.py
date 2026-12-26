@@ -194,8 +194,13 @@ def _load_json(path: Path) -> tuple[Any, str | None]:
 
     try:
         from ..textutil import read_text_auto
+        from .structured import json_depth_error
 
-        return json.loads(read_text_auto(path)), None
+        text = read_text_auto(path)
+        deep = json_depth_error(text)
+        if deep:
+            return None, deep
+        return json.loads(text), None
     except (OSError, ValueError, RecursionError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
 

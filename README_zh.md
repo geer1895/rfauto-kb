@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="状态: 功能完备封板 v0.10.1" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.1)-0D9488?style=flat-square" />
+  <img alt="状态: 功能完备封板 v0.10.2" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.2)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-> **项目状态 — 功能完备封板（`v0.10.1`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite 索引、中英同义词混合搜索、按 S 参数曲线找相似设计、保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `56` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
+> **项目状态 — 功能完备封板（`v0.10.2`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite 索引、中英同义词混合搜索、按 S 参数曲线找相似设计、保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `56` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
 
 ## 30 秒看懂：它是干什么的？
 
@@ -93,7 +93,7 @@
 
 ```bash
 # 方式 A：直接安装从 GitHub Release 下载的 wheel 包（离线开箱即用）
-pip install design_kb-0.10.1-py3-none-any.whl
+pip install design_kb-0.10.2-py3-none-any.whl
 
 # 方式 B：解压 GitHub 源码压缩包（ZIP/tar.gz）后直接安装
 pip install .                          # 或：pip install ".[mcp]" / ".[docs,ocr]"
@@ -225,4 +225,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.10.1` 维护补丁版，重点修复真实工程文件读取和诊断体验：新增了统一的 UTF-32/UTF-16/UTF-8 BOM 自动解码，覆盖配置、YAML/JSON、网表、KiCad/Gerber、VNA CSV 与 Touchstone 读取器，并修复 `ads.py` 的 BOM 去除逻辑（改用 `removeprefix`）；优化了 `wave-search` 支持 `--n-ports` 别名并在特征搜索模式生效（同步补齐 Web API 与演示回退）、4 端口耦合器 `--port-map` 与 `compare-curves --suggest-rules` 隔离度症状建议（4 端口默认优先 `s41`/`s14`，缺失时回退 `s32`/`s23`），以及 `.s5p+`/`.s10p` 扩展名在各个读取器中的一致识别；以及对于跨虚拟环境调用 `rfauto-contract`（`RFAUTO_CONTRACT_EXE` / `--contract-exe`）、`import-rfpack` 暴露内嵌 Touchstone 解析错误、`hygiene-audit` 返回 `assets_scanned`/`total_assets`/`truncated` 截断信息、以及相关 CLI 命令补充 `finally: session.close()` 清理实现了更改。保持 Schema `v15`、仅 2 个核心依赖、MCP 默认 `7` 个 / 完整 `56` 个工具以及 `87` 个顶层模块。目前版本 v0.10.1。
+更新日志：本次更新了 `v0.10.2` 对抗式 QA 加固补丁版：修复了只读 `GET /api/em-manifold` 在 `em_manifold_index` 为空时执行 `DELETE` 断连崩库、深层嵌套 JSON 破坏 SQLite `json_extract`（新增 `<= 200` 层校验）、`wave_fingerprint` 按 `asset_id` 查询失效（规范化 `(re, im)` 二元组）、`datasheet_compare.compare_parts` 多行提取失败及 `oip3_dbm`/`iip3_dbm` 混淆和 `substrate` 误回退；补齐了 8 个聚合/检索模块及各端按 ID 直读接口的默认 NDA 阻断（完成全部 56 个 MCP 工具 NDA 金丝雀回归测试）；修复了非空库 `GET /api/lineage` 静默回退模板、Touchstone 负频率污染、`sparam_file._finite` 字符串 `"-inf"` 改为 JSON `null`、以及宽带通道误报 `fbw_10db_pct`；优化了未初始化 `status` 不建库、`init` 去掉误报提示、支持子命令后置 `--home`、`compare-parts`/`compare` 逗号拆分、独立史密斯圆图 `wave-search`、MCP `dkb_pareto_front` 参数兼容，以及文本二进制拦截/UTF-16 尾部解码和压缩包压缩比炸弹防护。保持 Schema `v15`、仅 2 个核心依赖、MCP 默认 `7` 个 / 完整 `56` 个工具以及 `87` 个顶层模块。目前版本 v0.10.2。

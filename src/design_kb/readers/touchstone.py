@@ -632,6 +632,8 @@ def info_from_parsed(
     frequencies: list[float] = []
     all_zero: bool | None = True if (n_ports >= 2 and not info.truncated and info.parameter == "S") else None
     for freq, pairs in gen:
+        if not math.isfinite(freq) or freq < 0.0:
+            continue
         frequencies.append(freq)
         if all_zero:
             for idx, (mag_or_re, ang_or_im) in enumerate(pairs):

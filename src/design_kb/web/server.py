@@ -202,6 +202,10 @@ def _curve_payload(
 ) -> tuple[int, dict[str, Any]]:
     """Build ``/api/curve`` response, keeping disk reads strictly outside SQLite lock."""
     with lock:
+        from ..causal_graph import nda_asset_ids
+
+        if asset_id in nda_asset_ids(store):
+            return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {asset_id}"}
         asset = store.get_asset(asset_id)
         if asset is None:
             return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {asset_id}"}
@@ -455,6 +459,10 @@ def _waveform_features_payload(
 ) -> tuple[int, dict[str, Any]]:
     """Return persisted ``waveform_features`` or compute live from the curve file outside DB lock."""
     with lock:
+        from ..causal_graph import nda_asset_ids
+
+        if asset_id in nda_asset_ids(store):
+            return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {asset_id}"}
         asset = store.get_asset(asset_id)
         if asset is None:
             return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {asset_id}"}
@@ -567,8 +575,11 @@ def _compare_curves_payload(
     band_ghz: list[float] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     with lock:
-        asset_a = store.get_asset(id_a)
-        asset_b = store.get_asset(id_b)
+        from ..causal_graph import nda_asset_ids
+
+        nda_blocked = nda_asset_ids(store)
+        asset_a = None if id_a in nda_blocked else store.get_asset(id_a)
+        asset_b = None if id_b in nda_blocked else store.get_asset(id_b)
     if asset_a is None:
         return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {id_a}"}
     if asset_b is None:
@@ -1867,11 +1878,14 @@ def build_app(
                     self._send_json(status, payload)
                     return
                 with lock:
-                    exists = (
-                        store.get_note(aid[len("note:") :]) is not None
-                        if aid.startswith("note:")
-                        else store.get_asset(aid) is not None
-                    )
+                    from ..causal_graph import nda_asset_ids, nda_note_ids
+
+                    nda_blocked = nda_asset_ids(store)
+                    if aid.startswith("note:"):
+                        nid = aid[len("note:") :]
+                        exists = nid not in nda_note_ids(store, nda_blocked) and store.get_note(nid) is not None
+                    else:
+                        exists = aid not in nda_blocked and store.get_asset(aid) is not None
                     if not exists:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"no such asset: {aid}"})
                         return
@@ -2267,6 +2281,7 @@ def build_app(
                         top_k=top_k,
                         min_shared_dims=min_dims,
                         allow_fake=allow_fake,
+                        allow_rebuild=False,
                     )
                 self._send_json(HTTPStatus.OK, res)
                 return
@@ -2295,7 +2310,7 @@ def build_app(
                 return
 
             if path == "/api/lineage":
-                template = (qs.get("template") or [""])[0].strip() or demo_fallback.DEMO_TEMPLATE
+                raw_template = (qs.get("template") or [""])[0].strip()
                 run_id = (qs.get("run_id") or [""])[0].strip() or None
                 delta_key = (qs.get("delta_key") or [""])[0].strip() or None
                 allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
@@ -2309,12 +2324,16 @@ def build_app(
                     self._send_json(
                         HTTPStatus.OK,
                         demo_fallback.demo_lineage(
-                            template,
+                            raw_template or demo_fallback.DEMO_TEMPLATE,
                             delta_key=delta_key,
                             delta_val=delta_val,
                         ),
                     )
                     return
+                if not raw_template:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
+                    return
+                template = raw_template
                 try:
                     with lock:
                         res = build_design_lineage(

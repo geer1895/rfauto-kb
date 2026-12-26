@@ -54,16 +54,29 @@ def _pearson(xs: list[float], ys: list[float]) -> float | None:
     return sum(a * b for a, b in zip(dx, dy, strict=True)) / math.sqrt(vx * vy)
 
 
-def compare_assets(store: Store, asset_ids: list[str]) -> dict[str, Any]:
+def compare_assets(
+    store: Store,
+    asset_ids: list[str],
+    *,
+    include_nda: bool = False,
+) -> dict[str, Any]:
     """Compare parameters, recorded metrics, and empirical trends across 2..10 assets."""
     cleaned = [aid.strip() for aid in asset_ids if aid and aid.strip()]
     unique_ids = list(dict.fromkeys(cleaned))
     if len(unique_ids) < 2 or len(unique_ids) > 10:
         raise ValueError("compare requires between 2 and 10 distinct asset_id values")
 
+    nda_blocked: set[str] = set()
+    if not include_nda:
+        from .causal_graph import nda_asset_ids
+
+        nda_blocked = nda_asset_ids(store)
+
     entries: list[dict[str, Any]] = []
     raw_assets: list[dict[str, Any]] = []
     for aid in unique_ids:
+        if aid in nda_blocked:
+            raise ValueError(f"asset not found: {aid}")
         asset = store.get_asset(aid)
         if asset is None:
             raise ValueError(f"asset not found: {aid}")

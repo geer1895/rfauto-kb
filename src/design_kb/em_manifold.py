@@ -1460,6 +1460,7 @@ def search_em_manifold(
     allow_fake: bool = False,
     require_template: bool = False,
     use_index: bool = True,
+    allow_rebuild: bool | None = None,
 ) -> dict[str, Any]:
     """Find cross-topology analogs nearest to ``target_features`` in the 9-D EM manifold."""
     exclude_clean = (exclude_template or "").strip()
@@ -1502,9 +1503,12 @@ def search_em_manifold(
     nda_blocked = nda_asset_ids(store)
 
     # Fast Schema v13 materialized-index bucket-pruned path (zero JSON parsing!).
+    # Never mutate a read-only connection (or when allow_rebuild=False).
     if use_index and _has_manifold_index(store):
         idx_cnt = int(store.conn.execute("SELECT COUNT(*) FROM em_manifold_index").fetchone()[0])
-        if idx_cnt == 0:
+        is_readonly = bool(getattr(store, "readonly", False))
+        can_rebuild = (not is_readonly) if allow_rebuild is None else (bool(allow_rebuild) and not is_readonly)
+        if idx_cnt == 0 and can_rebuild:
             df_cnt = int(store.conn.execute("SELECT COUNT(*) FROM design_facets").fetchone()[0])
             if df_cnt > 0:
                 idx_cnt = rebuild_em_manifold_index(store)

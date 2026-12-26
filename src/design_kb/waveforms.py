@@ -1048,6 +1048,21 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
     return out_csv
 
 
+def _coerce_complex_series(values: Sequence[Any]) -> list[complex]:
+    """Normalize ``(re, im)`` 2-tuples (from ``load_multiport_curves``) or complex values."""
+    out: list[complex] = []
+    for v in values:
+        if isinstance(v, complex):
+            out.append(v)
+        elif isinstance(v, (tuple, list)) and len(v) == 2:
+            out.append(complex(float(v[0]), float(v[1])))
+        elif v is None:
+            out.append(complex(math.nan, math.nan))
+        else:
+            out.append(complex(v))
+    return out
+
+
 def _attach_rational_fingerprint(feats: dict[str, Any], mp: dict[str, Any]) -> None:
     """Attach pure-stdlib pole/Q/zero fingerprint to extracted waveform features."""
     try:
@@ -1056,11 +1071,11 @@ def _attach_rational_fingerprint(feats: dict[str, Any], mp: dict[str, Any]) -> N
         s_comp = mp.get("s_params_complex") or {}
         if "s21" in s_comp and len(s_comp["s21"]) >= 5:
             feats["rational_fingerprint"] = extract_rational_fingerprint(
-                mp["freqs_hz"], s_comp["s21"], mode="s21"
+                mp["freqs_hz"], _coerce_complex_series(s_comp["s21"]), mode="s21"
             )
         elif "s11" in s_comp and len(s_comp["s11"]) >= 5:
             feats["rational_fingerprint"] = extract_rational_fingerprint(
-                mp["freqs_hz"], s_comp["s11"], mode="s11"
+                mp["freqs_hz"], _coerce_complex_series(s_comp["s11"]), mode="s11"
             )
     except Exception:
         return
@@ -1611,7 +1626,10 @@ def search_by_mask(
         return []
     lo = _to_finite_float(f_min_ghz)
     hi = _to_finite_float(f_max_ghz)
-    if lo is None or hi is None or hi < lo:
+    has_band = lo is not None and hi is not None
+    if (lo is None) != (hi is None):
+        return []
+    if has_band and hi < lo:
         return []
 
     norm_reactance: str | None = None
@@ -1631,10 +1649,12 @@ def search_by_mask(
         if g_rad is None or g_rad < 0.0:
             raise ValueError(f"gamma_radius must be a finite non-negative number, got {gamma_radius!r}")
     need_complex = norm_reactance is not None or parsed_gamma is not None
+    if not has_band and not need_complex:
+        return []
 
-    f_q_center = 0.5 * (lo + hi)
-    fbw_q = ((hi - lo) / f_q_center) if f_q_center > 0.0 else 0.0
-    if scale_invariant and f_q_center <= 0.0:
+    f_q_center = 0.5 * (lo + hi) if has_band else 0.0
+    fbw_q = ((hi - lo) / f_q_center) if (has_band and f_q_center > 0.0) else 0.0
+    if scale_invariant and (not has_band or f_q_center <= 0.0):
         return []
 
     s11_ub = _to_finite_float(s11_max_db)
@@ -1648,7 +1668,11 @@ def search_by_mask(
     from .causal_graph import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store) if exclude_nda else set()
-    rows = _query_all_candidates(store, n_ports) if scale_invariant else _query_candidates(store, lo, hi, n_ports)
+    rows = (
+        _query_all_candidates(store, n_ports)
+        if (scale_invariant or not has_band)
+        else _query_candidates(store, lo, hi, n_ports)
+    )
     results: list[dict[str, Any]] = []
 
     for row in rows:
@@ -1663,8 +1687,8 @@ def search_by_mask(
 
         scale_factor: float | None = None
         cand_f_center: float | None = None
-        eval_lo = lo
-        eval_hi = hi
+        eval_lo = lo if has_band else row_lo
+        eval_hi = hi if has_band else row_hi
         if scale_invariant:
             cand_f_center = _estimate_cand_center_ghz(row_lo, row_hi, s11_vals, s21_vals, meta)
             if not math.isfinite(cand_f_center) or cand_f_center <= 0.0:

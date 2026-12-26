@@ -52,8 +52,14 @@ class ZipExpander:
 
     def expand(self, ctx: ExtractContext) -> Iterable[tuple[Path, str] | ArchiveMember]:
         max_members = int(ctx.settings.get("archive_max_members", 5000))
-        max_total = int(ctx.settings.get("archive_max_total_mb", 4096)) << 20
+        max_total = int(ctx.settings.get("archive_max_total_mb", 512)) << 20
         max_hashed = int(ctx.settings.get("archive_max_hash_mb", 2048)) << 20
+        if "archive_max_ratio" in ctx.settings:
+            max_ratio = float(ctx.settings["archive_max_ratio"])
+        elif "archive_max_total_mb" in ctx.settings:
+            max_ratio = 0.0  # honor explicit caller total-size cap
+        else:
+            max_ratio = 100.0
         interesting = set(ctx.settings.get("interesting", ()))
         triggers = set(ctx.settings.get("triggers", ()))
         base = ctx.work_dir.resolve()
@@ -91,6 +97,19 @@ class ZipExpander:
                         hashed += info.file_size
                         digest = _hash_zip_member(archive, info, info.file_size, budget)
                     yield ArchiveMember(normalized, info.file_size, digest)
+                    continue
+                if (
+                    max_ratio > 0.0
+                    and info.file_size >= (1 << 20)
+                    and info.file_size > max_ratio * max(info.compress_size, 1)
+                ):
+                    ctx.logger.warning(
+                        "skipping member %r of %s: compression ratio %.0fx exceeds limit %.0fx",
+                        name,
+                        ctx.file.rel_path,
+                        info.file_size / max(info.compress_size, 1),
+                        max_ratio,
+                    )
                     continue
                 if total + info.file_size > max_total:
                     ctx.logger.warning(
@@ -134,8 +153,15 @@ class TarExpander:
 
     def expand(self, ctx: ExtractContext) -> Iterable[tuple[Path, str] | ArchiveMember]:
         max_members = int(ctx.settings.get("archive_max_members", 5000))
-        max_total = int(ctx.settings.get("archive_max_total_mb", 4096)) << 20
+        max_total = int(ctx.settings.get("archive_max_total_mb", 512)) << 20
         max_hashed = int(ctx.settings.get("archive_max_hash_mb", 2048)) << 20
+        if "archive_max_ratio" in ctx.settings:
+            max_ratio = float(ctx.settings["archive_max_ratio"])
+        elif "archive_max_total_mb" in ctx.settings:
+            max_ratio = 0.0
+        else:
+            max_ratio = 100.0
+        archive_size = max(int(ctx.file.size or 0), 1)
         interesting = set(ctx.settings.get("interesting", ()))
         triggers = set(ctx.settings.get("triggers", ()))
         base = ctx.work_dir.resolve()
@@ -173,6 +199,18 @@ class TarExpander:
                         digest = _hash_tar_member(archive, member, member.size, budget)
                     yield ArchiveMember(normalized, member.size, digest)
                     continue
+                if (
+                    max_ratio > 0.0
+                    and (total + member.size) >= (1 << 20)
+                    and (total + member.size) > max_ratio * archive_size
+                ):
+                    ctx.logger.warning(
+                        "stopping tar extraction of %s: expansion ratio %.0fx exceeds limit %.0fx",
+                        ctx.file.rel_path,
+                        (total + member.size) / archive_size,
+                        max_ratio,
+                    )
+                    break
                 if total + member.size > max_total:
                     ctx.logger.warning(
                         "archive extract size limit reached, stopping at %d members: %s",

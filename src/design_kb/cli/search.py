@@ -282,7 +282,7 @@ def register(app: typer.Typer) -> None:
         """Counts of what is in the library."""
         session: Session = ctx.obj
         try:
-            data = session.store().status()
+            data = session.store(require_existing=True).status()
         finally:
             session.close()
         if json_output:
@@ -652,15 +652,25 @@ def register(app: typer.Typer) -> None:
     def get(
         ctx: typer.Context,
         asset_id: Annotated[str, typer.Argument(help="Asset id from `dkb search`.")],
+        include_nda: Annotated[
+            bool,
+            typer.Option("--include-nda", help="Local CLI only: allow reading assets from roots marked --nda."),
+        ] = False,
         json_output: JsonFlag = False,
     ) -> None:
         """Show one asset in full. A design note (its id starts with "note:") is shown the same way."""
+        from ..service import get_asset_or_note
+
         session: Session = ctx.obj
         try:
-            if asset_id.startswith("note:"):
+            store = session.store(require_existing=True)
+            if asset_id.startswith("note:") and include_nda:
                 _show_note(session, asset_id[len("note:"):], json_output)
                 return
-            asset = session.store().get_asset(asset_id)
+            asset = get_asset_or_note(store, asset_id, include_nda=include_nda)
+            if asset_id.startswith("note:") and asset is not None:
+                _show_note(session, asset_id[len("note:"):], json_output)
+                return
         finally:
             session.close()
         if asset is None:

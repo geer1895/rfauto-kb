@@ -1031,10 +1031,15 @@ def search_dimensionless_analogs(
         f"WHERE {' AND '.join(where_clauses)}"
     )
 
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     rows = store.conn.execute(sql).fetchall()
     analogs: list[dict[str, Any]] = []
 
     for row in rows:
+        if str(row["asset_id"]) in nda_blocked:
+            continue
         data = dict(row)
         row_template = str(data.get("template") or "")
         tpl_match = bool(template and _family_matches(template, row_template))

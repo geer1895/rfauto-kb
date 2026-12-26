@@ -172,9 +172,9 @@ def _option_of(line: str) -> dict[str, Any] | None:
     return parse_option_line(line)
 
 
-def _finite(value: float) -> Any:
-    """A dB value fit for JSON. Infinity is written out, because JSON has no number for it."""
-    return value if math.isfinite(value) else ("inf" if value > 0 else "-inf")
+def _finite(value: float) -> float | None:
+    """A dB value fit for JSON; non-finite values become ``None`` (JSON null)."""
+    return value if math.isfinite(value) else None
 
 
 def _db(first: float, second: float, data_format: str) -> float:
@@ -450,6 +450,8 @@ def _second_pass_stream(parsed: dict[str, Any], info: TouchstoneInfo, np: Any) -
 
     point_iter, noise_rows = iter_points_1x(parsed, info)
     for at_hz, names, pairs in point_iter:
+        if not math.isfinite(at_hz) or at_hz < 0.0:
+            continue
         freq_recorded = at_hz / info.freq_multiplier if info.freq_multiplier else at_hz
         low = freq_recorded if low is None else min(low, freq_recorded)
         high = freq_recorded if high is None else max(high, freq_recorded)
@@ -532,6 +534,8 @@ def _touchstone_two(text: str, np: Any) -> dict[str, Any] | None:
         low = high = None
         points = 0
         for frequency, names, pairs in point_iter:
+            if not math.isfinite(frequency) or frequency < 0.0:
+                continue
             points += 1
             low = frequency if low is None else min(low, frequency)
             high = frequency if high is None else max(high, frequency)

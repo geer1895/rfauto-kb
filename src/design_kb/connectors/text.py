@@ -100,6 +100,48 @@ def _split_long(paragraph: str, max_chars: int) -> list[str]:
     return [part for part in parts if part]
 
 
+def _detect_bom_encoding(raw: bytes) -> tuple[str, int] | None:
+    """Return ``(codec, byte_width)`` if ``raw`` starts with a UTF-32/UTF-16 BOM."""
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return ("utf-32-le" if raw.startswith(b"\xff\xfe") else "utf-32-be", 4)
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return ("utf-16-le" if raw.startswith(b"\xff\xfe") else "utf-16-be", 2)
+    return None
+
+
+def _looks_binary(raw: bytes) -> bool:
+    """Reject raw binary blobs disguised with a text extension (e.g. ``.txt``).
+
+    Preserves UTF-16/UTF-32 BOM files, valid UTF-8, clean GB18030/Chinese text,
+    and text files containing only occasional stray NUL bytes.
+    """
+    if not raw:
+        return False
+    if _detect_bom_encoding(raw) is not None:
+        return False
+    sample = raw[:8192]
+    try:
+        sample.decode("utf-8")
+        return False
+    except UnicodeDecodeError:
+        pass
+    nul_ratio = sample.count(b"\x00") / max(1, len(sample))
+    if nul_ratio >= 0.10:
+        return True
+    try:
+        gb_text = sample.decode("gb18030")
+        ctrl = sum(1 for ch in gb_text if ord(ch) < 32 and ch not in "\t\n\r\f\v")
+        if ctrl == 0:
+            return False
+    except UnicodeDecodeError:
+        pass
+    decoded = sample.decode("utf-8", errors="replace")
+    bad = decoded.count("\ufffd") + sum(
+        1 for ch in decoded if ord(ch) < 32 and ch not in "\t\n\r\f\v"
+    )
+    return bad > 0 and (bad / max(1, len(decoded))) >= 0.25
+
+
 class TextConnector:
     id = "text"
     version = "3"
@@ -117,12 +159,31 @@ class TextConnector:
         if rec.size > byte_limit and rec.path is not None and rec.path.is_file():
             with open(rec.path, "rb") as handle:
                 head_raw = handle.read(HEAD_TAIL)
-                handle.seek(max(HEAD_TAIL, rec.size - HEAD_TAIL))
-                tail_raw = handle.read(HEAD_TAIL)
+                bom_info = _detect_bom_encoding(head_raw)
+                tail_pos = max(HEAD_TAIL, rec.size - HEAD_TAIL)
+                if bom_info is not None:
+                    codec, width = bom_info
+                    # Align tail seek offset to character code-unit boundary.
+                    rem = tail_pos % width
+                    if rem:
+                        tail_pos = max(width, tail_pos - rem)
+                    handle.seek(tail_pos)
+                    tail_raw = handle.read(HEAD_TAIL)
+                    usable = (len(tail_raw) // width) * width
+                    tail_raw = tail_raw[:usable]
+                else:
+                    if _looks_binary(head_raw):
+                        raise ValueError(f"binary content detected in text file {rec.name}; not indexed")
+                    handle.seek(tail_pos)
+                    tail_raw = handle.read(HEAD_TAIL)
+                    codec = "utf-8"
             from ..textutil import decode_text_bytes
 
             head_text = decode_text_bytes(head_raw, errors="replace").removeprefix("\ufeff")
-            tail_text = tail_raw.decode("utf-8", errors="replace")
+            if bom_info is not None:
+                tail_text = tail_raw.decode(codec, errors="replace")
+            else:
+                tail_text = decode_text_bytes(tail_raw, errors="replace").removeprefix("\ufeff")
             if not head_text.strip() and not tail_text.strip():
                 return
             oversized = True
@@ -132,6 +193,10 @@ class TextConnector:
             for marker, piece in (("head", head_text[:HEAD_TAIL]), ("tail", tail_text[-HEAD_TAIL:])):
                 blocks.extend((marker, path, body) for path, body in _sections(piece, is_markdown))
         else:
+            if rec.path is not None and rec.path.is_file():
+                raw_bytes = rec.path.read_bytes()
+                if _looks_binary(raw_bytes):
+                    raise ValueError(f"binary content detected in text file {rec.name}; not indexed")
             text = ctx.read_text().lstrip("\ufeff").strip()
             if not text:
                 return  # an empty extraction is not a success; the pipeline records it as such

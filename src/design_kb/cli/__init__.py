@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from typer.core import TyperGroup
 
 from ..cli_dedup import app as dedup_app
 from . import design, ingest, manage, search
@@ -20,7 +21,45 @@ from .common import (
     _print,
 )
 
+
+def _hoist_global_home(args: list[str]) -> list[str]:
+    """Allow global ``--home <path>`` or ``--home=<path>`` to appear after a subcommand."""
+    if not args or args[0].startswith("--"):
+        return args
+    hoisted: list[str] = []
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            rest.extend(args[i:])
+            break
+        if tok == "--home" and i + 1 < len(args):
+            hoisted.extend([tok, args[i + 1]])
+            i += 2
+            continue
+        if tok.startswith("--home="):
+            hoisted.append(tok)
+            i += 1
+            continue
+        rest.append(tok)
+        i += 1
+    # Only hoist when a subcommand token precedes --home (never break subcommand-local --home flags).
+    if not hoisted:
+        return args
+    sub = rest[0] if rest else ""
+    if sub in {"mcp", "serve"}:
+        return args
+    return [*hoisted, *rest]
+
+
+class _DKBGroup(TyperGroup):
+    def parse_args(self, ctx, args):  # type: ignore[override]
+        return super().parse_args(ctx, _hoist_global_home(list(args)))
+
+
 app = typer.Typer(
+    cls=_DKBGroup,
     no_args_is_help=True,
     add_completion=False,
     help="design-kb: a local knowledge base for engineering design files.",

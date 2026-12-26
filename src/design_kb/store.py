@@ -655,21 +655,21 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
         freq_range = _pick_field("freq_range_ghz")
         if isinstance(freq_range, (list, tuple)) and len(freq_range) >= 2:
             lo, hi = _finite_float(freq_range[0]), _finite_float(freq_range[1])
-            if lo is not None and hi is not None and hi >= lo:
+            if lo is not None and hi is not None and lo >= 0.0 and hi >= lo:
                 f_min_ghz, f_max_ghz = lo, hi
     if f_min_ghz is None:
         f_min_hz = _finite_float(_pick_field("f_min_hz"))
         f_max_hz = _finite_float(_pick_field("f_max_hz"))
-        if f_min_hz is not None and f_max_hz is not None and f_max_hz >= f_min_hz:
+        if f_min_hz is not None and f_max_hz is not None and f_min_hz >= 0.0 and f_max_hz >= f_min_hz:
             f_min_ghz = f_min_hz / 1e9
             f_max_ghz = f_max_hz / 1e9
     if f_min_ghz is None:
         f0 = _finite_float(_pick_field("f0_ghz"))
-        if f0 is not None:
+        if f0 is not None and f0 >= 0.0:
             f_min_ghz, f_max_ghz = f0, f0
 
     bw_pct: float | None = None
-    if f_min_ghz is not None and f_max_ghz is not None and f_max_ghz > f_min_ghz:
+    if f_min_ghz is not None and f_max_ghz is not None and f_min_ghz >= 0.0 and f_max_ghz > f_min_ghz:
         center = 0.5 * (f_min_ghz + f_max_ghz)
         if center > 0:
             bw_pct = 100.0 * (f_max_ghz - f_min_ghz) / center

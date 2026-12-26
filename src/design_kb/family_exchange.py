@@ -871,8 +871,13 @@ def run_hygiene_audit(
     quarantine: bool = False,
     contract_exe: str | Path | None = None,
     limit: int = 200,
+    include_nda: bool = False,
 ) -> dict[str, Any]:
     """Audit library files, convergence failures, coverage gaps, and optional physics checks."""
+    from .causal_graph import nda_asset_ids, nda_file_ids
+
+    nda_blocked = set() if include_nda else nda_asset_ids(store)
+    blocked_files = set() if include_nda else nda_file_ids(store)
     cap = max(1, min(int(limit), 1000))
     missing_or_corrupt: list[dict[str, Any]] = []
     convergence_failures: list[dict[str, Any]] = []
@@ -884,6 +889,8 @@ def run_hygiene_audit(
         (cap,),
     ).fetchall()
     for row in file_rows:
+        if str(row["file_id"]) in blocked_files:
+            continue
         missing_or_corrupt.append(
             {
                 "file_id": row["file_id"],
@@ -893,15 +900,17 @@ def run_hygiene_audit(
             }
         )
 
-    total_assets = int(store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0])
+    total_assets = int(store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]) - len(nda_blocked)
+    total_assets = max(0, total_assets)
     asset_rows = store.conn.execute(
         "SELECT asset_id, kind, title, fields_json, tags_json FROM assets ORDER BY created_at DESC LIMIT ?",
-        (cap,),
+        (cap + len(nda_blocked),),
     ).fetchall()
-    assets_scanned = len(asset_rows)
+    visible_rows = [r for r in asset_rows if str(r["asset_id"]) not in nda_blocked][:cap]
+    assets_scanned = len(visible_rows)
     truncated = total_assets > assets_scanned
     templates_seen: Counter[str] = Counter()
-    for row in asset_rows:
+    for row in visible_rows:
         aid = str(row["asset_id"])
         fields = json.loads(row["fields_json"] or "{}")
         if not isinstance(fields, Mapping):

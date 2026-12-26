@@ -142,14 +142,20 @@ def build_design_lineage(
         params,
     ).fetchall()
 
+    from .causal_graph import nda_asset_ids, nda_note_ids
+
+    nda_blocked = nda_asset_ids(store)
+    blocked_notes = nda_note_ids(store, nda_blocked)
     milestones: list[dict[str, Any]] = []
     collected_asset_ids: set[str] = set()
 
     for row in facet_rows:
+        aid = str(row["asset_id"])
+        if aid in nda_blocked:
+            continue
         row_tpl = str(row["template"] or "")
         if not _template_family_matches(row_tpl, tpl):
             continue
-        aid = str(row["asset_id"])
         collected_asset_ids.add(aid)
         kind = str(row["kind"] or "")
         tier = str(row["fidelity_tier"] or "")
@@ -199,6 +205,8 @@ def build_design_lineage(
             if not _template_family_matches(scope_tpl, tpl):
                 continue
             note_id = str(nrow["note_id"])
+            if note_id in blocked_notes:
+                continue
             ev_ids: list[str] = []
             if has_ev_table:
                 ev_rows = store.conn.execute(
@@ -256,6 +264,8 @@ def build_design_lineage(
                 seen_receipts.add(rid)
                 target_aid = str(rrow["target_asset_id"] or "")
                 source_aid = str(rrow["source_asset_id"] or "")
+                if target_aid in nda_blocked or source_aid in nda_blocked:
+                    continue
                 outcome = str(rrow["outcome"] or "")
                 note_txt = str(rrow["notes"] or "")
                 title = f"{outcome}: {note_txt}" if note_txt else outcome

@@ -253,16 +253,22 @@ def find_by_spec(
         allow_fake=allow_fake,
         include_unverified=include_unverified,
     )
+    from .causal_graph import nda_asset_ids
+    from .contract_bridge import is_contract_verified
+
+    nda_blocked = nda_asset_ids(store)
     if cand_ids is not None:
-        rows = _fetch_assets_by_ids(store, cand_ids)
+        rows = _fetch_assets_by_ids(store, [aid for aid in cand_ids if aid not in nda_blocked])
     else:
         marks = ",".join("?" * len(kept_kinds))
-        rows = store.conn.execute(
-            f"SELECT asset_id, kind, title, locator, fields_json FROM assets WHERE kind IN ({marks})",
-            kept_kinds,
-        ).fetchall()
-
-    from .contract_bridge import is_contract_verified
+        rows = [
+            r
+            for r in store.conn.execute(
+                f"SELECT asset_id, kind, title, locator, fields_json FROM assets WHERE kind IN ({marks})",
+                kept_kinds,
+            ).fetchall()
+            if str(r["asset_id"]) not in nda_blocked
+        ]
 
     matches: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     scanned = 0

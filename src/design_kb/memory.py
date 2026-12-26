@@ -522,6 +522,7 @@ def notes_for(
     band: tuple[float, float] | None = None,
     query: str | None = None,
     limit: int = 6,
+    include_nda: bool = False,
 ) -> list[dict[str, Any]]:
     """The approved notes that still take part, scoped and ranked for one question.
 
@@ -540,11 +541,18 @@ def notes_for(
     first. Every returned note carries its evidence with provenance (asset
     kind, title, files) so a reader can check it.
     """
+    blocked_notes: set[str] = set()
+    if not include_nda:
+        from .causal_graph import nda_asset_ids, nda_note_ids
+
+        blocked_notes = nda_note_ids(store, nda_asset_ids(store))
     kept: list[tuple[float, dict[str, Any]]] = []
     wanted = _normalize_tpl(template) if template else None
     words = _words(query)
     for note in store.list_notes(status="approved", retired=False, limit=100_000):
         if note["evidence_missing"]:
+            continue
+        if str(note.get("note_id") or "") in blocked_notes:
             continue
         if wanted and not _scope_matches(note["scope_template"], wanted):
             continue

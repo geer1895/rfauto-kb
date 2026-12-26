@@ -1070,11 +1070,33 @@ def explain_path(
 
 
 # ------------------------------------------------------------------- neighbours
-def neighbors(store: Store, seeds: Sequence[str], *, hops: int = 1, limit: int = 200) -> dict[str, Any]:
+def neighbors(
+    store: Store,
+    seeds: Sequence[str],
+    *,
+    hops: int = 1,
+    limit: int = 200,
+    include_nda: bool = False,
+) -> dict[str, Any]:
     """The graph around ``seeds``: nodes with kind and title, the edges among
     them, and any design notes in reach — what a CLI or MCP tool renders."""
     empty: dict[str, Any] = {"nodes": [], "edges": [], "notes": []}
-    seed_set = sorted({str(seed) for seed in seeds if str(seed)})
+    nda_blocked: set[str] = set()
+    blocked_notes: set[str] = set()
+    if not include_nda:
+        from .causal_graph import nda_asset_ids, nda_note_ids
+
+        nda_blocked = nda_asset_ids(store)
+        blocked_notes = nda_note_ids(store, nda_blocked)
+
+    def _is_blocked(node_id: str) -> bool:
+        if include_nda:
+            return False
+        if node_id.startswith(_NOTE_PREFIX):
+            return node_id[len(_NOTE_PREFIX):] in blocked_notes
+        return node_id in nda_blocked
+
+    seed_set = sorted({str(seed) for seed in seeds if str(seed) and not _is_blocked(str(seed))})
     if not seed_set or hops < 0 or limit <= 0:
         return empty
     why: dict[str, tuple[int, str]] = {seed: (0, "seed") for seed in seed_set}
@@ -1087,6 +1109,8 @@ def neighbors(store: Store, seeds: Sequence[str], *, hops: int = 1, limit: int =
         reached: list[str] = []
         for row in [*store.edges_from(frontier), *store.edges_to(frontier)]:
             src, dst, rel = row["src_id"], row["dst_id"], row["rel"]
+            if _is_blocked(src) or _is_blocked(dst):
+                continue
             found.setdefault((src, dst, rel), {
                 "src": src, "dst": dst, "rel": rel,
                 "weight": float(row["weight"]), "source_method": row["source_method"],

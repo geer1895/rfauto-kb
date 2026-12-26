@@ -39,7 +39,14 @@ def _template_matches(candidate: str, requested: str) -> bool:
     return False
 
 
-def _top_sensitivities(store: Store, template: str, limit: int = 8) -> list[dict[str, Any]]:
+def _top_sensitivities(
+    store: Store,
+    template: str,
+    limit: int = 8,
+    *,
+    nda_blocked: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    blocked = nda_blocked or set()
     rows = store.conn.execute(
         "SELECT asset_id, title, fields_json FROM assets WHERE kind = 'sensitivity_ranking' "
         "ORDER BY created_at DESC LIMIT 200"
@@ -47,6 +54,8 @@ def _top_sensitivities(store: Store, template: str, limit: int = 8) -> list[dict
     out: list[dict[str, Any]] = []
     seen_params: set[str] = set()
     for row in rows:
+        if str(row["asset_id"]) in blocked:
+            continue
         fields = _parse_json(row["fields_json"], {})
         ftpl = str(fields.get("template") or fields.get("template_family") or "").strip().lower()
         if not _template_matches(ftpl, template):
@@ -90,13 +99,22 @@ def _top_sensitivities(store: Store, template: str, limit: int = 8) -> list[dict
 MappingLike = dict
 
 
-def _matching_rules(store: Store, template: str, limit: int = 8) -> list[dict[str, Any]]:
+def _matching_rules(
+    store: Store,
+    template: str,
+    limit: int = 8,
+    *,
+    nda_blocked: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    blocked = nda_blocked or set()
     rows = store.conn.execute(
         "SELECT asset_id, title, fields_json FROM assets WHERE kind = 'rule' LIMIT 200"
     ).fetchall()
     tpl_low = template.strip().lower()
     out: list[dict[str, Any]] = []
     for row in rows:
+        if str(row["asset_id"]) in blocked:
+            continue
         fields = _parse_json(row["fields_json"], {})
         applicable = fields.get("applicable_models") or []
         app_low = [str(m).strip().lower() for m in applicable if m] if isinstance(applicable, list) else []
@@ -222,9 +240,13 @@ def _filter_card_facets(
     allow_fake: bool,
     real_solver_only: bool,
     include_unverified: bool,
+    nda_blocked: set[str] | None = None,
 ) -> list[dict[str, Any]]:
+    blocked = nda_blocked or set()
     out: list[dict[str, Any]] = []
     for row in rows:
+        if str(row.get("asset_id") or "") in blocked:
+            continue
         if not include_unverified and row.get("contract_verified") == 0:
             continue
         tier = str(row.get("fidelity_tier") or "").strip().lower()
@@ -251,8 +273,10 @@ def build_worked_case(
     max_chars: int = 12_000,
 ) -> dict[str, Any]:
     """Build a cited, token-budgeted Worked-Case Card for ``template``."""
+    from .causal_graph import nda_asset_ids
     from .diagnose import _pick_quote
 
+    nda_blocked = nda_asset_ids(store)
     tpl = template.strip()
     if not tpl:
         raise ValueError("template must not be empty")
@@ -271,6 +295,7 @@ def build_worked_case(
         allow_fake=allow_fake,
         real_solver_only=real_solver_only,
         include_unverified=include_unverified,
+        nda_blocked=nda_blocked,
     )
     if not good_facets:
         # Broaden to any non-failed recorded evaluations with cost/metrics, keeping contract & fake filters.
@@ -287,6 +312,7 @@ def build_worked_case(
             allow_fake=allow_fake,
             real_solver_only=real_solver_only,
             include_unverified=include_unverified,
+            nda_blocked=nda_blocked,
         )
         good_facets = [f for f in good_facets if f.get("feasible") != 0]
 
@@ -335,6 +361,7 @@ def build_worked_case(
         allow_fake=allow_fake,
         real_solver_only=real_solver_only,
         include_unverified=include_unverified,
+        nda_blocked=nda_blocked,
     )[:max_anti_patterns]
     anti_patterns = [
         {
@@ -352,9 +379,16 @@ def build_worked_case(
         for f in bad_raw
     ]
 
-    rules = _matching_rules(store, tpl, limit=8)
-    sensitivities = _top_sensitivities(store, tpl, limit=8)
-    notes_raw = store.list_notes(status="approved", scope_template=tpl, limit=10)
+    from .causal_graph import nda_note_ids
+
+    blocked_notes = nda_note_ids(store, nda_blocked)
+    rules = _matching_rules(store, tpl, limit=8, nda_blocked=nda_blocked)
+    sensitivities = _top_sensitivities(store, tpl, limit=8, nda_blocked=nda_blocked)
+    notes_raw = [
+        n
+        for n in store.list_notes(status="approved", scope_template=tpl, limit=10 + len(blocked_notes))
+        if str(n.get("note_id") or "") not in blocked_notes
+    ][:10]
     notes = [
         {
             "note_id": n["note_id"],
@@ -386,6 +420,7 @@ def build_worked_case(
             allow_fake=allow_fake,
             real_solver_only=real_solver_only,
             include_unverified=include_unverified,
+            nda_blocked=nda_blocked,
         )
         for f in extra_runs:
             rid = str(f.get("run_id") or "")
@@ -418,15 +453,16 @@ def build_worked_case(
         where_sql = " AND ".join(clauses)
         extra_pt_runs: list[str] = []
         for r in store.conn.execute(
-            f"SELECT run_id, COUNT(*) AS n, MIN(cost) AS best_cost, MAX(cost) AS max_cost "
-            f"FROM design_facets WHERE {where_sql} "
-            f"GROUP BY run_id HAVING n >= 2 AND max_cost > best_cost "
-            f"ORDER BY (max_cost - best_cost) DESC, best_cost ASC LIMIT 6",
+            f"SELECT asset_id, run_id, cost FROM design_facets WHERE {where_sql}",
             params,
         ).fetchall():
+            if str(r["asset_id"] or "") in nda_blocked:
+                continue
             rid = str(r["run_id"] or "")
-            if rid and rid not in run_ids:
+            if rid and rid not in run_ids and rid not in extra_pt_runs:
                 extra_pt_runs.append(rid)
+            if len(extra_pt_runs) >= 6:
+                break
         if extra_pt_runs:
             trajectories.extend(
                 _tuning_trajectories(

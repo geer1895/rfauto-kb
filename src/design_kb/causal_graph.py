@@ -128,6 +128,47 @@ def nda_asset_ids(store: Store) -> set[str]:
     return {str(row[0]) for row in rows if row and row[0]}
 
 
+def nda_file_ids(store: Store) -> set[str]:
+    """Return all ``file_id`` values belonging to any ``roots.nda = 1`` root (fail-closed)."""
+    rows = store.conn.execute(
+        """
+        SELECT DISTINCT f.file_id
+        FROM files f
+        JOIN roots r ON r.id = f.root_id
+        WHERE r.nda = 1
+        """
+    ).fetchall()
+    return {str(row[0]) for row in rows if row and row[0]}
+
+
+def nda_note_ids(store: Store, nda_blocked: set[str] | None = None) -> set[str]:
+    """Return all ``note_id`` values whose evidence references any NDA asset (fail-closed)."""
+    blocked = nda_asset_ids(store) if nda_blocked is None else nda_blocked
+    if not blocked:
+        return set()
+    if not _table_exists(store, "design_note_evidence"):
+        return set()
+    out: set[str] = set()
+    ids = sorted(blocked)
+    for start in range(0, len(ids), 400):
+        chunk = ids[start : start + 400]
+        marks = ",".join("?" * len(chunk))
+        rows = store.conn.execute(
+            f"SELECT DISTINCT note_id FROM design_note_evidence WHERE asset_id IN ({marks})",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            if row and row[0]:
+                out.add(str(row[0]))
+    return out
+
+
+def nda_root_names(store: Store) -> set[str]:
+    """Return all root names marked ``nda = 1`` (fail-closed)."""
+    rows = store.conn.execute("SELECT name FROM roots WHERE nda = 1").fetchall()
+    return {str(row[0]) for row in rows if row and row[0]}
+
+
 def _extract_template(fields: Mapping[str, Any]) -> str:
     for key in ("template_family", "template", "case", "model", "model_type"):
         val = str(fields.get(key) or "").strip()

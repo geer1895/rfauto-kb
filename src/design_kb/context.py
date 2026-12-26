@@ -186,6 +186,9 @@ def _origin(store: Store, asset_id: str) -> dict[str, Any]:
 
 
 def _known_templates_fast(store: Store) -> list[str]:
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     try:
         has_facet = store.conn.execute(
             "SELECT 1 FROM design_facets WHERE kind IN ('design_run', 'eval_point', 'template') LIMIT 1"
@@ -194,20 +197,21 @@ def _known_templates_fast(store: Store) -> list[str]:
         has_facet = None
     if has_facet is not None:
         return sorted({
-            str(row[0])
+            str(row[1])
             for row in store.conn.execute(
-                "SELECT DISTINCT template FROM design_facets "
+                "SELECT asset_id, template FROM design_facets "
                 "WHERE kind IN ('design_run', 'eval_point', 'template') AND template != ''"
             )
-            if row[0]
+            if row[1] and str(row[0]) not in nda_blocked
         })
     return sorted({
-        row[0]
+        row[1]
         for row in store.conn.execute(
-            "SELECT DISTINCT json_extract(fields_json, '$.template_family') FROM assets "
+            "SELECT asset_id, json_extract(fields_json, '$.template_family') FROM assets "
             "WHERE kind IN ('design_run', 'eval_point', 'template') "
             "AND json_extract(fields_json, '$.template_family') IS NOT NULL"
         )
+        if row[1] and str(row[0]) not in nda_blocked
     })
 
 
@@ -339,15 +343,22 @@ def design_note_items(
     query: str | None = None, limit: int = 3,
 ) -> list[dict[str, Any]]:
     """Pack items for the design notes that take part: what was learned, with the quotes it stands on."""
+    from .causal_graph import nda_asset_ids, nda_note_ids
     from .memory import notes_for
 
+    nda_blocked = nda_asset_ids(store)
+    blocked_notes = nda_note_ids(store, nda_blocked)
     if notes is None:
         band = (facets.f0_ghz, facets.f0_ghz) if facets is not None and facets.f0_ghz is not None else None
         notes = notes_for(store, template=facets.template if facets is not None else None, band=band,
-                          query=query, limit=limit)
+                          query=query, limit=limit + len(blocked_notes))
     out: list[dict[str, Any]] = []
     for order, note in enumerate(notes):
+        if str(note.get("note_id") or "") in blocked_notes:
+            continue
         out.append(_design_note_item(store, note, 2.4 - 0.05 * order))
+        if len(out) >= limit:
+            break
     return out
 
 
@@ -382,10 +393,17 @@ def _linked_items(
     uses, the trials and curves that come from it, the notes its evidence supports. A note is
     offered only where its scope applies, however it was reached.
     """
+    from .causal_graph import nda_asset_ids, nda_note_ids
     from .graph import ppr_expand
     from .memory import notes_for
 
-    applicable = {note["note_id"] for note in notes_for(store, template=template, limit=500)}
+    nda_blocked = nda_asset_ids(store)
+    blocked_notes = nda_note_ids(store, nda_blocked)
+    applicable = {
+        note["note_id"]
+        for note in notes_for(store, template=template, limit=500)
+        if note["note_id"] not in blocked_notes
+    }
 
     ids = {item["source"]["asset_id"] for item in items}
     seeds = [item["source"]["asset_id"] for item in items if item["kind"] in ("design_run", "rule", "sensitivity_ranking")][:5]
@@ -397,12 +415,17 @@ def _linked_items(
     out: list[dict[str, Any]] = []
     for reached in reached_all:
         node = reached["id"]
-        if node in ids or len(out) >= limit:
+        if node in ids or node in nda_blocked or len(out) >= limit:
             continue
         path = [{"id": step["id"], "rel": step["rel"]} for step in reached["path"]]
+        if any(step["id"] in nda_blocked for step in path):
+            continue
         score = 1.3 * (float(reached["score"]) / best) if best else 0.0
         if node.startswith("note:"):
-            note = store.get_note(node[len("note:"):])
+            nid = node[len("note:"):]
+            if nid in blocked_notes:
+                continue
+            note = store.get_note(nid)
             if note is None or note["note_id"] not in applicable or note["evidence_missing"]:
                 continue
             out.append(_design_note_item(store, note, score, reached_through=path))
@@ -426,6 +449,9 @@ def _linked_items(
 def _runs(store: Store, facets: Facets) -> list[dict[str, Any]]:
     if facets.real_only and facets.fake_only:
         return []
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     keys = ("run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "channel", "fidelity_tier",
             "cost", "verdict", "study", "commit", "campaign", "timestamp")
     promotions = store.promotions()
@@ -479,6 +505,8 @@ def _runs(store: Store, facets: Facets) -> list[dict[str, Any]]:
         run_rows = _fields(store, "design_run", keys)
     out = []
     for run in run_rows:
+        if str(run["asset_id"]) in nda_blocked:
+            continue
         if facets.template and run.get("template_family") != facets.template:
             continue
         if facets.substrate and substrate_key(facets.substrate) not in substrate_key(run.get("substrate")):
@@ -622,6 +650,9 @@ def _against_the_edge(pack: dict[str, Any]) -> str:
 
 def _family_refs(store: Store, template: str, limit: int = 8) -> list[dict[str, Any]]:
     """Pull rules, templates, and sensitivity rankings explicitly linked to ``template``."""
+    from .causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     tpl_low = template.lower()
     short_tok = tpl_low.split("_")[0]
     found: list[dict[str, Any]] = []
@@ -634,11 +665,12 @@ def _family_refs(store: Store, template: str, limit: int = 8) -> list[dict[str, 
             "AND lower(COALESCE(json_extract(fields_json, '$.template_family'), '')) = ?",
             (tpl_low,),
         ).fetchall()
+        if str(r[0]) not in nda_blocked
     ]
     if run_ids:
         for edge in store.edges_from(run_ids, rel="triggered_rule"):
             aid = edge["dst_id"]
-            if aid in seen_ids:
+            if aid in seen_ids or aid in nda_blocked:
                 continue
             asset = store.get_asset(aid)
             if asset is not None:
@@ -662,7 +694,7 @@ def _family_refs(store: Store, template: str, limit: int = 8) -> list[dict[str, 
             "SELECT asset_id FROM assets WHERE kind = ? LIMIT 100", (kind,)
         ).fetchall():
             aid = row[0]
-            if aid in seen_ids:
+            if aid in seen_ids or aid in nda_blocked:
                 continue
             asset = store.get_asset(aid)
             if asset is None:
@@ -717,8 +749,21 @@ def _text_item(store: Store, hit: dict[str, Any]) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ the links
-def neighborhood(store: Store, asset_id: str, *, hops: int = 1) -> dict[str, Any]:
+def neighborhood(
+    store: Store,
+    asset_id: str,
+    *,
+    hops: int = 1,
+    include_nda: bool = False,
+) -> dict[str, Any]:
     """What an asset is linked to, from the relations the library states."""
+    nda_blocked: set[str] = set()
+    if not include_nda:
+        from .causal_graph import nda_asset_ids
+
+        nda_blocked = nda_asset_ids(store)
+        if asset_id in nda_blocked:
+            raise ValueError(f"no such asset: {asset_id}")
     center = store.get_asset(asset_id)
     if center is None:
         raise ValueError(f"no such asset: {asset_id}")
@@ -728,6 +773,8 @@ def neighborhood(store: Store, asset_id: str, *, hops: int = 1) -> dict[str, Any
     edges: list[dict[str, str]] = []
 
     def add(other: dict[str, Any], relation: str, forward: bool = True) -> None:
+        if other["asset_id"] in nda_blocked:
+            return
         nodes[other["asset_id"]] = _node(other)
         edges.append({"from": asset_id if forward else other["asset_id"],
                       "to": other["asset_id"] if forward else asset_id, "relation": relation})

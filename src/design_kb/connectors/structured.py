@@ -23,6 +23,60 @@ from .rfauto_knowledge import _text
 
 _MAX_DATA_CHARS = 60_000
 _MAX_NODES = 100_000  # a document whose full walk costs more than this is summarised, not stored
+_MAX_JSON_DEPTH = 200  # SQLite json_extract fails past 1000 nesting levels; cap well below that
+
+
+def json_depth_error(text: str, max_depth: int = _MAX_JSON_DEPTH) -> str | None:
+    """Return an error message if JSON text nests deeper than ``max_depth``; else None.
+
+    Uses a single linear scan that skips string literals and escaped quotes so
+    hostile deeply nested inputs (e.g. ``"[" * 2000``) are rejected before parsing
+    or writing into SQLite ``assets.fields_json``.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                return f"JSON nested more than {max_depth} levels deep: not parsed"
+        elif ch in "}]":
+            if depth > 0:
+                depth -= 1
+    return None
+
+
+def container_depth_error(data: Any, max_depth: int = _MAX_JSON_DEPTH) -> str | None:
+    """Iterative container nesting depth guard matching ``max_depth``."""
+    stack: list[tuple[Any, int]] = [(data, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, dict):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                return f"nested more than {max_depth} levels deep: not stored"
+            for item in value.values():
+                if isinstance(item, (dict, list, tuple)):
+                    stack.append((item, next_depth))
+        elif isinstance(value, (list, tuple)):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                return f"nested more than {max_depth} levels deep: not stored"
+            for item in value:
+                if isinstance(item, (dict, list, tuple)):
+                    stack.append((item, next_depth))
+    return None
 
 
 def _decode_bytes(data: bytes) -> str:
@@ -37,7 +91,11 @@ def load_structured(path: Path) -> tuple[Any, str | None]:
     ext = path.suffix.lower()
     try:
         if ext == ".json":
-            return json.loads(_decode_bytes(path.read_bytes())), None
+            text = _decode_bytes(path.read_bytes())
+            deep = json_depth_error(text)
+            if deep:
+                return None, deep
+            return json.loads(text), None
         if ext in (".yaml", ".yml"):
             text = _decode_bytes(path.read_bytes())
             deep = yaml_depth_error(text)
@@ -100,9 +158,10 @@ class StructuredDataConnector:
             "top_keys": [str(key) for key in top][:300],
         }
         # Whole only when it is cheap to reach: a document whose walk explodes
-        # (aliases) or whose text runs long is summarised by its top keys.
+        # (aliases/cycles) or nests past _MAX_JSON_DEPTH or whose text runs long
+        # is summarised by its top keys.
         encoded: str | None = None
-        if walk_cost(data) <= _MAX_NODES:
+        if walk_cost(data) <= _MAX_NODES and container_depth_error(data) is None:
             try:
                 encoded = json.dumps(data, ensure_ascii=False, default=str)
             except (TypeError, ValueError):

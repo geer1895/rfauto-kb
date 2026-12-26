@@ -118,7 +118,7 @@ def test_touchstone_v2_lower_and_upper_matrix(tmp_path: Path) -> None:
 
     (asset,) = list(SParamFileConnector().extract(_ctx(p, tmp_path)))
     assert asset.fields["derived"]["n_noise_rows"] == 1
-    assert asset.fields["derived"]["quality"]["reciprocity_dev_db"] == "-inf"
+    assert asset.fields["derived"]["quality"]["reciprocity_dev_db"] is None
 
 
 def test_quality_supports_10_ports_and_incomplete_matrix() -> None:

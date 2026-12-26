@@ -156,7 +156,7 @@ def test_pairs_are_named_as_the_format_lists_them(tmp_path: Path) -> None:
     assert q["s11_bw_10db"] == {"low_hz": 1e9, "high_hz": 1e9, "span_hz": 0.0}
     assert q["s22_bw_10db"] == {"low_hz": 1e9, "high_hz": 2e9, "span_hz": 1e9}
     assert q["s33_bw_10db"] == {"low_hz": 1e9, "high_hz": 2e9, "span_hz": 1e9}
-    assert q["reciprocity_dev_db"] == "-inf" and q["reciprocity_at_hz"] == 1e9
+    assert q["reciprocity_dev_db"] is None and q["reciprocity_at_hz"] == 1e9
     if sparam_file._numpy() is not None:
         assert "max_singular_value" in q and q["max_singular_value"] < 1.0
 
@@ -206,7 +206,7 @@ def test_noise_rows_a_missing_format_and_a_recorded_zero_are_handled_without_gue
 
     # An off-diagonal recorded as exactly zero has no finite maximum: it is written out, not dropped or fudged.
     (hollow,) = read(written(tmp_path / "hollow.s2p", "# GHZ S RI R 50\n1.0  0.1 0  0 0  0.01 0  0.2 0\n"), tmp_path)
-    assert hollow.fields["derived"]["s21"] == {"max_db": "-inf", "f_at_max_hz": 1e9}
+    assert hollow.fields["derived"]["s21"] == {"max_db": None, "f_at_max_hz": 1e9}
     assert hollow.fields["derived"]["s12"] == {"max_db": -40.0, "f_at_max_hz": 1e9}
     json.dumps(hollow.fields, allow_nan=False)
 
@@ -232,7 +232,7 @@ def test_touchstone_two_is_read_for_what_it_states(tmp_path: Path) -> None:
     }
     # The rows of [Network Data] were assembled and walked like 1.x data, with DB+angle complex conversion.
     q = dut.fields["derived"]["quality"]
-    assert q["reciprocity_dev_db"] == "-inf" and q["reciprocity_at_hz"] == 1e9
+    assert q["reciprocity_dev_db"] is None and q["reciprocity_at_hz"] == 1e9
     if sparam_file._numpy() is not None:
         assert q["max_singular_value"] == pytest.approx(2.0, abs=1e-6)
     assert dut.fields["n_points_recorded"] == 2
@@ -431,7 +431,7 @@ def test_a_sparse_or_truncated_touchstone_two_is_counted_not_invented(tmp_path: 
     assert cut.fields["n_points"] == 3  # what the header states
     assert cut.fields["derived"]["n_data_rows"] == 1  # only one row held numbers
     assert cut.fields["n_points_recorded"] == 1  # the row of words is skipped, the rest stands
-    assert cut.fields["derived"]["quality"]["reciprocity_dev_db"] == "-inf"  # S21 and S12 are equal
+    assert cut.fields["derived"]["quality"]["reciprocity_dev_db"] is None  # S21 and S12 are equal
     assert cut.fields["derived"]["quality"]["max_singular_value"] == 0.8
     json.dumps(cut.fields, allow_nan=False)
 
