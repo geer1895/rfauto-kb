@@ -20,11 +20,11 @@ dkb --home /path/to/lib models doctor
 dkb demo --folder /path/to/demo
 
 # Scan / read single file (source root is never modified)
-dkb --home /path/to/lib scan
+dkb --home /path/to/lib scan [--fast] [--ocr|--no-ocr] [--workers N]
 dkb --home /path/to/lib read ROOT REL_PATH [--force] [--allow-aedt]
 
-# Retrieval & design tools (JSON-first for agents)
-dkb --home /path/to/lib search "wilkinson 2.4GHz" --json
+# Retrieval & design tools (JSON-first for agents; --include-nda is local CLI only, never MCP/Web/federated)
+dkb --home /path/to/lib search "wilkinson 2.4GHz" [--include-nda] --json
 dkb --home /path/to/lib case wilkinson_power_divider --json
 dkb --home /path/to/lib accelerate wilkinson_power_divider --json
 dkb --home /path/to/lib jacobian wilkinson_power_divider [--adjoint-gradients g.json] --json

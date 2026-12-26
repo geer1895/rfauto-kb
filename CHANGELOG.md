@@ -21,6 +21,13 @@ Contract `§50 C-100KB-CAM-SURVEY`: keeps SQLite **`SCHEMA_VERSION = 15`**, mand
   - Skips standalone EM solver scratch folders (`*.aedtresults`, `*.hfssresults`, `*.maxwellresults`, `*.q3dresults`) outside trigger-owned run trees (preserving `rfauto_run` `folders_not_listed` / `ignored` accounting) and nested `.rf_kb`/`.design-kb` cache dirs.
   - Raised streaming static `.aedt` parser limit `STATIC_MAX_MB` from `32` to `128`.
   - Disambiguates TypeScript `.ts` source files from invalid Touchstone 2.0 `.ts` files, indexing TS files as searchable `Level.PARSED` `script` assets while keeping non-TS garbage as `Level.CATALOG`.
+- **Feature-Freeze Polish (`cli/ingest.py`, `cli_dedup.py`, `pipeline.py`, `connectors/pdf.py`, `waveforms.py`, `waveform_features.py`, `search.py`, `service.py`, `cli/search.py`)**:
+  - Added `dkb scan --fast` (disables OCR for that scan and uses `min(4, os.cpu_count() or 1)` workers when `--workers` is 1) and `--ocr`/`--no-ocr` override while preserving `IngestSettings.ocr = True` default.
+  - Lazy-imported `connectors`/`pipeline` inside `cli/ingest.py` commands and `dedup` inside `cli_dedup.py` commands to cut CLI cold-start latency.
+  - Excluded editor/agent noise folders (`.zcode`, `.cursor`, `.vscode`, `.idea`) in `pipeline.py:dir_excluded`.
+  - Extended `connectors/pdf.py` `_rich()` with thin horizontal filled-rectangle booktabs detection (`explicit_horizontal_lines`) and `_extract_caption_anchored_table()` fallback for unruled/rect-ruled tables directly under `TABLE` captions.
+  - Threaded `exclude_nda: bool = True` through `search_by_mask`, `search_by_curve`, `search_by_normalized_shape`, `search_by_features`, and `waveform_search`; added local-CLI-only `--include-nda` (refused with `--attach-lib`, bypasses daemon) and zero-hit `nda_roots_excluded` hints on `dkb search` and `dkb wave-search` while keeping MCP/Web/export/federation 100% fail-closed.
+  - Added `_collapse_archive_duplicate_hits()` in `search.py` (with `duplicate_archive_copies_folded` counter) to fold archive-nested hits matching a non-archive `(content_sha256, kind, locator)` primary hit.
 
 ## 0.9.0 - 2026-12-25
 

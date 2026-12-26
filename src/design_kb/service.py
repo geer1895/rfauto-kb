@@ -68,6 +68,11 @@ def summarize(hit: dict[str, Any]) -> dict[str, Any]:
         **({"graph": hit["graph"]} if "graph" in hit else {}),  # how the relations led to it
         # Other assets the near-duplicate pass found to be copies of this one, folded behind it.
         **({"copies": hit["copies"], "copy_count": hit["copy_count"]} if "copy_count" in hit else {}),
+        **(
+            {"duplicate_archive_copies_folded": hit["duplicate_archive_copies_folded"]}
+            if "duplicate_archive_copies_folded" in hit
+            else {}
+        ),
         **({"evidence": hit["evidence"]} if hit["kind"] == "design_note" else {}),
         "files": files,
         "fields": fields,
@@ -926,6 +931,7 @@ def waveform_search(
     n_ports: int | None = None,
     min_coverage: float = 0.8,
     allow_out_of_band: bool = False,
+    exclude_nda: bool = True,
     limit: int = 20,
 ) -> dict[str, Any]:
     """Search indexed S-parameter waveform signatures by mask, curve, or normalized shape."""
@@ -942,6 +948,7 @@ def waveform_search(
                 bw_ghz=bw_ghz,
                 kind=kind,
                 n_ports=n_ports,
+                exclude_nda=exclude_nda,
                 limit=limit,
             )
             return {
@@ -961,6 +968,7 @@ def waveform_search(
             s21_db=s21_db,
             kind=kind,
             n_ports=n_ports,
+            exclude_nda=exclude_nda,
             limit=limit,
         )
         return {"mode": "curve", "kind": kind, "total": len(hits), "hits": hits}
@@ -980,6 +988,7 @@ def waveform_search(
         reactance_sign=reactance_sign,
         gamma_target=gamma_target,
         gamma_radius=gamma_radius,
+        exclude_nda=exclude_nda,
         limit=limit,
     )
     return {

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -11,8 +13,6 @@ import typer
 
 from .. import __version__
 from ..config import LibraryConfig, RootConfig
-from ..connectors import default_registry
-from ..pipeline import Ingestor
 from .common import EMBED_KINDS, JsonFlag, Session, _emit, _n, _print
 
 
@@ -66,6 +66,8 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
             except sqlite3.OperationalError:
                 pass
             cfg = session.config()
+            from ..connectors import default_registry
+
             registry = default_registry(cfg.connectors_disabled)
             _print(
                 {
@@ -173,6 +175,17 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
             int,
             typer.Option("--workers", help="Parallel file extraction threads (1-8; SQLite writes stay on main thread)."),
         ] = 1,
+        fast: Annotated[
+            bool,
+            typer.Option(
+                "--fast",
+                help="Fast local scan: disables OCR and uses min(4, cpu_count) workers when --workers is 1.",
+            ),
+        ] = False,
+        ocr: Annotated[
+            bool | None,
+            typer.Option("--ocr/--no-ocr", help="Override [ingest].ocr for this scan only."),
+        ] = None,
         json_output: JsonFlag = False,
     ) -> None:
         """Scan roots and update the library. Interrupting and re-running is safe.
@@ -180,6 +193,9 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
         While a root is being scanned this process cannot create, change, rename or
         delete anything inside it, not even by accident through a connector.
         """
+        from ..connectors import default_registry
+        from ..pipeline import Ingestor
+
         session: Session = ctx.obj
         try:
             config = session.config()
@@ -197,12 +213,20 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
             if root is not None and config.root(root) is None:
                 typer.secho(f"unknown root: {root}", err=True)
                 raise typer.Exit(code=1)
+            ingest_cfg = config.ingest
+            if ocr is not None:
+                ingest_cfg = replace(ingest_cfg, ocr=ocr)
+            elif fast:
+                ingest_cfg = replace(ingest_cfg, ocr=False)
+            eff_workers = min(4, os.cpu_count() or 1) if (fast and workers == 1) else workers
             targets = [config.root(root)] if root else config.roots
             store = session.store()
-            ingestor = Ingestor(store, registry, config.home, config.ingest, guard=not no_guard)
+            ingestor = Ingestor(store, registry, config.home, ingest_cfg, guard=not no_guard)
             reports = []
             for target in targets:
-                report = ingestor.scan(target, dry_run=dry_run, limit=limit, force=force, workers=workers)
+                report = ingestor.scan(
+                    target, dry_run=dry_run, limit=limit, force=force, workers=eff_workers
+                )
                 reports.append(report.to_dict())
                 if not json_output:
                     typer.echo(_format_scan(report.to_dict()), err=True)

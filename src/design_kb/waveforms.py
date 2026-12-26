@@ -1570,6 +1570,7 @@ def search_by_mask(
     reactance_sign: str | None = None,
     gamma_target: complex | Sequence[float] | dict[str, float] | None = None,
     gamma_radius: float | None = None,
+    exclude_nda: bool = True,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Rank stored waveforms against an S-parameter specification mask.
@@ -1635,7 +1636,7 @@ def search_by_mask(
     np = _get_numpy()
     from .causal_graph import nda_asset_ids
 
-    nda_blocked = nda_asset_ids(store)
+    nda_blocked = nda_asset_ids(store) if exclude_nda else set()
     rows = _query_all_candidates(store, n_ports) if scale_invariant else _query_candidates(store, lo, hi, n_ports)
     results: list[dict[str, Any]] = []
 
@@ -1946,6 +1947,7 @@ def search_by_curve(
     phase_weight: float = 0.25,
     kind: str = "similar",
     n_ports: int | None = None,
+    exclude_nda: bool = True,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Search stored waveforms by L2/RMSE similarity to a query curve.
@@ -2006,7 +2008,7 @@ def search_by_curve(
     np = _get_numpy()
     from .causal_graph import nda_asset_ids
 
-    nda_blocked = nda_asset_ids(store)
+    nda_blocked = nda_asset_ids(store) if exclude_nda else set()
     rows = _query_candidates(store, q_min_ghz, q_max_ghz, n_ports)
     results: list[dict[str, Any]] = []
 
@@ -2185,6 +2187,7 @@ def search_by_normalized_shape(
     bw_ghz: float | None = None,
     n_ports: int | None = None,
     kind: str = "similar",
+    exclude_nda: bool = True,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Cross-band waveform shape search using normalized frequency ``u = (f - f0) / BW``.
@@ -2241,7 +2244,7 @@ def search_by_normalized_shape(
     np = _get_numpy()
     from .causal_graph import nda_asset_ids
 
-    nda_blocked = nda_asset_ids(store)
+    nda_blocked = nda_asset_ids(store) if exclude_nda else set()
     results: list[dict[str, Any]] = []
     primary_ch = "s11_db" if "s11_db" in query_channels else "s21_db"
     q_f0_rep = query_channels[primary_ch][3]

@@ -1195,6 +1195,142 @@ def _normalize_booktabs_rows(rows: list[list[Any]]) -> list[list[str]]:
     return expanded
 
 
+def _extract_caption_anchored_table(
+    sheet: Any,
+    page: Page,
+    cap_line: Line,
+    existing_boxes: list[tuple[float, float, float, float]],
+) -> tuple[tuple[float, float, float, float], list[list[str]]] | None:
+    """Reconstruct an unruled/rect-ruled table positioned directly beneath a TABLE caption."""
+    c_left, c_bot, c_right, c_top = cap_line.box
+    # Skip if caption is already within CAPTION_REACH of an extracted table.
+    for box in existing_boxes:
+        if c_right >= box[0] - 20.0 and c_left <= box[2] + 20.0:
+            gap = max(box[1] - c_top, c_bot - box[3], 0.0)
+            if gap <= CAPTION_REACH:
+                return None
+
+    y0 = max(0.0, page.height - c_bot - 1.0)
+    y1 = min(float(sheet.height), y0 + 380.0)
+    if y1 - y0 < 16.0:
+        return None
+
+    # Constrain crop horizontally to one column when caption sits cleanly in a 2-column half.
+    mid_x = page.width * 0.5
+    if (c_right - c_left) < 0.55 * page.width:
+        if c_right <= mid_x + 12.0:
+            x0, x1 = max(0.0, min(c_left, 20.0)), min(float(sheet.width), mid_x + 6.0)
+        elif c_left >= mid_x - 12.0:
+            x0, x1 = max(0.0, mid_x - 6.0), min(float(sheet.width), max(c_right, page.width - 20.0))
+        else:
+            x0, x1 = 0.0, float(sheet.width)
+    else:
+        x0, x1 = 0.0, float(sheet.width)
+
+    try:
+        cropped = sheet.crop((x0, y0, x1, y1))
+        words = cropped.extract_words(x_tolerance=2.0, y_tolerance=2.5, keep_blank_chars=False)
+    except Exception:
+        return None
+    if not words:
+        return None
+
+    words.sort(key=lambda w: (float(w["top"]), float(w["x0"])))
+    raw_rows: list[list[dict[str, Any]]] = []
+    for w in words:
+        w_top = float(w["top"])
+        if not raw_rows or abs(w_top - float(raw_rows[-1][0]["top"])) > 3.5:
+            raw_rows.append([w])
+        else:
+            raw_rows[-1].append(w)
+
+    kept_rows: list[list[dict[str, Any]]] = []
+    prev_bottom: float | None = None
+    for row_words in raw_rows:
+        row_words.sort(key=lambda w: float(w["x0"]))
+        line_text = clean_space(" ".join(str(w.get("text") or "") for w in row_words))
+        if not line_text:
+            continue
+        r_top = min(float(w["top"]) for w in row_words)
+        r_bot = max(float(w["bottom"]) for w in row_words)
+        if len(kept_rows) >= 3:
+            if _CAPTION.match(line_text) or _NUMBERED.match(line_text):
+                break
+            if len(line_text) > 75:
+                break
+            if prev_bottom is not None and (r_top - prev_bottom) > 28.0:
+                break
+        elif _CAPTION.match(line_text) and len(kept_rows) > 0:
+            break
+        kept_rows.append(row_words)
+        prev_bottom = r_bot
+
+    if len(kept_rows) < 3:
+        return None
+
+    # Compute x-coverage intervals across collected rows and split on uncovered gutters >= 7.0 pt.
+    spans = sorted(
+        (float(w["x0"]), float(w["x1"]))
+        for r in kept_rows
+        for w in r
+    )
+    merged: list[list[float]] = []
+    for sx0, sx1 in spans:
+        if not merged or sx0 > merged[-1][1] + 0.5:
+            merged.append([sx0, sx1])
+        else:
+            merged[-1][1] = max(merged[-1][1], sx1)
+
+    col_bounds: list[tuple[float, float]] = []
+    if len(merged) >= 2:
+        splits: list[float] = []
+        for idx in range(len(merged) - 1):
+            gap = merged[idx + 1][0] - merged[idx][1]
+            if gap >= 7.0:
+                splits.append(0.5 * (merged[idx][1] + merged[idx + 1][0]))
+        if splits:
+            edges = [x0 - 1.0, *splits, x1 + 1.0]
+            col_bounds = [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
+
+    ncols = len(col_bounds)
+    if not (2 <= ncols <= 12):
+        return None
+
+    table_rows: list[list[str]] = []
+    for row_words in kept_rows:
+        cells = [""] * ncols
+        for w in row_words:
+            wx_mid = 0.5 * (float(w["x0"]) + float(w["x1"]))
+            col_i = ncols - 1
+            for idx, (bx0, bx1) in enumerate(col_bounds):
+                if bx0 <= wx_mid < bx1:
+                    col_i = idx
+                    break
+            txt = str(w.get("text") or "").strip()
+            cells[col_i] = f"{cells[col_i]} {txt}".strip() if cells[col_i] else txt
+        if any(cells):
+            table_rows.append(cells)
+
+    if len(table_rows) < 3:
+        return None
+    all_cells = [c for r in table_rows for c in r]
+    non_empty = [c for c in all_cells if c]
+    if len(non_empty) < 0.50 * len(all_cells):
+        return None
+    lengths = sorted(len(c) for c in non_empty)
+    if lengths[len(lengths) // 2] > 55:
+        return None
+
+    tx0 = min(float(w["x0"]) for r in kept_rows for w in r)
+    tx1 = max(float(w["x1"]) for r in kept_rows for w in r)
+    ty0 = min(float(w["top"]) for r in kept_rows for w in r)
+    ty1 = max(float(w["bottom"]) for r in kept_rows for w in r)
+    box = (tx0, page.height - ty1, tx1, page.height - ty0)
+    if any(_overlap(box, known) > 0.5 for known in existing_boxes):
+        return None
+    return box, table_rows
+
+
 def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path: Path,
           ruled: bool,
           hmap: dict[int, tuple[list[str], list[tuple[float, list[str]]]]] | None = None
@@ -1213,9 +1349,23 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
                     try:
                         sheet = document.pages[page.number - 1]
                         found = [(table, False, False) for table in sheet.find_tables()]
-                        h_edges = getattr(sheet, "horizontal_edges", ()) or ()
+                        h_edges = list(getattr(sheet, "horizontal_edges", ()) or ())
+                        thin_rects = [
+                            rc for rc in (getattr(sheet, "rects", ()) or ())
+                            if 0.0 < abs(float(rc.get("bottom", 0.0)) - float(rc.get("top", 0.0))) <= 3.5
+                            and abs(float(rc.get("x1", 0.0)) - float(rc.get("x0", 0.0))) >= 28.0
+                        ]
+                        rect_ys = sorted({round(float(rc.get("top", 0.0)), 1) for rc in thin_rects})
                         if len(h_edges) >= 3:
                             for bt in sheet.find_tables(table_settings=_BOOKTABS):
+                                found.append((bt, True, True))
+                        if len(rect_ys) >= 2:
+                            bt_rect_cfg = {
+                                **_BOOKTABS,
+                                "horizontal_strategy": "explicit",
+                                "explicit_horizontal_lines": rect_ys,
+                            }
+                            for bt in sheet.find_tables(table_settings=bt_rect_cfg):
                                 found.append((bt, True, True))
                         if sum(line.gaps for line in page.lines) >= MIN_TABULAR_GAPS:
                             # Columns set with nothing drawn around them: found where the words line up.
@@ -1224,12 +1374,13 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
                         builder.note(f"tables on page {page.number} could not be read: {type(exc).__name__}")
                         continue
                     order = 0
+                    all_h_rules = [*h_edges, *thin_rects]
                     for table, unruled, is_booktabs in found:
                         x0, top, x1, bottom = table.bbox
                         if is_booktabs:
                             # Expand x-span to enclosing horizontal rules so rightmost header text is never clipped.
                             rx0, rx1 = x0, x1
-                            for e in h_edges:
+                            for e in all_h_rules:
                                 ey = float(e.get("top", 0.0))
                                 if top - 6.0 <= ey <= bottom + 6.0 and (float(e["x1"]) - float(e["x0"])) >= 0.6 * (x1 - x0):
                                     rx0 = min(rx0, float(e["x0"]))
@@ -1263,6 +1414,40 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
                                           caption=cap,
                                           fields=t_fields,
                                           heading_path=_heading_at(hmap, page.number, box[3]))
+                        tables += 1
+                    # Caption-anchored fallback for unruled / thin-rect tables missed by pdfplumber.
+                    existing = table_boxes.setdefault(page.number, [])
+                    for cap_line in page.lines:
+                        if cap_line.running or not _TABLE_CAPTION.match(cap_line.text):
+                            continue
+                        if len(cap_line.text) > 400:
+                            continue
+                        anchored = _extract_caption_anchored_table(sheet, page, cap_line, existing)
+                        if anchored is None:
+                            continue
+                        box, rows = anchored
+                        order += 1
+                        existing.append(box)
+                        cap_text = _expand_caption(page, cap_line, box)
+                        t_fields = {
+                            "bbox": [round(value, 1) for value in box],
+                            "ruled": False,
+                            "extraction": "caption_anchored",
+                        }
+                        t_sub = _extract_rf_substrate_specs(cap_text, rows)
+                        t_sp = _extract_rf_sparam_specs(cap_text, rows)
+                        if t_sub:
+                            t_fields["substrate_specs"] = t_sub
+                        if t_sp:
+                            t_fields["sparam_specs"] = t_sp
+                        builder.add_table(
+                            f"p{page.number}:t{order}",
+                            rows,
+                            page=page.number,
+                            caption=cap_text,
+                            fields=t_fields,
+                            heading_path=_heading_at(hmap, page.number, box[3]),
+                        )
                         tables += 1
         except Exception as exc:
             plumb_ok = False

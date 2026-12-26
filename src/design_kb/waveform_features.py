@@ -1279,6 +1279,7 @@ def search_by_features(
     gd_ripple_max_ns: float | None = None,
     tdr_peak_min_ps: float | None = None,
     tdr_peak_max_ps: float | None = None,
+    exclude_nda: bool = True,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Query ``waveform_features`` joined with ``assets`` and ``waveform_signatures``."""
@@ -1329,9 +1330,16 @@ def search_by_features(
         "ORDER BY (wf.s11_min_db IS NULL), wf.s11_min_db ASC, wf.asset_id ASC"
     )
     rows = store.conn.execute(sql, params).fetchall()
+    nda_blocked: set[str] = set()
+    if exclude_nda:
+        from .causal_graph import nda_asset_ids
+
+        nda_blocked = nda_asset_ids(store)
 
     results: list[dict[str, Any]] = []
     for row in rows:
+        if exclude_nda and str(row["asset_id"]) in nda_blocked:
+            continue
         if ph_target is not None:
             ph_val = _to_finite_float(row["phase_diff_deg"])
             if ph_val is None or _circular_dist_deg(ph_val, ph_target) > ph_tol:

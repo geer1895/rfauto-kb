@@ -8,13 +8,13 @@ any time, nothing else in the library changes.
 from __future__ import annotations
 
 import json
-from typing import Annotated, Any, Protocol
+from typing import TYPE_CHECKING, Annotated, Any, Protocol
 
 import typer
 
-from .config import LibraryConfig
-from .dedup import find_duplicates, mark_duplicates, report_text, report_to_dict
-from .store import Store
+if TYPE_CHECKING:
+    from .config import LibraryConfig
+    from .store import Store
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -85,6 +85,8 @@ def report(
 
     Reads the library; never writes.
     """
+    from .dedup import find_duplicates, report_text, report_to_dict
+
     session: _Session = ctx.obj
     agree, short = _settings(session, similarity, min_chars)
     store = session.store()
@@ -107,6 +109,8 @@ def mark(
 
     The ``near_duplicate_of`` relations are made again from what was written.
     """
+    from .dedup import find_duplicates, mark_duplicates
+
     session: _Session = ctx.obj
     agree, short = _settings(session, similarity, min_chars)
     store = session.store()

@@ -77,6 +77,7 @@ def is_within(child: Path, parent: Path) -> bool:
 
 _SOLVER_SCRATCH_SUFFIXES = (".aedtresults", ".hfssresults", ".maxwellresults", ".q3dresults")
 _KB_CACHE_DIRS = frozenset({".rf_kb", ".design-kb"})
+_TOOL_NOISE_DIRS = frozenset({".zcode", ".cursor", ".vscode", ".idea"})
 
 
 def dir_excluded(name: str, exclude_dirs: set[str]) -> bool:
@@ -84,8 +85,9 @@ def dir_excluded(name: str, exclude_dirs: set[str]) -> bool:
 
     Named folders, plus shapes that never hold anything worth indexing: any
     folder whose name ends in ``venv`` (a Python environment, however it is
-    spelled: ``.venv``, ``ci_venv``, ``build_venv``), ``site-packages``, and
-    nested design-kb cache folders (``.rf_kb``, ``.design-kb``).
+    spelled: ``.venv``, ``ci_venv``, ``build_venv``), ``site-packages``, nested
+    design-kb cache folders (``.rf_kb``, ``.design-kb``), and editor/agent noise
+    folders (``.zcode``, ``.cursor``, ``.vscode``, ``.idea``).
     """
     lowered = name.lower()
     return (
@@ -93,6 +95,7 @@ def dir_excluded(name: str, exclude_dirs: set[str]) -> bool:
         or lowered == "site-packages"
         or lowered.endswith("venv")
         or lowered in _KB_CACHE_DIRS
+        or lowered in _TOOL_NOISE_DIRS
     )
 
 

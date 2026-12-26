@@ -454,11 +454,22 @@ def register(app: typer.Typer) -> None:
             list[Path] | None,
             typer.Option("--attach-lib", help="Read-only peer library folder or sqlite DB for federated search. Repeatable."),
         ] = None,
+        include_nda: Annotated[
+            bool,
+            typer.Option(
+                "--include-nda",
+                help="Local CLI only: include roots marked --nda (refused with --attach-lib).",
+            ),
+        ] = False,
         json_output: JsonFlag = False,
     ) -> None:
         """Search the library. Uses hybrid word + vector ranking when vectors are available."""
         from ..search import hybrid_search
         from ..synonyms import load_library_synonyms
+
+        if include_nda and attach_lib:
+            typer.secho("--include-nda cannot be combined with --attach-lib.", err=True)
+            raise typer.Exit(code=2)
 
         session: Session = ctx.obj
         try:
@@ -471,7 +482,15 @@ def register(app: typer.Typer) -> None:
             linked: list[dict[str, Any]] = []
             xray: dict[str, Any] | None = None
             fed_meta: dict[str, Any] | None = None
-            if use_daemon and not explain and not sparse and not colbert and not attach_lib:
+            nda_roots_excluded = 0
+            if (
+                use_daemon
+                and not include_nda
+                and not explain
+                and not sparse
+                and not colbert
+                and not attach_lib
+            ):
                 from ..daemon import rpc_call
 
                 params: dict[str, Any] = {
@@ -512,6 +531,7 @@ def register(app: typer.Typer) -> None:
                     limit=limit,
                     offset=offset,
                     min_coverage=min_coverage,
+                    exclude_nda=not include_nda,
                 )
                 if attach_lib:
                     from ..federation import AttachedLibrarySpec
@@ -580,6 +600,9 @@ def register(app: typer.Typer) -> None:
                     from ..search import related_hits
 
                     linked = related_hits(store, hits, query, kinds=list(kind or []), roots=list(root or []))
+                if total == 0 and not include_nda:
+                    row_nda = store.conn.execute("SELECT COUNT(*) FROM roots WHERE nda != 0").fetchone()
+                    nda_roots_excluded = int(row_nda[0]) if row_nda else 0
         except (ValueError, RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=2) from exc
@@ -591,9 +614,16 @@ def register(app: typer.Typer) -> None:
                 payload["xray"] = xray
             if fed_meta is not None:
                 payload.update(fed_meta)
+            if nda_roots_excluded > 0:
+                payload["nda_roots_excluded"] = nda_roots_excluded
             _emit(payload, True)
             return
         typer.echo(f"{_n(total)} hit(s); showing {len(hits)}")
+        if nda_roots_excluded > 0:
+            typer.echo(
+                f"note: {nda_roots_excluded} NDA root(s) excluded by default; "
+                "pass --include-nda for local-only search."
+            )
         if xray is not None:
             stages = xray.get("stages_ms") or {}
             stage_str = ", ".join(f"{k}={v:.2f}ms" for k, v in stages.items()) if isinstance(stages, dict) else ""
@@ -926,6 +956,10 @@ def register(app: typer.Typer) -> None:
             float | None,
             typer.Option("--gamma-radius", help="Max Smith-chart distance |Gamma - Gamma_target|."),
         ] = None,
+        include_nda: Annotated[
+            bool,
+            typer.Option("--include-nda", help="Local CLI only: include waveforms from roots marked --nda."),
+        ] = False,
         limit: Annotated[int, typer.Option("--limit", help="Maximum matches to return.")] = 20,
         json_output: JsonFlag = False,
     ) -> None:
@@ -946,22 +980,25 @@ def register(app: typer.Typer) -> None:
         has_feature_flags = any(value is not None for value in feature_filters.values())
 
         session: Session = ctx.obj
+        nda_roots_excluded = 0
         try:
             if (gamma_re is None) != (gamma_im is None):
                 raise ValueError("--gamma-re and --gamma-im must be supplied together")
             gamma_target = (gamma_re, gamma_im) if (gamma_re is not None and gamma_im is not None) else None
             if has_feature_flags and curve_file is not None:
                 raise ValueError("cannot combine --curve-file with derived waveform feature flags")
+            store = session.store()
             if has_feature_flags:
                 result = search_waveforms_by_features(
-                    session.store(),
+                    store,
                     **feature_filters,
+                    exclude_nda=not include_nda,
                     limit=limit,
                 )
             elif curve_file is not None:
                 freqs_hz, s11_db, s21_db, detected_ports = _load_curve_file(curve_file)
                 result = waveform_search(
-                    session.store(),
+                    store,
                     query_freqs_hz=freqs_hz,
                     s11_db=s11_db,
                     s21_db=s21_db,
@@ -969,11 +1006,12 @@ def register(app: typer.Typer) -> None:
                     scale_invariant=scale_invariant,
                     kind=kind,
                     n_ports=ports if ports is not None else detected_ports,
+                    exclude_nda=not include_nda,
                     limit=limit,
                 )
             else:
                 result = waveform_search(
-                    session.store(),
+                    store,
                     f_min_ghz=f_min,
                     f_max_ghz=f_max,
                     s11_max_db=s11_max,
@@ -986,8 +1024,14 @@ def register(app: typer.Typer) -> None:
                     reactance_sign=reactance_sign,
                     gamma_target=gamma_target,
                     gamma_radius=gamma_radius,
+                    exclude_nda=not include_nda,
                     limit=limit,
                 )
+            if not (result.get("hits") or []) and not include_nda:
+                row_nda = store.conn.execute("SELECT COUNT(*) FROM roots WHERE nda != 0").fetchone()
+                nda_roots_excluded = int(row_nda[0]) if row_nda else 0
+                if nda_roots_excluded > 0:
+                    result["nda_roots_excluded"] = nda_roots_excluded
         except (ValueError, FileNotFoundError, OSError) as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=1 if has_feature_flags else 2) from exc
@@ -998,6 +1042,11 @@ def register(app: typer.Typer) -> None:
             return
         hits = result.get("hits") or []
         typer.echo(f"mode={result.get('mode')}  {len(hits)} hit(s)")
+        if nda_roots_excluded > 0:
+            typer.echo(
+                f"note: {nda_roots_excluded} NDA root(s) excluded by default; "
+                "pass --include-nda for local-only search."
+            )
         for idx, hit in enumerate(hits, start=1):
             if result.get("mode") == "curve":
                 score = hit.get("similarity", hit.get("rmse_db"))

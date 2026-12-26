@@ -1925,11 +1925,80 @@ def _mark_copies(store: Store, hits: list[dict[str, Any]], clusters: dict[str, s
     return hits
 
 
+def _collapse_archive_duplicate_hits(
+    store: Store, hits: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Fold archive-nested hits whose ``(content_sha256, kind, locator)`` matches a non-archive hit."""
+    if len(hits) < 2:
+        return hits
+    ids = [str(h["asset_id"]) for h in hits if not str(h["asset_id"]).startswith(_NOTE_PREFIX)]
+    if len(ids) < 2:
+        return hits
+    file_info: dict[str, list[tuple[str | None, str | None]]] = {}
+    has_any_archive = False
+    for start in range(0, len(ids), 500):
+        chunk = ids[start : start + 500]
+        marks = ",".join("?" * len(chunk))
+        for row in store.conn.execute(
+            "SELECT fa.asset_id, f.content_sha256, f.container "
+            "FROM file_assets fa "
+            "JOIN files f ON f.file_id = fa.file_id "
+            f"WHERE fa.asset_id IN ({marks}) AND f.status != 'missing'",
+            chunk,
+        ):
+            container = str(row["container"] or "").strip() or None
+            if container is not None:
+                has_any_archive = True
+            sha = str(row["content_sha256"] or "").strip() or None
+            file_info.setdefault(str(row["asset_id"]), []).append((sha, container))
+    if not has_any_archive:
+        return hits
+
+    primary_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    archive_only_ids: set[str] = set()
+    for hit in hits:
+        aid = str(hit["asset_id"])
+        entries = file_info.get(aid) or []
+        if not entries:
+            continue
+        is_archive_only = all(cont is not None for _sha, cont in entries)
+        if is_archive_only:
+            archive_only_ids.add(aid)
+            continue
+        for sha, cont in entries:
+            if cont is None and sha:
+                key = (sha, str(hit.get("kind") or ""), str(hit.get("locator") or ""))
+                primary_by_key.setdefault(key, hit)
+
+    if not archive_only_ids or not primary_by_key:
+        return hits
+
+    out: list[dict[str, Any]] = []
+    for hit in hits:
+        aid = str(hit["asset_id"])
+        if aid in archive_only_ids:
+            matched_primary: dict[str, Any] | None = None
+            for sha, _cont in file_info.get(aid) or []:
+                if not sha:
+                    continue
+                key = (sha, str(hit.get("kind") or ""), str(hit.get("locator") or ""))
+                if key in primary_by_key:
+                    matched_primary = primary_by_key[key]
+                    break
+            if matched_primary is not None:
+                matched_primary["duplicate_archive_copies_folded"] = (
+                    int(matched_primary.get("duplicate_archive_copies_folded") or 0) + 1
+                )
+                continue
+        out.append(hit)
+    return out
+
+
 def fold_copies(store: Store, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fold hits that are copies of one another, keeping the best ranked of each and saying so on it."""
     clusters = copy_clusters(store, [hit["asset_id"] for hit in hits])
     if not clusters:
-        return hits
+        return _collapse_archive_duplicate_hits(store, hits)
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for hit in hits:
@@ -1939,7 +2008,7 @@ def fold_copies(store: Store, hits: list[dict[str, Any]]) -> list[dict[str, Any]
                 continue
             seen.add(standing)
         out.append(hit)
-    return _mark_copies(store, out, clusters)
+    return _collapse_archive_duplicate_hits(store, _mark_copies(store, out, clusters))
 
 
 def _word_page(
@@ -3163,7 +3232,7 @@ def _hybrid_search_impl(
                 if rr_val is not None:
                     item["rerank_score"] = round(rr_val, 4)
                 combined.append(item)
-    combined = _mark_copies(store, combined, clusters)
+    combined = _collapse_archive_duplicate_hits(store, _mark_copies(store, combined, clusters))
 
     if _xray is not None:
         stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
