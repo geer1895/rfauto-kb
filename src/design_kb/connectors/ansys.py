@@ -34,7 +34,7 @@ from .catalog import catalog_draft, catalog_fields
 
 MAX_ARCHIVE_MEMBERS = 2000
 MAX_MEMBER_MB = 1024
-STATIC_MAX_MB = 32
+STATIC_MAX_MB = 128
 STATIC_MAX_ITEMS = 2000
 
 _DESIGN_TYPES = {

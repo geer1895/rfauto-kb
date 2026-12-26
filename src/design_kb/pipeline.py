@@ -75,15 +75,25 @@ def is_within(child: Path, parent: Path) -> bool:
         return False
 
 
+_SOLVER_SCRATCH_SUFFIXES = (".aedtresults", ".hfssresults", ".maxwellresults", ".q3dresults")
+_KB_CACHE_DIRS = frozenset({".rf_kb", ".design-kb"})
+
+
 def dir_excluded(name: str, exclude_dirs: set[str]) -> bool:
     """Whether a folder is skipped wholesale.
 
-    Named folders, plus two shapes that never hold anything worth indexing: any
+    Named folders, plus shapes that never hold anything worth indexing: any
     folder whose name ends in ``venv`` (a Python environment, however it is
-    spelled: ``.venv``, ``ci_venv``, ``build_venv``) and ``site-packages``.
+    spelled: ``.venv``, ``ci_venv``, ``build_venv``), ``site-packages``, and
+    nested design-kb cache folders (``.rf_kb``, ``.design-kb``).
     """
     lowered = name.lower()
-    return lowered in exclude_dirs or lowered == "site-packages" or lowered.endswith("venv")
+    return (
+        lowered in exclude_dirs
+        or lowered == "site-packages"
+        or lowered.endswith("venv")
+        or lowered in _KB_CACHE_DIRS
+    )
 
 
 def _any_parent_matches(posix: PurePosixPath, pattern: str, *, by_name: bool = False) -> bool:
@@ -160,11 +170,13 @@ def iter_dir(
 
     Files named in ``triggers`` go first within their folder, so a connector that
     owns a whole folder through one file sees the folder before anything else
-    touches it. Subfolders are walked after the folder's own files.
+    touches it. Subfolders are walked after the folder's own files. Standalone
+    EM solver scratch folders (``*.aedtresults``, etc.) outside trigger-owned
+    run trees are skipped wholesale.
     """
-    stack: list[tuple[Path, str]] = [(root, "")]
+    stack: list[tuple[Path, str, bool]] = [(root, "", False)]
     while stack:
-        directory, rel_dir = stack.pop()
+        directory, rel_dir, in_trigger = stack.pop()
         try:
             with os.scandir(directory) as entries:
                 listing = sorted(
@@ -188,10 +200,14 @@ def iter_dir(
             elif entry.is_file(follow_symlinks=False):
                 files.append((path, rel))
         names = tuple(path.name for path, _rel in files)
+        dir_has_trigger = in_trigger or any(name.lower() in triggers for name in names)
         for path, rel in files:
             yield path, rel, names
         # Reversed so that subdirectories are visited in name order (stack pops last first).
-        stack.extend(reversed(subdirs))
+        for sub_path, sub_rel in reversed(subdirs):
+            if not dir_has_trigger and sub_path.name.lower().endswith(_SOLVER_SCRATCH_SUFFIXES):
+                continue
+            stack.append((sub_path, sub_rel, dir_has_trigger))
 
 
 @dataclass

@@ -77,6 +77,65 @@ _BIAS_NAME = re.compile(
 )
 _NUM_WITH_UNIT = re.compile(r"^\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?)\s*(GHZ|MHZ|KHZ|HZ)?\s*$", re.IGNORECASE)
 _UNITS = {"HZ", "KHZ", "MHZ", "GHZ"}
+_TS_CODE_MARKER = re.compile(
+    r"(?m)^\s*(?:export\s+|import\s+|interface\s+|type\s+[A-Za-z_]\w*\s*=|"
+    r"(?:async\s+)?function\s+[A-Za-z_]\w*|class\s+[A-Za-z_]\w*|"
+    r"(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=\n]+)?=)"
+)
+_TS_DEF_PATTERN = re.compile(
+    r"\b(?:(?:async\s+)?function\s*\*?\s*(?P<function>[A-Za-z_$][\w$]*)"
+    r"|class\s+(?P<class>[A-Za-z_$][\w$]*)"
+    r"|interface\s+(?P<interface>[A-Za-z_$][\w$]*)"
+    r"|type\s+(?P<type>[A-Za-z_$][\w$]*)\s*="
+    r"|(?:const|let|var)\s+(?P<arrow_function>[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*"
+    r"(?:async\s*)?(?:function\b|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>))"
+)
+
+
+def _looks_like_typescript(text: str) -> bool:
+    """Return True when a non-Touchstone ``.ts`` file looks like TypeScript/JS source."""
+    stripped = text.lstrip()
+    if stripped.startswith(("//", "/*")):
+        return bool(_TS_CODE_MARKER.search(text) or any(tok in text for tok in ("=>", "{", ";")))
+    return bool(_TS_CODE_MARKER.search(text))
+
+
+def _typescript_draft(ctx: ExtractContext, text: str) -> AssetDraft:
+    """Emit a searchable Level.PARSED ``script`` draft for TypeScript ``.ts`` source files."""
+    rec = ctx.file
+    lines = text.splitlines()
+    defs: list[str] = []
+    comments: list[str] = []
+    for line in lines:
+        s = line.strip()
+        if s.startswith("//"):
+            body = s[2:].strip()
+            if body and len(comments) < MAX_COMMENTS:
+                comments.append(body[:240])
+            continue
+        for m in _TS_DEF_PATTERN.finditer(line):
+            for val in m.groupdict().values():
+                if val and val not in defs:
+                    defs.append(val)
+    searchable = "\n".join(dict.fromkeys([rec.name, *comments[:12], *defs[:120]]))
+    return AssetDraft(
+        kind="script",
+        title=rec.name,
+        locator="root",
+        text=searchable or rec.name,
+        fields={
+            **catalog_fields(rec),
+            "language": "typescript",
+            "n_lines": len(lines),
+            "n_definitions": len(defs),
+            "definitions": defs[:120],
+            "note": "disambiguated from Touchstone 2.0 (.ts): indexed as TypeScript source",
+        },
+        tags=["script", "typescript", "ts"],
+        level=Level.PARSED,
+        method="deterministic",
+        evidence={"text_sha256": text_hash(searchable or rec.name), "lines": len(lines)},
+    )
 
 
 def _is_touchstone_ext(ext: str) -> bool:
@@ -1324,6 +1383,9 @@ class SParamFileConnector:
             return
         parsed = {"ts": _touchstone_two, "mdf": _mdif}.get(ext, _citifile)(text, np)
         if parsed is None:
+            if ext == "ts" and _looks_like_typescript(text):
+                yield _typescript_draft(ctx, text)
+                return
             draft = catalog_draft(rec)
             draft.fields["note"] = f"not recognised as {_OTHER[ext]}: registered, not parsed"
             yield draft

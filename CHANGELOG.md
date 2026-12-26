@@ -17,6 +17,10 @@ Contract `§50 C-100KB-CAM-SURVEY`: keeps SQLite **`SCHEMA_VERSION = 15`**, mand
   - `OdbConnector`: stream-reads `matrix/matrix` (`<= 64 KB`, zero disk unpack) from `.tgz`/`.tar.gz`/`.zip` ODB++ archives to index layer names, `CONTEXT=BOARD`, `TYPE`, and dielectric thicknesses.
 - **Metric-Tagged Bitemporal Numeric Conflict Bucketing (`KB-2`, `bitemporal.py`)**: buckets `_extract_numeric_claims` and `_find_numeric_conflicts` by `(metric_tag, unit)` (`s11`, `s21`, `s12`, `s22`, `il`, `rl`, `iso`, `nf`, `gain`, `pae`, `p1db`, `imd3`, `w`, `gap`, `h`, `er`) so multi-metric sentences never trigger false conflicts.
 - **Laminate Material Metadata & Survey-to-Schematic Seed (`engineering_assets.py`, `datasheet_compare.py`, `prior_export.py`, `cli/design.py`)**: adds optional `foil_type` (`ED`/`RTF`/`HVLP`), `glass_style`, `solder_mask_er`, and `solder_mask_tan_delta` metadata (`SCHEMA_VERSION = 15` unchanged) plus provenance-cited `build_survey_and_schematic_seed()` (`build_prior_spec(..., include_schematic_seed=True)` and `dkb prior --format schematic-seed`, MCP `7/56` unchanged).
+- **Real-World Messy-Folder Hardening (`pipeline.py`, `connectors/ansys.py`, `connectors/sparam_file.py`)**:
+  - Skips standalone EM solver scratch folders (`*.aedtresults`, `*.hfssresults`, `*.maxwellresults`, `*.q3dresults`) outside trigger-owned run trees (preserving `rfauto_run` `folders_not_listed` / `ignored` accounting) and nested `.rf_kb`/`.design-kb` cache dirs.
+  - Raised streaming static `.aedt` parser limit `STATIC_MAX_MB` from `32` to `128`.
+  - Disambiguates TypeScript `.ts` source files from invalid Touchstone 2.0 `.ts` files, indexing TS files as searchable `Level.PARSED` `script` assets while keeping non-TS garbage as `Level.CATALOG`.
 
 ## 0.9.0 - 2026-12-25
 
