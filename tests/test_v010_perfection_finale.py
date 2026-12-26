@@ -225,45 +225,51 @@ def test_archive_duplicate_hits_folded_without_dedup_mark(tmp_path: Path) -> Non
         ing = Ingestor(store, default_registry(), home, cfg.ingest)
         ing.scan(cfg.roots[0], dry_run=False)
         hits, _total = run_search(store, SearchQuery(text="resonator coupling 4.75", limit=10))
-        # Verify archive member exists in files table alongside non-archive file.
+        # Confirm real archive member exists alongside the raw file.
         cont_rows = store.conn.execute(
             "SELECT COUNT(*) FROM files WHERE container IS NOT NULL AND container != ''"
         ).fetchone()[0]
         assert cont_rows >= 1
-        # If both landed in hits before folding, _collapse_archive_duplicate_hits folds the archive copy.
-        if hits:
-            from design_kb.search import fold_copies
+        assert hits
 
-            folded = fold_copies(store, hits)
-            # Confirm no archive-only hit duplicates a primary non-archive hit with same sha256/kind/locator.
-            assert len(folded) <= len(hits)
-            # Directly verify counter behavior when calling fold_copies on explicit raw + archive hit pair.
-            all_rows = store.conn.execute(
-                "SELECT fa.asset_id, a.kind, a.locator, f.container, f.content_sha256 "
-                "FROM file_assets fa "
-                "JOIN files f ON f.file_id = fa.file_id "
-                "JOIN assets a ON a.asset_id = fa.asset_id"
-            ).fetchall()
-            raw_pair = next((r for r in all_rows if not r["container"]), None)
-            arc_pair = next((r for r in all_rows if r["container"]), None)
-            if raw_pair and arc_pair and raw_pair["content_sha256"] == arc_pair["content_sha256"]:
-                synth = [
-                    {
-                        "asset_id": raw_pair["asset_id"],
-                        "kind": raw_pair["kind"],
-                        "locator": raw_pair["locator"],
-                        "score": 1.0,
-                    },
-                    {
-                        "asset_id": arc_pair["asset_id"],
-                        "kind": arc_pair["kind"],
-                        "locator": arc_pair["locator"],
-                        "score": 0.9,
-                    },
-                ]
-                out = fold_copies(store, synth)
-                assert len(out) == 1
-                assert out[0]["asset_id"] == raw_pair["asset_id"]
-                assert out[0]["duplicate_archive_copies_folded"] == 1
+        # Exercise _collapse_archive_duplicate_hits deterministically across Windows & Linux
+        # by inserting two distinct asset_ids linked to a non-archive file and an archive member
+        # sharing the same (content_sha256, kind, locator).
+        from design_kb.search import fold_copies
+
+        shared_sha = "a" * 64
+        root_row = store.conn.execute("SELECT id FROM roots LIMIT 1").fetchone()
+        root_id = str(root_row[0])
+        store.conn.execute(
+            "INSERT INTO files (file_id, root_id, rel_path, name, ext, size, mtime_ns, "
+            "content_sha256, container, depth, level, status, n_assets, scanned_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("fid_raw_syn", root_id, "syn_raw.txt", "syn_raw.txt", "txt", 10, 1, shared_sha, None, 0, 1, "ok", 1, "2026-01-01T00:00:00Z"),
+        )
+        store.conn.execute(
+            "INSERT INTO files (file_id, root_id, rel_path, name, ext, size, mtime_ns, "
+            "content_sha256, container, depth, level, status, n_assets, scanned_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("fid_arc_syn", root_id, "backup.zip::syn_copy.txt", "syn_copy.txt", "txt", 10, 1, shared_sha, "backup.zip", 1, 1, "ok", 1, "2026-01-01T00:00:00Z"),
+        )
+        for aid, fid in (("aid_raw_syn", "fid_raw_syn"), ("aid_arc_syn", "fid_arc_syn")):
+            store.conn.execute(
+                "INSERT INTO assets (asset_id, kind, title, text, fields_json, tags_json, locator, level, method, evidence_json, created_at) "
+                "VALUES (?, 'section', 'spec', 'body', '{}', '[]', 's1', 1, 'parser', '{}', '2026-01-01T00:00:00Z')",
+                (aid,),
+            )
+            store.conn.execute(
+                "INSERT INTO file_assets (file_id, asset_id, ordinal) VALUES (?, ?, 0)",
+                (fid, aid),
+            )
+        store.conn.commit()
+        synth = [
+            {"asset_id": "aid_raw_syn", "kind": "section", "locator": "s1", "score": 1.0},
+            {"asset_id": "aid_arc_syn", "kind": "section", "locator": "s1", "score": 0.9},
+        ]
+        out = fold_copies(store, synth)
+        assert len(out) == 1
+        assert out[0]["asset_id"] == "aid_raw_syn"
+        assert out[0]["duplicate_archive_copies_folded"] == 1
     finally:
         store.close()
