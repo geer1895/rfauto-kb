@@ -1,116 +1,157 @@
-# `rfauto-kb`（`design-kb`）：离线只读射频设计记忆库、结构化索引与引文先验检索技术白皮书
+# `rfauto-kb`（`design-kb`）技术说明：把杂乱的本地射频工程整理成可搜索的离线资料库
 
-**版本：** `0.10.0` · **协议：** Apache-2.0 · **技术栈：** Python 3.11+（仅 `typer` + `pyyaml` 核心依赖，SQLite WAL + FTS5 Schema v15） · **英文版：** [TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md)
+**版本：** `0.10.0` · **协议：** Apache-2.0 · **运行环境：** Python 3.11+（核心仅依赖 `typer` 和 `pyyaml`，单文件 SQLite WAL + FTS5） · **English:** [TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md)
 
-## 摘要
+## 这个工具解决什么问题
 
-`rfauto-kb`（包名 `design-kb`、命令行 `dkb`）把分散异构的射频/EDA 工程沉睡目录——Touchstone 扫频、静态 `.aedt`、KiCad/Gerber/Excellon/IPC-2581/ODB++ 制造文件、双栏 IEEE 期刊 PDF、器件手册与 `.rfpack.zip` 求解包——整理成单文件、纯离线、带出处引文的 SQLite 工程资料库。引擎严守仅 2 项核心依赖（`87` 个顶层模块、零运行期大模型），融合审计钩子只读写保护、`41` 个免许可连接器、L0–L4 渐进式索引、`BM25F` + 公式/双语同义词混合检索、尺度不变与史密斯区域波形检索、聚合前 NDA 隔离（`roots.nda = 1`，本地 CLI 可选 `--include-nda`）、极速扫描（`scan --fast`）以及面向前仿真的 `schematic-seed` 先验导出。本文简要归纳其 `v0.10.0` 封板版的实现细节、实测指标以及**成功经验、失败/证伪复盘与客观边界**。
+`rfauto-kb`（包名 `design-kb`，命令行 `dkb`）是一个装在你本机、完全离线的射频资料库工具。它专门帮你收拾那些散落在几十个文件夹里的历史工程——S 参数曲线（`.sNp` / `.ts`）、静态 `.aedt`、KiCad / Gerber / Excellon / IPC-2581 / ODB++ 制造文件、双栏 IEEE 论文 PDF、器件数据手册和 `.rfpack.zip` 求解包——整理进一个带出处页码的本地 SQLite 数据库，搜完直接告诉你答案来自哪个文件、哪一段。
+
+它只依赖 `typer` 和 `pyyaml` 两个基础包（`87` 个顶层模块，不装大模型也能跑），扫描时用系统审计钩子锁住源目录只读不写，默认挡住保密（NDA）目录防止外泄，并附带 `dkb scan --fast` 极速扫描、本地网页界面和给 AI 助手用的 MCP 工具。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../assets/kb-architecture-zh-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="../assets/kb-architecture-zh-light.svg" />
-    <img alt="rfauto-kb 工程知识库架构" src="../assets/kb-architecture-zh-light.svg" width="100%" />
+    <img alt="rfauto-kb 总体结构图" src="../assets/kb-architecture-zh-light.svg" width="100%" />
   </picture>
 </p>
-<p align="center"><em>图 1. <code>rfauto-kb</code>（v0.10.0）总体架构：只读守卫采集 41 类格式，写入单文件 SQLite WAL/FTS5 索引，向 CLI、Loop Bench 工作台与渐进式 MCP（默认 7 / 完整 56 工具）提供可溯源服务。</em></p>
+<p align="center"><em>图 1. <code>rfauto-kb</code>（v0.10.0）的整体结构：只读读取 41 类工程文件，存进单个本地 SQLite 数据库，再提供命令行检索、离线网页界面和按需展开的 MCP 工具（默认 7 个 / 完整 56 个）。</em></p>
 
 ---
 
-## 1. 问题定义与动机
+## 1. 为什么专门做这个工具
 
-历史射频/微波工程资产难以被真正复用，主要源于三类结构性障碍：
+实验室和研发团队硬盘里的老项目很难真正复用，原因通常就三个：
 
-1. **多格式异构碎片化**：关键信息散落在 S 参数曲线、嵌套 CAD 归档、制造文件（`Gerber`、`Excellon`、`IPC-2581`、`ODB++`）、表格型数据手册与双栏 IEEE 论文中，常规文本抽取会打乱基板参数与 `S11` 下标。
-2. **涉密隔离与零改动刚需**：真实工程目录常混放公开文献与受 NDA 保护的流片/客户资产，物理隔离实验室既不允许上传云端向量库，也不允许索引器改写源目录。
-3. **无引文幻觉与物理单位混杂**：朴素 RAG 常混入带外零重叠曲线（`coverage_ratio == 0`）、跨单位误报参数冲突，或编造无源出处的设计建议。
+1. **文件格式五花八门**：关键数据分散在 S 参数、CAD 工程、制造包（Gerber / Excellon / IPC-2581 / ODB++）、数据手册表格和双栏论文 PDF 里。用普通文本抽取器一扫，板材参数和 `S11` 下标全乱套。
+2. **不敢传云端，也不敢让工具乱改源文件**：真实的工程目录常常把公开论文和客户保密项目放一块儿，物理隔离的内网既不能连外部向量库，也不能容忍索引程序改写老工程。
+3. **普通 RAG 容易胡编**：搜曲线时经常混进频段根本不搭边的干扰结果，不同单位的数字会被误报成“冲突”，而且给出的参数建议常常找不到原始文件出处。
 
 ---
 
-## 2. 系统架构与核心方法
+## 2. 扫描与整理流程
 
-`rfauto-kb` 在每个已登记源根目录周围施加只读硬屏障，并按五级深度确定性抽取特征（图 2）。
+每次执行 `dkb scan`，程序都会先给源目录加上只读保护，再自动跳过占地方又没用的缓存目录，最后按五级深度把文件内容整理进一个 SQLite 库里：
 
 ```mermaid
 flowchart LR
-  SRC["只读源目录 (.sNp, .aedt, KiCad, Gerber, IPC-2581, PDF, .rfpack)"] --> GRD["审计钩子写保护 + 41 连接器 (L0-L4)"]
-  GRD --> DB["SQLite WAL + FTS5 Schema v15 (分面 / 波形 / 验证回执)"]
-  DB --> RET["BM25F + 公式/同义词归一化 + 尺度不变/史密斯波形检索"]
-  RET --> NDA["聚合前 NDA 隔离 (roots.nda = 1 Fail-Closed)"]
-  NDA --> OUT["带引文案例 / 先验 / schematic-seed / UI / MCP (7 或 56)"]
+  DIR["杂乱的历史工程目录<br/>(.sNp / .aedt / PCB / PDF / 手册)"] --> SKIP["① 只读保护 + 自动跳过无用缓存<br/>(*.aedtresults / .vscode / .idea 等)"]
+  SKIP --> PARSE["② 41 类免许可解析器<br/>识别表格、板材、波形、制造层信息"]
+  PARSE --> DB["③ 单个本地 SQLite 文件<br/>全文索引 + 数值参数 + 曲线特征 + 校验回执"]
+  DB --> USE["④ 随查随用<br/>命令行 / 离线网页 / 给 AI 用的 MCP"]
 ```
-<p align="center"><em>图 2. 只读采集、单文件 SQLite WAL/FTS5 渐进式索引、确定性混合检索、聚合前 NDA 隔离与可溯源输出流水线。</em></p>
+<p align="center"><em>图 2. 从杂乱工程文件夹到可搜索本地资料库的处理流程：源目录全程只读，缓存和编辑器目录自动跳过，缺了可选依赖时也只降级记录文件信息，不会中断整次扫描。</em></p>
 
-### 2.1 写保护采集与 41 个免许可连接器
-- **操作系统前硬拦截（`guard.py`、`process_guard.py`）**：Python 审计钩子在落盘前阻断对源根目录的任何写入；缺失 PDF/OCR/ONNX 可选包时自动优雅降级为 L0 登记，绝不中断扫描。
-- **制造文件与学术 PDF 加固**：
-  - **IEEE 双栏 PDF（`connectors/pdf.py`）**：XY-cut 分栏、下标合并（`ε_r`、`S_11`、`S_21`、`tan δ`）、识别罗马数字图题（`TABLE I/II/III`）、无竖线 booktabs 与细矩形/图题锚定表格兜底、保留同字号加粗标题，并结构化提取基板参数（`er`、`tan_delta`、`h_mm`）与 S 参数指标入 `design_facets`。
-  - **真实杂乱目录加固与极速扫描**：跳过独立 EM 求解缓存目录（`*.aedtresults`、`*.hfssresults`、`*.maxwellresults`、`*.q3dresults`）与编辑器/缓存目录（`.zcode`、`.cursor`、`.vscode`、`.idea`、`.rf_kb`、`.design-kb`）；静态 `.aedt` 解析上限提至 `128 MB`；区分 TypeScript `.ts` 与 Touchstone 2.0 `.ts`；新增 `dkb scan --fast`/`--ocr`/`--no-ocr`（保持 `IngestSettings.ocr = True` 默认）与 CLI 懒加载降低冷启动耗时。
-  - **PCB/CAM 制造交换（`pcb_exchange.py`、`ipc2581.py`）**：单遍 `IPC-2581` XML 解析与 `<Impedance>` 分面、Gerber RS-274X/X2 `G74/G75` 圆弧极值与光圈 mm 归一化、Excellon `G85`/背钻跨层解析及 ODB++ `matrix` 内存列表索引。
-  - **中性求解包**：安全校验路径穿越与 SHA-256 的 `.rfpack.zip`（`manifest.schema_version = "1.0"`），索引嵌套 `hb_receipt.metrics`、`load_pull_receipt`、`layout_ports` 与倒置 `d_*_dp` 梯度排行。
+### 2.1 五级解析深度（能读多少算多少，不硬撑）
 
-### 2.2 Schema v15 索引与确定性射频检索
-- **L0–L4 理解深度分级**：`L0` 文件指纹 → `L1` 确定性结构解析 → `L2` 受控工具副本读取 → `L3` 文档标题/表格/图注锚点 → `L4` 人工审核放行的抽取结果。
-- **零大模型混合检索**：加权 `BM25F`、`formula_normalizer`、75 组中英双语射频同义词、两阶段高 IDF FTS5 加速、`em_manifold_index` 9 维分桶剪枝（`O(Δ)` 增量）、`rational_fingerprint`（主极点/有载 `Q`/传输零点）与 Buckingham-Pi 色散缩尺（`Hammerstad-Jensen` + `Kirschning-Jansen`）。
-- **波形检索与物理差异**：默认过滤零重叠带外结果（`coverage_ratio <= 0.0` 仅在显式 `--allow-out-of-band` 时放行），支持频率/波长 `scale_invariant=True` 检索、史密斯复阻抗区域查询（`reactance_sign`、`gamma_target`、`gamma_radius`）、`compare-parts` `tradeoff_matrix`、`component_lineage` BFS 及按 `(metric_tag, unit)` 分桶的 `bitemporal.py` 冲突检测。
-
-### 2.3 NDA 安全先验、`schematic-seed` 与渐进式 MCP
-- **聚合前 NDA 隔离与本地专属开关**：在聚类、MAP-Elites 网格构建、波形/特征检索与 `negative_priors` 聚合*之前*排除 `roots.nda = 1`，同步根治跨项目泄漏与 `top_k` 饥饿。仅本地 CLI（`dkb search` / `dkb wave-search`）开放 `--include-nda`（禁止与 `--attach-lib` 联用，自动绕过 daemon），默认零命中时返回 `nda_roots_excluded` 提示；MCP/Web/导出/联邦各路径保持 100% fail-closed。同时折叠匹配非归档主项 `(content_sha256, kind, locator)` 的归档内副本（`duplicate_archive_copies_folded`）。
-- **调研与原理图种子（`prior_export.py`）**：`dkb prior --format schematic-seed` 输出带引文 FoM 权衡表、叠层/BOM 种子与 MAP-Elites 多样性热启动种子，全部派生字段均显式标注 `derived=True, not_a_solver_result=True`。
-- **渐进式 MCP 工具发现**：默认以 `compact`（`7` 工具）启动以节约智能体上下文，按需经 `dkb_discover_tools` 展开全部 `56` 工具（`--profile full`）。
-
-### 2.4 核心 Schema v15 表与连接器家族
-
-| 存储 / 连接器分组 | 代表格式 / 数据表 | 核心工程用途 |
-| :--- | :--- | :--- |
-| 全文与结构化分面 | `assets`、`fts_assets`、`design_facets` | 毫秒级混合 `BM25F` 与 SI 单位归一化 SQL 筛选 |
-| 波形与有理函数索引 | `waveform_signatures`、`rational_fingerprint` | 频带/掩模波形检索、频率缩尺不变与史密斯区域查询 |
-| 流形与验证回执 | `em_manifold_index`、`outcome_receipts`、`hyperedges` | 9 维分桶邻域检索与持久化 `validated_by` 血缘追踪 |
-| 电磁 / PCB / CAM 连接器 | `.sNp`、`.cti`、`.mdf`、静态 `.aedt`、KiCad、Gerber、Excellon、IPC-2581、ODB++ | 免许可确定性结构提取（`L1`），严守源目录零写入 |
-| 文献与中性求解包连接器 | IEEE PDF、Office、HTML、EPUB、`.rfpack.zip`（`v1.0`） | XY-cut 表格/基板抽取与 SHA-256 校验求解回执 |
+- **L0**：只记文件名、路径、大小和 SHA-256（比如未识别的二进制网格文件，或缺了 PDF 可选包时）。
+- **L1**：确定性直接解析（`.sNp`/`.cti`/`.mdf`、静态 `.aedt`、CSV/表格、网表、KiCad/Gerber/Excellon/IPC-2581/ODB++）。
+- **L2**：通过厂商工具读副本（仅在显式开启时用）。
+- **L3**：提取文档标题、章节、表格、图注和页码（PDF/DOCX/PPTX/HTML/EPUB）。
+- **L4**：经人工在 `dkb review` 里核对放行的抽取结果。
 
 ---
 
-## 3. 量化验证与基准测试
+## 3. 平时怎么用（附真实界面截图）
 
-| 评估维度 | 实测结果 | 说明 |
-| :--- | :--- | :--- |
-| 打包体量与架构约束 | **`2` 核心依赖**、**`87` 模块**、**`SCHEMA_VERSION = 15`** | 核心仅依赖 `typer` 与 `pyyaml` |
-| MCP 工具目录一致性 | **`compact 7` / `full 56 == 56 == 56`** | 服务端、文档与测试严格一致 |
-| BEIR 检索与拒答质量 | **`nDCG@10 = 1.0`**、**`abstention = 1.0`** | 不可回答查询零编造命中 |
-| 多格式目录摄取评测 | **`Recall@5 >= 0.95`**、**`MRR@5 >= 0.88`** | `0` 带外噪声泄漏、`0` NDA 泄漏 |
-| Gerber `G74` 圆弧极值验证 | **`200/200`** 随机象限圆弧通过 | 4 候选圆心与 `0°` 退化弧精确处理 |
-| 自动化测试套件 | **`1,351` Python 通过（`5` 跳过）**、**`19/19` JS** | 零营销禁用词，`secret_scan` 0 新命中 |
-| 真实杂乱工程目录冷扫（`--fast`） | **`139.30 s`**（对比 `274.29 s`，提速 **`1.97×`**） | `0` 失败、`25.43 MB` 库、`203` 波形、`635` 分面 |
-| Loop Bench 工作台（`dkb serve`） | 零外部 CDN、`Bench Dark` / `Lab Paper` | `ZH`/`EN`、6 步导览、14 词表、只读 WAL 池 |
+### 3.1 搜老笔记、数据手册和双栏论文 PDF
+
+- 针对射频术语做了 `75` 组中英同义词和公式/单位统一化，搜 `εr`、`er`、`介电常数` 或 `isolation resistor` 都能命中，并用 `BM25F` 混合数值筛选。
+- **双栏 IEEE PDF 专门加固**：用分栏阅读顺序避免左右栏串行，把被拆开的下标（`ε_r`、`S_11`、`S_21`、`tan δ`）拼回原样，识别罗马数字三线表（`TABLE I/II/III`）和无竖线表格，保留同字号加粗小节标题，并把板材参数（`er`、`tan_delta`、`h_mm`）和 S 参数指标直接抽进筛选字段。
+- **真实杂乱目录更快更稳**：自动跳过 `*.aedtresults`、`*.hfssresults`、`*.maxwellresults`、`*.q3dresults` 以及 `.zcode`、`.cursor`、`.vscode`、`.idea`、`.rf_kb`、`.design-kb`；静态 `.aedt` 解析上限提到 `128 MB`；能分清 TypeScript `.ts` 和 Touchstone 2.0 `.ts`；加上 `dkb scan --fast`（跳过耗时 OCR，默认行为不变）后冷扫描快了将近一倍。
+
+<p align="center">
+  <img alt="浅色主题下的资料库搜索界面" src="images/ui-search-light.png" width="100%" />
+</p>
+<p align="center"><em>图 3. 搜索界面（浅色纸面主题）：输入 <code>isolation resistor</code>，同时搜出手册段落和器件数据手册，每条结果都清楚标着来自哪个文件、哪一节。</em></p>
+
+### 3.2 按 S 参数曲线找相似老设计
+
+- 默认把频段完全不重叠（`coverage_ratio <= 0`）的带外干扰结果直接过滤掉，只有显式加 `--allow-out-of-band` 时才放出来。
+- 支持**按频段缩放找同类拓扑**（比如拿 5 GHz 的目标去参考 2.4 GHz 做得不错的功分器，并明确标出缩放倍数），也支持在 Smith 圆图上按感性/容性或目标反射系数区域筛曲线。
+
+<p align="center">
+  <img alt="深色主题下的 S 参数曲线对比与 Smith 圆图界面" src="images/ui-curves-dark.png" width="100%" />
+</p>
+<p align="center"><em>图 4. S 参数曲线视图（深色主题）：按目标频段（如 2.3–2.5 GHz）和回波损耗门限筛出历史曲线，右侧直接对照 Smith 圆图。</em></p>
+
+### 3.3 查历史调参规律与参数范围
+
+- 把同一模板过去跑过的记录整理成稳健参数范围（IQR）、经验敏感度、诊断规则和参数权衡表，支持用 `dkb prior --format schematic-seed` 导出带出处的参考种子。
+- **所有统计和建议都会标明 `derived=True`、`not_a_solver_result=True`**——清楚告诉你这是翻老账总结出来的参考，不是电磁仿真算出的新结果。
+
+<p align="center">
+  <img alt="深色主题下的调参诊断界面" src="images/ui-diagnose-dark.png" width="100%" />
+</p>
+<p align="center"><em>图 5. 调参诊断界面（深色主题）：输入现象（比如“2.4 GHz 功分器 S11 谐振频率偏高”），自动把相关诊断规则、历史敏感度和参数范围串在一起，并附带全部引文 ID。</em></p>
+
+### 3.4 制造文件支持与给 AI 用的精简 MCP 工具
+
+- **PCB/CAM 文件解析**：单遍读取 `IPC-2581` XML 并提取受控阻抗规则；精确计算 Gerber `G02/G03` 圆弧外包框、孔径毫米宽度和填充区；提取 Excellon 钻孔直径、槽孔和盲埋/背钻层跨；免解压读取 ODB++ `matrix` 文件列表；同时支持校验过路径穿越和 SHA-256 的 `.rfpack.zip`（`v1.0`）求解包。
+- **MCP 工具按需展开**：默认只给 AI 助手开放 `7` 个最常用的工具（`compact` 模式），避免一下塞进几十个工具占满上下文；需要深入操作时，再通过 `dkb_discover_tools` 展开全部 `56` 个工具。
+- **不同时间记下的参数冲突检测**：按（指标名、单位）分开比对，避免把“回波损耗 dB”和“插损 dB”误报成自相矛盾。
 
 ---
 
-## 4. 经验总结：成功路线与失败/证伪复盘
+## 4. 保密目录（NDA）是怎么挡住的
 
-### 4.1 已验证的成功经验
-1. **极简确定性内核**：在器件型号、公差、基板参数与可复现检索上，SQLite WAL + FTS5 + `BM25F` + 公式归一化比强制大模型/向量栈更准、更轻且完全离线。
-2. **渐进式 MCP 发现**：默认仅暴露 `7` 个高频工具、其余 `49` 个按需发现，显著降低智能体选错工具与上下文浪费。
-3. **聚合前 NDA 隔离**：把 `roots.nda = 1` 排除前移至聚合之前，同时封死侧信道泄漏与 `top_k` 被挤空的隐患。
-4. **严格派生标注**：所有统计摘要、缩尺建议与数据卫生遥测均标注 `derived=True` 与 `not_a_solver_result=True`，防止下游误作求解真值。
+很多实验室都会把公开论文和客户保密工程放在同一个资料库里。`rfauto-kb` 的做法很简单：**在任何统计、汇总、波形检索、网页展示和导出之前，先把标记为 `roots.nda = 1` 的目录直接挡在外面**。只有你在本机终端里明确敲 `--include-nda` 才允许查看（而且不能和联邦查询混用）。
 
-### 4.2 失败与被证伪路线复盘
+```mermaid
+flowchart TD
+  ROOT["已登记的源目录"] --> CHK{"这个目录标了<br/>保密（NDA）吗？"}
+  CHK -- "否（普通目录）" --> PUB["正常参与搜索、波形筛选、<br/>统计汇总、网页查看、MCP 和导出"]
+  CHK -- "是（NDA 保密目录）" --> GATE{"当前从哪里访问？"}
+  GATE -- "MCP / 网页界面 / 统计汇总 /<br/>导出文件 / 联邦查询" --> BLK["直接拦截（不参与计算、不返回统计）<br/>避免漏出内容或挤掉正常结果"]
+  GATE -- "本机命令行默认查询" --> HINT["默认不显示保密结果<br/>若 0 命中则提示 nda_roots_excluded"]
+  GATE -- "本机命令行显式加 --include-nda" --> LOC["仅在当前本地终端显示<br/>（禁止与 --attach-lib 联用）"]
+```
+<p align="center"><em>图 6. 保密目录的隔离规则。汇总之前就把保密数据剔除掉，既防止通过“总数量/均值”间接泄密，也避免保密文件占满前 <code>top_k</code> 个名额。</em></p>
 
-| 失败 / 证伪 / 裁剪路线 | 实测失效现象 | 最终替代方案 |
-| :--- | :--- | :--- |
-| 强制依赖稠密向量库与 LLM 运行时 | 离线安装臃肿、有外网风险且对精确射频型号召回脆弱 | 2 依赖 SQLite WAL + `BM25F` 核心，可选本地 ONNX `[vectors]` |
-| 默认一次性灌入全部 `56` 个 MCP 工具 | 挤占提示词预算并增加工具路由幻觉 | 默认 `compact`（`7` 工具）+ `dkb_discover_tools` 按需展开 |
-| 聚合后才过滤 NDA 资产 | 聚合统计泄漏受控边界，且容易饿死正常 `top_k` 结果 | 聚合前 fail-closed 执行 `roots.nda = 1` 隔离 |
-| 按行顺序抽取 PDF 且漏列 `pypdfium2` | 双栏表格错乱、`ε_r`/`S_11` 下标劈裂；单装 `.[docs]` 静默降 L0 | XY-cut 分栏、下标合并、booktabs 识别并补齐 `pypdfium2>=4` |
-| 仅靠端点算 Gerber 弧框与双遍解析 IPC-2581 | `G74` 圆弧外包框严重偏小；`48 MB` XML 内存翻倍 | 4 候选 `G74` 弧极值 + 合并单遍 `ipc2581.py`（`318 -> 116` 行） |
-| 放行 `coverage_ratio == 0` 与未分桶冲突报警 | `wave-search` 混入大量带外噪音；跨指标/单位误报冲突 | 默认丢弃零重叠 + `bitemporal.py` 按 `(metric_tag, unit)` 分桶 |
+另外，压缩包里如果存了一份和外部文件完全一模一样的副本（内容哈希、类型和定位完全一致），检索时会自动折叠，不让同一份文件刷屏。
 
 ---
 
-## 5. 功能封板成熟度、诚实边界与深度文档索引
+## 5. 实测数据一览
 
-- **项目状态 — 功能完备封板（`v0.10.0`，维护模式）**：作为本地只读射频工程记忆库与先验检索底座，核心功能已经完备成熟；后续基本不再进行大功能扩展，仅做 Bug 修复与兼容性维护。
-- **纯规则 PDF 解析的客观天花板**：基于 `pdfplumber` + 细水平矩形 + 图题锚定的纯规则方案适用于规范原生矢量表格，无法可靠解析截图表格、扫描件与多层复杂合并单元格。如有重度文献表格解析需求，建议直接启用仓内已预留的可选 `docling` 视觉版面后端。
-- **绝不充当物理引擎或裁判**：`rfauto-kb` 不计算电磁场也不下发健康结论（`sparam-hygiene` 显式标 `is_health_verdict=False`）；物理无源/互易裁决统一归口 `rfauto-contract`。
-- **零默认外联与只读插件**：零云端上传、零自动下载模型权重、零反向 `import rfauto`；家族插件以 `?mode=ro` 只读挂载，绝不静默创建用户目录。
+| 测试项目 | 实测结果 | 说明 |
+| :--- | :--- | :--- |
+| 安装体量与结构 | **`2` 个核心依赖**、**`87` 个模块**、`SCHEMA_VERSION = 15` | 核心只装 `typer` 和 `pyyaml` |
+| MCP 工具数量一致性 | **`compact 7` / `full 56 == 56 == 56`** | 服务端、文档与测试完全对齐 |
+| 检索与拒答评测 | **`nDCG@10 = 1.0`**、**`abstention = 1.0`** | 资料库里没有答案的问题不乱编命中 |
+| 多格式目录评测 | **`Recall@5 >= 0.95`**、**`MRR@5 >= 0.88`** | `0` 条带外噪声混入，`0` 条保密泄漏 |
+| Gerber 圆弧边界验证 | **`200/200`** 随机象限圆弧通过 | 正确处理 4 个候选圆心与退化弧 |
+| 自动化测试 | **`1,351` 项 Python 通过（`5` 跳过）**、`19/19` JS | 无禁用营销词，脱敏扫描 `0` 新增命中 |
+| 真实杂乱目录冷扫描（`--fast`） | **`139.30 s`**（原 `274.29 s`，快 **`1.97×`**） | `0` 报错，库大小 `25.43 MB`，`203` 波形，`635` 字段 |
+| 本地网页界面（`dkb serve`） | 完全离线、深浅双主题、中英双语 | 内置 6 步引导、术语表与只读连接池 |
+
+---
+
+## 6. 做对了什么，以及踩过的坑和失败的方案
+
+### 6.1 实测证明好用且值得坚持的做法
+1. **简单可靠的确定性检索为核心**：找器件型号、基板厚度、公差和历史曲线时，SQLite WAL + FTS5 + `BM25F` + 单位/公式统一化，比强上大模型和向量库更准、更轻，而且断网即用。
+2. **默认只给 AI 露 7 个常用工具**：省掉大半上下文开销，AI 选错工具的概率也明显下降。
+3. **在汇总之前就排除保密目录**：同时堵住了统计信息间接泄密和 `top_k` 结果被挤空两个坑。
+4. **把“参考统计”和“仿真结果”分开标**：所有范围、敏感度和建议都带 `derived=True` 与 `not_a_solver_result=True`，免得下游脚本误拿它当真值。
+
+### 6.2 失败与被证伪的做法复盘
+
+| 当时试过的失败 / 证伪做法 | 实际出了什么问题 | 后来换成的做法 |
+| :--- | :--- | :--- |
+| 强制安装稠密向量库和 LLM 运行时 | 离线包臃肿、容易触发外网下载，而且精确型号反而经常搜不准 | 改用 2 依赖 SQLite + `BM25F` 核心，可选装本地 ONNX 向量包 |
+| 一上来把全部 `56` 个 MCP 工具塞给 AI | 提示词预算浪费严重，AI 经常挑错功能相似的工具 | 默认 `compact`（`7` 个），需要时用 `dkb_discover_tools` 展开 |
+| 算完统计汇总之后再过滤 NDA 数据 | 汇总数字仍然可能泄露保密边界，而且容易把公开结果挤没 | 在聚合和排序之前就直接排除 `roots.nda = 1` |
+| 按行顺序抽 PDF，且 `[docs]` 漏写了 `pypdfium2` | 双栏表格错行、`ε_r/S_11` 下标劈裂，单装 `.[docs]` 默默降成 L0 | 改用分栏顺序、下标合并、无竖线表识别，并补齐 `pypdfium2>=4` |
+| 只用起止点算 Gerber 圆弧框、双遍读 IPC-2581 | `G74` 圆弧外框严重偏小；`48 MB` XML 内存翻倍 | 精确算 4 候选圆心极值；合并成单遍读取（`318 -> 116` 行） |
+| 放行零重叠波形结果、跨单位直接比冲突 | 波形搜索里塞满无关频段曲线；不同指标被误报成“数据冲突” | 默认过滤零重叠曲线；按（指标名、单位）分桶后再比对冲突 |
+
+---
+
+## 7. 当前状态、客观边界与延伸阅读
+
+- **项目状态（`v0.10.0` 功能完备封板，维护模式）**：作为本地只读的射频工程资料库，日常检索、波形对比、制造文件整理和保密隔离都已经够用且稳定。后续基本不再加新功能，只做 Bug 修复与兼容性维护。
+- **客观边界**：纯规则 PDF 解析（`pdfplumber` + 细横线和图题锚定）适合规整的原生矢量表格，碰到扫描件、截图表格或复杂多层合并单元格会力不从心；有重度文献表格抽取需求时，直接启用仓内预留的可选 `docling` 后端即可。
+- **不代替仿真器，也不下健康判决**：`rfauto-kb` 不算电磁场，也不判 S 参数合不合格（`sparam-hygiene` 明确标 `is_health_verdict=False`）；物理无源/互易检查请交给 `rfauto-contract`。
+- **零默认外联**：不上传云端、不自动下载模型权重、不反向 `import rfauto`；作为插件被挂载时只以 `?mode=ro` 只读打开数据库。
 - **延伸阅读**：[`architecture.md`](architecture.md) · [`search.md`](search.md) · [`connectors.md`](connectors.md) · [`privacy.md`](privacy.md) · [`mcp.md`](mcp.md)。
