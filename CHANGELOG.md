@@ -4,6 +4,15 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.10.1 - 2026-12-26
+
+Maintenance patch release keeping SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full 3-way MCP parity exact (`56 == 56 == 56`), and strictly **87** top-level `src/design_kb/*.py` modules.
+
+### Release Notes / 更新日志
+
+- **English**: Fixed UTF-32/UTF-16/UTF-8 BOM handling across core config/eval/synonyms readers, connectors (`ads`, `netlist`, `pcb`, `pcb_exchange`, `rfauto_knowledge`, `rfauto_common`, `rfauto_helm`, `rfauto_run`, `markup`, `text`, `scripts`, `structured`, `sparam_file`), VNA CSV readers, and Touchstone parsers via shared helpers in `textutil.py`. Added `--n-ports` alias and feature-mode `n_ports` filtering to `wave-search` (and Web API / demo fallback), 4-port coupler `--port-map` and `poor_isolation` rule suggestions to `compare-curves` (preferring `s41`/`s14` when present on 4-port networks with `s32`/`s23` fallback), `.s5p+` / `.s10p` parity across Touchstone helpers and `rfpack` resolution, cross-venv `rfauto-contract` CLI fallback (`RFAUTO_CONTRACT_EXE` / `--contract-exe`), `import_rfpack` Touchstone parse error surfacing, `run_hygiene_audit` truncation metadata (`assets_scanned`, `total_assets`, `truncated`), and `finally: session.close()` cleanup on `import-rfpack`, `export-rfpack`, `diagnose-symptom`, and `hygiene-audit`.
+- **中文**：在 `textutil.py` 中统一加入 UTF-32/UTF-16/UTF-8 BOM 解码辅助函数并接入配置、评估、同义词、各类连接器、VNA CSV 与 Touchstone 读取器（修复 `ads.py` 使用 `removeprefix` 去掉单个前导 BOM）；补齐 `wave-search --n-ports` 别名与特征搜索端口筛选（含 Web API 与演示回退）、`compare-curves` 的 4 端口 `--port-map` 与隔离度症状建议（4 端口默认优先 `s41`/`s14`，缺失回退 `s32`/`s23`）、`.s5p+`/`.s10p` 扩展名统一识别、跨虚拟环境 `rfauto-contract` CLI 回退（`RFAUTO_CONTRACT_EXE` / `--contract-exe`）、`import-rfpack` 内嵌 Touchstone 解析报错、`hygiene-audit` 截断字段（`assets_scanned`/`total_assets`/`truncated`）以及相关 CLI 命令的 `session.close()` 清理。
+
 ## 0.10.0 - 2026-12-25
 
 Contract `§50 C-100KB-CAM-SURVEY`: keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full 3-way MCP parity exact (`56 == 56 == 56`), and strictly **87** top-level `src/design_kb/*.py` modules:

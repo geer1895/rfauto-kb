@@ -14,8 +14,47 @@ no spaces to split on. The rules are:
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import re
+from pathlib import Path
+
+
+def decode_text_bytes(data: bytes, *, errors: str = "replace") -> str:
+    """Decode text bytes honoring UTF-32, UTF-16, and UTF-8 BOMs."""
+    if data.startswith(codecs.BOM_UTF32_LE):
+        return data[len(codecs.BOM_UTF32_LE) :].decode("utf-32-le", errors=errors)
+    if data.startswith(codecs.BOM_UTF32_BE):
+        return data[len(codecs.BOM_UTF32_BE) :].decode("utf-32-be", errors=errors)
+    if data.startswith(codecs.BOM_UTF16_LE):
+        return data[len(codecs.BOM_UTF16_LE) :].decode("utf-16-le", errors=errors)
+    if data.startswith(codecs.BOM_UTF16_BE):
+        return data[len(codecs.BOM_UTF16_BE) :].decode("utf-16-be", errors=errors)
+    if data.startswith(codecs.BOM_UTF8):
+        return data.removeprefix(codecs.BOM_UTF8).decode("utf-8", errors=errors)
+    return data.decode("utf-8", errors=errors)
+
+
+def read_text_auto(path: Path, *, limit: int | None = None, errors: str = "replace") -> str:
+    """Read a text file and decode it with BOM-aware UTF-32/UTF-16/UTF-8 detection."""
+    with open(path, "rb") as handle:
+        data = handle.read() if limit is None else handle.read(limit)
+    return decode_text_bytes(data, errors=errors)
+
+
+def decode_touchstone_bytes(data: bytes) -> str:
+    """Decode Touchstone bytes honoring UTF-32/UTF-16/UTF-8 BOMs with latin-1 fallback."""
+    if data.startswith(codecs.BOM_UTF32_LE):
+        return data[len(codecs.BOM_UTF32_LE) :].decode("utf-32-le", errors="replace")
+    if data.startswith(codecs.BOM_UTF32_BE):
+        return data[len(codecs.BOM_UTF32_BE) :].decode("utf-32-be", errors="replace")
+    if data.startswith(codecs.BOM_UTF16_LE):
+        return data[len(codecs.BOM_UTF16_LE) :].decode("utf-16-le", errors="replace")
+    if data.startswith(codecs.BOM_UTF16_BE):
+        return data[len(codecs.BOM_UTF16_BE) :].decode("utf-16-be", errors="replace")
+    if data.startswith(codecs.BOM_UTF8):
+        return data.removeprefix(codecs.BOM_UTF8).decode("utf-8", errors="replace")
+    return data.decode("latin-1")
 
 _TOKEN = re.compile(
     r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"  # number

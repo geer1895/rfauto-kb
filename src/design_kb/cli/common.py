@@ -119,4 +119,6 @@ def _configured_reranker(config: LibraryConfig, *, enabled: bool = True) -> Any:
 
 
 def _read_json_file(path: Path) -> Any:
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    from ..textutil import read_text_auto
+
+    return json.loads(read_text_auto(Path(path)))

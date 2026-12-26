@@ -1,6 +1,6 @@
 # `rfauto-kb`（`design-kb`）技术说明：把杂乱的本地射频工程整理成可搜索的离线资料库
 
-**版本：** `0.10.0` · **协议：** Apache-2.0 · **运行环境：** Python 3.11+（核心仅依赖 `typer` 和 `pyyaml`，单文件 SQLite WAL + FTS5） · **English:** [TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md)
+**版本：** `0.10.1` · **协议：** Apache-2.0 · **运行环境：** Python 3.11+（核心仅依赖 `typer` 和 `pyyaml`，单文件 SQLite WAL + FTS5） · **English:** [TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md)
 
 ## 这个工具解决什么问题
 
@@ -15,7 +15,7 @@
     <img alt="rfauto-kb 总体结构图" src="../assets/kb-architecture-zh-light.svg" width="100%" />
   </picture>
 </p>
-<p align="center"><em>图 1. <code>rfauto-kb</code>（v0.10.0）的整体结构：只读读取 41 类工程文件，存进单个本地 SQLite 数据库，再提供命令行检索、离线网页界面和按需展开的 MCP 工具（默认 7 个 / 完整 56 个）。</em></p>
+<p align="center"><em>图 1. <code>rfauto-kb</code>（v0.10.1）的整体结构：只读读取 41 类工程文件，存进单个本地 SQLite 数据库，再提供命令行检索、离线网页界面和按需展开的 MCP 工具（默认 7 个 / 完整 56 个）。</em></p>
 
 ---
 
@@ -150,7 +150,7 @@ flowchart TD
 
 ## 7. 当前状态、客观边界与延伸阅读
 
-- **项目状态（`v0.10.0` 功能完备封板，维护模式）**：作为本地只读的射频工程资料库，日常检索、波形对比、制造文件整理和保密隔离都已经够用且稳定。后续基本不再加新功能，只做 Bug 修复与兼容性维护。
+- **项目状态（`v0.10.1` 功能完备封板，维护模式）**：作为本地只读的射频工程资料库，日常检索、波形对比、制造文件整理和保密隔离都已经够用且稳定。后续基本不再加新功能，只做 Bug 修复与兼容性维护。
 - **客观边界**：纯规则 PDF 解析（`pdfplumber` + 细横线和图题锚定）适合规整的原生矢量表格，碰到扫描件、截图表格或复杂多层合并单元格会力不从心；有重度文献表格抽取需求时，直接启用仓内预留的可选 `docling` 后端即可。
 - **不代替仿真器，也不下健康判决**：`rfauto-kb` 不算电磁场，也不判 S 参数合不合格（`sparam-hygiene` 明确标 `is_health_verdict=False`）；物理无源/互易检查请交给 `rfauto-contract`。
 - **零默认外联**：不上传云端、不自动下载模型权重、不反向 `import rfauto`；作为插件被挂载时只以 `?mode=ro` 只读打开数据库。

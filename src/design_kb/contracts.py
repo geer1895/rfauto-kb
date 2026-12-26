@@ -120,10 +120,12 @@ class ExtractContext:
     def read_text(
         self, encoding: str = "utf-8", errors: str = "replace", limit: int | None = None
     ) -> str:
+        from .textutil import decode_text_bytes
+
         data = self.read_bytes(limit)
-        if data.startswith(b"\xef\xbb\xbf"):
-            data = data[3:]
-        return data.decode(encoding, errors=errors)
+        if encoding.lower().replace("_", "-") in ("utf-8", "utf8", "utf-8-sig"):
+            return decode_text_bytes(data, errors=errors)
+        return data.removeprefix(b"\xef\xbb\xbf").decode(encoding, errors=errors)
 
     def save_derived(self, name: str, data: bytes | str) -> str:
         """Persist a by-product under the library; returns its relative path."""

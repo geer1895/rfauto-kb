@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.10.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.10.1
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -99,7 +99,7 @@ finally:
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`. Physically invalid records stay indexed with `physics_verified: false` and are excluded by default from priors/finder/dataset exports.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Key Modules (`v0.10.0`, Schema `v15`)
+## Key Modules (`v0.10.1`, Schema `v15`)
 
 - `web/server.py` (`BoundedConcurrentHTTPServer` bounded `ThreadPoolExecutor` pool + WAL RWLock + `?mode=ro` pool + `/api/perf-stats` concurrency telemetry; clean Loop Bench UI with empty-DB Demo Mode only).
 - `citations.py` (BibTeX/arXiv explicit-ID `paper -> equation -> curve -> repro_run` graph — zero Cartesian fake edges — plus opt-in GROBID client).

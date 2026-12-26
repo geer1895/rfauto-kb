@@ -808,9 +808,9 @@ def _inspect_touchstone(
     _validate_diff_port_map(diff_port_map)
     with open(path, "rb") as handle:
         raw = handle.read(_MAX_TOUCHSTONE_BYTES)
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raw = raw[3:]
-    text = raw.decode("latin-1")
+    from .textutil import decode_touchstone_bytes
+
+    text = decode_touchstone_bytes(raw)
 
     hint = ports_from_name(path.name)
     parsed = parse_touchstone_stream(text, n_ports_hint=hint)

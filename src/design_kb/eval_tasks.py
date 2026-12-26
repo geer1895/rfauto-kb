@@ -74,7 +74,9 @@ _NEGATIVE_SECTIONS = frozenset({"anti_patterns", "caution_zones", "excluded", "e
 
 def load_tasks(path: Path) -> list[dict[str, Any]]:
     """Read a task set: a YAML list of tasks, or a mapping with a ``tasks`` list."""
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    from .textutil import read_text_auto
+
+    data = yaml.safe_load(read_text_auto(Path(path)))
     items = data.get("tasks") if isinstance(data, dict) else data
     if not isinstance(items, list):
         raise ValueError("a task set is a YAML list of tasks (or a mapping with a tasks list)")

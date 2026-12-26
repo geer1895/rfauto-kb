@@ -1116,12 +1116,15 @@ def compare_curves(
     path_b: str | Path,
     *,
     band_ghz: list[float] | None = None,
+    port_map: tuple[int, int, int, int] | None = None,
     store: Store | None = None,
 ) -> dict[str, Any]:
     """Compare two Touchstone or S-parameter CSV curves on their overlapping frequency grid."""
     from .finder import compare_s_param_curves
 
-    return compare_s_param_curves(Path(path_a), Path(path_b), band_ghz=band_ghz, store=store)
+    return compare_s_param_curves(
+        Path(path_a), Path(path_b), band_ghz=band_ghz, port_map=port_map, store=store
+    )
 
 
 def empirical_jacobian(store: Store, template: str, **kwargs: Any) -> dict[str, Any]:

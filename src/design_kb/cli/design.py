@@ -676,6 +676,10 @@ def register(app: typer.Typer) -> None:
             tuple[float, float] | None,
             typer.Option("--band", help="Optional overlapping band in GHz, e.g. --band 2.3 2.5."),
         ] = None,
+        port_map: Annotated[
+            str | None,
+            typer.Option("--port-map", help="Optional 4-port coupler mapping in,thru,cpl,iso (e.g. 1,2,3,4)."),
+        ] = None,
         suggest_rules: Annotated[
             bool, typer.Option("--suggest-rules", help="Match detected deltas to troubleshooting rules in the library.")
         ] = False,
@@ -683,14 +687,17 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Compare two S-parameter curves on their overlapping frequency grid."""
         from ..service import compare_curves as run_compare_curves
+        from ..waveform_features import parse_port_map
 
         session: Session = ctx.obj
         try:
+            parsed_map = parse_port_map(port_map) if port_map else None
             store = session.store() if suggest_rules else None
             report = run_compare_curves(
                 file_a,
                 file_b,
                 band_ghz=list(band) if band else None,
+                port_map=parsed_map,
                 store=store,
             )
         except (ValueError, RuntimeError, OSError) as exc:
@@ -1431,6 +1438,8 @@ def register(app: typer.Typer) -> None:
         except ValueError as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
         if json_output:
             _emit(res, True)
             return
@@ -1457,6 +1466,8 @@ def register(app: typer.Typer) -> None:
         except (ValueError, OSError) as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
         if json_output:
             _emit(res, True)
             return
@@ -1497,6 +1508,8 @@ def register(app: typer.Typer) -> None:
         except ValueError as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
         if json_output:
             _emit(res, True)
             return
@@ -1517,6 +1530,13 @@ def register(app: typer.Typer) -> None:
             bool,
             typer.Option("--quarantine", help="Tag poison samples in the library (never deletes source files)."),
         ] = False,
+        contract_exe: Annotated[
+            str | None,
+            typer.Option(
+                "--contract-exe",
+                help="Optional path to rfauto-contract CLI executable (fallback when outside this venv).",
+            ),
+        ] = None,
         limit: Annotated[int, typer.Option("--limit", help="Max rows per section.")] = 200,
         json_output: JsonFlag = False,
     ) -> None:
@@ -1524,12 +1544,22 @@ def register(app: typer.Typer) -> None:
         from ..family_exchange import run_hygiene_audit
 
         session: Session = ctx.obj
-        res = run_hygiene_audit(
-            session.store(),
-            check_physics=check_physics,
-            quarantine=quarantine,
-            limit=limit,
-        )
+        try:
+            res = run_hygiene_audit(
+                session.store(),
+                check_physics=check_physics,
+                quarantine=quarantine,
+                contract_exe=contract_exe,
+                limit=limit,
+            )
+        except FileNotFoundError as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        finally:
+            session.close()
         if json_output:
             _emit(res, True)
             return

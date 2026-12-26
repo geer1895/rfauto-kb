@@ -193,7 +193,9 @@ def _load_json(path: Path) -> tuple[Any, str | None]:
     import json
 
     try:
-        return json.loads(path.read_text(encoding="utf-8")), None
+        from ..textutil import read_text_auto
+
+        return json.loads(read_text_auto(path)), None
     except (OSError, ValueError, RecursionError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
 
@@ -226,7 +228,9 @@ def yaml_depth_error(text: str) -> str | None:
 
 def load_yaml(path: Path) -> tuple[dict | None, str | None]:
     try:
-        text = path.read_text(encoding="utf-8")
+        from ..textutil import read_text_auto
+
+        text = read_text_auto(path)
     except (OSError, ValueError, RecursionError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
     deep = yaml_depth_error(text)

@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="Status: Feature-Complete v0.10.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.0)-0D9488?style=flat-square" />
+  <img alt="Status: Feature-Complete v0.10.1" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.1)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center">English | <a href="README_zh.md">简体中文</a></p>
 
-> **Project Status — Feature-Complete (`v0.10.0`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing, bilingual synonym and formula search, curve-based lookup, NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `56` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
+> **Project Status — Feature-Complete (`v0.10.1`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing, bilingual synonym and formula search, curve-based lookup, NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `56` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
 
 ## What Is This in 30 Seconds?
 
@@ -93,7 +93,7 @@ Built with plain ES modules (zero external CDN requests) with **Bench Dark** and
 
 ```bash
 # Option A: Install directly from a downloaded GitHub Release wheel (offline-ready)
-pip install design_kb-0.10.0-py3-none-any.whl
+pip install design_kb-0.10.1-py3-none-any.whl
 
 # Option B: Unzip a GitHub source archive (ZIP/tar.gz) and install
 pip install .                          # or: pip install ".[mcp]" / ".[docs,ocr]"
@@ -225,4 +225,4 @@ See [docs/connectors.md](docs/connectors.md) for the generated table of built-in
 
 ## Release Notes
 
-Release Notes: `v0.10.0` is the feature-complete release of `design-kb` (`rfauto-kb`, now in bug-fix and compatibility maintenance mode). It adds single-pass `IPC-2581` XML parsing with controlled-impedance rules, Gerber aperture widths in mm and fill-region counts, Excellon drill diameters/slots/blind-and-backdrill spans, in-memory ODB++ `matrix` listing, cited `dkb prior --format schematic-seed` export, `dkb scan --fast`, and local-CLI-only `--include-nda` with zero-hit hints (while MCP, web UI, export, and federation always block NDA roots). It also speeds up CLI startup with lazy imports, skips messy solver/editor cache folders, raises the static `.aedt` limit to `128 MB`, improves PDF thin-line/caption table fallback, bundles `llms.txt` in sdist, fixes Gerber arc bounding boxes, disambiguates TypeScript `.ts` from Touchstone 2.0 `.ts`, buckets conflict checks by `(metric_tag, unit)`, and rewrites both READMEs and technical guides in plain engineering language with flowcharts and real screenshots. Verified with `1,351` Python tests passed (`5` skipped), `19/19` JS tests, SQLite Schema `v15`, strictly 2 core dependencies, `compact 7 / full 56` MCP tools, and `87` top-level modules. Current version: `v0.10.0`.
+Release Notes: `v0.10.1` is a maintenance patch release focused on real-world file handling and diagnostics. It adds unified UTF-32/UTF-16/UTF-8 BOM decoding across config, YAML/JSON, netlists, KiCad/Gerber, VNA CSV, and Touchstone readers (avoiding garbled Latin-1 decoding on UTF-16 Touchstone exports and fixing `ads.py` BOM stripping with `removeprefix`). It adds `--n-ports` aliasing and feature-mode port filtering on `wave-search` (and Web API/demo fallback), 4-port coupler `--port-map` and `poor_isolation` rule suggestions on `compare-curves` (with `s41`/`s14` preference on 4-port networks and `s32`/`s23` fallback), and `.s5p+` / `.s10p` parity across Touchstone helpers and `rfpack` resolution. It also supports cross-venv `rfauto-contract` CLI fallback (`RFAUTO_CONTRACT_EXE` / `--contract-exe`), surfaces Touchstone parse errors in `import-rfpack`, reports `assets_scanned`/`total_assets`/`truncated` in `hygiene-audit`, and guarantees `session.close()` cleanup in CLI commands. Invariants remain unchanged: SQLite Schema `v15`, strictly 2 core dependencies, `compact 7 / full 56` MCP tools, and `87` top-level modules. Current version: `v0.10.1`.

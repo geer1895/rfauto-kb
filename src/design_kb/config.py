@@ -231,7 +231,9 @@ class LibraryConfig:
         home_path = Path(home).expanduser() if home else default_home()
         config = cls(home=home_path)
         if config.path.is_file():
-            raw = tomllib.loads(config.path.read_text(encoding="utf-8"))
+            from .textutil import read_text_auto
+
+            raw = tomllib.loads(read_text_auto(config.path))
             config.roots = [RootConfig.from_dict(r) for r in raw.get("roots", [])]
             ingest = raw.get("ingest", {})
             for key in IngestSettings.__dataclass_fields__:

@@ -26,14 +26,10 @@ _MAX_NODES = 100_000  # a document whose full walk costs more than this is summa
 
 
 def _decode_bytes(data: bytes) -> str:
-    """Decode structured text bytes with UTF-8 BOM stripping and UTF-16 endianness handling."""
-    if data.startswith(b"\xff\xfe"):
-        return data[2:].decode("utf-16-le", "replace")
-    if data.startswith(b"\xfe\xff"):
-        return data[2:].decode("utf-16-be", "replace")
-    if data.startswith(b"\xef\xbb\xbf"):
-        return data[3:].decode("utf-8", "replace")
-    return data.decode("utf-8", "replace")
+    """Decode structured text bytes with UTF-8 BOM stripping and UTF-32/UTF-16 endianness handling."""
+    from ..textutil import decode_text_bytes
+
+    return decode_text_bytes(data, errors="replace")
 
 
 def load_structured(path: Path) -> tuple[Any, str | None]:

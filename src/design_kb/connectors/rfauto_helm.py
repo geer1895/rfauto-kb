@@ -100,7 +100,9 @@ def _read_bounded_json(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> tuple[Any,
     if len(raw) > _MAX_JSON_BYTES:
         return None, f"member {info.filename!r} exceeds {_MAX_JSON_BYTES} bytes"
     try:
-        return json.loads(raw.decode("utf-8")), None
+        from ..textutil import decode_text_bytes
+
+        return json.loads(decode_text_bytes(raw)), None
     except (UnicodeDecodeError, ValueError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
 

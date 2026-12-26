@@ -643,7 +643,8 @@ class Ingestor:
         ids: list[str],
     ) -> None:
         if rec.path is not None and rec.container is None:
-            ts_exts = ("s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts")
+            from .waveforms import is_touchstone_ext
+
             root_resolved = rec.root_path.resolve()
             for draft, asset_id in zip(drafts, ids, strict=True):
                 if draft.kind != "s_param":
@@ -679,7 +680,7 @@ class Ingestor:
                         index_waveform_from_touchstone,
                     )
 
-                    if target_ext in ts_exts:
+                    if is_touchstone_ext(target_ext):
                         index_waveform_from_touchstone(self.store, asset_id, target_path)
                     elif target_ext == "csv":
                         index_waveform_from_csv(self.store, asset_id, target_path)

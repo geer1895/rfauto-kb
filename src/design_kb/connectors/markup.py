@@ -86,10 +86,13 @@ def _has(name: str) -> bool:
 
 def xml(data: bytes) -> ElementTree.Element | None:
     """A small XML file (a container, a package document). None when it declares entities."""
-    if _ENTITY.search(data.decode("utf-8", "replace")):
+    from ..textutil import decode_text_bytes
+
+    decoded = decode_text_bytes(data, errors="replace")
+    if _ENTITY.search(decoded):
         return None
     try:
-        return ElementTree.fromstring(data)
+        return ElementTree.fromstring(data.removeprefix(b"\xef\xbb\xbf"))
     except ElementTree.ParseError:
         return None
 

@@ -38,18 +38,17 @@ def _load_curve_file(path: Path) -> tuple[list[float], list[float] | None, list[
         parse_touchstone_stream,
         ports_from_name,
     )
-    from ..waveforms import _TS_EXTS, _pair_to_db_phase, _to_finite_float
+    from ..textutil import decode_touchstone_bytes
+    from ..waveforms import _pair_to_db_phase, _to_finite_float, is_touchstone_ext
 
     if not path.is_file():
         raise FileNotFoundError(f"curve file does not exist: {path}")
     ext = path.suffix.lstrip(".").lower()
 
-    if ext in _TS_EXTS:
+    if is_touchstone_ext(ext):
         with open(path, "rb") as handle:
             raw = handle.read(_MAX_BYTES)
-        if raw.startswith(b"\xef\xbb\xbf"):
-            raw = raw[3:]
-        text = raw.decode("latin-1")
+        text = decode_touchstone_bytes(raw)
         hint = ports_from_name(path.name)
         parsed = parse_touchstone_stream(text, n_ports_hint=hint)
         option = parsed.get("option") or {"freq_unit": "GHZ", "parameter": "S", "format": "MA"}
@@ -115,7 +114,9 @@ def _load_curve_file(path: Path) -> tuple[list[float], list[float] | None, list[
         return freqs_hz, (s11_db if saw_s11 else None), (s21_db if saw_s21 else None), n_ports
 
     if ext == "csv":
-        with open(path, encoding="utf-8-sig", newline="") as handle:
+        from ..readers.sparams_csv import _open_vna_text
+
+        with _open_vna_text(path) as handle:
             reader = csv.reader(handle)
             headers = next(reader, None)
             if not headers:
@@ -927,7 +928,7 @@ def register(app: typer.Typer) -> None:
             typer.Option("--normalized", help="Match cross-band response shape using u = (f - f0) / BW."),
         ] = False,
         kind: Annotated[str, typer.Option("--kind", help="Curve search mode: similar | diagnose.")] = "similar",
-        ports: Annotated[int | None, typer.Option("--ports", help="Required port count.")] = None,
+        ports: Annotated[int | None, typer.Option("--ports", "--n-ports", help="Required port count.")] = None,
         min_coverage: Annotated[
             float,
             typer.Option("--min-coverage", help="Minimum fraction of the mask band covered for satisfied=True."),
@@ -992,6 +993,7 @@ def register(app: typer.Typer) -> None:
                 result = search_waveforms_by_features(
                     store,
                     **feature_filters,
+                    n_ports=ports,
                     exclude_nda=not include_nda,
                     limit=limit,
                 )

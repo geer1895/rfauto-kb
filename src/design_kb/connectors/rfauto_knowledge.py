@@ -67,7 +67,9 @@ class RfautoKnowledgeConnector:
 def _load(path: Path) -> tuple[Any, str | None]:
     """Parse a small YAML or JSON file without unsafe global mutable caches."""
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        from ..textutil import read_text_auto
+
+        text = read_text_auto(path)
     except OSError as exc:
         return None, f"{type(exc).__name__}: {exc}"
     try:

@@ -385,11 +385,11 @@ def test_v0100_material_metadata_and_schematic_seed(tmp_path: Path) -> None:
 
 # ------------------------------------------------------------------ Invariants
 def test_v0100_hard_invariants() -> None:
-    assert __version__ == "0.10.0"
+    assert __version__ == "0.10.1"
     assert SCHEMA_VERSION == 15
 
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproj["project"]["version"] == "0.10.0"
+    assert pyproj["project"]["version"] == "0.10.1"
     assert len(pyproj["project"]["dependencies"]) == 2
 
     top_py = [p for p in (REPO_ROOT / "src" / "design_kb").iterdir() if p.is_file() and p.suffix == ".py"]

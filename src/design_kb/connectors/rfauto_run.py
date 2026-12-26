@@ -395,7 +395,9 @@ def _diagnosis_text(diagnosis: Any) -> str:
 
 def _read_if_present(path: Path) -> str | None:
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        from ..textutil import read_text_auto
+
+        return read_text_auto(path)
     except OSError:
         return None
 

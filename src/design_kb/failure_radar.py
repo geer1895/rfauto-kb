@@ -50,7 +50,7 @@ _SYMPTOM_RULE_TERMS: dict[str, tuple[str, ...]] = {
     "narrow_bandwidth": ("bandwidth", "bw", "fbw", "narrow", "coupling"),
     "high_gd_ripple": ("group", "delay", "ripple", "gd", "phase", "dispersion"),
     "solver_error": ("solver", "error", "converge", "convergence", "diverge", "mesh", "failed"),
-    "poor_isolation": ("isolation", "crosstalk", "s32", "s23", "leakage"),
+    "poor_isolation": ("isolation", "crosstalk", "s41", "s14", "s32", "s23", "leakage"),
     "impedance_mismatch": ("impedance", "mismatch", "vswr", "matching", "z0"),
     "geometry_or_mesh_fail": ("geometry", "mesh", "meshing", "overlap", "intersect", "port"),
     "convergence_or_timeout": ("converge", "convergence", "diverge", "timeout", "adaptive", "pass"),

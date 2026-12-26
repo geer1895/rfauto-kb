@@ -654,10 +654,10 @@ def read_touchstone(path: str | Path, *, max_points: int = 2_000_000) -> Touchst
     file_path = Path(path)
     with open(file_path, "rb") as handle:
         raw = handle.read(_MAX_BYTES)
-    # Strip UTF-8 BOM if present while keeping latin-1 safety for arbitrary bytes
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raw = raw[3:]
-    text = raw.decode("latin-1")
+    # Honor UTF-32/UTF-16/UTF-8 BOMs while keeping latin-1 safety for arbitrary bytes
+    from ..textutil import decode_touchstone_bytes
+
+    text = decode_touchstone_bytes(raw)
 
     hint = ports_from_name(file_path.name)
     parsed = parse_touchstone_stream(text, n_ports_hint=hint, max_points=max_points)

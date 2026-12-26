@@ -71,11 +71,13 @@ _MAX_COMMENTS = 50
 
 
 def _open_vna_text(path: str | Path) -> TextIO:
-    """Open a VNA CSV file with BOM detection (UTF-8-SIG, UTF-16-LE/BE) and Latin-1 fallback."""
+    """Open a VNA CSV file with BOM detection (UTF-32, UTF-8-SIG, UTF-16-LE/BE) and Latin-1 fallback."""
     p = Path(path)
     with open(p, "rb") as probe:
         head = probe.read(4)
-    if (head.startswith(b"\xff\xfe") and not head.startswith(b"\xff\xfe\x00\x00")) or head.startswith(b"\xfe\xff"):
+    if head.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return open(p, encoding="utf-32", errors="replace", newline="")
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
         return open(p, encoding="utf-16", errors="replace", newline="")
     try:
         with open(p, encoding="utf-8-sig", newline="") as check:

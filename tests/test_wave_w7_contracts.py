@@ -83,10 +83,10 @@ def _insert_design_asset(
 
 
 def test_w7_version_deps_and_mcp_parity() -> None:
-    assert __version__ == "0.10.0"
+    assert __version__ == "0.10.1"
     assert SCHEMA_VERSION == 15
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.10.0"
+    assert parsed["project"]["version"] == "0.10.1"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}

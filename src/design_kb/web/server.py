@@ -1564,7 +1564,7 @@ def build_app(
                     f0 = _parse_float((qs.get("f0") or [""])[0])
                     s11_max = _parse_float((qs.get("s11_max") or [""])[0])
                     s21_min = _parse_float((qs.get("s21_min") or [""])[0])
-                    ports_raw = (qs.get("ports") or [""])[0].strip()
+                    ports_raw = (qs.get("ports") or qs.get("n_ports") or [""])[0].strip()
                     ports = int(ports_raw) if ports_raw else None
                     limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
                     band = _parse_band((qs.get("band") or [""])[0])
@@ -2042,7 +2042,7 @@ def build_app(
                     if (gamma_re is None) != (gamma_im is None):
                         raise ValueError("gamma_re and gamma_im must be supplied together")
                     gamma_target = (gamma_re, gamma_im) if (gamma_re is not None and gamma_im is not None) else None
-                    ports_raw = (qs.get("ports") or [""])[0].strip()
+                    ports_raw = (qs.get("ports") or qs.get("n_ports") or [""])[0].strip()
                     n_ports = int(ports_raw) if ports_raw else None
                     limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 100))
                 except ValueError as exc:
@@ -2065,6 +2065,7 @@ def build_app(
                             f_max_ghz=f_max,
                             s11_max_db=s11_max,
                             s21_min_db=s21_min,
+                            n_ports=n_ports,
                             scale_invariant=scale_invariant,
                         ),
                     )

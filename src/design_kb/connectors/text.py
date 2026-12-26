@@ -119,7 +119,9 @@ class TextConnector:
                 head_raw = handle.read(HEAD_TAIL)
                 handle.seek(max(HEAD_TAIL, rec.size - HEAD_TAIL))
                 tail_raw = handle.read(HEAD_TAIL)
-            head_text = head_raw.decode("utf-8", errors="replace").lstrip("\ufeff")
+            from ..textutil import decode_text_bytes
+
+            head_text = decode_text_bytes(head_raw, errors="replace").removeprefix("\ufeff")
             tail_text = tail_raw.decode("utf-8", errors="replace")
             if not head_text.strip() and not tail_text.strip():
                 return

@@ -307,11 +307,10 @@ def _parse_embedded_touchstone_bytes(
         parse_touchstone_stream,
         ports_from_name,
     )
+    from .textutil import decode_touchstone_bytes
     from .waveforms import _pair_to_db_phase
 
-    if raw_ts.startswith(b"\xef\xbb\xbf"):
-        raw_ts = raw_ts[3:]
-    text = raw_ts.decode("latin-1")
+    text = decode_touchstone_bytes(raw_ts)
     hint = ports_from_name(filename)
     parsed = parse_touchstone_stream(text, n_ports_hint=hint)
     info = info_from_parsed(parsed, name=filename)
@@ -395,6 +394,8 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         raise ValueError(f"rfpack exceeds limit ({_MAX_RFPACK_BYTES} bytes)")
     sha = hashlib.sha256(raw).hexdigest()
     ts_parsed: dict[str, Any] | None = None
+    touchstone_parse_error: str | None = None
+    warnings: list[str] = []
     try:
         with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
             summary, drafts = _parse_rfpack_archive(zf, target.name)
@@ -406,8 +407,13 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
                     ts_info = zf.getinfo(ts_rel)
                     if ts_info.file_size <= _MAX_RFPACK_BYTES:
                         ts_parsed = _parse_embedded_touchstone_bytes(zf.read(ts_info), ts_rel)
-                except (KeyError, ValueError, OSError):
+                        if ts_parsed is None:
+                            touchstone_parse_error = f"embedded Touchstone {ts_rel!r} could not be parsed as S-parameter data"
+                            warnings.append(touchstone_parse_error)
+                except (KeyError, ValueError, OSError) as exc:
                     ts_parsed = None
+                    touchstone_parse_error = f"{type(exc).__name__}: {exc}"
+                    warnings.append(f"touchstone parse failed for {ts_rel!r}: {touchstone_parse_error}")
     except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
         raise ValueError(f"invalid rfpack zip archive: {exc}") from exc
 
@@ -539,16 +545,20 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         "features_materialized": features_materialized,
         "design_facet_populated": design_facet_populated,
         "rational_fingerprint_summary": rfp.get("fingerprint_summary") if isinstance(rfp, Mapping) else None,
+        "touchstone_parse_error": touchstone_parse_error,
+        "warnings": warnings,
     }
 
 
 def _resolve_asset_touchstone(store: Store, asset: Mapping[str, Any]) -> Path | None:
+    from .waveforms import is_touchstone_ext
+
     for entry in asset.get("files") or ():
         root_name = entry.get("root")
         rel_path = entry.get("rel_path")
         if not isinstance(root_name, str) or not isinstance(rel_path, str):
             continue
-        if not rel_path.lower().endswith((".s1p", ".s2p", ".s3p", ".s4p", ".ts")):
+        if not is_touchstone_ext(Path(rel_path).suffix):
             continue
         row = store.conn.execute("SELECT path FROM roots WHERE name = ?", (root_name,)).fetchone()
         if row is None:
@@ -859,6 +869,7 @@ def run_hygiene_audit(
     *,
     check_physics: bool = False,
     quarantine: bool = False,
+    contract_exe: str | Path | None = None,
     limit: int = 200,
 ) -> dict[str, Any]:
     """Audit library files, convergence failures, coverage gaps, and optional physics checks."""
@@ -882,10 +893,13 @@ def run_hygiene_audit(
             }
         )
 
+    total_assets = int(store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0])
     asset_rows = store.conn.execute(
         "SELECT asset_id, kind, title, fields_json, tags_json FROM assets ORDER BY created_at DESC LIMIT ?",
         (cap,),
     ).fetchall()
+    assets_scanned = len(asset_rows)
+    truncated = total_assets > assets_scanned
     templates_seen: Counter[str] = Counter()
     for row in asset_rows:
         aid = str(row["asset_id"])
@@ -921,11 +935,11 @@ def run_hygiene_audit(
     if check_physics:
         import importlib.util
 
-        if importlib.util.find_spec("rfauto_contract") is None:
+        from .contract_bridge import _resolve_contract_exe, audit_touchstone
+
+        if importlib.util.find_spec("rfauto_contract") is None and _resolve_contract_exe(contract_exe) is None:
             physics_audit_status = "rfauto_contract_unavailable"
         else:
-            from .contract_bridge import audit_touchstone
-
             physics_audit_status = "ran"
             seen_poison = {item["asset_id"] for item in poison_samples}
             for row in asset_rows:
@@ -938,7 +952,7 @@ def run_hygiene_audit(
                 ts_path = _resolve_asset_touchstone(store, asset)
                 if ts_path is None:
                     continue
-                verdict = audit_touchstone(ts_path, allow_cli_fallback=False)
+                verdict = audit_touchstone(ts_path, allow_cli_fallback=True, contract_exe=contract_exe)
                 if verdict.get("physics_verified") is False:
                     poison_samples.append(
                         {
@@ -996,6 +1010,9 @@ def run_hygiene_audit(
         "derived": True,
         "not_a_solver_result": True,
         "physics_audit_status": physics_audit_status,
+        "assets_scanned": assets_scanned,
+        "total_assets": total_assets,
+        "truncated": truncated,
         "missing_or_corrupt": missing_or_corrupt,
         "convergence_failures": convergence_failures,
         "coverage_gaps": coverage_gaps,

@@ -75,7 +75,9 @@ _SUMMARY_METRICS = (
 
 
 def load_cases(path: Path) -> list[dict[str, Any]]:
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    from .textutil import read_text_auto
+
+    data = yaml.safe_load(read_text_auto(Path(path)))
     if not isinstance(data, list):
         raise ValueError("an evaluation set is a YAML list of cases")
     cases = []

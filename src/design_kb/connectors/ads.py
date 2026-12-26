@@ -367,15 +367,18 @@ class AdsConnector:
             )
             return
 
-        stripped = data.lstrip(b"\xef\xbb\xbf").lstrip()
+        from ..textutil import decode_text_bytes
+
+        raw_no_bom = data.removeprefix(b"\xef\xbb\xbf")
+        stripped = raw_no_bom.lstrip()
         parsed: dict[str, Any]
         if stripped.startswith(b"<"):
             try:
-                parsed = _parse_wrk_xml(data.lstrip(b"\xef\xbb\xbf"), rec.name.rsplit(".", 1)[0])
+                parsed = _parse_wrk_xml(raw_no_bom, rec.name.rsplit(".", 1)[0])
             except ElementTree.ParseError as exc:
                 raise ValueError(f"ADS workspace XML could not be parsed: {str(exc)[:160]}") from exc
         else:
-            text = data.lstrip(b"\xef\xbb\xbf").decode("utf-8", errors="replace")
+            text = decode_text_bytes(data, errors="replace")
             if not text.strip():
                 raise ValueError(f"ADS file could not be read: {rec.name} is empty")
             parsed = _parse_wrk_text(text, rec.name.rsplit(".", 1)[0])
@@ -431,7 +434,9 @@ class AdsConnector:
             )
             return
 
-        text = data.lstrip(b"\xef\xbb\xbf").decode("utf-8", errors="replace")
+        from ..textutil import decode_text_bytes
+
+        text = decode_text_bytes(data, errors="replace")
         if not text.strip():
             raise ValueError(f"ADS file could not be read: {rec.name} is empty")
         parsed = _parse_dsn_text(text)

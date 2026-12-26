@@ -16,7 +16,6 @@ written, because they say what a design script depends on.
 from __future__ import annotations
 
 import ast
-import codecs
 import json
 import re
 from collections import Counter
@@ -90,14 +89,10 @@ def _emit(ctx: ExtractContext, info: dict[str, Any], found: list[_FOUND], *, kin
 
 
 def _decode(data: bytes) -> str:
-    """Decode script bytes with explicit UTF-16 endianness and UTF-8 BOM stripping."""
-    if data.startswith(codecs.BOM_UTF16_LE):
-        return data[len(codecs.BOM_UTF16_LE) :].decode("utf-16-le", "replace")
-    if data.startswith(codecs.BOM_UTF16_BE):
-        return data[len(codecs.BOM_UTF16_BE) :].decode("utf-16-be", "replace")
-    if data.startswith(codecs.BOM_UTF8):
-        return data[len(codecs.BOM_UTF8) :].decode("utf-8", "replace")
-    return data.decode("utf-8", "replace")
+    """Decode script bytes with explicit UTF-32/UTF-16 endianness and UTF-8 BOM stripping."""
+    from ..textutil import decode_text_bytes
+
+    return decode_text_bytes(data, errors="replace")
 
 
 def _first_line(text: str | None) -> str:

@@ -1342,7 +1342,9 @@ class SParamFileConnector:
                     draft.fields["note"] = note
                     yield draft
                     return
-                text = raw_bytes.decode("utf-8", errors="replace")
+                from ..textutil import decode_text_bytes
+
+                text = decode_text_bytes(raw_bytes, errors="replace")
             else:
                 text = ctx.read_text(encoding="utf-8", errors="replace")
                 note = _check_nonlinear_binary(text.encode("latin-1", errors="replace"), ext, rec.name)
@@ -1528,7 +1530,9 @@ def read_curve(path: Path, *, max_points: int = 500) -> dict[str, Any]:
     if _is_touchstone_ext(suffix):
         return _curve_touchstone(path, max_points)
     if suffix == "ts":
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        from ..textutil import decode_touchstone_bytes
+
+        text = decode_touchstone_bytes(path.read_bytes())
         return _curve_touchstone_two(text, max_points)
     if suffix in ("cit", "cta", "cft"):
         return _curve_citi(path, max_points)
@@ -1540,7 +1544,9 @@ def read_curve(path: Path, *, max_points: int = 500) -> dict[str, Any]:
 
 
 def _curve_touchstone(path: Path, max_points: int) -> dict[str, Any]:
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    from ..textutil import decode_touchstone_bytes
+
+    text = decode_touchstone_bytes(path.read_bytes())
     hint = ports_from_name(path.name)
     parsed = parse_touchstone_stream(text, n_ports_hint=hint)
     info = info_from_parsed(parsed, name=path.name)
@@ -1574,7 +1580,9 @@ def _curve_touchstone_two(text: str, max_points: int) -> dict[str, Any]:
 
 
 def _curve_citi(path: Path, max_points: int) -> dict[str, Any]:
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    from ..textutil import read_text_auto
+
+    text = read_text_auto(path)
     parsed = _parse_citifile(text)
     if parsed is None:
         raise ValueError("no CITIFILE header line: not a CITIfile")
@@ -1585,7 +1593,9 @@ def _curve_citi(path: Path, max_points: int) -> dict[str, Any]:
 
 
 def _curve_mdif(path: Path, max_points: int) -> dict[str, Any]:
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    from ..textutil import read_text_auto
+
+    text = read_text_auto(path)
     parsed = _parse_mdif(text, max_rows=_CURVE_MAX_ROWS)
     if parsed is None:
         raise ValueError("no BEGIN/END blocks: not an MDIF file")
@@ -1620,7 +1630,9 @@ def _curve_csv(path: Path, max_points: int) -> dict[str, Any]:
         raise ValueError("the columns hold no re_Sij/im_Sij pair: only dB or magnitude columns are recorded")
     span = max(max(re_cols[name] for name in names), max(im_cols[name] for name in names))
     sink = _CurveSink(max_points)
-    with open(path, encoding="utf-8-sig", errors="replace", newline="") as handle:
+    from ..readers.sparams_csv import _open_vna_text
+
+    with _open_vna_text(path) as handle:
         handle.readline()
         for raw in handle:
             cells = raw.split(",")

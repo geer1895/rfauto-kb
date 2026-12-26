@@ -457,6 +457,7 @@ _SYMPTOM_KEYWORDS: dict[str, tuple[str, ...]] = {
     "amplitude_imbalance_increased": ("amplitude imbalance", "amp imbalance", "imbalance", "power split", "幅度不平衡", "不平衡"),
     "phase_imbalance_increased": ("phase imbalance", "phase diff", "phase", "相位不平衡", "相位"),
     "group_delay_ripple_increased": ("group delay", "dispersion", "ripple", "群时延", "色散"),
+    "poor_isolation": ("isolation", "crosstalk", "s41", "s14", "s32", "s23", "leakage", "隔离", "串扰", "泄漏"),
 }
 
 
@@ -478,6 +479,7 @@ def _compute_feature_delta(
     delta_amp_imb = _diff("amp_imbalance_db")
     delta_ph_imb = _diff("phase_imbalance_deg")
     delta_gd_rip = _diff("gd_ripple_ns")
+    delta_iso = _diff("isolation_min_db")
 
     tdr_peak_shift_ps: float | None = None
     peaks_a = (fa or {}).get("tdr_peaks") or []
@@ -508,12 +510,15 @@ def _compute_feature_delta(
         symptoms.append("phase_imbalance_increased")
     if delta_gd_rip is not None and delta_gd_rip >= 0.1:
         symptoms.append("group_delay_ripple_increased")
+    if delta_iso is not None and delta_iso >= 3.0:
+        symptoms.append("poor_isolation")
 
     return {
         "convention": "b_minus_a",
         "delta_f_res_ghz": delta_f_res,
         "delta_s11_min_db": round(delta_s11_min, 4) if delta_s11_min is not None else None,
         "delta_s21_median_db": round(delta_s21_med, 4) if delta_s21_med is not None else None,
+        "delta_isolation_min_db": round(delta_iso, 4) if delta_iso is not None else None,
         "tdr_peak_shift_ps": tdr_peak_shift_ps,
         "symptoms": symptoms,
     }
@@ -562,6 +567,7 @@ def _match_rules_for_symptoms(
 def _extract_curve_features_safe(
     path: Path,
     target_band_ghz: list[float] | None,
+    port_map: tuple[int, int, int, int] | None = None,
 ) -> dict[str, Any] | None:
     try:
         from .waveform_features import extract_waveform_features, load_multiport_curves
@@ -573,6 +579,7 @@ def _extract_curve_features_safe(
             s_params_db=mp.get("s_params_db"),
             n_ports=mp["n_ports"],
             target_band_ghz=target_band_ghz,
+            port_map=port_map,
         )
     except (ValueError, OSError):
         return None
@@ -583,6 +590,7 @@ def compare_s_param_curves(
     path_b: Path,
     *,
     band_ghz: list[float] | None = None,
+    port_map: tuple[int, int, int, int] | None = None,
     store: Store | None = None,
 ) -> dict[str, Any]:
     """Compare two Touchstone (.sNp) or S-parameter CSV curves on their overlapping frequency grid (pure Python)."""
@@ -613,8 +621,8 @@ def compare_s_param_curves(
     rmse, mae = _curve_error_metrics(ia_f, ib_f)
     corr = _pearson(ia_f, ib_f)
 
-    features_a = _extract_curve_features_safe(pa, band_ghz)
-    features_b = _extract_curve_features_safe(pb, band_ghz)
+    features_a = _extract_curve_features_safe(pa, band_ghz, port_map=port_map)
+    features_b = _extract_curve_features_safe(pb, band_ghz, port_map=port_map)
     delta = _compute_feature_delta(features_a, features_b)
 
     out: dict[str, Any] = {

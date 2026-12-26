@@ -177,7 +177,9 @@ def load_synonyms(path: Path) -> tuple[SynonymGroup, ...]:
     """Load extra synonym groups from a JSON, YAML, or TOML file."""
     if not path.is_file():
         raise ValueError(f"synonyms file not found: {path}")
-    text = path.read_text(encoding="utf-8")
+    from .textutil import read_text_auto
+
+    text = read_text_auto(path)
     suffix = path.suffix.lower()
     try:
         if suffix == ".json":

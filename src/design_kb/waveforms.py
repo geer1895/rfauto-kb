@@ -59,6 +59,15 @@ _DEFAULT_OPTION = {
     "format": "MA",
     "reference_impedance_comment": "50",
 }
+_TOUCHSTONE_EXT_RE = re.compile(r"^s[1-9]\d*p$")
+
+
+def is_touchstone_ext(ext: str) -> bool:
+    """Return True for any Touchstone extension (.sNp, .snp, .ts) including .s5p+."""
+    norm = ext.lstrip(".").lower()
+    return norm in ("snp", "ts") or bool(_TOUCHSTONE_EXT_RE.fullmatch(norm))
+
+
 _TS_EXTS = frozenset({"s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp", "ts"})
 
 _SUFFIX_COL = re.compile(
@@ -682,9 +691,9 @@ def load_touchstone_curves(path: str | Path) -> dict[str, Any]:
     except OSError as exc:
         raise ValueError(f"cannot read Touchstone file {file_path.name}: {exc}") from exc
 
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raw = raw[3:]
-    text = raw.decode("latin-1")
+    from .textutil import decode_touchstone_bytes
+
+    text = decode_touchstone_bytes(raw)
 
     hint = ports_from_name(file_path.name)
     parsed = parse_touchstone_stream(text, n_ports_hint=hint)
@@ -858,8 +867,10 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
     file_path = Path(path)
     if not file_path.is_file():
         raise ValueError(f"CSV file not found: {file_path}")
+    from .readers.sparams_csv import _open_vna_text
+
     try:
-        with open(file_path, encoding="utf-8-sig", errors="replace", newline="") as handle:
+        with _open_vna_text(file_path) as handle:
             dialect = detect_vna_csv_dialect_from_stream(handle)
             if dialect is None:
                 raise ValueError(f"empty CSV file: {file_path.name}")
@@ -1149,7 +1160,7 @@ def _resolve_sparam_target(row: sqlite3.Row) -> tuple[Path | None, str]:
     rel_path = str(row["rel_path"])
     ext = str(row["ext"] or "").lstrip(".").lower()
     file_path = root_path / rel_path
-    if ext in _TS_EXTS or ext == "csv":
+    if is_touchstone_ext(ext) or ext == "csv":
         return (file_path, ext) if file_path.is_file() else (None, ext)
 
     if ext != "json":
@@ -1200,7 +1211,7 @@ def _extract_waveform_bundle(
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Pure file I/O + signature/physics-feature extraction (no SQLite access)."""
     try:
-        if ext in _TS_EXTS:
+        if is_touchstone_ext(ext):
             curves = load_touchstone_curves(target)
         elif ext == "csv":
             curves = load_csv_sparams_curves(target)
@@ -1268,7 +1279,7 @@ def rebuild_waveform_signatures(
                 skipped += 1
                 continue
             try:
-                if ext in _TS_EXTS:
+                if is_touchstone_ext(ext):
                     ok = index_waveform_from_touchstone(store, row["asset_id"], target, n_bins=n_bins)
                 elif ext == "csv":
                     ok = index_waveform_from_csv(store, row["asset_id"], target, n_bins=n_bins)
@@ -1289,7 +1300,7 @@ def rebuild_waveform_signatures(
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         for row in rows:
             target, ext = _resolve_sparam_target(row)
-            if target is None or (ext not in _TS_EXTS and ext != "csv"):
+            if target is None or (not is_touchstone_ext(ext) and ext != "csv"):
                 skipped += 1
                 continue
             jobs.append(

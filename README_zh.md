@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="状态: 功能完备封板 v0.10.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.0)-0D9488?style=flat-square" />
+  <img alt="状态: 功能完备封板 v0.10.1" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.1)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-> **项目状态 — 功能完备封板（`v0.10.0`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite 索引、中英同义词混合搜索、按 S 参数曲线找相似设计、保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `56` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
+> **项目状态 — 功能完备封板（`v0.10.1`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite 索引、中英同义词混合搜索、按 S 参数曲线找相似设计、保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `56` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
 
 ## 30 秒看懂：它是干什么的？
 
@@ -93,7 +93,7 @@
 
 ```bash
 # 方式 A：直接安装从 GitHub Release 下载的 wheel 包（离线开箱即用）
-pip install design_kb-0.10.0-py3-none-any.whl
+pip install design_kb-0.10.1-py3-none-any.whl
 
 # 方式 B：解压 GitHub 源码压缩包（ZIP/tar.gz）后直接安装
 pip install .                          # 或：pip install ".[mcp]" / ".[docs,ocr]"
@@ -225,4 +225,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.10.0` 功能完备封板版（后续仅做 Bug 修复与格式兼容维护）：新增了单遍 `IPC-2581` XML 解析和受控阻抗规则提取、Gerber 毫米孔径宽度与填充区统计、Excellon 孔径/槽孔/盲埋与背钻层跨提取、ODB++ 免解压文件列表读取、带出处的参考种子导出、`dkb scan --fast` 极速扫描，以及本机命令行专属 `--include-nda` 与保密目录提示（MCP/网页/导出/联邦仍默认直接挡住保密目录）；优化了真实杂乱工程目录过滤、静态 `.aedt` 上限 `128 MB`、命令行启动速度、PDF 细横线与图题锚定表格识别、sdist 打包，并将双语 README 和技术指南重写为通俗易懂的工程语言，补充了流程示意图与真实界面截图；以及对于 Gerber 圆弧外包框、TypeScript `.ts` 与 Touchstone 2.0 `.ts` 区分、以及按指标名和单位分桶检测数值冲突实现了更改。已通过 `1,351` 项 Python 测试（`5` 跳过）和 `19/19` 项 JS 测试，保持 Schema `v15`、仅 2 个核心依赖、MCP 默认 `7` 个 / 完整 `56` 个工具以及 `87` 个顶层模块。目前版本 v0.10.0。
+更新日志：本次更新了 `v0.10.1` 维护补丁版，重点修复真实工程文件读取和诊断体验：新增了统一的 UTF-32/UTF-16/UTF-8 BOM 自动解码，覆盖配置、YAML/JSON、网表、KiCad/Gerber、VNA CSV 与 Touchstone 读取器，并修复 `ads.py` 的 BOM 去除逻辑（改用 `removeprefix`）；优化了 `wave-search` 支持 `--n-ports` 别名并在特征搜索模式生效（同步补齐 Web API 与演示回退）、4 端口耦合器 `--port-map` 与 `compare-curves --suggest-rules` 隔离度症状建议（4 端口默认优先 `s41`/`s14`，缺失时回退 `s32`/`s23`），以及 `.s5p+`/`.s10p` 扩展名在各个读取器中的一致识别；以及对于跨虚拟环境调用 `rfauto-contract`（`RFAUTO_CONTRACT_EXE` / `--contract-exe`）、`import-rfpack` 暴露内嵌 Touchstone 解析错误、`hygiene-audit` 返回 `assets_scanned`/`total_assets`/`truncated` 截断信息、以及相关 CLI 命令补充 `finally: session.close()` 清理实现了更改。保持 Schema `v15`、仅 2 个核心依赖、MCP 默认 `7` 个 / 完整 `56` 个工具以及 `87` 个顶层模块。目前版本 v0.10.1。

@@ -21,6 +21,7 @@ from .config import DEFAULT_EXCLUDE_DIRS, LibraryConfig, RootConfig
 from .connectors import default_registry
 from .pipeline import Ingestor, _excluded, dir_excluded, is_within
 from .store import STATUS_MISSING, Store, file_id_for, utcnow
+from .waveforms import is_touchstone_ext
 
 _LOGGER = logging.getLogger("design_kb.watcher")
 
@@ -229,7 +230,7 @@ class LibraryWatcher:
                     index_waveform_from_touchstone,
                 )
 
-                if ext in _TOUCHSTONE_EXTS:
+                if is_touchstone_ext(ext):
                     index_waveform_from_touchstone(store, asset_id, target)
                     refreshed += 1
                 elif ext == "csv":

@@ -59,8 +59,9 @@ def _strip_comments(text: str, comment: str, strings: str = "") -> str:
 
 
 def _source(ctx: ExtractContext, label: str) -> str:
-    """The file as text. One that holds NUL bytes is not a source file, and is said so rather than parsed."""
-    if b"\x00" in ctx.read_bytes(8192):
+    """The file as text. One that holds NUL bytes (without a UTF-16/UTF-32 BOM) is not a source file."""
+    head = ctx.read_bytes(8192)
+    if b"\x00" in head and not head.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")):
         raise ValueError(f"{label} file could not be read: not a text file")
     return ctx.read_text()
 

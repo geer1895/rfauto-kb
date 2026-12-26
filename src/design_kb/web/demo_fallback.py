@@ -1238,6 +1238,7 @@ def demo_wave_search(
     f_max_ghz: float,
     s11_max_db: float | None = None,
     s21_min_db: float | None = None,
+    n_ports: int | None = None,
     scale_invariant: bool = False,
 ) -> dict[str, Any]:
     s11_obs = -24.6
@@ -1257,7 +1258,7 @@ def demo_wave_search(
     row: dict[str, Any] = {
         "asset_id": _DEMO_CURVE_ID,
         "kind": "s_param",
-        "n_ports": 2,
+        "n_ports": 2 if n_ports is None else int(n_ports),
         "f_min_ghz": 1.5,
         "f_max_ghz": 3.3,
         "satisfied": viol_db == 0.0,

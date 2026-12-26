@@ -1816,6 +1816,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         def dkb_hygiene_audit(
             check_physics: bool = False,
             quarantine: bool = False,
+            contract_exe: str | None = None,
             limit: int = 200,
             max_tokens: int | None = None,
         ) -> dict[str, Any]:
@@ -1828,6 +1829,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                         store,
                         check_physics=check_physics,
                         quarantine=quarantine,
+                        contract_exe=contract_exe,
                         limit=limit,
                     )
                     return _apply_budget({"ok": True, **res}, max_tokens)

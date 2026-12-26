@@ -354,8 +354,11 @@ def test_diagnose_symptom_and_hygiene_audit_with_and_without_contract(tmp_path: 
         assert len(diag["refuted_edges"]) == 1
         assert len(diag["matching_assets"]) == 1
 
-        # Without rfauto_contract installed
-        with patch("importlib.util.find_spec", return_value=None):
+        # Without rfauto_contract installed (in-process or CLI)
+        with (
+            patch("importlib.util.find_spec", return_value=None),
+            patch("design_kb.contract_bridge._resolve_contract_exe", return_value=None),
+        ):
             audit_no_contract = run_hygiene_audit(store, check_physics=True, quarantine=False)
         assert audit_no_contract["physics_audit_status"] == "rfauto_contract_unavailable"
         assert len(audit_no_contract["convergence_failures"]) == 1

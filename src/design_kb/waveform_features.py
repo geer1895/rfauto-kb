@@ -709,24 +709,61 @@ def _extract_transmission_and_gd(
     return result
 
 
+def parse_port_map(spec: str) -> tuple[int, int, int, int]:
+    """Parse a 4-port coupler mapping ``in,thru,cpl,iso`` (e.g. ``'1,2,3,4'``)."""
+    parts = [p for p in re.split(r"[\s,:;/]+", str(spec).strip()) if p]
+    if len(parts) != 4:
+        raise ValueError(f"port-map must have exactly 4 distinct positive integers (in,thru,cpl,iso), got {spec!r}")
+    try:
+        vals = [int(p) for p in parts]
+    except ValueError as exc:
+        raise ValueError(f"port-map entries must be integers, got {spec!r}") from exc
+    if any(v < 1 for v in vals) or len(set(vals)) != 4:
+        raise ValueError(f"port-map must contain 4 distinct positive port indices, got {spec!r}")
+    return (vals[0], vals[1], vals[2], vals[3])
+
+
+def _s_key(i: int, j: int) -> str:
+    return f"s{i}{j}" if (i < 10 and j < 10) else f"s{i}_{j}"
+
+
 def _extract_multiport(
     complex_traces: dict[str, tuple[list[float], list[complex]]],
     db_traces: dict[str, tuple[list[float], list[float]]],
     band_ghz: tuple[float, float] | None,
+    *,
+    n_ports: int | None = None,
+    port_map: tuple[int, int, int, int] | None = None,
 ) -> dict[str, Any]:
+    if port_map is not None:
+        p_in, p_thru, p_cpl, p_iso = port_map
+        thru_key = _s_key(p_thru, p_in)
+        cpl_key = _s_key(p_cpl, p_in)
+        iso_keys: tuple[str, str] = (_s_key(p_iso, p_in), _s_key(p_in, p_iso))
+    else:
+        thru_key, cpl_key = "s21", "s31"
+        has_41_14 = any(k in complex_traces or k in db_traces for k in ("s41", "s14"))
+        if n_ports is not None and n_ports >= 4 and has_41_14:
+            iso_keys = ("s41", "s14")
+        else:
+            iso_keys = ("s32", "s23")
+
     result: dict[str, Any] = {
         "amp_imbalance_db": None,
         "phase_diff_deg": None,
         "phase_nominal_deg": None,
         "phase_imbalance_deg": None,
         "isolation_min_db": None,
-        "isolation_note": "worst (highest dB) isolation coupling max(s32_db/s23_db) across active band",
+        "isolation_port_pair": None,
+        "isolation_note": f"worst (highest dB) isolation coupling max({'_db/'.join(iso_keys)}_db) across active band",
     }
+    if port_map is not None:
+        result["port_map"] = list(port_map)
 
-    # Amplitude and phase balance between S21 and S31.
-    if "s21" in complex_traces and "s31" in complex_traces:
-        x21, z21 = complex_traces["s21"]
-        x31, z31 = complex_traces["s31"]
+    # Amplitude and phase balance between thru and coupled ports.
+    if thru_key in complex_traces and cpl_key in complex_traces:
+        x21, z21 = complex_traces[thru_key]
+        x31, z31 = complex_traces[cpl_key]
         ov_lo = max(x21[0], x31[0])
         ov_hi = min(x21[-1], x31[-1])
         if band_ghz is not None:
@@ -740,7 +777,7 @@ def _extract_multiport(
                 amp_diffs = [abs(_complex_to_db(a) - _complex_to_db(b)) for a, b in zip(e21, e31, strict=True)]
                 result["amp_imbalance_db"] = round(max(amp_diffs), 4)
 
-                # Circular mean of angle(S21) - angle(S31).
+                # Circular mean of angle(thru) - angle(cpl).
                 phase_diffs_rad = [
                     math.atan2(a.imag, a.real) - math.atan2(b.imag, b.real)
                     for a, b in zip(e21, e31, strict=True)
@@ -757,17 +794,17 @@ def _extract_multiport(
                     result["phase_diff_deg"] = round(mean_deg, 4)
                     result["phase_nominal_deg"] = nominal
                     result["phase_imbalance_deg"] = round(max(devs), 4)
-    elif ("s21" in complex_traces or "s21" in db_traces) and ("s31" in complex_traces or "s31" in db_traces):
-        if "s21" in complex_traces:
-            x21, z21 = complex_traces["s21"]
+    elif (thru_key in complex_traces or thru_key in db_traces) and (cpl_key in complex_traces or cpl_key in db_traces):
+        if thru_key in complex_traces:
+            x21, z21 = complex_traces[thru_key]
             d21 = [_complex_to_db(z) for z in z21]
         else:
-            x21, d21 = db_traces["s21"]
-        if "s31" in complex_traces:
-            x31, z31 = complex_traces["s31"]
+            x21, d21 = db_traces[thru_key]
+        if cpl_key in complex_traces:
+            x31, z31 = complex_traces[cpl_key]
             d31 = [_complex_to_db(z) for z in z31]
         else:
-            x31, d31 = db_traces["s31"]
+            x31, d31 = db_traces[cpl_key]
         ov_lo = max(x21[0], x31[0])
         ov_hi = min(x21[-1], x31[-1])
         if band_ghz is not None:
@@ -784,9 +821,10 @@ def _extract_multiport(
             if diffs:
                 result["amp_imbalance_db"] = round(max(diffs), 4)
 
-    # Worst isolation coupling max(s32_db / s23_db) across active band.
+    # Worst isolation coupling across active band.
     iso_vals: list[float] = []
-    for iso_key in ("s32", "s23"):
+    used_iso_keys: list[str] = []
+    for iso_key in iso_keys:
         if iso_key in complex_traces:
             xs_hz, zs = complex_traces[iso_key]
             xs_ghz = [f * 1e-9 for f in xs_hz]
@@ -800,9 +838,12 @@ def _extract_multiport(
             sel = [db for f, db in zip(xs_ghz, dbs, strict=True) if band_ghz[0] <= f <= band_ghz[1]]
         else:
             sel = dbs
-        iso_vals.extend(sel)
+        if sel:
+            used_iso_keys.append(iso_key)
+            iso_vals.extend(sel)
     if iso_vals:
         result["isolation_min_db"] = round(max(iso_vals), 4)
+        result["isolation_port_pair"] = "/".join(used_iso_keys)
 
     return result
 
@@ -814,6 +855,7 @@ def extract_waveform_features(
     s_params_db: Mapping[str, Sequence[Any]] | None = None,
     n_ports: int | None = None,
     target_band_ghz: Sequence[float] | None = None,
+    port_map: tuple[int, int, int, int] | None = None,
 ) -> dict[str, Any]:
     """Extract physics-aware RF waveform features from complex (and optional dB-only) S-parameters.
 
@@ -897,7 +939,7 @@ def extract_waveform_features(
     tx = _extract_transmission_and_gd(s21_c, s21_d, band_ghz)
 
     # 3. Multi-Port Symmetry & Isolation
-    mp = _extract_multiport(complex_traces, db_traces, band_ghz)
+    mp = _extract_multiport(complex_traces, db_traces, band_ghz, n_ports=resolved_ports, port_map=port_map)
 
     feats: dict[str, Any] = {
         "derived": True,
@@ -936,9 +978,9 @@ def _load_multiport_touchstone(file_path: Path) -> dict[str, Any]:
     except OSError as exc:
         raise ValueError(f"cannot read Touchstone file {file_path.name}: {exc}") from exc
 
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raw = raw[3:]
-    text = raw.decode("latin-1")
+    from .textutil import decode_touchstone_bytes
+
+    text = decode_touchstone_bytes(raw)
 
     hint = ports_from_name(file_path.name)
     parsed = parse_touchstone_stream(text, n_ports_hint=hint)
@@ -1012,10 +1054,11 @@ def _load_multiport_touchstone(file_path: Path) -> dict[str, Any]:
 
 
 def _load_multiport_csv(file_path: Path) -> dict[str, Any]:
+    from .readers.sparams_csv import _open_vna_text
     from .waveforms import _classify_csv_port_col, _detect_csv_freq_col
 
     try:
-        with open(file_path, encoding="utf-8-sig", errors="replace", newline="") as handle:
+        with _open_vna_text(file_path) as handle:
             dialect = detect_vna_csv_dialect_from_stream(handle)
             if dialect is None:
                 raise ValueError(f"empty CSV file: {file_path.name}")
@@ -1279,6 +1322,7 @@ def search_by_features(
     gd_ripple_max_ns: float | None = None,
     tdr_peak_min_ps: float | None = None,
     tdr_peak_max_ps: float | None = None,
+    n_ports: int | None = None,
     exclude_nda: bool = True,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
@@ -1304,6 +1348,9 @@ def search_by_features(
     _add_bound("phase_imbalance_deg", "<=", phase_imbalance_max_deg)
     _add_bound("isolation_min_db", "<=", isolation_max_db)
     _add_bound("gd_ripple_ns", "<=", gd_ripple_max_ns)
+    if n_ports is not None:
+        clauses.append("ws.n_ports = ?")
+        params.append(int(n_ports))
 
     ph_target = _to_finite_float(phase_diff_target_deg)
     ph_tol = max(0.0, float(_to_finite_float(phase_diff_tol_deg) or 15.0))

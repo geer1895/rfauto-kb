@@ -8,11 +8,28 @@ When ``rfauto-contract`` is absent, reports ``available=False`` and
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
+
+
+def _resolve_contract_exe(contract_exe: str | Path | None = None) -> str | None:
+    """Resolve ``rfauto-contract`` executable from explicit arg, env var, or PATH."""
+    if contract_exe is not None and str(contract_exe).strip():
+        cand = Path(contract_exe).expanduser()
+        if cand.is_file():
+            return str(cand)
+        return shutil.which(str(contract_exe))
+    env_exe = os.environ.get("RFAUTO_CONTRACT_EXE", "").strip()
+    if env_exe:
+        cand = Path(env_exe).expanduser()
+        if cand.is_file():
+            return str(cand)
+        return shutil.which(env_exe)
+    return shutil.which("rfauto-contract")
 
 
 def _extract_summary(report_dict: Mapping[str, Any]) -> dict[str, Any]:
@@ -100,9 +117,10 @@ def _try_cli_touchstone(
     path: Path,
     *,
     origin: str = "em_simulation",
+    contract_exe: str | Path | None = None,
     timeout_s: float = 30.0,
 ) -> dict[str, Any] | None:
-    exe = shutil.which("rfauto-contract")
+    exe = _resolve_contract_exe(contract_exe)
     if not exe:
         return None
     cmd = [exe, "diagnose", str(path), "--json"]
@@ -152,6 +170,7 @@ def audit_touchstone(
     origin: str = "em_simulation",
     measured_mask: Any = None,
     allow_cli_fallback: bool = True,
+    contract_exe: str | Path | None = None,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Audit a Touchstone file through ``rfauto-contract`` if available."""
@@ -175,7 +194,7 @@ def audit_touchstone(
             "reason": f"{type(exc).__name__}: {exc}"[:300],
         }
     if allow_cli_fallback:
-        cli_res = _try_cli_touchstone(target, origin=origin, timeout_s=timeout_s)
+        cli_res = _try_cli_touchstone(target, origin=origin, contract_exe=contract_exe, timeout_s=timeout_s)
         if cli_res is not None:
             return cli_res
     return {
@@ -225,8 +244,13 @@ def filter_verified_assets(
     return out
 
 
-def _run_contract_cli_json(cmd: list[str], *, timeout_s: float = 30.0) -> dict[str, Any] | None:
-    exe = shutil.which("rfauto-contract")
+def _run_contract_cli_json(
+    cmd: list[str],
+    *,
+    contract_exe: str | Path | None = None,
+    timeout_s: float = 30.0,
+) -> dict[str, Any] | None:
+    exe = _resolve_contract_exe(contract_exe)
     if not exe:
         return None
     full_cmd = [exe, *cmd]
@@ -302,6 +326,7 @@ def check_contract_file(
     contract_yaml_path: str | Path,
     *,
     allow_cli_fallback: bool = True,
+    contract_exe: str | Path | None = None,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Run full read-only ``rfauto-contract check`` and extract rule margins if available."""
@@ -338,7 +363,11 @@ def check_contract_file(
             "reason": f"{type(exc).__name__}: {exc}"[:300],
         }
     if allow_cli_fallback:
-        cli_res = _run_contract_cli_json(["check", str(target), "--format", "json"], timeout_s=timeout_s)
+        cli_res = _run_contract_cli_json(
+            ["check", str(target), "--format", "json"],
+            contract_exe=contract_exe,
+            timeout_s=timeout_s,
+        )
         if cli_res is not None:
             if not cli_res.get("available"):
                 return {**cli_res, "overall_status": None, "margins": {}}
@@ -363,6 +392,7 @@ def query_feasibility_map(
     bw_frac: float,
     *,
     allow_cli_fallback: bool = True,
+    contract_exe: str | Path | None = None,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Query ``rfauto-contract feasibility`` bounds map if available (read-only)."""
@@ -394,7 +424,7 @@ def query_feasibility_map(
     if allow_cli_fallback:
         with tempfile.TemporaryDirectory() as td:
             out_json = Path(td) / "feas.json"
-            exe = shutil.which("rfauto-contract")
+            exe = _resolve_contract_exe(contract_exe)
             if exe:
                 try:
                     proc = subprocess.run(
@@ -437,6 +467,7 @@ def inspect_rfpack_via_contract(
     bundle_path: str | Path,
     *,
     allow_cli_fallback: bool = True,
+    contract_exe: str | Path | None = None,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Validate and inspect an ``.rfpack.zip`` bundle via ``rfauto-contract`` if available."""
@@ -469,7 +500,11 @@ def inspect_rfpack_via_contract(
             "reason": f"{type(exc).__name__}: {exc}"[:300],
         }
     if allow_cli_fallback:
-        cli_res = _run_contract_cli_json(["rfpack-inspect", str(target), "--json"], timeout_s=timeout_s)
+        cli_res = _run_contract_cli_json(
+        ["rfpack-inspect", str(target), "--json"],
+        contract_exe=contract_exe,
+        timeout_s=timeout_s,
+    )
         if cli_res is not None:
             if not cli_res.get("available"):
                 return {**cli_res, "valid": None}
@@ -491,6 +526,7 @@ def inspect_rfpack_via_contract(
 def audit_rfpack(
     bundle_path: str | Path,
     *,
+    contract_exe: str | Path | None = None,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Audit an ``.rfpack.zip`` bundle by wrapping ``rfauto-contract rfpack-inspect --json``.
@@ -508,7 +544,11 @@ def audit_rfpack(
             "source": "missing_file",
             "reason": f"file not found: {target.name}",
         }
-    cli_res = _run_contract_cli_json(["rfpack-inspect", str(target), "--json"], timeout_s=timeout_s)
+    cli_res = _run_contract_cli_json(
+        ["rfpack-inspect", str(target), "--json"],
+        contract_exe=contract_exe,
+        timeout_s=timeout_s,
+    )
     if cli_res is None:
         return {
             "available": False,

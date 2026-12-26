@@ -518,9 +518,11 @@ class NetlistConnector:
                 head = handle.read(4096)
         except OSError:
             return True
-        if b"\x00" in head:
+        from ..textutil import decode_text_bytes
+
+        if b"\x00" in head and not head.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")):
             return False
-        text = head.decode("utf-8", errors="ignore")
+        text = decode_text_bytes(head, errors="ignore")
         if _CST_HINTS.search(text):
             return False
         if _SPICE_HINTS.search(text) or text.lstrip().startswith(("*", "//")):
@@ -532,7 +534,8 @@ class NetlistConnector:
         if rec.size > MAX_MB << 20:
             yield _too_large(rec, MAX_MB)
             return
-        if b"\x00" in ctx.read_bytes(limit=4096):
+        head = ctx.read_bytes(limit=4096)
+        if b"\x00" in head and not head.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")):
             # A compiled library: Windows gives static libraries the same .lib name. Not a failure to
             # read a netlist, so it is not recorded as one.
             draft = catalog_draft(rec)
