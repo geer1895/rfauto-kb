@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="Status: Feature-Complete v0.10.2" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.2)-0D9488?style=flat-square" />
+  <img alt="Status: Feature-Complete v0.10.3" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.3)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center">English | <a href="README_zh.md">简体中文</a></p>
 
-> **Project Status — Feature-Complete (`v0.10.2`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing, bilingual synonym and formula search, curve-based lookup, NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `56` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
+> **Project Status — Feature-Complete (`v0.10.3`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing, bilingual synonym and formula search, curve-based lookup, NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `56` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
 
 ## What Is This in 30 Seconds?
 
@@ -93,7 +93,7 @@ Built with plain ES modules (zero external CDN requests) with **Bench Dark** and
 
 ```bash
 # Option A: Install directly from a downloaded GitHub Release wheel (offline-ready)
-pip install design_kb-0.10.2-py3-none-any.whl
+pip install design_kb-0.10.3-py3-none-any.whl
 
 # Option B: Unzip a GitHub source archive (ZIP/tar.gz) and install
 pip install .                          # or: pip install ".[mcp]" / ".[docs,ocr]"
@@ -225,4 +225,4 @@ See [docs/connectors.md](docs/connectors.md) for the generated table of built-in
 
 ## Release Notes
 
-Release Notes: `v0.10.2` is an adversarial QA hardening patch. It fixes read-only `GET /api/em-manifold` crashing on empty `em_manifold_index`, adds a JSON nesting depth guard (`<= 200`) to protect SQLite `json_extract`, fixes `wave_fingerprint` by `asset_id` `(re, im)` tuple normalization, fixes `datasheet_compare.compare_parts` multi-line extraction, separates `oip3_dbm`/`iip3_dbm`/`ip3_dbm`, stops falling back `substrate` to `part_name`, closes NDA isolation gaps across 8 analytics modules plus direct-ID CLI/MCP/Web routes (verified across all 56 MCP tools), fixes `/api/lineage` fallback on non-empty DBs, filters negative Touchstone frequencies, returns JSON `null` instead of `"-inf"`/`"inf"` strings in `sparam_file._finite`, prevents bogus wideband `fbw_10db_pct`, improves CLI ergonomics (uninit `status`, `init` hint, trailing `--home`, comma splitting, standalone Smith-chart `wave-search`, string objectives in `dkb_pareto_front`), and hardens text/archive ingestion (binary `.txt` guard preserving GB18030/UTF-16, UTF-16/UTF-32 tail decoding, zip/tar compression-ratio guard). Invariants remain unchanged: SQLite Schema `v15`, strictly 2 core dependencies, `compact 7 / full 56` MCP tools, and `87` top-level modules. Current version: `v0.10.2`.
+Release Notes: `v0.10.3` is a bugfix-only patch release. It fixes waveform self-query consistency by resampling `s11` magnitude in the linear power domain (keeping complex phasor deduplication for anti-phase cancellation), handles non-monotonic interpolation queries in pure-Python `_linear_resample`, normalizes path case in `_resolve_sparam_target`, deduplicates query phase via circular mean, adds `exact_file_match` SHA-256 tagging, discloses omitted channels on `n_ports > 2` signature-only hits, adds opt-in-by-default exact multi-port Top-K reranking (`--channels`, `--phase-aware`, `--exact-rerank/--no-exact-rerank`) using canonical waveform loaders, fixes `wave-search` text score display and daemon zero-hit `nda_roots_excluded` reporting, closes 4 real NDA isolation leaks (`run_hygiene_audit(check_physics=True)`, `export_rfpack`, `dkb_inspect_rfpack`, `POST /api/rfpack/inspect`, `_known_templates`, plus `Store.status(exclude_nda=True)` for MCP/Web status endpoints), enables standalone Smith-chart `GET /api/wave-search` queries, handles literal `#` in curve filenames, replaces unsafe bare `bool(...)` coercions with strict `_coerce_bool`, passes `readonly=True` to read-only `Store` wrappers, fixes Windows `[WinError 10053]` early HTTP error resets, adds `math.isfinite` filtering on `s21` in `finder.compare_s_param_curves`, decodes legacy Windows CP437/GB18030 ZIP member names, and uses ASCII temp filenames for LibreOffice conversion. Invariants remain unchanged: SQLite Schema `v15`, strictly 2 core dependencies, `compact 7 / full 56` MCP tools, and `87` top-level modules. Current version: `v0.10.3`.

@@ -649,9 +649,14 @@ def compare_s_param_curves(
     if s21_a is not None and s21_b is not None:
         i21_a = _linear_resample(fa, s21_a, grid)
         i21_b = _linear_resample(fb, s21_b, grid)
-        rmse21, mae21 = _curve_error_metrics(i21_a, i21_b)
-        out["s21_db_rmse"] = round(rmse21, 4)
-        out["s21_db_mae"] = round(mae21, 4)
+        finite_s21 = [(x, y) for x, y in zip(i21_a, i21_b, strict=True) if math.isfinite(x) and math.isfinite(y)]
+        if finite_s21:
+            rmse21, mae21 = _curve_error_metrics(
+                [x for x, _ in finite_s21],
+                [y for _, y in finite_s21],
+            )
+            out["s21_db_rmse"] = round(rmse21, 4)
+            out["s21_db_mae"] = round(mae21, 4)
     if store is not None:
         out["suggested_rules"] = _match_rules_for_symptoms(store, delta["symptoms"])
     return out

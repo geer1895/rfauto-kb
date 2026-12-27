@@ -20,6 +20,28 @@ _BLOCK = 1 << 20
 _STREAM_TROUBLE = (OSError, ValueError, zipfile.BadZipFile, tarfile.TarError, RuntimeError, EOFError)
 
 
+def _decode_zip_member_name(info: zipfile.ZipInfo) -> str:
+    """Decode legacy Windows ZIP member names (GB18030/UTF-8) when flag bit 0x800 is unset."""
+    name = info.filename
+    if info.flag_bits & 0x800:
+        return name
+    try:
+        raw = name.encode("cp437")
+    except UnicodeEncodeError:
+        return name
+    try:
+        raw.decode("ascii")
+        return name
+    except UnicodeDecodeError:
+        pass
+    for enc in ("utf-8", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return name
+
+
 def _is_safe_member_name(raw_name: str) -> str | None:
     """Normalize an archive member name to POSIX and reject escaping paths."""
     normalized = raw_name.replace("\\", "/")
@@ -68,7 +90,7 @@ class ZipExpander:
             for info in archive.infolist():
                 if info.is_dir() or info.flag_bits & 0x1:  # directories, encrypted
                     continue
-                name = info.filename
+                name = _decode_zip_member_name(info)
                 normalized = _is_safe_member_name(name)
                 if normalized is None:
                     if name.replace("\\", "/").strip("/"):

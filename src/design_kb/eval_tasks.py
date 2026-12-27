@@ -323,9 +323,15 @@ def _failed_checks(
             failed.append(f"no value at {value_path} within the bounds at {bounds_path}")
     if "bounds_method" in expect and _meta(outcome).get("method") != expect["bounds_method"]:
         failed.append(f"bounds method is {_meta(outcome).get('method')!r}, wanted {expect['bounds_method']!r}")
-    if "fallback" in expect and bool(_meta(outcome).get("fallback")) is not bool(expect["fallback"]):
-        state = "fell back" if _meta(outcome).get("fallback") else "did not fall back"
-        failed.append(f"bounds {state}, wanted fallback={expect['fallback']}")
+    if "fallback" in expect:
+        from .config import _coerce_bool
+
+        expected_fb = _coerce_bool("expect.fallback", expect["fallback"])
+        actual_fb_raw = _meta(outcome).get("fallback", False)
+        actual_fb = False if actual_fb_raw is None else _coerce_bool("bounds_meta.fallback", actual_fb_raw)
+        if actual_fb is not expected_fb:
+            state = "fell back" if actual_fb else "did not fall back"
+            failed.append(f"bounds {state}, wanted fallback={expected_fb}")
     notes = [str(note) for note in outcome.get("notes") or [] if note]
     for piece in [expect["notes_contain"]] if isinstance(expect.get("notes_contain"), str) else expect.get("notes_contain") or []:
         if not any(str(piece).casefold() in note.casefold() for note in notes):

@@ -836,7 +836,9 @@ def extract_interval_predicates(text: str) -> list[dict[str, Any]]:
 
 
 def _coerce_predicate_item(item: Mapping[str, Any], idx: int) -> tuple[dict[str, Any] | None, bool]:
-    if bool(item.get("nda", False)):
+    from .config import _coerce_bool
+
+    if _coerce_bool("predicate.nda", item.get("nda", False)):
         return None, True
     src_id = str(item.get("source_id") or item.get("id") or f"pred_{idx}")
     param = _norm_param(str(item.get("param") or ""))

@@ -1,4 +1,4 @@
-"""Adversarial black-box regression & torture suite for design-kb (v0.10.2).
+"""Adversarial black-box regression & torture suite for design-kb (v0.10.3).
 
 Covers every P0, P1, and P2 bug from the adversarial QA audit, including an
 exhaustive 56-tool MCP NDA canary isolation test.

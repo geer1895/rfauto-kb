@@ -299,11 +299,28 @@ def _make_handler() -> type[BaseHTTPRequestHandler]:
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             _LOGGER.debug("%s - %s", self.address_string(), format % args)
 
+        def _drain_or_close(self, max_bytes: int = 65536) -> None:
+            raw_len = self.headers.get("Content-Length")
+            try:
+                length = int(raw_len) if raw_len is not None else 0
+            except ValueError:
+                self.close_connection = True
+                return
+            if 0 < length <= max_bytes:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    self.close_connection = True
+            elif length > max_bytes:
+                self.close_connection = True
+
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(raw)
@@ -350,19 +367,23 @@ def _make_handler() -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:  # noqa: N802
             if not self._authorized():
+                self._drain_or_close()
                 self._send_json(401, {"ok": False, "error": "unauthorized"})
                 return
             path = self.path.split("?", 1)[0]
             if path == "/shutdown":
+                self._drain_or_close()
                 self._send_json(200, {"ok": True, "stopping": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
             if path != "/rpc":
+                self._drain_or_close()
                 self._send_json(404, {"ok": False, "error": "not found"})
                 return
             try:
                 body = self._read_json_body()
             except ValueError as exc:
+                self.close_connection = True
                 self._send_json(400, {"ok": False, "error": str(exc)})
                 return
             method = body.get("method")

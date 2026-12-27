@@ -84,7 +84,9 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
     for number, item in enumerate(data, start=1):
         if not isinstance(item, dict) or not item.get("query"):
             raise ValueError(f"case {number} needs a query and an expect block")
-        unanswerable = bool(item.get("unanswerable", False))
+        from .config import _coerce_bool
+
+        unanswerable = _coerce_bool(f"case[{number}].unanswerable", item.get("unanswerable", False))
         expect = item.get("expect")
         if unanswerable:
             if expect is not None and not isinstance(expect, dict):

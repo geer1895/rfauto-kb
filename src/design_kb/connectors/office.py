@@ -93,7 +93,14 @@ def convert(source: Path, work: Path, target: str, program: str) -> Path:
     inbox, outbox, profile = work / "in", work / "out", work / "profile"
     for folder in (inbox, outbox, profile):
         folder.mkdir(parents=True, exist_ok=True)
-    copy = inbox / f"{source.stem}.{source.suffix.lstrip('.').lower()}"
+    ext = source.suffix.lstrip(".").lower()
+    raw_stem = source.stem
+    stem = (
+        raw_stem
+        if (raw_stem and raw_stem.isascii() and not any(ch in raw_stem for ch in " #%?&"))
+        else "doc"
+    )
+    copy = inbox / f"{stem}.{ext}" if ext else inbox / stem
     shutil.copy2(source, copy)
     command = [
         program, f"-env:UserInstallation={profile.resolve().as_uri()}", "--headless", "--norestore",
@@ -115,7 +122,7 @@ def convert(source: Path, work: Path, target: str, program: str) -> Path:
                 proc.kill()
         proc.communicate()
         raise RuntimeError(f"the converter did not finish in {CONVERT_TIMEOUT_S} s") from exc
-    result = outbox / f"{source.stem}.{target}"
+    result = outbox / f"{stem}.{target}"
     if not result.is_file():
         tail = (stderr_b or stdout_b or b"").decode("utf-8", "replace").strip()[-200:]
         raise RuntimeError(f"the converter produced no {target} file" + (f": {tail}" if tail else ""))

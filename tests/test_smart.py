@@ -207,11 +207,13 @@ class _Endpoint(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
         _Endpoint.seen.append({"path": self.path, "authorization": self.headers.get("Authorization"), "body": body})
         status, text = _Endpoint.replies.pop(0)
-        payload = json.dumps({"choices": [{"message": {"content": text}}]}) if status == 200 else {"error": text}
+        payload = json.dumps({"choices": [{"message": {"content": text}}]}) if status == 200 else json.dumps({"error": text})
+        raw = payload.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(payload.encode("utf-8"))
+        self.wfile.write(raw)
 
     def log_message(self, *args: object) -> None:
         pass
@@ -225,6 +227,7 @@ def endpoint() -> str:
     _Endpoint.replies, _Endpoint.seen = [], []
     yield f"http://127.0.0.1:{server.server_port}/v1"
     server.shutdown()
+    server.server_close()
 
 
 def test_the_client_talks_to_an_openai_compatible_endpoint_and_reports_what_goes_wrong(endpoint: str) -> None:

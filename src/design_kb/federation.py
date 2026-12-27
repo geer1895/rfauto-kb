@@ -35,13 +35,19 @@ class AttachedLibrarySpec:
 
 
 def _coerce_spec(spec: Any) -> AttachedLibrarySpec:
+    from .config import _coerce_bool
+
     if isinstance(spec, AttachedLibrarySpec):
         return spec
     if isinstance(spec, dict):
         name = str(spec.get("name") or spec.get("alias") or "").strip()
         raw_path = spec.get("path", "")
-        allow_nda = bool(spec.get("allow_nda", False))
-        enabled = bool(spec.get("enabled", True))
+        allow_nda = _coerce_bool(
+            f"attached_libraries.{name or 'attached'}.allow_nda", spec.get("allow_nda", False)
+        )
+        enabled = _coerce_bool(
+            f"attached_libraries.{name or 'attached'}.enabled", spec.get("enabled", True)
+        )
         return AttachedLibrarySpec(
             name=name or Path(str(raw_path)).name or "attached",
             path=Path(str(raw_path)),
@@ -50,8 +56,12 @@ def _coerce_spec(spec: Any) -> AttachedLibrarySpec:
         )
     name = str(getattr(spec, "name", "") or getattr(spec, "alias", "")).strip()
     raw_path = getattr(spec, "path", "")
-    allow_nda = bool(getattr(spec, "allow_nda", False))
-    enabled = bool(getattr(spec, "enabled", True))
+    allow_nda = _coerce_bool(
+        f"attached_libraries.{name or 'attached'}.allow_nda", getattr(spec, "allow_nda", False)
+    )
+    enabled = _coerce_bool(
+        f"attached_libraries.{name or 'attached'}.enabled", getattr(spec, "enabled", True)
+    )
     return AttachedLibrarySpec(
         name=name or Path(str(raw_path)).name or "attached",
         path=Path(str(raw_path)),
@@ -85,7 +95,7 @@ def _open_readonly_store(db_path: Path) -> Store:
         conn.execute("PRAGMA query_only = ON")
     except sqlite3.Error:
         pass
-    return Store(conn)
+    return Store(conn, readonly=True)
 
 
 def _validate_library_schema(store: Store) -> None:

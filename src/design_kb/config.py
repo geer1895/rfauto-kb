@@ -45,7 +45,7 @@ class RootConfig:
             name=str(data["name"]),
             path=Path(str(data["path"])),
             exclude=[str(p) for p in data.get("exclude", [])],
-            nda=bool(data.get("nda", False)),
+            nda=_coerce_bool(f"roots.{data['name']}.nda", data.get("nda", False)),
         )
 
 

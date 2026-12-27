@@ -545,7 +545,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             means headings, tables and figures were understood. Call this first to
             learn which roots exist and what is worth searching for."""
             with lock:
-                return store.status()
+                return store.status(exclude_nda=True)
 
         @server.tool()
         def dkb_coverage() -> dict[str, Any]:
@@ -1047,8 +1047,20 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             return roots
 
         def _assert_under_roots(candidate: Path, allowed: list[Path]) -> Path:
+            from .causal_graph import nda_root_names
+
             resolved = candidate.resolve()
             r_norm = os.path.normcase(str(resolved))
+            nda_names = nda_root_names(store)
+            for r in store.list_roots():
+                if r["name"] in nda_names:
+                    nda_norm = os.path.normcase(str(Path(r["path"]).resolve()))
+                    try:
+                        if os.path.commonpath([nda_norm, r_norm]) == nda_norm:
+                            raise ValueError(f"curve path is outside registered roots: {candidate}")
+                    except ValueError as exc:
+                        if "outside registered roots" in str(exc):
+                            raise
             for root_dir in allowed:
                 root_norm = os.path.normcase(str(root_dir))
                 try:
@@ -1881,7 +1893,10 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             from .family_exchange import inspect_rfpack
 
             try:
-                res = inspect_rfpack(zip_path)
+                with lock:
+                    allowed = _allowed_roots()
+                    safe_path = _assert_under_roots(Path(zip_path), allowed)
+                res = inspect_rfpack(safe_path)
                 return _apply_budget(res, max_tokens)
             except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
                 return {"ok": False, "error": str(exc), "zip_path": zip_path}
@@ -1953,7 +1968,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
     @server.resource("dkb://status")
     def status_resource() -> str:
         with lock:
-            return json.dumps(store.status(), ensure_ascii=False, indent=2, default=str)
+            return json.dumps(store.status(exclude_nda=True), ensure_ascii=False, indent=2, default=str)
 
     @server.resource("dkb://coverage")
     def coverage_resource() -> str:

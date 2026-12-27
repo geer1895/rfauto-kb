@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import os
 import re
 import shutil
 import sqlite3
@@ -107,10 +108,15 @@ def _sanitize_json(value: Any) -> Any:
 
 
 def _known_templates(store: Store) -> list[str]:
+    from ..causal_graph import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     names: set[str] = set()
     for row in store.conn.execute(
-        "SELECT fields_json FROM assets WHERE kind IN ('design_run', 'sensitivity_ranking')"
+        "SELECT asset_id, fields_json FROM assets WHERE kind IN ('design_run', 'sensitivity_ranking')"
     ):
+        if str(row["asset_id"]) in nda_blocked:
+            continue
         fields = json.loads(row["fields_json"] or "{}")
         for key in ("template_family", "template"):
             val = fields.get(key)
@@ -175,8 +181,13 @@ def _locate_curve_file(config: LibraryConfig, asset: dict[str, Any]) -> tuple[Pa
         if root is None or not rel_path:
             continue
         if "#" in rel_path:
-            archive = True
-            continue
+            _prefix_low = rel_path.split("#", 1)[0].lower()
+            _is_archive_member = bool(entry.get("container")) or _prefix_low.endswith(
+                (".zip", ".tar", ".tgz", ".tar.gz", ".tar.bz2", ".tar.xz", ".7z", ".rar", ".whl", ".rfpack")
+            )
+            if _is_archive_member or not (Path(root.path) / rel_path).is_file():
+                archive = True
+                continue
         base = Path(root.path) / rel_path
         candidates = []
         if named is not None:
@@ -1131,10 +1142,27 @@ def build_app(
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Cache-Control", "no-store")
 
+        def _drain_or_close(self, max_bytes: int = 65536) -> None:
+            raw_len = self.headers.get("Content-Length")
+            try:
+                length = int(raw_len) if raw_len is not None else 0
+            except ValueError:
+                self.close_connection = True
+                return
+            if 0 < length <= max_bytes:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    self.close_connection = True
+            elif length > max_bytes:
+                self.close_connection = True
+
         def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self._security_headers()
             self.end_headers()
             self.wfile.write(body)
@@ -1189,7 +1217,7 @@ def build_app(
 
             if path == "/api/status":
                 with lock:
-                    data = store.status()
+                    data = store.status(exclude_nda=True)
                     data["templates"] = _known_templates(store)
                 is_demo = int(data.get("assets") or 0) == 0
                 data["demo_fallback"] = is_demo
@@ -2062,21 +2090,29 @@ def build_app(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                if f_min is None or f_max is None:
+                has_smith = gamma_target is not None or bool(reactance_sign)
+                if (f_min is None) != (f_max is None):
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
-                        {"error": "f_min and f_max (in GHz) are required"},
+                        {"error": "f_min and f_max (in GHz) must be supplied together"},
                     )
                     return
-                if f_max < f_min:
+                if f_min is None or f_max is None:
+                    if not has_smith:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "f_min and f_max (in GHz) are required"},
+                        )
+                        return
+                elif f_max < f_min:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "f_max must be >= f_min"})
                     return
                 if _is_empty():
                     self._send_json(
                         HTTPStatus.OK,
                         demo_fallback.demo_wave_search(
-                            f_min_ghz=f_min,
-                            f_max_ghz=f_max,
+                            f_min_ghz=f_min if f_min is not None else 0.0,
+                            f_max_ghz=f_max if f_max is not None else 0.0,
                             s11_max_db=s11_max,
                             s21_min_db=s21_min,
                             n_ports=n_ports,
@@ -2819,20 +2855,24 @@ def build_app(
                 self._handle_rfpack_inspect()
                 return
             if parsed.path != "/api/verify":
+                self._drain_or_close()
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {parsed.path}"})
                 return
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:
+                self.close_connection = True
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
                 return
             if length > MAX_POST_BYTES:
+                self.close_connection = True
                 self._send_json(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                     {"error": f"request body exceeds limit ({MAX_POST_BYTES} bytes)"},
                 )
                 return
             if length <= 0:
+                self._drain_or_close()
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"request body must be 1..{MAX_POST_BYTES} bytes"})
                 return
             try:
@@ -2864,15 +2904,18 @@ def build_app(
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:
+                self.close_connection = True
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
                 return
             if length > MAX_SKETCH_POST_BYTES:
+                self.close_connection = True
                 self._send_json(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                     {"error": f"sketch request body exceeds limit ({MAX_SKETCH_POST_BYTES} bytes)"},
                 )
                 return
             if length <= 0:
+                self._drain_or_close()
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
                     {"error": f"request body must be 1..{MAX_SKETCH_POST_BYTES} bytes"},
@@ -3025,20 +3068,24 @@ def build_app(
         def _handle_rfpack_inspect(self) -> None:
             import base64
 
+            from ..causal_graph import nda_root_names
             from ..family_exchange import inspect_rfpack, inspect_rfpack_bytes
 
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:
+                self.close_connection = True
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
                 return
             if length > MAX_POST_BYTES:
+                self.close_connection = True
                 self._send_json(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                     {"error": f"rfpack request body exceeds limit ({MAX_POST_BYTES} bytes)"},
                 )
                 return
             if length <= 0:
+                self._drain_or_close()
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
                     {"error": f"request body must be 1..{MAX_POST_BYTES} bytes"},
@@ -3057,7 +3104,53 @@ def build_app(
                         name = str(payload.get("name") or "bundle.rfpack.zip")
                         report = inspect_rfpack_bytes(blob, source_name=name)
                     elif isinstance(payload.get("path"), str) and payload["path"].strip():
-                        report = inspect_rfpack(payload["path"].strip())
+                        cand = Path(payload["path"].strip()).resolve()
+                        cand_norm = os.path.normcase(str(cand))
+                        with lock:
+                            nda_names = nda_root_names(store)
+                            all_db_roots = list(store.list_roots())
+                        nda_norms = {
+                            os.path.normcase(str(Path(r["path"]).resolve()))
+                            for r in all_db_roots
+                            if r["name"] in nda_names
+                        }
+                        for r in config.roots:
+                            if r.nda:
+                                nda_norms.add(os.path.normcase(str(Path(r.path).resolve())))
+                        for nda_norm in nda_norms:
+                            try:
+                                if os.path.commonpath([nda_norm, cand_norm]) == nda_norm:
+                                    self._send_json(
+                                        HTTPStatus.FORBIDDEN,
+                                        {"error": "path is outside registered non-NDA roots"},
+                                    )
+                                    return
+                            except ValueError:
+                                continue
+                        allowed_norms: set[str] = set()
+                        for r in config.roots:
+                            if not r.nda and r.name not in nda_names:
+                                allowed_norms.add(os.path.normcase(str(Path(r.path).resolve())))
+                        for r in all_db_roots:
+                            if r["name"] not in nda_names:
+                                allowed_norms.add(os.path.normcase(str(Path(r["path"]).resolve())))
+                        in_allowed = False
+                        for root_norm in allowed_norms:
+                            if root_norm in nda_norms:
+                                continue
+                            try:
+                                if os.path.commonpath([root_norm, cand_norm]) == root_norm:
+                                    in_allowed = True
+                                    break
+                            except ValueError:
+                                continue
+                        if not in_allowed:
+                            self._send_json(
+                                HTTPStatus.FORBIDDEN,
+                                {"error": "path is outside registered non-NDA roots"},
+                            )
+                            return
+                        report = inspect_rfpack(cand)
                     else:
                         self._send_json(
                             HTTPStatus.BAD_REQUEST,

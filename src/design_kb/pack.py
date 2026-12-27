@@ -1065,11 +1065,13 @@ def inspect_pack(pack_path: str | Path) -> dict[str, Any]:
         or (manifest.get("publisher") if manifest else None)
         or ""
     )
+    from .config import _coerce_bool
+
     nda_attestation: bool | None = None
     if sig_data is not None and "nda_attestation" in sig_data:
-        nda_attestation = bool(sig_data["nda_attestation"])
+        nda_attestation = _coerce_bool("signature.nda_attestation", sig_data["nda_attestation"])
     elif manifest is not None and "nda_attestation" in manifest:
-        nda_attestation = bool(manifest["nda_attestation"])
+        nda_attestation = _coerce_bool("manifest.nda_attestation", manifest["nda_attestation"])
 
     return {
         "valid": not errors,

@@ -881,15 +881,22 @@ def test_review_confidence_value_in_evidence_and_missing_file(tmp_path: Path) ->
 def test_models_http_status_scheme_null_and_vision_key_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            body = b"unauthorized"
             self.send_response(401)
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(b"unauthorized")
+            self.wfile.write(body)
 
         def do_POST(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            if length > 0:
+                self.rfile.read(length)
+            body = json.dumps({"choices": [{"message": {"content": None}}]}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"content": None}}]}).encode("utf-8"))
+            self.wfile.write(body)
 
         def log_message(self, *args):
             pass
@@ -906,6 +913,7 @@ def test_models_http_status_scheme_null_and_vision_key_isolation(monkeypatch: py
             p.complete([{"role": "user", "content": "hi"}])
     finally:
         srv.shutdown()
+        srv.server_close()
 
     with pytest.raises(ModelError, match="http/https"):
         Provider("file:///etc/passwd", "m").complete([{"role": "user", "content": "hi"}])

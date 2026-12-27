@@ -393,6 +393,8 @@ def _linear_resample(
         if tx >= x_hi:
             out.append(ys[-1])
             continue
+        if tx < xs[j]:
+            j = 0
         while j < n - 2 and xs[j + 1] < tx:
             j += 1
         x0, x1 = xs[j], xs[j + 1]
@@ -530,14 +532,12 @@ def extract_waveform_signature(
     resampled_ph: list[float] | None = None
 
     if s11_complex is not None:
-        xs11, re11, im11, ys11_db, ph11_u = s11_complex
-        re_rs = _linear_resample(xs11, re11, target_hz, np=np)
-        im_rs = _linear_resample(xs11, im11, target_hz, np=np)
+        xs11, _re11, _im11, ys11_db, ph11_u = s11_complex
+        p11 = [10.0 ** (db / 10.0) for db in ys11_db]
+        p_rs = _linear_resample(xs11, p11, target_hz, np=np)
         resampled_s11 = [
-            20.0 * math.log10(max(math.hypot(r, im), _DB_FLOOR))
-            if (math.isfinite(r) and math.isfinite(im))
-            else math.nan
-            for r, im in zip(re_rs, im_rs, strict=True)
+            10.0 * math.log10(max(p, _PWR_FLOOR)) if math.isfinite(p) else math.nan
+            for p in p_rs
         ]
         resampled_ph = _linear_resample(xs11, ph11_u, target_hz, np=np)
     else:
@@ -1208,7 +1208,9 @@ def _resolve_sparam_target(row: sqlite3.Row) -> tuple[Path | None, str]:
     try:
         root_resolved = root_path.resolve(strict=False)
         target_resolved = (file_path.parent / ref_path).resolve(strict=False)
-        if os.path.commonpath([str(root_resolved), str(target_resolved)]) != str(root_resolved):
+        root_norm = os.path.normcase(str(root_resolved))
+        target_norm = os.path.normcase(str(target_resolved))
+        if os.path.commonpath([root_norm, target_norm]) != root_norm:
             return None, ext
     except (OSError, ValueError):
         return None, ext
@@ -1971,6 +1973,284 @@ def _wrapped_phase_diff_rad(a: float, b: float) -> float:
     return math.atan2(math.sin(a - b), math.cos(a - b))
 
 
+def _exact_sha_asset_ids(store: Store, query_sha256: str, nda_blocked: set[str]) -> set[str]:
+    """Return non-NDA ``asset_id``s backed by a live file matching ``query_sha256``."""
+    sha = query_sha256.strip().lower()
+    if not sha:
+        return set()
+    rows = store.conn.execute(
+        "SELECT DISTINCT fa.asset_id FROM file_assets fa "
+        "JOIN files f ON f.file_id = fa.file_id "
+        "JOIN roots r ON r.id = f.root_id "
+        "WHERE lower(f.content_sha256) = ? AND r.nda = 0 AND f.status != 'missing'",
+        (sha,),
+    ).fetchall()
+    return {str(r[0]) for r in rows if str(r[0]) not in nda_blocked}
+
+
+def _extract_mp_channel_series(
+    mp: dict[str, Any],
+) -> tuple[list[float], dict[str, tuple[list[float], list[float], list[float]]], dict[str, tuple[list[float], list[float]]]]:
+    """Build per-channel power and unwrapped-phase series from ``load_multiport_curves`` output."""
+    freqs_raw = list(mp.get("freqs_hz") or [])
+    mag_map: dict[str, tuple[list[float], list[float], list[float]]] = {}
+    phase_map: dict[str, tuple[list[float], list[float]]] = {}
+    s_comp = mp.get("s_params_complex") or {}
+    for ch_key, samples in s_comp.items():
+        if not isinstance(samples, Sequence) or len(samples) != len(freqs_raw):
+            continue
+        db_vals: list[float] = []
+        ph_vals: list[float] = []
+        has_valid = False
+        for samp in samples:
+            z: complex | None = None
+            if isinstance(samp, complex):
+                z = samp if (math.isfinite(samp.real) and math.isfinite(samp.imag)) else None
+            elif isinstance(samp, (tuple, list)) and len(samp) == 2:
+                re_v = _to_finite_float(samp[0])
+                im_v = _to_finite_float(samp[1])
+                if re_v is not None and im_v is not None:
+                    z = complex(re_v, im_v)
+            if z is None:
+                db_vals.append(math.nan)
+                ph_vals.append(math.nan)
+            else:
+                mag = math.hypot(z.real, z.imag)
+                db_vals.append(20.0 * math.log10(max(mag, _DB_FLOOR)))
+                ph_vals.append(math.atan2(z.imag, z.real))
+                has_valid = True
+        if not has_valid:
+            continue
+        cleaned_c = _clean_complex_series(freqs_raw, db_vals, ph_vals)
+        if cleaned_c is not None:
+            xs_hz, _re, _im, c_db, c_ph_u = cleaned_c
+            xs_ghz = [x / 1e9 for x in xs_hz]
+            c_pwr = [10.0 ** (db / 10.0) for db in c_db]
+            mag_map[str(ch_key)] = (xs_ghz, c_db, c_pwr)
+            phase_map[str(ch_key)] = (xs_ghz, c_ph_u)
+        else:
+            cleaned_p = _clean_power_series(freqs_raw, db_vals)
+            if cleaned_p is not None:
+                xs_hz, c_db, c_pwr = cleaned_p
+                mag_map[str(ch_key)] = ([x / 1e9 for x in xs_hz], c_db, c_pwr)
+
+    s_db = mp.get("s_params_db") or {}
+    for ch_key, raw_db in s_db.items():
+        if str(ch_key) in mag_map or not isinstance(raw_db, Sequence) or len(raw_db) != len(freqs_raw):
+            continue
+        db_vals = [v if (v := _to_finite_float(x)) is not None else math.nan for x in raw_db]
+        cleaned_p = _clean_power_series(freqs_raw, db_vals)
+        if cleaned_p is not None:
+            xs_hz, c_db, c_pwr = cleaned_p
+            mag_map[str(ch_key)] = ([x / 1e9 for x in xs_hz], c_db, c_pwr)
+    return freqs_raw, mag_map, phase_map
+
+
+def _rerank_candidates_exact(
+    store: Store,
+    candidates: list[dict[str, Any]],
+    query_path: str | Path,
+    *,
+    channels: Sequence[str] | None,
+    phase_aware: bool,
+    eff_phase_weight: float,
+    nda_blocked: set[str],
+    exclude_nda: bool,
+    np: Any | None,
+) -> list[dict[str, Any]]:
+    """Rerank top-K curve-search candidates using full on-disk multi-port S-parameters."""
+    from .waveform_features import _normalize_port_key, load_multiport_curves
+
+    req_channels: list[str] | None = None
+    if channels:
+        import re as _re
+
+        normed: list[str] = []
+        for raw in channels:
+            for part in _re.split(r",(?![^(]*\))", str(raw)):
+                tok = part.strip()
+                if tok:
+                    key = _normalize_port_key(tok)
+                    if key not in normed:
+                        normed.append(key)
+        if normed:
+            req_channels = normed
+
+    try:
+        q_mp = load_multiport_curves(query_path)
+    except (ValueError, OSError):
+        for item in candidates:
+            item["reranked_exact"] = False
+        return candidates
+
+    _q_freqs, q_mag_map, q_ph_map = _extract_mp_channel_series(q_mp)
+    if not q_mag_map:
+        for item in candidates:
+            item["reranked_exact"] = False
+        return candidates
+
+    q_avail = set(q_mag_map.keys())
+    if req_channels is not None:
+        target_pool = [ch for ch in req_channels if ch in q_avail]
+    else:
+        target_pool = sorted(q_avail)
+    if not target_pool:
+        for item in candidates:
+            item["reranked_exact"] = False
+        return candidates
+
+    c_ids = [str(item["asset_id"]) for item in candidates if str(item["asset_id"]) not in nda_blocked]
+    rows_by_id: dict[str, list[sqlite3.Row]] = {}
+    if c_ids:
+        nda_clause = "AND r.nda = 0 " if exclude_nda else ""
+        placeholders = ",".join("?" for _ in c_ids)
+        sql = (
+            "SELECT a.asset_id, a.locator, a.fields_json, r.path AS root_path, f.rel_path, f.ext "
+            "FROM assets a "
+            "JOIN file_assets fa ON fa.asset_id = a.asset_id "
+            "JOIN files f ON f.file_id = fa.file_id "
+            "JOIN roots r ON r.id = f.root_id "
+            f"WHERE a.asset_id IN ({placeholders}) {nda_clause}"
+            "AND f.status != 'missing' AND f.container IS NULL"
+        )
+        for row in store.conn.execute(sql, c_ids).fetchall():
+            rows_by_id.setdefault(str(row["asset_id"]), []).append(row)
+
+    for item in candidates:
+        aid = str(item["asset_id"])
+        if aid in nda_blocked:
+            continue
+        cand_path: Path | None = None
+        for row in rows_by_id.get(aid, ()):
+            resolved, _ext = _resolve_sparam_target(row)
+            if resolved is not None and resolved.is_file():
+                cand_path = resolved
+                break
+        if cand_path is None:
+            item["reranked_exact"] = False
+            continue
+        try:
+            c_mp = load_multiport_curves(cand_path)
+        except (ValueError, OSError):
+            item["reranked_exact"] = False
+            continue
+
+        _c_freqs, c_mag_map, c_ph_map = _extract_mp_channel_series(c_mp)
+        common_chs = [ch for ch in target_pool if ch in c_mag_map]
+        if not common_chs:
+            item["reranked_exact"] = False
+            continue
+
+        all_qa: list[float] = []
+        all_cb: list[float] = []
+        ch_rmse: dict[str, float] = {}
+        compared_chs: list[str] = []
+        p_sq_diffs: list[float] = []
+        ov_lo_best: float | None = None
+        ov_hi_best: float | None = None
+
+        for ch in common_chs:
+            q_xs, _q_db, q_pwr = q_mag_map[ch]
+            c_xs, _c_db, c_pwr = c_mag_map[ch]
+            ov_lo = max(q_xs[0], c_xs[0])
+            ov_hi = min(q_xs[-1], c_xs[-1])
+            if ov_hi <= ov_lo:
+                continue
+            n_eval = max(16, min(DEFAULT_BINS, max(len(q_xs), len(c_xs))))
+            grid = _linspace(ov_lo, ov_hi, n_eval)
+            q_sp = _linear_resample(q_xs, q_pwr, grid, np=np)
+            c_sp = _linear_resample(c_xs, c_pwr, grid, np=np)
+            ch_qa: list[float] = []
+            ch_cb: list[float] = []
+            for qa_p, cb_p in zip(q_sp, c_sp, strict=True):
+                if math.isfinite(qa_p) and math.isfinite(cb_p):
+                    ch_qa.append(10.0 * math.log10(max(qa_p, _PWR_FLOOR)))
+                    ch_cb.append(10.0 * math.log10(max(cb_p, _PWR_FLOOR)))
+            if not ch_qa:
+                continue
+            ch_rmse[ch] = _rmse(ch_qa, ch_cb, np=np)
+            all_qa.extend(ch_qa)
+            all_cb.extend(ch_cb)
+            compared_chs.append(ch)
+            ov_lo_best = ov_lo if ov_lo_best is None else min(ov_lo_best, ov_lo)
+            ov_hi_best = ov_hi if ov_hi_best is None else max(ov_hi_best, ov_hi)
+
+            if phase_aware and eff_phase_weight > 0.0 and ch in q_ph_map and ch in c_ph_map:
+                q_pxs, q_ph_u = q_ph_map[ch]
+                c_pxs, c_ph_u = c_ph_map[ch]
+                ov_p_lo = max(q_pxs[0], c_pxs[0])
+                ov_p_hi = min(q_pxs[-1], c_pxs[-1])
+                if ov_p_hi > ov_p_lo:
+                    p_grid = _linspace(ov_p_lo, ov_p_hi, n_eval)
+                    q_ps = _linear_resample(q_pxs, q_ph_u, p_grid, np=np)
+                    c_ps = _linear_resample(c_pxs, c_ph_u, p_grid, np=np)
+                    for qp, cp in zip(q_ps, c_ps, strict=True):
+                        if math.isfinite(qp) and math.isfinite(cp):
+                            d = _wrapped_phase_diff_rad(qp, cp)
+                            p_sq_diffs.append(d * d)
+
+        if not compared_chs or not all_qa:
+            item["reranked_exact"] = False
+            continue
+
+        rmse_db = _rmse(all_qa, all_cb, np=np)
+        mag_score = 1.0 / (1.0 + rmse_db / _SIMILARITY_SCALE_DB)
+        score = mag_score
+        phase_compared = False
+        phase_rmse_rad: float | None = None
+        if phase_aware and eff_phase_weight > 0.0:
+            if p_sq_diffs:
+                phase_rmse_rad = math.sqrt(sum(p_sq_diffs) / len(p_sq_diffs))
+                phase_score = max(0.0, 1.0 - phase_rmse_rad / math.pi)
+                score = (1.0 - eff_phase_weight) * mag_score + eff_phase_weight * phase_score
+                phase_compared = True
+            else:
+                score = (1.0 - eff_phase_weight) * mag_score + eff_phase_weight * 0.5
+
+        item["reranked_exact"] = True
+        item["channel_rmse_db"] = {k: round(v, 4) for k, v in ch_rmse.items()}
+        item["channels_compared"] = compared_chs
+        item["rmse_db"] = round(rmse_db, 4)
+        item["score"] = round(score, 6)
+        if ov_lo_best is not None and ov_hi_best is not None:
+            item["overlap_ghz"] = [round(ov_lo_best, 6), round(ov_hi_best, 6)]
+        if phase_aware:
+            item["phase_compared"] = phase_compared
+            item["phase_rmse_rad"] = round(phase_rmse_rad, 4) if phase_rmse_rad is not None else None
+            item["mag_score"] = round(mag_score, 6)
+
+        cand_ports = max(int(item["n_ports"]), int(c_mp.get("n_ports") or 0))
+        q_ports = int(q_mp.get("n_ports") or 0)
+        if req_channels is not None:
+            missing_req = [ch for ch in req_channels if ch not in compared_chs]
+            item["channels_total"] = len(req_channels)
+            item["channels_omitted_count"] = len(missing_req)
+            if not missing_req:
+                item["partial_channel_coverage"] = False
+                item.pop("partial_channel_coverage_warning", None)
+            else:
+                item["partial_channel_coverage"] = True
+                item["partial_channel_coverage_warning"] = (
+                    f"Exact rerank compared {len(compared_chs)} of {len(req_channels)} requested "
+                    f"channel(s); missing: {', '.join(missing_req)}."
+                )
+        else:
+            total_expected = max(cand_ports * cand_ports, q_ports * q_ports, len(q_avail))
+            omitted = max(0, total_expected - len(compared_chs))
+            item["channels_total"] = total_expected
+            item["channels_omitted_count"] = omitted
+            if omitted == 0:
+                item["partial_channel_coverage"] = False
+                item.pop("partial_channel_coverage_warning", None)
+            else:
+                item["partial_channel_coverage"] = True
+                item["partial_channel_coverage_warning"] = (
+                    f"Exact rerank compared {len(compared_chs)} of {total_expected} "
+                    f"channel(s) ({omitted} omitted)."
+                )
+    return candidates
+
+
 def search_by_curve(
     store: Store,
     query_freqs_hz: Sequence[float],
@@ -1983,6 +2263,10 @@ def search_by_curve(
     kind: str = "similar",
     n_ports: int | None = None,
     exclude_nda: bool = True,
+    query_sha256: str | None = None,
+    query_path: str | Path | None = None,
+    channels: Sequence[str] | None = None,
+    exact_rerank: bool = True,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Search stored waveforms by L2/RMSE similarity to a query curve.
@@ -2012,25 +2296,12 @@ def search_by_curve(
             xs_hz, ys_db, ys_pwr = cleaned
             query_channels[ch_name] = ([x / 1e9 for x in xs_hz], ys_db, ys_pwr)
 
-    q_phase: tuple[list[float], list[float], list[float]] | None = None
+    q_phase: tuple[list[float], list[float]] | None = None
     if phase_aware and s11_phase_rad is not None and len(s11_phase_rad) == len(freqs_list):
-        pxs: list[float] = []
-        pcos: list[float] = []
-        psin: list[float] = []
-        for f_raw, p_raw in zip(freqs_list, s11_phase_rad, strict=True):
-            fv = _to_finite_float(f_raw)
-            pv = _to_finite_float(p_raw)
-            if fv is not None and pv is not None:
-                pxs.append(fv / 1e9)
-                pcos.append(math.cos(pv))
-                psin.append(math.sin(pv))
-        if len(pxs) >= 2:
-            paired = sorted(zip(pxs, pcos, psin, strict=True), key=lambda item: item[0])
-            q_phase = (
-                [p[0] for p in paired],
-                [p[1] for p in paired],
-                [p[2] for p in paired],
-            )
+        cleaned_ph = _clean_phase_only_series(freqs_list, list(s11_phase_rad))
+        if cleaned_ph is not None:
+            ph_xs_hz, ph_unwrapped = cleaned_ph
+            q_phase = ([x / 1e9 for x in ph_xs_hz], ph_unwrapped)
 
     if not query_channels:
         return []
@@ -2044,6 +2315,11 @@ def search_by_curve(
     from .causal_graph import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store) if exclude_nda else set()
+    sha_matches = (
+        _exact_sha_asset_ids(store, query_sha256, nda_blocked)
+        if query_sha256 and isinstance(query_sha256, str)
+        else set()
+    )
     rows = _query_candidates(store, q_min_ghz, q_max_ghz, n_ports)
     results: list[dict[str, Any]] = []
 
@@ -2111,7 +2387,7 @@ def search_by_curve(
             if c_phase_vals and len(c_phase_vals) >= 2:
                 c_pxs = _linspace(cand_lo, cand_hi, len(c_phase_vals))
                 c_segs = _finite_segments(c_pxs, c_phase_vals)
-                q_pxs, q_pcos, q_psin = q_phase
+                q_pxs, q_ph_u = q_phase
                 p_sq_diffs: list[float] = []
                 for seg_x, seg_p in c_segs:
                     if len(seg_x) < 2:
@@ -2122,17 +2398,11 @@ def search_by_curve(
                         continue
                     n_p_eval = max(16, min(DEFAULT_BINS, max(int(row["n_bins"]), len(q_pxs))))
                     p_grid = _linspace(ov_p_lo, ov_p_hi, n_p_eval)
-                    qc_s = _linear_resample(q_pxs, q_pcos, p_grid, np=np)
-                    qs_s = _linear_resample(q_pxs, q_psin, p_grid, np=np)
-                    c_cos = [math.cos(v) for v in seg_p]
-                    c_sin = [math.sin(v) for v in seg_p]
-                    cc_s = _linear_resample(seg_x, c_cos, p_grid, np=np)
-                    cs_s = _linear_resample(seg_x, c_sin, p_grid, np=np)
-                    for qcr, qsr, ccr, csr in zip(qc_s, qs_s, cc_s, cs_s, strict=True):
-                        if all(math.isfinite(x) for x in (qcr, qsr, ccr, csr)):
-                            ang_q = math.atan2(qsr, qcr)
-                            ang_c = math.atan2(csr, ccr)
-                            d = _wrapped_phase_diff_rad(ang_q, ang_c)
+                    q_ps = _linear_resample(q_pxs, q_ph_u, p_grid, np=np)
+                    c_ps = _linear_resample(seg_x, seg_p, p_grid, np=np)
+                    for qp, cp in zip(q_ps, c_ps, strict=True):
+                        if math.isfinite(qp) and math.isfinite(cp):
+                            d = _wrapped_phase_diff_rad(qp, cp)
                             p_sq_diffs.append(d * d)
                 if p_sq_diffs:
                     phase_rmse_rad = math.sqrt(sum(p_sq_diffs) / len(p_sq_diffs))
@@ -2149,10 +2419,11 @@ def search_by_curve(
         q_span = q_max_ghz - q_min_ghz
         overlap_ratio = min(1.0, (ov_hi_best - ov_lo_best) / q_span) if q_span > 0 else 0.0
 
+        cand_n_ports = int(row["n_ports"])
         item: dict[str, Any] = {
             "asset_id": str(row["asset_id"]),
             "kind": str(row["kind"]),
-            "n_ports": int(row["n_ports"]),
+            "n_ports": cand_n_ports,
             "f_min_ghz": cand_lo,
             "f_max_ghz": cand_hi,
             "score": round(score, 6),
@@ -2163,6 +2434,20 @@ def search_by_curve(
             "meta": _load_meta(row["meta_json"]),
             "derived": True,
         }
+        if query_sha256:
+            item["exact_file_match"] = str(row["asset_id"]) in sha_matches
+        if cand_n_ports > 2:
+            ch_total = cand_n_ports * cand_n_ports
+            mag_compared = sum(1 for c in compared if c in ("s11_db", "s21_db"))
+            omitted = max(0, ch_total - mag_compared)
+            item["channels_total"] = ch_total
+            item["channels_omitted_count"] = omitted
+            item["partial_channel_coverage"] = True
+            item["partial_channel_coverage_warning"] = (
+                f"Signature-only comparison covers {mag_compared} of {ch_total} "
+                f"{cand_n_ports}-port S-parameter channels ({omitted} omitted); "
+                "supply query_path with exact_rerank=True for full multi-port comparison."
+            )
         if phase_aware:
             item["phase_compared"] = phase_compared
             item["phase_rmse_rad"] = round(phase_rmse_rad, 4) if phase_rmse_rad is not None else None
@@ -2170,7 +2455,31 @@ def search_by_curve(
         results.append(item)
 
     results.sort(key=lambda item: (-item["score"], item["rmse_db"], item["asset_id"]))
-    top = results[: int(limit)]
+    if query_path is not None and (exact_rerank or bool(channels)):
+        rerank_k = max(int(limit) * 3, 25)
+        head = results[:rerank_k]
+        _rerank_candidates_exact(
+            store,
+            head,
+            query_path,
+            channels=channels,
+            phase_aware=phase_aware,
+            eff_phase_weight=eff_phase_weight,
+            nda_blocked=nda_blocked,
+            exclude_nda=exclude_nda,
+            np=np,
+        )
+        head.sort(
+            key=lambda item: (
+                -item["score"],
+                0 if item.get("reranked_exact") else 1,
+                item["rmse_db"],
+                item["asset_id"],
+            )
+        )
+        top = head[: int(limit)]
+    else:
+        top = results[: int(limit)]
     if kind == "diagnose":
         for item in top:
             item["related_hints"] = _related_hints(store, item["asset_id"])

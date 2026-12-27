@@ -1453,7 +1453,10 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
             plumb_ok = False
             builder.note(f"tables could not be read (pdfplumber failed to open file): {type(exc).__name__}")
 
-    digitize_opt = bool(ctx.settings.get("digitize_pdf_figures", False))
+    from ..config import _coerce_bool
+
+    raw_digitize = ctx.settings.get("digitize_pdf_figures", False)
+    digitize_opt = False if raw_digitize is None else _coerce_bool("ingest.digitize_pdf_figures", raw_digitize)
     figures = saved = 0
     for page in pages:
         order = 0
@@ -1779,7 +1782,10 @@ def _docling_document(ctx: ExtractContext) -> tuple[DocumentBuilder, dict[str, A
     converter_mod, options_mod, base_mod = _docling_modules()
     assert converter_mod and options_mod and base_mod  # the guard checked this before calling
     artifacts_dir = str(ctx.settings.get("docling_artifacts_dir", "")).strip()
-    do_ocr = bool(ctx.settings.get("ocr", True))
+    from ..config import _coerce_bool
+
+    raw_ocr = ctx.settings.get("ocr", True)
+    do_ocr = True if raw_ocr is None else _coerce_bool("ingest.ocr", raw_ocr)
     timeout_s = float(ctx.settings.get("doc_budget_s", 300))
     converter = _get_docling_converter(converter_mod, options_mod, base_mod, artifacts_dir, do_ocr, timeout_s)
     result = converter.convert(str(ctx.file.path))

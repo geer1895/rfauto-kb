@@ -75,12 +75,10 @@ def test_extract_signature_resampling_and_meta() -> None:
     # Midpoint at 3 GHz (index 4) hits the exact notch/peak.
     assert math.isclose(sig["s11_db"][4], -24.0, abs_tol=1e-6)
     assert math.isclose(sig["s21_db"][4], -0.5, abs_tol=1e-6)
-    # Half-step at 1.5 GHz (index 1) linearly interpolates in complex (re, im) domain.
-    m0, p0 = 10.0 ** (-4.0 / 20.0), 0.0
-    m1, p1 = 10.0 ** (-12.0 / 20.0), -0.5
-    re_mid = 0.5 * (m0 * math.cos(p0) + m1 * math.cos(p1))
-    im_mid = 0.5 * (m0 * math.sin(p0) + m1 * math.sin(p1))
-    expected_s11_mid = 20.0 * math.log10(math.hypot(re_mid, im_mid))
+    # Half-step at 1.5 GHz (index 1) linearly interpolates in linear power domain (matching search_by_curve).
+    p0 = 10.0 ** (-4.0 / 10.0)
+    p1 = 10.0 ** (-12.0 / 10.0)
+    expected_s11_mid = 10.0 * math.log10(0.5 * (p0 + p1))
     assert math.isclose(sig["s11_db"][1], expected_s11_mid, abs_tol=1e-5)
 
     meta = sig["meta"]

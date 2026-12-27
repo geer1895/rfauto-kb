@@ -2656,40 +2656,148 @@ class Store:
         return out
 
     # ------------------------------------------------------------ aggregates
-    def status(self) -> dict[str, Any]:
+    def status(self, *, exclude_nda: bool = False) -> dict[str, Any]:
         one = lambda sql, *p: self.conn.execute(sql, p).fetchone()[0]  # noqa: E731
-        by_status = {
-            r["status"]: r["n"] for r in self.conn.execute(
-                "SELECT status, COUNT(*) AS n FROM files GROUP BY status"
-            )
+        all_roots = [dict(r) for r in self.list_roots()]
+        if not exclude_nda:
+            by_status = {
+                r["status"]: r["n"] for r in self.conn.execute(
+                    "SELECT status, COUNT(*) AS n FROM files GROUP BY status"
+                )
+            }
+            by_kind = {
+                r["kind"]: r["n"] for r in self.conn.execute(
+                    "SELECT kind, COUNT(*) AS n FROM assets GROUP BY kind ORDER BY n DESC"
+                )
+            }
+            by_level = {
+                r["level"]: r["n"] for r in self.conn.execute(
+                    "SELECT level, COUNT(*) AS n FROM files WHERE status = ? GROUP BY level",
+                    (STATUS_OK,),
+                )
+            }
+            notes_by_status = {
+                r["status"]: r["n"] for r in self.conn.execute(
+                    "SELECT status, COUNT(*) AS n FROM design_notes GROUP BY status"
+                )
+            }
+            return {
+                "roots": all_roots,
+                "files": one("SELECT COUNT(*) FROM files"),
+                "files_by_status": by_status,
+                "files_by_level": {str(k): v for k, v in sorted(by_level.items())},
+                "assets": one("SELECT COUNT(*) FROM assets"),
+                "assets_by_kind": by_kind,
+                "design_facets": one("SELECT COUNT(*) FROM design_facets"),
+                "waveform_signatures": one("SELECT COUNT(*) FROM waveform_signatures"),
+                "edges": self.edge_stats(),
+                "duplicates": self.duplicate_stats(),
+                "design_notes": notes_by_status,
+            }
+
+        from .causal_graph import nda_asset_ids, nda_file_ids
+
+        visible_roots = [r for r in all_roots if not r.get("nda")]
+        nda_roots_excluded = len(all_roots) - len(visible_roots)
+        blocked_files = nda_file_ids(self)
+        blocked_assets = nda_asset_ids(self)
+
+        by_status = {}
+        by_level = {}
+        files_total = 0
+        for r in self.conn.execute("SELECT file_id, status, level FROM files"):
+            if str(r["file_id"]) in blocked_files:
+                continue
+            files_total += 1
+            st = r["status"]
+            by_status[st] = by_status.get(st, 0) + 1
+            if st == STATUS_OK:
+                lv = r["level"]
+                by_level[lv] = by_level.get(lv, 0) + 1
+
+        by_kind = {}
+        assets_total = 0
+        for r in self.conn.execute("SELECT asset_id, kind FROM assets"):
+            if str(r["asset_id"]) in blocked_assets:
+                continue
+            assets_total += 1
+            k = r["kind"]
+            by_kind[k] = by_kind.get(k, 0) + 1
+        by_kind = dict(sorted(by_kind.items(), key=lambda kv: (-kv[1], kv[0])))
+
+        design_facets_total = sum(
+            1
+            for r in self.conn.execute("SELECT asset_id FROM design_facets")
+            if str(r[0]) not in blocked_assets
+        )
+        wave_sigs_total = sum(
+            1
+            for r in self.conn.execute("SELECT asset_id FROM waveform_signatures")
+            if str(r[0]) not in blocked_assets
+        )
+
+        edge_by_rel: dict[str, int] = {}
+        edge_nodes: set[str] = set()
+        for r in self.conn.execute("SELECT src_id, dst_id, rel FROM asset_edges"):
+            s_id, d_id = str(r["src_id"]), str(r["dst_id"])
+            if s_id in blocked_assets or d_id in blocked_assets:
+                continue
+            rel = r["rel"]
+            edge_by_rel[rel] = edge_by_rel.get(rel, 0) + 1
+            edge_nodes.add(s_id)
+            edge_nodes.add(d_id)
+        edges_info = {
+            "edges": sum(edge_by_rel.values()),
+            "by_rel": dict(sorted(edge_by_rel.items(), key=lambda kv: (-kv[1], kv[0]))),
+            "nodes": len(edge_nodes),
         }
-        by_kind = {
-            r["kind"]: r["n"] for r in self.conn.execute(
-                "SELECT kind, COUNT(*) AS n FROM assets GROUP BY kind ORDER BY n DESC"
-            )
+
+        dup_copies = 0
+        dup_canon: dict[str, int] = {}
+        dup_by_method: dict[str, int] = {}
+        for r in self.conn.execute("SELECT canonical_id, asset_id, method FROM asset_duplicates"):
+            c_id, d_id = str(r["canonical_id"]), str(r["asset_id"])
+            if c_id in blocked_assets or d_id in blocked_assets:
+                continue
+            dup_copies += 1
+            dup_canon[c_id] = dup_canon.get(c_id, 0) + 1
+            m = r["method"]
+            dup_by_method[m] = dup_by_method.get(m, 0) + 1
+        largest = [
+            {"canonical_id": cid, "copies": cnt}
+            for cid, cnt in sorted(dup_canon.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+        ]
+        dups_info = {
+            "copies": dup_copies,
+            "assets_with_copies": len(dup_canon),
+            "by_method": dict(sorted(dup_by_method.items(), key=lambda kv: (-kv[1], kv[0]))),
+            "largest_clusters": largest,
         }
-        by_level = {
-            r["level"]: r["n"] for r in self.conn.execute(
-                "SELECT level, COUNT(*) AS n FROM files WHERE status = ? GROUP BY level",
-                (STATUS_OK,),
-            )
-        }
-        notes_by_status = {
-            r["status"]: r["n"] for r in self.conn.execute(
-                "SELECT status, COUNT(*) AS n FROM design_notes GROUP BY status"
-            )
-        }
+
+        nda_note_ids = set()
+        if blocked_assets:
+            for r in self.conn.execute("SELECT note_id, asset_id FROM design_note_evidence"):
+                if str(r["asset_id"]) in blocked_assets:
+                    nda_note_ids.add(str(r["note_id"]))
+        notes_by_status = {}
+        for r in self.conn.execute("SELECT note_id, status FROM design_notes"):
+            if str(r["note_id"]) in nda_note_ids:
+                continue
+            st = r["status"]
+            notes_by_status[st] = notes_by_status.get(st, 0) + 1
+
         return {
-            "roots": [dict(r) for r in self.list_roots()],
-            "files": one("SELECT COUNT(*) FROM files"),
+            "roots": visible_roots,
+            "nda_roots_excluded": nda_roots_excluded,
+            "files": files_total,
             "files_by_status": by_status,
             "files_by_level": {str(k): v for k, v in sorted(by_level.items())},
-            "assets": one("SELECT COUNT(*) FROM assets"),
+            "assets": assets_total,
             "assets_by_kind": by_kind,
-            "design_facets": one("SELECT COUNT(*) FROM design_facets"),
-            "waveform_signatures": one("SELECT COUNT(*) FROM waveform_signatures"),
-            "edges": self.edge_stats(),
-            "duplicates": self.duplicate_stats(),
+            "design_facets": design_facets_total,
+            "waveform_signatures": wave_sigs_total,
+            "edges": edges_info,
+            "duplicates": dups_info,
             "design_notes": notes_by_status,
         }
 

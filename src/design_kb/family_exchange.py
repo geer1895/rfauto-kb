@@ -578,6 +578,10 @@ def export_rfpack(
     kb_provenance: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Export a library asset as a neutral ``.rfpack.zip`` v1.0 bundle."""
+    from .causal_graph import nda_asset_ids
+
+    if asset_id in nda_asset_ids(store):
+        raise FileNotFoundError(f"asset not found: {asset_id}")
     asset = store.get_asset(asset_id)
     if asset is None:
         raise FileNotFoundError(f"asset not found: {asset_id}")
@@ -951,7 +955,7 @@ def run_hygiene_audit(
         else:
             physics_audit_status = "ran"
             seen_poison = {item["asset_id"] for item in poison_samples}
-            for row in asset_rows:
+            for row in visible_rows:
                 aid = str(row["asset_id"])
                 if aid in seen_poison or row["kind"] not in ("s_param", "design_run"):
                     continue

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import csv
-import math
+import hashlib
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -25,222 +24,28 @@ from .common import (
 )
 
 
-def _load_curve_file(path: Path) -> tuple[list[float], list[float] | None, list[float] | None, int | None]:
-    """Load (freqs_hz, s11_db, s21_db, n_ports) from a Touchstone or S-parameter CSV file."""
-    from ..readers.sparams_csv import parse_port_column
-    from ..readers.touchstone import (
-        _FREQ_MULTIPLIER,
-        _MAX_BYTES,
-        TouchstoneInfo,
-        _detect_1x_layout,
-        iter_points_1x,
-        iter_points_2x,
-        parse_touchstone_stream,
-        ports_from_name,
-    )
-    from ..textutil import decode_touchstone_bytes
-    from ..waveforms import _pair_to_db_phase, _to_finite_float, is_touchstone_ext
+def _load_curve_file(
+    path: Path,
+) -> tuple[list[float], list[float] | None, list[float] | None, list[float] | None, int | None]:
+    """Load (freqs_hz, s11_db, s21_db, s11_phase_rad, n_ports) via canonical waveform loaders."""
+    from ..waveforms import is_touchstone_ext, load_csv_sparams_curves, load_touchstone_curves
 
     if not path.is_file():
         raise FileNotFoundError(f"curve file does not exist: {path}")
     ext = path.suffix.lstrip(".").lower()
-
     if is_touchstone_ext(ext):
-        with open(path, "rb") as handle:
-            raw = handle.read(_MAX_BYTES)
-        text = decode_touchstone_bytes(raw)
-        hint = ports_from_name(path.name)
-        parsed = parse_touchstone_stream(text, n_ports_hint=hint)
-        option = parsed.get("option") or {"freq_unit": "GHZ", "parameter": "S", "format": "MA"}
-        parameter = str(option.get("parameter") or "S").upper()
-        data_format = str(option.get("format") or "MA").upper()
-        freq_unit = str(option.get("freq_unit") or "GHZ").upper()
-        if parameter != "S" or data_format not in ("DB", "MA", "RI"):
-            raise ValueError(f"unsupported Touchstone option: parameter={parameter}, format={data_format}")
-        freq_mult = _FREQ_MULTIPLIER.get(freq_unit, 1.0)
-        if parsed.get("version_2"):
-            point_iter, meta2 = iter_points_2x(parsed)
-            if not meta2.get("assembled") or not meta2.get("n_ports"):
-                raise ValueError("could not assemble Touchstone 2.0 points")
-            n_ports = int(meta2["n_ports"])
-        else:
-            rows = parsed.get("network_rows") or []
-            if not rows:
-                raise ValueError("Touchstone file has no data rows")
-            n_ports_opt, _lines, _guessed, filler_rows, _noise = _detect_1x_layout(rows, hint)
-            if n_ports_opt is None:
-                raise ValueError("could not detect port count in Touchstone file")
-            n_ports = int(n_ports_opt)
-            info = TouchstoneInfo(
-                n_ports=n_ports,
-                n_ports_from_name=hint,
-                freq_unit=freq_unit,
-                freq_multiplier=freq_mult,
-                parameter=parameter,
-                data_format=data_format,
-                columns=len(rows[0]),
-                version_2=False,
-            )
-            parsed["_filler_rows"] = filler_rows
-            point_iter, _ = iter_points_1x(parsed, info)
-        freqs_hz: list[float] = []
-        s11_db: list[float] = []
-        s21_db: list[float] = []
-        saw_s11 = False
-        saw_s21 = False
-        for freq_hz, names, pairs in point_iter:
-            if not math.isfinite(freq_hz):
-                continue
-            by_name = {n.lower(): p for n, p in zip(names, pairs, strict=True)}
-            p11 = by_name.get("s11") or by_name.get("s1_1")
-            p21 = (by_name.get("s21") or by_name.get("s2_1")) if n_ports >= 2 else None
-            if p11 is None and p21 is None:
-                continue
-            freqs_hz.append(float(freq_hz))
-            if p11 is not None:
-                db11, _ = _pair_to_db_phase(p11[0], p11[1], data_format)
-                s11_db.append(db11)
-                saw_s11 = True
-            else:
-                s11_db.append(math.nan)
-            if p21 is not None:
-                db21, _ = _pair_to_db_phase(p21[0], p21[1], data_format)
-                s21_db.append(db21)
-                saw_s21 = True
-            else:
-                s21_db.append(math.nan)
-        if len(freqs_hz) < 2 or not (saw_s11 or saw_s21):
-            raise ValueError("curve file does not contain at least 2 S11/S21 frequency points")
-        return freqs_hz, (s11_db if saw_s11 else None), (s21_db if saw_s21 else None), n_ports
-
-    if ext == "csv":
-        from ..readers.sparams_csv import _open_vna_text
-
-        with _open_vna_text(path) as handle:
-            reader = csv.reader(handle)
-            headers = next(reader, None)
-            if not headers:
-                raise ValueError("CSV curve file is empty")
-            headers = [c.strip() for c in headers]
-            freq_idx = 0
-            freq_scale: float | None = 1.0
-            for idx, col in enumerate(headers):
-                low = col.lower()
-                if low in ("freq_hz", "frequency_hz", "f_hz"):
-                    freq_idx, freq_scale = idx, 1.0
-                    break
-                if low in ("freq_ghz", "frequency_ghz", "f_ghz"):
-                    freq_idx, freq_scale = idx, 1e9
-                    break
-                if low in ("freq_mhz", "frequency_mhz", "f_mhz"):
-                    freq_idx, freq_scale = idx, 1e6
-                    break
-                if low in ("freq_khz", "frequency_khz", "f_khz"):
-                    freq_idx, freq_scale = idx, 1e3
-                    break
-                if low in ("freq", "frequency"):
-                    freq_idx, freq_scale = idx, None
-                    break
-            re_cols: dict[tuple[int, int], int] = {}
-            im_cols: dict[tuple[int, int], int] = {}
-            mag_cols: dict[tuple[int, int], int] = {}
-            db_cols: dict[tuple[int, int], int] = {}
-            max_port = 0
-            for idx, col in enumerate(headers):
-                parsed_col = parse_port_column(col)
-                if parsed_col is None:
-                    continue
-                prefix, i, j = parsed_col
-                max_port = max(max_port, i, j)
-                if prefix == "re":
-                    re_cols[(i, j)] = idx
-                elif prefix == "im":
-                    im_cols[(i, j)] = idx
-                elif prefix == "mag":
-                    mag_cols[(i, j)] = idx
-                elif prefix == "db":
-                    db_cols[(i, j)] = idx
-            has_s11_ri = (1, 1) in re_cols and (1, 1) in im_cols
-            has_s11_db = (1, 1) in db_cols
-            has_s11_mag = (1, 1) in mag_cols
-            has_s21_ri = (2, 1) in re_cols and (2, 1) in im_cols
-            has_s21_db = (2, 1) in db_cols
-            has_s21_mag = (2, 1) in mag_cols
-            if not (has_s11_ri or has_s11_db or has_s11_mag or has_s21_ri or has_s21_db or has_s21_mag):
-                raise ValueError("CSV curve file must contain S11/S21 columns (re/im, db, or mag)")
-            freqs_hz = []
-            s11_db = []
-            s21_db = []
-            saw_s11 = False
-            saw_s21 = False
-            for row in reader:
-                if len(row) <= freq_idx:
-                    continue
-                f_val = _to_finite_float(row[freq_idx])
-                if f_val is None:
-                    continue
-                freqs_hz.append(f_val)
-                if has_s11_ri and len(row) > max(re_cols[(1, 1)], im_cols[(1, 1)]):
-                    rv = _to_finite_float(row[re_cols[(1, 1)]])
-                    iv = _to_finite_float(row[im_cols[(1, 1)]])
-                    if rv is not None and iv is not None:
-                        db, _ = _pair_to_db_phase(rv, iv, "RI")
-                        s11_db.append(db)
-                        saw_s11 = True
-                    else:
-                        s11_db.append(math.nan)
-                elif has_s11_db and len(row) > db_cols[(1, 1)]:
-                    dv = _to_finite_float(row[db_cols[(1, 1)]])
-                    s11_db.append(dv if dv is not None else math.nan)
-                    saw_s11 = saw_s11 or (dv is not None)
-                elif has_s11_mag and len(row) > mag_cols[(1, 1)]:
-                    mv = _to_finite_float(row[mag_cols[(1, 1)]])
-                    if mv is not None and mv > 0:
-                        s11_db.append(20.0 * math.log10(mv))
-                        saw_s11 = True
-                    else:
-                        s11_db.append(math.nan)
-                else:
-                    s11_db.append(math.nan)
-                if has_s21_ri and len(row) > max(re_cols[(2, 1)], im_cols[(2, 1)]):
-                    rv = _to_finite_float(row[re_cols[(2, 1)]])
-                    iv = _to_finite_float(row[im_cols[(2, 1)]])
-                    if rv is not None and iv is not None:
-                        db, _ = _pair_to_db_phase(rv, iv, "RI")
-                        s21_db.append(db)
-                        saw_s21 = True
-                    else:
-                        s21_db.append(math.nan)
-                elif has_s21_db and len(row) > db_cols[(2, 1)]:
-                    dv = _to_finite_float(row[db_cols[(2, 1)]])
-                    s21_db.append(dv if dv is not None else math.nan)
-                    saw_s21 = saw_s21 or (dv is not None)
-                elif has_s21_mag and len(row) > mag_cols[(2, 1)]:
-                    mv = _to_finite_float(row[mag_cols[(2, 1)]])
-                    if mv is not None and mv > 0:
-                        s21_db.append(20.0 * math.log10(mv))
-                        saw_s21 = True
-                    else:
-                        s21_db.append(math.nan)
-                else:
-                    s21_db.append(math.nan)
-        if len(freqs_hz) < 2 or not (saw_s11 or saw_s21):
-            raise ValueError("CSV curve file does not contain at least 2 S11/S21 frequency points")
-        if freq_scale is None:
-            # Bare 'freq'/'frequency': infer unit by order of magnitude (matching finder._load_csv_sparams).
-            max_f = max(abs(f) for f in freqs_hz)
-            if max_f >= 1e6:
-                inferred_scale = 1.0
-            elif max_f >= 1e3:
-                inferred_scale = 1e6
-            else:
-                inferred_scale = 1e9
-        else:
-            inferred_scale = freq_scale
-        freqs_hz = [f * inferred_scale for f in freqs_hz]
-        return freqs_hz, (s11_db if saw_s11 else None), (s21_db if saw_s21 else None), (max_port or None)
-
-    raise ValueError(f"unsupported curve file format '.{ext}' (expected Touchstone .sNp/.ts or .csv)")
+        curves = load_touchstone_curves(path)
+    elif ext == "csv":
+        curves = load_csv_sparams_curves(path)
+    else:
+        raise ValueError(f"unsupported curve file format '.{ext}' (expected Touchstone .sNp/.ts or .csv)")
+    return (
+        curves["freqs_hz"],
+        curves["s11_db"],
+        curves["s21_db"],
+        curves.get("s11_phase_rad"),
+        curves.get("n_ports"),
+    )
 
 
 def _show_note(session: Session, note_id: str, json_output: bool) -> None:
@@ -517,6 +322,18 @@ def register(app: typer.Typer) -> None:
                     hits = list(res.get("hits") or [])
                     total = int(res.get("total") or 0)
                     linked = list(res.get("linked") or [])
+                    if total == 0 and not include_nda:
+                        raw_exc = res.get("nda_roots_excluded")
+                        if isinstance(raw_exc, int) and not isinstance(raw_exc, bool):
+                            nda_roots_excluded = raw_exc
+                        else:
+                            try:
+                                row_nda = session.store().conn.execute(
+                                    "SELECT COUNT(*) FROM roots WHERE nda != 0"
+                                ).fetchone()
+                                nda_roots_excluded = int(row_nda[0]) if row_nda else 0
+                            except Exception:
+                                nda_roots_excluded = 0
                     served_by_daemon = True
             if not served_by_daemon:
                 encoder = _configured_encoder(cfg) if mode != "word" else None
@@ -933,6 +750,21 @@ def register(app: typer.Typer) -> None:
             Path | None,
             typer.Option("--curve-file", help="Touchstone (.sNp/.ts) or S-parameter CSV query curve."),
         ] = None,
+        channels: Annotated[
+            list[str] | None,
+            typer.Option("--channels", help="Restrict exact curve rerank to specific channels (e.g. s11,s31)."),
+        ] = None,
+        phase_aware: Annotated[
+            bool,
+            typer.Option("--phase-aware", help="Include wrapped phase distance during curve search."),
+        ] = False,
+        exact_rerank: Annotated[
+            bool,
+            typer.Option(
+                "--exact-rerank/--no-exact-rerank",
+                help="Rerank top-K curve matches using full on-disk multi-port files.",
+            ),
+        ] = True,
         normalized: Annotated[
             bool,
             typer.Option("--normalized", help="Match cross-band response shape using u = (f - f0) / BW."),
@@ -1008,12 +840,27 @@ def register(app: typer.Typer) -> None:
                     limit=limit,
                 )
             elif curve_file is not None:
-                freqs_hz, s11_db, s21_db, detected_ports = _load_curve_file(curve_file)
+                freqs_hz, s11_db, s21_db, s11_phase_rad, detected_ports = _load_curve_file(curve_file)
+                query_sha = hashlib.sha256(curve_file.read_bytes()).hexdigest()
+                import re as _re
+
+                flat_channels: list[str] = []
+                for raw_ch in channels or []:
+                    for part in _re.split(r",(?![^(]*\))", raw_ch):
+                        tok = part.strip()
+                        if tok and tok not in flat_channels:
+                            flat_channels.append(tok)
                 result = waveform_search(
                     store,
                     query_freqs_hz=freqs_hz,
                     s11_db=s11_db,
                     s21_db=s21_db,
+                    s11_phase_rad=s11_phase_rad,
+                    phase_aware=phase_aware,
+                    query_sha256=query_sha,
+                    query_path=curve_file,
+                    channels=flat_channels or None,
+                    exact_rerank=exact_rerank,
                     normalized=normalized,
                     scale_invariant=scale_invariant,
                     kind=kind,
@@ -1061,7 +908,7 @@ def register(app: typer.Typer) -> None:
             )
         for idx, hit in enumerate(hits, start=1):
             if result.get("mode") == "curve":
-                score = hit.get("similarity", hit.get("rmse_db"))
+                score = hit.get("score", hit.get("rmse_db"))
                 typer.echo(f"{idx:2d}. {hit.get('asset_id')}  score={score}  ports={hit.get('n_ports')}")
             elif result.get("mode") == "features":
                 typer.echo(

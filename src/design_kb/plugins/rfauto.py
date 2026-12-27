@@ -66,7 +66,7 @@ def _open_readonly_store(db_path: Path) -> Store:
     """Open an existing SQLite library strictly read-only without WAL pragma or migration."""
     uri = f"{db_path.resolve().as_uri()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, isolation_level="DEFERRED", timeout=30)
-    return Store(conn)
+    return Store(conn, readonly=True)
 
 
 def _record_outcome_receipt(store: Store, receipt: Mapping[str, Any]) -> dict[str, Any]:
@@ -280,6 +280,7 @@ class RfAutoKbHook:
                 root_name = str(payload.get("root") or "").strip()
                 rel_path = str(payload.get("rel_path") or "").strip()
                 if root_name and rel_path:
+                    from ..config import _coerce_bool
                     from ..on_demand import read_file
 
                     config = LibraryConfig.load(home)
@@ -288,7 +289,7 @@ class RfAutoKbHook:
                         config,
                         root_name,
                         rel_path,
-                        force=bool(payload.get("force", False)),
+                        force=_coerce_bool("payload.force", payload.get("force", False)),
                         allow_aedt=False,
                         guard=False,
                     )
@@ -342,7 +343,9 @@ class RfAutoKbGate:
                     "rfauto_kb_applicable": True,
                     "rfauto_kb_has_prior": True,
                 }
-            if bool(data.get("require_kb_prior", False)):
+            from ..config import _coerce_bool
+
+            if _coerce_bool("candidate.require_kb_prior", data.get("require_kb_prior", False)):
                 return {
                     "rfauto_kb_applicable": True,
                     "rfauto_kb_has_prior": False,
@@ -387,8 +390,12 @@ class RfAutoKbPrior:
                 "reason": "missing_template",
             }
 
+        from ..config import _coerce_bool
+
         kwargs: dict[str, Any] = {
-            "include_unverified": bool(data.get("include_unverified", False)),
+            "include_unverified": _coerce_bool(
+                "query.include_unverified", data.get("include_unverified", False)
+            ),
         }
         target_bounds = data.get("target_bounds")
         if isinstance(target_bounds, Mapping) and target_bounds:
@@ -411,7 +418,7 @@ class RfAutoKbPrior:
         if isinstance(fidelity, str) and fidelity.strip():
             kwargs["fidelity"] = fidelity.strip()
         if "allow_fake" in data:
-            kwargs["allow_fake"] = bool(data.get("allow_fake"))
+            kwargs["allow_fake"] = _coerce_bool("query.allow_fake", data.get("allow_fake"))
         top_k = data.get("top_k")
         if _is_finite_number(top_k) and int(top_k) >= 1:
             kwargs["top_k"] = int(top_k)

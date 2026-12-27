@@ -499,7 +499,10 @@ class AnsysConnector:
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file
-        use_aedt = bool(ctx.settings.get("ansys_read"))
+        from ..config import _coerce_bool
+
+        raw_use_aedt = ctx.settings.get("ansys_read", False)
+        use_aedt = False if raw_use_aedt is None else _coerce_bool("ingest.ansys_read", raw_use_aedt)
         if use_aedt and library() is not None:
             limit = int(ctx.settings.get("ansys_copy_mb", 500)) << 20
             try:
