@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -1227,13 +1226,22 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Audit S-parameter passivity, reciprocity, and sweep hygiene (factual telemetry only)."""
         from ..service import sparam_hygiene_report
+        from ..waveforms import is_touchstone_ext
 
         session: Session = ctx.obj
         candidate = Path(target)
+        if candidate.is_dir():
+            session.close()
+            typer.secho(
+                f"error: expected an S-parameter file (.sNp/.ts/.csv) or indexed asset_id, got directory: {target}",
+                err=True,
+            )
+            raise typer.Exit(code=2)
         looks_like_path = (
             "/" in target
             or "\\" in target
-            or re.search(r"\.(?:s(?:[1-9]|[1-9][0-9])p|ts|csv)$", target.lower()) is not None
+            or is_touchstone_ext(candidate.suffix)
+            or candidate.suffix.lower() == ".csv"
         )
         if not candidate.is_file() and looks_like_path:
             session.close()

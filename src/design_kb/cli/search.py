@@ -30,6 +30,10 @@ def _load_curve_file(
     """Load (freqs_hz, s11_db, s21_db, s11_phase_rad, n_ports) via canonical waveform loaders."""
     from ..waveforms import is_touchstone_ext, load_csv_sparams_curves, load_touchstone_curves
 
+    if path.is_dir():
+        raise ValueError(
+            f"curve path is a directory, not a file: {path} (expected Touchstone .sNp/.ts or .csv)"
+        )
     if not path.is_file():
         raise FileNotFoundError(f"curve file does not exist: {path}")
     ext = path.suffix.lstrip(".").lower()
@@ -125,6 +129,31 @@ def register(app: typer.Typer) -> None:
                 record = store.get_root(root)
                 if record is None:
                     typer.secho(f"unknown root: {root}", err=True)
+                    known_rows = store.list_roots()
+                    if Path(root).is_dir():
+                        resolved_input = Path(root).resolve()
+                        matched = next(
+                            (r for r in known_rows if r["path"] and Path(r["path"]).resolve() == resolved_input),
+                            None,
+                        )
+                        if matched is not None:
+                            typer.secho(
+                                f"hint: '{root}' is a folder path matching registered root '{matched['name']}'; run: dkb coverage {matched['name']}",
+                                err=True,
+                            )
+                        else:
+                            typer.secho(
+                                f'hint: \'{root}\' is a folder path, not a registered root name; run: dkb root add <name> "{root}" then dkb scan <name>',
+                                err=True,
+                            )
+                    elif known_rows:
+                        names = ", ".join(r["name"] for r in known_rows)
+                        typer.secho(f"hint: registered roots: {names}", err=True)
+                    else:
+                        typer.secho(
+                            "hint: no roots registered yet; run: dkb root add <name> <path>",
+                            err=True,
+                        )
                     raise typer.Exit(code=1)
                 per_ext = store.coverage(record["id"])["per_ext"]
         finally:
@@ -933,6 +962,7 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Extract dominant poles, loaded Q, and finite transmission zeros for an S-parameter sweep."""
         from ..service import wave_fingerprint as run_wave_fingerprint
+        from ..waveforms import is_touchstone_ext
 
         parts = [p.strip() for p in port_pair.split(",") if p.strip()]
         if len(parts) != 2 or not all(p.isdigit() for p in parts):
@@ -943,6 +973,18 @@ def register(app: typer.Typer) -> None:
         session: Session = ctx.obj
         try:
             candidate = Path(target)
+            if candidate.is_dir():
+                typer.secho(
+                    f"error: expected a Touchstone file or indexed asset_id, got directory: {target}",
+                    err=True,
+                )
+                raise typer.Exit(code=2)
+            looks_like_path = (
+                "/" in target or "\\" in target or is_touchstone_ext(candidate.suffix)
+            )
+            if not candidate.is_file() and looks_like_path:
+                typer.secho(f"Touchstone file not found: {target}", err=True)
+                raise typer.Exit(code=2)
             if candidate.is_file():
                 session.close()
                 report = run_wave_fingerprint(

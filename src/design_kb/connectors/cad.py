@@ -27,6 +27,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, Level
+from .archive import _decode_zip_member_name
 from .catalog import catalog_draft, catalog_fields
 
 MAX_TEXT_MB = 128
@@ -398,7 +399,7 @@ def _container(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dic
         if len(infos) > 5000:
             raise _Unread("more than 5,000 members: registered, not parsed")
         fields["n_members"] = len(infos)
-        fields["members"] = [info.filename for info in infos[:200]]
+        fields["members"] = [_decode_zip_member_name(info) for info in infos[:200]]
         found_model = False
         for info in infos:
             if info.filename != wanted:

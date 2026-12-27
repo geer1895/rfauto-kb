@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="状态: 功能完备封板 v0.10.3" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.3)-0D9488?style=flat-square" />
+  <img alt="状态: 功能完备封板 v0.10.4" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.4)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-> **项目状态 — 功能完备封板（`v0.10.3`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite 索引、中英同义词混合搜索、按 S 参数曲线找相似设计、保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `56` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
+> **项目状态 — 功能完备封板（`v0.10.4`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite 索引、中英同义词混合搜索、按 S 参数曲线找相似设计、保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `56` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
 
 ## 30 秒看懂：它是干什么的？
 
@@ -93,7 +93,7 @@
 
 ```bash
 # 方式 A：直接安装从 GitHub Release 下载的 wheel 包（离线开箱即用）
-pip install design_kb-0.10.3-py3-none-any.whl
+pip install design_kb-0.10.4-py3-none-any.whl
 
 # 方式 B：解压 GitHub 源码压缩包（ZIP/tar.gz）后直接安装
 pip install .                          # 或：pip install ".[mcp]" / ".[docs,ocr]"
@@ -225,4 +225,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.10.3` 纯修复补丁版：补齐了波形检索多端口精确 Top-K 重排（支持 `--channels`、`--phase-aware`、`--exact-rerank/--no-exact-rerank`）、`exact_file_match` SHA-256 标记以及 `n_ports > 2` 签名匹配遗漏通道告警；优化了波形自检一致性（保留复相量去重以维持反相相消语义，重采样幅度统一改为线性功率域消除弦缩短误差）、纯 Python `_linear_resample` 非单调查询处理、查询相位圆均去重、`wave-search` 复用标准加载器、以及 Web 端 `GET /api/wave-search` 独立史密斯圆图参数兼容；以及对于 4 处真实 NDA 隔离泄漏（`run_hygiene_audit(check_physics=True)`、`export_rfpack`、`dkb_inspect_rfpack`、`POST /api/rfpack/inspect`、`_known_templates` 及 MCP/Web 端 `Store.status(exclude_nda=True)`）、多处裸 `bool(...)` 字符串误判（统一改用严格 `_coerce_bool`）、只读 `Store` 包装器的 `readonly=True` 标志、Windows `[WinError 10053]` 早退连接复位、`finder.py` 中 `s21` 的 `math.isfinite` 过滤、带 `#` 文件名误判、遗留 Windows CP437/GB18030 ZIP 成员名解码以及 LibreOffice 中文路径转换实现了更改。保持 Schema `v15`、仅 2 个核心依赖、MCP 默认 `7` 个 / 完整 `56` 个工具以及 `87` 个顶层模块不变。目前版本 v0.10.3。
+更新日志：本次更新了 `v0.10.4` 纯修复补丁版：补齐了 `dkb --version` / `-V` 立即返回（不创建 `dkb.sqlite3`）以及 `main()` 中非 UTF-8 终端输出 `reconfigure(errors="replace")` 保护，并针对 `wave-fingerprint` 与 `sparam-hygiene` 在打开 SQLite 前拦截目录与缺失 Touchstone/路径参数（退出码 `2`，零残留空库）；优化了 `wave-fingerprint` 极点排序（`S21` 优先低插损真实通带峰值、`S11` 优先最深反射谷，避免阻带伪峰排前）以及缓存特征复用条件（仅在 `port_pair == (2, 1)` 且模式匹配时复用并按请求截断），同时将过时的 `'add-root'` 提示修正为 `'dkb --home ... root add <name> <path>'`，为 `scan`、`root add`/`remove`、`coverage`、`library_coverage`、`read`、`watch`、空参数 `wave-search` 与目录曲率加载补充了可复制的操作提示；以及对于 Windows 中文/非 ASCII 路径兼容（`pdfium.PdfDocument` 改用二进制流 `autoclose=True`、`mineru`/`marker` 拷贝至 ASCII `input.pdf`、`decode_touchstone_bytes` 先严格 UTF-8 再回退 `latin-1`、Windows 下 `gdstk.read_oas` 先拷贝 ASCII 临时文件、VNA CSV 在 `utf-8-sig` 失败后先试 `gb18030` 再回退 `latin-1`，以及 `ansys`/`cad`/`pcb_exchange` 复用 `_decode_zip_member_name`）实现了更改。保持 Schema `v15`、仅 2 个核心依赖、MCP 默认 `7` 个 / 完整 `56` 个工具以及 `87` 个顶层模块不变。目前版本 v0.10.4。

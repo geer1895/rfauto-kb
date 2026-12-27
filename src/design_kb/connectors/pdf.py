@@ -941,10 +941,12 @@ def _read_default(
     backend_note: str | None = None,
 ) -> Iterable[AssetDraft]:
     rec = ctx.file
+    fh = open(rec.path, "rb")
     try:
-        pdf = pdfium.PdfDocument(str(rec.path))
+        pdf = pdfium.PdfDocument(fh, autoclose=True)
         count = len(pdf)
     except Exception as exc:
+        fh.close()
         raise ValueError(f"PDF could not be opened: {type(exc).__name__}: {str(exc)[:160]}") from exc
     try:
         budget = float(ctx.settings.get("doc_budget_s", 300))
@@ -1985,7 +1987,12 @@ def extract_pdf_figure_curves(
     from ..plot_digitizer import digitize_image_auto
 
     results: list[dict[str, Any]] = []
-    doc = pdfium.PdfDocument(str(target))
+    fh = open(target, "rb")
+    try:
+        doc = pdfium.PdfDocument(fh, autoclose=True)
+    except Exception:
+        fh.close()
+        raise
     try:
         total_pages = len(doc)
         if page_no is not None:

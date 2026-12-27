@@ -54,7 +54,10 @@ def decode_touchstone_bytes(data: bytes) -> str:
         return data[len(codecs.BOM_UTF16_BE) :].decode("utf-16-be", errors="replace")
     if data.startswith(codecs.BOM_UTF8):
         return data.removeprefix(codecs.BOM_UTF8).decode("utf-8", errors="replace")
-    return data.decode("latin-1")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
 
 _TOKEN = re.compile(
     r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"  # number

@@ -327,7 +327,7 @@ def _extract_poles_s21(
             "pole_approx_hz": pole_approx,
             "index": idx,
         })
-    poles.sort(key=lambda item: (-item["prominence_db"], item["f0_hz"]))
+    poles.sort(key=lambda item: (-item["s_mag_db"], -item["prominence_db"], item["f0_hz"]))
     return poles[: max(0, max_poles)]
 
 
@@ -380,7 +380,7 @@ def _extract_poles_s11(
             "pole_approx_hz": pole_approx,
             "index": idx,
         })
-    poles.sort(key=lambda item: (-item["prominence_db"], item["f0_hz"]))
+    poles.sort(key=lambda item: (item["s_mag_db"], -item["prominence_db"], item["f0_hz"]))
     return poles[: max(0, max_poles)]
 
 

@@ -82,7 +82,7 @@ class MinerUMarkerBridge:
         scratch.mkdir(parents=True, exist_ok=True)
         out_dir = scratch / f"{self.backend}_out"
         out_dir.mkdir(parents=True, exist_ok=True)
-        input_copy = scratch / f"input_{src.name}"
+        input_copy = scratch / "input.pdf"
         shutil.copyfile(src, input_copy)
 
         if self.backend == "mineru":

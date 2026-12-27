@@ -24,6 +24,8 @@ records at all is registered with a note, never failed.
 from __future__ import annotations
 
 import math
+import os
+import shutil
 import struct
 from collections import Counter
 from collections.abc import Iterable, Iterator
@@ -284,8 +286,13 @@ def _oasis(ctx: ExtractContext) -> tuple[dict[str, Any], list[_Cell], list[str]]
     gdstk = library("gdstk")
     if gdstk is None:  # accepts() keeps this from happening; if it does, the file waits at the catalog
         return {}, [], ["no gdstk to read OASIS with: registered, not parsed"]
+    oas_path = ctx.file.path
+    if os.name == "nt" and not str(oas_path).isascii():
+        ctx.work_dir.mkdir(parents=True, exist_ok=True)
+        oas_path = ctx.work_dir / "input.oas"
+        shutil.copyfile(ctx.file.path, oas_path)
     try:
-        lib = gdstk.read_oas(str(ctx.file.path))
+        lib = gdstk.read_oas(str(oas_path))
     except Exception as exc:
         return {}, [], [f"OASIS could not be read: {type(exc).__name__}: {str(exc)[:160]}; "
                         "registered, not parsed"]

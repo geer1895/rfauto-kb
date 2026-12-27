@@ -82,9 +82,15 @@ def _open_vna_text(path: str | Path) -> TextIO:
     try:
         with open(p, encoding="utf-8-sig", newline="") as check:
             check.read(65536)
+        return open(p, encoding="utf-8-sig", errors="replace", newline="")
+    except UnicodeDecodeError:
+        pass
+    try:
+        with open(p, encoding="gb18030", newline="") as check:
+            check.read(65536)
+        return open(p, encoding="gb18030", errors="replace", newline="")
     except UnicodeDecodeError:
         return open(p, encoding="latin-1", newline="")
-    return open(p, encoding="utf-8-sig", errors="replace", newline="")
 
 
 def _parse_vna_float(token: str, delimiter: str) -> float:

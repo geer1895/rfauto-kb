@@ -106,6 +106,16 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
             config = session.config()
             if not path.is_dir():
                 typer.secho(f"not a folder: {path}", err=True)
+                if Path(name).is_dir():
+                    typer.secho(
+                        f'hint: arguments look swapped; run: dkb root add {path} "{name}"',
+                        err=True,
+                    )
+                else:
+                    typer.secho(
+                        f"hint: pass an existing folder path: dkb root add {name} <path>",
+                        err=True,
+                    )
                 raise typer.Exit(code=1)
             root = RootConfig(name=name, path=path.resolve(), exclude=list(exclude or []), nda=nda)
             config.roots = [r for r in config.roots if r.name != name] + [root]
@@ -147,6 +157,11 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
             config = session.config()
             if config.root(name) is None:
                 typer.secho(f"unknown root: {name}", err=True)
+                if config.roots:
+                    names = ", ".join(r.name for r in config.roots)
+                    typer.secho(f"hint: registered roots: {names}", err=True)
+                else:
+                    typer.secho("hint: no roots registered yet; run: dkb root add <name> <path>", err=True)
                 raise typer.Exit(code=1)
             removed = session.store().delete_root(name)
             session.close()
@@ -205,13 +220,38 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
                 if not db_exists and not toml_exists:
                     session.hint_if_missing_library()
                     typer.secho(
-                        f"error: no initialized library at {config.home}; run 'dkb --home {config.home} init' and 'add-root' first.",
+                        f"error: no initialized library at {config.home}; run 'dkb --home {config.home} init' and 'dkb --home {config.home} root add <name> <path>' first.",
                         err=True,
                     )
                     raise typer.Exit(code=2)
             registry = default_registry(config.connectors_disabled)
             if root is not None and config.root(root) is None:
                 typer.secho(f"unknown root: {root}", err=True)
+                root_path = Path(root)
+                if root_path.is_dir():
+                    resolved_input = root_path.resolve()
+                    matched = next(
+                        (r for r in config.roots if Path(r.path).resolve() == resolved_input),
+                        None,
+                    )
+                    if matched is not None:
+                        typer.secho(
+                            f"hint: '{root}' is a folder path matching registered root '{matched.name}'; run: dkb scan {matched.name}",
+                            err=True,
+                        )
+                    else:
+                        typer.secho(
+                            f'hint: \'{root}\' is a folder path, not a registered root name; run: dkb root add <name> "{root}" then dkb scan <name>',
+                            err=True,
+                        )
+                elif config.roots:
+                    names = ", ".join(r.name for r in config.roots)
+                    typer.secho(f"hint: registered roots: {names}", err=True)
+                else:
+                    typer.secho(
+                        "hint: no roots registered yet; run: dkb root add <name> <path>",
+                        err=True,
+                    )
                 raise typer.Exit(code=1)
             ingest_cfg = config.ingest
             if ocr is not None:

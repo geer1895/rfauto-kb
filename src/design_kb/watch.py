@@ -90,7 +90,13 @@ def watch_roots(
     if root_name is not None:
         target = config.root(root_name)
         if target is None:
-            raise ValueError(f"unknown root: {root_name}")
+            known = [r.name for r in config.roots]
+            hint = (
+                f" (registered roots: {', '.join(known)})"
+                if known
+                else " (no roots registered yet; run: dkb root add <name> <path>)"
+            )
+            raise ValueError(f"unknown root: {root_name}{hint}")
         targets = [target]
     else:
         targets = list(config.roots)

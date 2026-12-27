@@ -142,7 +142,13 @@ def library_coverage(store: Store, root: str | None = None) -> dict[str, Any]:
     else:
         record = store.get_root(root)
         if record is None:
-            raise ValueError(f"unknown root: {root}")
+            known = [r["name"] for r in store.list_roots()]
+            hint = (
+                f" (registered roots: {', '.join(known)})"
+                if known
+                else " (no roots registered yet; run: dkb root add <name> <path>)"
+            )
+            raise ValueError(f"unknown root: {root}{hint}")
         per_ext = store.coverage(record["id"])["per_ext"]
 
     from .formats import FAMILY_ORDER, family_of
@@ -1036,7 +1042,8 @@ def waveform_search(
     if f_min_ghz is None or f_max_ghz is None:
         if gamma_target is None and not (reactance_sign and str(reactance_sign).strip()):
             raise ValueError(
-                "waveform_search requires f_min_ghz and f_max_ghz (or query_freqs_hz, gamma_target, or reactance_sign)"
+                "waveform_search requires f_min_ghz and f_max_ghz (or query_freqs_hz, gamma_target, or reactance_sign); "
+                "CLI: pass --f-min/--f-max, --curve-file, feature flags, --gamma-re/--gamma-im, or --reactance-sign"
             )
     hits = search_by_mask(
         store,
@@ -1109,7 +1116,7 @@ def wave_fingerprint(
         if str(target) in nda_asset_ids(store):
             raise KeyError(f"no Touchstone file or indexed waveform for {target!r}")
 
-    # Check stored waveform_features.features_json first.
+    # Check stored waveform_features.features_json first when port_pair and mode match.
     row = store.conn.execute(
         "SELECT features_json FROM waveform_features WHERE asset_id = ?",
         (str(target),),
@@ -1118,10 +1125,63 @@ def wave_fingerprint(
         try:
             feats = json.loads(row["features_json"])
             stored_fp = feats.get("rational_fingerprint") if isinstance(feats, dict) else None
-            if isinstance(stored_fp, dict):
-                return {"asset_id": str(target), "source": "stored_features", **stored_fp}
+            if (
+                isinstance(stored_fp, dict)
+                and port_pair == (2, 1)
+                and mode in ("auto", stored_fp.get("detected_mode"))
+            ):
+                out_fp = dict(stored_fp)
+                if isinstance(out_fp.get("poles"), list):
+                    out_fp["poles"] = out_fp["poles"][: max(0, max_poles)]
+                if isinstance(out_fp.get("zeros"), list):
+                    out_fp["zeros"] = out_fp["zeros"][: max(0, max_zeros)]
+                if isinstance(out_fp.get("fingerprint_summary"), dict):
+                    summary = dict(out_fp["fingerprint_summary"])
+                    if isinstance(out_fp.get("poles"), list):
+                        poles_list = out_fp["poles"]
+                        summary["n_poles"] = len(poles_list)
+                        summary["dominant_f0_hz"] = poles_list[0]["f0_hz"] if poles_list else None
+                        summary["dominant_q"] = poles_list[0]["q_loaded"] if poles_list else None
+                        summary["bandwidth_hz"] = poles_list[0]["bw_hz"] if poles_list else None
+                    if isinstance(out_fp.get("zeros"), list):
+                        zeros_list = out_fp["zeros"]
+                        summary["n_zeros"] = len(zeros_list)
+                        summary["lowest_zero_hz"] = min(
+                            (z["f_zero_hz"] for z in zeros_list), default=None
+                        )
+                        summary["highest_zero_hz"] = max(
+                            (z["f_zero_hz"] for z in zeros_list), default=None
+                        )
+                    out_fp["fingerprint_summary"] = summary
+                return {"asset_id": str(target), "source": "stored_features", **out_fp}
         except (TypeError, ValueError):
             pass
+
+    # If cached features cannot satisfy explicit port_pair/mode, try recomputing from source file.
+    if port_pair != (2, 1) or mode != "auto":
+        file_row = store.conn.execute(
+            "SELECT r.path AS root_path, f.rel_path, f.ext, a.locator, a.fields_json "
+            "FROM assets a "
+            "JOIN file_assets fa ON fa.asset_id = a.asset_id "
+            "JOIN files f ON f.file_id = fa.file_id "
+            "JOIN roots r ON r.id = f.root_id "
+            "WHERE a.asset_id = ? AND f.status != 'missing' AND f.container IS NULL "
+            "LIMIT 1",
+            (str(target),),
+        ).fetchone()
+        if file_row is not None:
+            from .waveforms import _resolve_sparam_target, is_touchstone_ext
+
+            resolved_path, resolved_ext = _resolve_sparam_target(file_row)
+            if resolved_path is not None and is_touchstone_ext(resolved_ext):
+                fp = extract_rational_from_touchstone(
+                    resolved_path,
+                    port_pair=port_pair,
+                    mode=mode,
+                    max_poles=max_poles,
+                    max_zeros=max_zeros,
+                )
+                return {"asset_id": str(target), "source": "source_file", **fp}
 
     # Fall back to waveform_signatures magnitude curve if indexed without raw file.
     sig_row = store.conn.execute(
@@ -1135,7 +1195,10 @@ def wave_fingerprint(
 
     f_lo = float(sig_row["f_min_ghz"]) * 1e9
     f_hi = float(sig_row["f_max_ghz"]) * 1e9
-    use_s21 = mode == "s21" or (mode == "auto" and sig_row["s21_db"] is not None)
+    if port_pair == (1, 1) and mode == "auto":
+        use_s21 = False
+    else:
+        use_s21 = mode == "s21" or (mode == "auto" and sig_row["s21_db"] is not None)
     blob = sig_row["s21_db"] if (use_s21 and sig_row["s21_db"] is not None) else sig_row["s11_db"]
     eff_mode = "s21" if (use_s21 and sig_row["s21_db"] is not None) else "s11"
     vals_db = decode_f32(blob)

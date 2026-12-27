@@ -408,6 +408,8 @@ def _load_csv_sparams(path: Path) -> tuple[list[float], list[float], list[float]
 
 
 def _load_curve(path: Path) -> tuple[list[float], list[float], list[float] | None]:
+    if path.is_dir():
+        raise ValueError(f"curve path is a directory, not a file: {path} (expected .sNp/.ts or .csv)")
     if not path.is_file():
         raise ValueError(f"curve file not found: {path}")
     if path.suffix.lower() == ".csv":

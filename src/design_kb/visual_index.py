@@ -513,7 +513,12 @@ def index_visual_pages(
                 "not_a_solver_result": True,
             }
 
-        pdf = pdfium.PdfDocument(str(path))
+        fh = open(path, "rb")
+        try:
+            pdf = pdfium.PdfDocument(fh, autoclose=True)
+        except Exception:
+            fh.close()
+            raise
         try:
             limit = max(0, min(len(pdf), int(max_pages)))
             for idx in range(limit):

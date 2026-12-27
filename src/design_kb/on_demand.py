@@ -161,7 +161,13 @@ def read_file(
     """
     root = config.root(root_name)
     if root is None:
-        raise ValueError(f"unknown root: {root_name}")
+        known = [r.name for r in config.roots]
+        hint = (
+            f" (registered roots: {', '.join(known)})"
+            if known
+            else " (no roots registered yet; run: dkb root add <name> <path>)"
+        )
+        raise ValueError(f"unknown root: {root_name}{hint}")
 
     ext = Path(str(rel_path).replace("\\", "/")).suffix.lstrip(".").lower()
     registry = default_registry(config.connectors_disabled)

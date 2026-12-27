@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from typer.core import TyperGroup
 
+from .. import __version__
 from ..cli_dedup import app as dedup_app
 from . import design, ingest, manage, search
 from .common import (
@@ -76,6 +78,12 @@ app.add_typer(note_app, name="note")
 app.add_typer(dedup_app, name="dedup")
 
 
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"design-kb {__version__}")
+        raise typer.Exit(code=0)
+
+
 @app.callback()
 def options(
     ctx: typer.Context,
@@ -85,6 +93,16 @@ def options(
     ] = None,
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="No progress output.")] = False,
     verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Debug logging.")] = False,
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            "-V",
+            callback=_version_callback,
+            is_eager=True,
+            help="Show version and exit.",
+        ),
+    ] = False,
 ) -> None:
     """Library folder defaults to $DKB_HOME, else ~/.design-kb."""
     session = Session(home, quiet, verbose)
@@ -99,6 +117,15 @@ manage.register(app, models_app, graph_app, note_app)
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+                if enc and enc != "utf8":
+                    reconfigure(errors="replace")
+            except (AttributeError, OSError, ValueError):
+                pass
     app()
 
 

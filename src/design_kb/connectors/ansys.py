@@ -30,6 +30,7 @@ from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, Level
 from ..textutil import text_hash
+from .archive import _decode_zip_member_name
 from .catalog import catalog_draft, catalog_fields
 
 MAX_ARCHIVE_MEMBERS = 2000
@@ -393,19 +394,21 @@ def parse_aedt_static(path: Path, *, max_mb: int = STATIC_MAX_MB) -> dict[str, A
                 if len(members) > MAX_ARCHIVE_MEMBERS:
                     return None
                 aedt_members = [
-                    m for m in members if m.filename.lower().endswith(".aedt")
+                    (m, _decode_zip_member_name(m))
+                    for m in members
+                    if _decode_zip_member_name(m).lower().endswith(".aedt")
                 ]
                 if not aedt_members:
                     return None
-                info = sorted(aedt_members, key=lambda m: m.filename)[0]
-                if not _safe_zip_name(info.filename):
+                info, member_name = sorted(aedt_members, key=lambda pair: pair[1])[0]
+                if not _safe_zip_name(member_name):
                     return None
                 with box.open(info) as stream:
                     raw = stream.read(limit + 1)
                 if len(raw) > limit or b"\x00" in raw[:8192]:
                     return None
                 text = raw.decode("utf-8", errors="replace")
-                return _parse_aedt_text(text.splitlines(), fallback_project=Path(info.filename).stem)
+                return _parse_aedt_text(text.splitlines(), fallback_project=Path(member_name).stem)
 
         if path.stat().st_size > limit:
             # Stream only up to limit bytes and stop cleanly
@@ -561,17 +564,20 @@ def _copy(rec, work, limit: int) -> tuple[Any, str | None]:
                 or total_declared > limit
             ):
                 return None, "the archive is too large to unpack for reading: registered, not parsed"
+            decoded_members: list[tuple[zipfile.ZipInfo, str]] = []
             for info in members:
-                if not _safe_zip_name(info.filename):
+                member_name = _decode_zip_member_name(info)
+                if not _safe_zip_name(member_name):
                     return None, "the archive holds a path outside itself: registered, not parsed"
-                target = (work / info.filename).resolve()
+                target = (work / member_name).resolve()
                 if work.resolve() not in target.parents:
                     return None, "the archive holds a path outside itself: registered, not parsed"
+                decoded_members.append((info, member_name))
             unpacked = work / "unpacked"
             unpacked.mkdir(parents=True, exist_ok=True)
             total_written = 0
-            for info in members:
-                dest = unpacked / info.filename
+            for info, member_name in decoded_members:
+                dest = unpacked / member_name
                 if not _unpack_member(box, info, dest):
                     continue
                 try:

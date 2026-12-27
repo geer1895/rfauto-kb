@@ -30,6 +30,7 @@ from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, Level
 from ..textutil import text_hash
+from .archive import _decode_zip_member_name
 from .catalog import catalog_fields
 from .pcb import MAX_FILE_MB, MAX_NAMES, _compact, _registered, _text
 from .rfauto_common import redact
@@ -792,8 +793,9 @@ def _zip(path: Path) -> tuple[list[str], bytes | None, bytes | None]:
                 continue
             if len(names) >= MAX_MEMBERS:
                 raise _TooMany  # counted while listing: a hostile archive is cut off, not walked to the end
-            names.append(item.filename)
-            parts = _parts(item.filename)
+            member_name = _decode_zip_member_name(item)
+            names.append(member_name)
+            parts = _parts(member_name)
             if info is None and parts[-2:] == ["misc", "info"]:
                 info = item
             elif matrix is None and _is_odb_matrix_path(parts):
