@@ -3,26 +3,14 @@
 from __future__ import annotations
 
 import math
-import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
 from design_kb.contracts import AssetDraft, FileRecord
-from design_kb.late_chunking import late_chunk_file, late_chunk_library
-from design_kb.multi_head import (
-    colbert_maxsim,
-    colbert_rerank,
-    embed_sparse,
-    sparse_dot,
-    sparse_rank,
-)
 from design_kb.search import SearchQuery, explain_search, hybrid_search
 from design_kb.store import Store
-from design_kb.vectors import OnnxEncoder, TokenHashingEncoder, embed
+from design_kb.vectors import OnnxEncoder, embed
 
 
 def _make_store(tmp_path: Path) -> Store:
@@ -267,205 +255,12 @@ def _make_fake_onnx_encoder(output_names: list[str], *, ndim_2d_only: bool = Fal
 
 
 # ------------------------------------------------------------ OnnxEncoder tests
-def test_onnx_encoder_multi_head_single_run_and_truncation_restore() -> None:
-    enc = _make_fake_onnx_encoder(["dense_vecs", "sparse_vecs", "colbert_vecs"])
-    assert enc.supports_sparse is True
-    assert enc.supports_colbert is True
-    assert enc.supports_multi_head is True
-
-    out = enc.encode_multi_head(
-        ["Wilkinson Divider RO4350B"],
-        return_sparse=True,
-        return_colbert=True,
-        max_length=128,
-        top_sparse=2,
-    )
-    # Single ONNX session.run call for all three heads!
-    assert len(enc.session.calls) == 1
-    assert enc.session.calls[0] == ["dense_vecs", "sparse_vecs", "colbert_vecs"]
-    # Truncation temporarily set and restored in finally:
-    assert enc.tokenizer.truncation_history == [128, 256]
-
-    assert len(out["dense"]) == 1
-    assert math.isclose(math.sqrt(sum(v * v for v in out["dense"][0])), 1.0, rel_tol=1e-5)
-
-    # Position 1 ("Wilkinson") had negative sparse weight -> skipped by ReLU;
-    # Position 2 ("Divider") boosted to 2.5, position 3 ("RO4350B") 0.75, normalized & lowercased.
-    sp = out["sparse"][0]
-    assert "wilkinson" not in sp
-    assert sp["divider"] == pytest.approx(2.5)
-    assert sp["ro4350b"] == pytest.approx(0.75)
-    assert "<s>" not in sp and "</s>" not in sp and "<pad>" not in sp
-
-    # ColBERT excludes special tokens (<s>, </s>) and returns L2-normalized token vectors.
-    cb = out["colbert"][0]
-    assert len(cb) == 3
-    for vec in cb:
-        assert math.isclose(math.sqrt(sum(v * v for v in vec)), 1.0, rel_tol=1e-5)
-
-
-def test_onnx_encoder_token_embeddings_and_2d_error() -> None:
-    enc = _make_fake_onnx_encoder(["dense_vecs", "sparse_vecs", "colbert_vecs"])
-    offsets, vecs = enc.encode_token_embeddings("Wilkinson Divider RO4350B", max_length=512)
-    assert len(offsets) == 3
-    assert len(vecs) == 3
-    assert offsets[0] == (0, 9)
-    assert enc.tokenizer.truncation_history == [512, 256]
-
-    enc_2d = _make_fake_onnx_encoder(["dense_vecs"], ndim_2d_only=True)
-    assert enc_2d.supports_multi_head is False
-    with pytest.raises(RuntimeError, match="3D tensor"):
-        enc_2d.encode_token_embeddings("Wilkinson Divider", max_length=512)
-    # Truncation still restored even on error!
-    assert enc_2d.tokenizer.truncation_history == [512, 256]
 
 
 # ------------------------------------------------------------ multi_head tests
-def test_sparse_dot_embed_and_rank_native_and_fallback(tmp_path: Path) -> None:
-    assert sparse_dot({"a": 2.0, "b": 3.0}, {"b": 4.0, "c": 5.0}) == pytest.approx(12.0)
-    assert sparse_dot({}, {"a": 1.0}) == 0.0
-
-    store = _make_store(tmp_path)
-    _fid, aids = _add_file_assets(
-        store,
-        "notes/rf.md",
-        [
-            AssetDraft(kind="section", title="Divider", text="Wilkinson power divider on RO4350B", locator="s1", level=1, method="t"),
-            AssetDraft(kind="section", title="Filter", text="Hairpin bandpass filter tuning", locator="s2", level=1, method="t"),
-        ],
-    )
-
-    # Native multi-head path
-    native_enc = _FakeMultiHeadEncoder(sparse=True, colbert=True)
-    stats = embed_sparse(store, native_enc, kinds=("section",))
-    assert stats["encoded"] == 2
-    assert stats["native"] == 2
-    assert stats["fallback"] == 0
-    # Second call is idempotent
-    stats2 = embed_sparse(store, native_enc, kinds=("section",))
-    assert stats2["encoded"] == 0
-
-    ranked = sparse_rank(store, native_enc, "wilkinson ro4350b", k=5)
-    assert ranked and ranked[0][0] == aids[0]
-    filtered = sparse_rank(store, native_enc, "wilkinson ro4350b", k=5, allowed_ids={aids[1]})
-    assert all(aid == aids[1] for aid, _ in filtered)
-
-    # Pure-Python fallback encoder (TokenHashingEncoder has no supports_sparse)
-    fb_enc = TokenHashingEncoder()
-    fb_stats = embed_sparse(store, fb_enc, kinds=("section",))
-    assert fb_stats["encoded"] == 2
-    assert fb_stats["fallback"] == 2
-    fb_ranked = sparse_rank(store, fb_enc, "hairpin bandpass", k=5)
-    assert fb_ranked and fb_ranked[0][0] == aids[1]
-    store.close()
-
-
-def test_colbert_maxsim_numpy_and_python_parity(monkeypatch: pytest.MonkeyPatch) -> None:
-    q = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
-    d = [[0.8, 0.6, 0.0], [0.0, 0.9, 0.1]]
-    np_score = colbert_maxsim(q, d)
-
-    # Force pure-Python fallback by blocking numpy import temporarily.
-    real_import = __import__
-
-    def fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
-        if name == "numpy":
-            raise ImportError("blocked for parity test")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr("builtins.__import__", fake_import)
-    py_score = colbert_maxsim(q, d)
-    assert py_score == pytest.approx(np_score, rel=1e-6)
-    assert colbert_maxsim([], d) == 0.0
-    assert colbert_maxsim(q, []) == 0.0
-
-
-def test_colbert_rerank_native_and_fallback() -> None:
-    enc = _FakeMultiHeadEncoder(colbert=True)
-    scores = colbert_rerank(
-        enc,
-        "wilkinson divider",
-        ["hairpin bandpass filter", "wilkinson divider isolation"],
-    )
-    assert len(scores) == 2
-    assert all(0.0 <= s <= 1.0 for s in scores)
-    assert scores[1] > scores[0]
-
-    fb_enc = _FakeMultiHeadEncoder(colbert=False)
-    fb_scores = colbert_rerank(
-        fb_enc,
-        "wilkinson divider",
-        ["hairpin bandpass filter", "wilkinson divider isolation"],
-    )
-    assert len(fb_scores) == 2
-    assert fb_scores[1] > fb_scores[0]
 
 
 # ------------------------------------------------------------ late_chunking tests
-def test_late_chunk_file_preserves_context_and_isolates_namespace(tmp_path: Path) -> None:
-    store = _make_store(tmp_path)
-    fid, aids = _add_file_assets(
-        store,
-        "guides/wilkinson.md",
-        [
-            AssetDraft(kind="document", title="Wilkinson Design", text="Wilkinson power divider on RO4350B substrate", locator="root", level=1, method="t"),
-            AssetDraft(kind="section", title="Result", text="Measured isolation 22 dB", locator="s1", level=1, method="t"),
-        ],
-    )
-    enc = _FakeMultiHeadEncoder(token_embs=True)
-    # Seed live dense vectors first
-    embed(store, enc, ("document", "section"))
-    live_before = dict(store.vectors(enc.name))
-    fts_before = store.conn.execute("SELECT asset_id, title, body FROM assets_fts ORDER BY asset_id").fetchall()
-    text_before = store.conn.execute("SELECT asset_id, text FROM assets ORDER BY asset_id").fetchall()
-
-    # Dry run writes nothing
-    dry_res = late_chunk_file(store, fid, enc, namespace="late", dry_run=True)
-    assert dry_res["mode"] == "late_chunking"
-    assert dry_res["assets_pooled"] == 1
-    assert store.vector_count(f"{enc.name}:late") == 0
-
-    # Real run writes only into :late namespace
-    res = late_chunk_file(store, fid, enc, namespace="late")
-    assert res["mode"] == "late_chunking"
-    assert res["assets_pooled"] == 1
-    late_vecs = dict(store.vectors(f"{enc.name}:late"))
-    assert aids[1] in late_vecs
-    assert math.isclose(math.sqrt(sum(v * v for v in late_vecs[aids[1]])), 1.0, rel_tol=1e-5)
-    # Context bleed: short section ("Measured isolation 22 dB") now has positive Wilkinson component (index 0)
-    # much stronger than standalone dense encoding!
-    assert late_vecs[aids[1]][0] > live_before[aids[1]][0]
-
-    # Live vectors, assets.text, and assets_fts remain untouched
-    assert dict(store.vectors(enc.name)) == live_before
-    assert store.conn.execute("SELECT asset_id, title, body FROM assets_fts ORDER BY asset_id").fetchall() == fts_before
-    assert store.conn.execute("SELECT asset_id, text FROM assets ORDER BY asset_id").fetchall() == text_before
-    store.close()
-
-
-def test_late_chunk_library_skips_mega_index_files_and_supports_fallback(tmp_path: Path) -> None:
-    store = _make_store(tmp_path)
-    _add_file_assets(
-        store,
-        "small/doc.md",
-        [
-            AssetDraft(kind="document", title="Small Doc", text="RO4350B filter overview", locator="root", level=1, method="t"),
-            AssetDraft(kind="section", title="S1", text="Insertion loss 0.8 dB", locator="s1", level=1, method="t"),
-        ],
-    )
-    mega_drafts = [
-        AssetDraft(kind="section", title=f"Row {i}", text=f"Entry {i}", locator=f"s{i}", level=1, method="t")
-        for i in range(6)
-    ]
-    _add_file_assets(store, "mega/index.csv", mega_drafts)
-
-    fb_enc = _FakeMultiHeadEncoder(token_embs=False)
-    stats = late_chunk_library(store, fb_enc, max_siblings_per_file=4, namespace="late")
-    assert stats["files_processed"] == 1
-    assert stats["files_skipped_mega"] == 1
-    assert stats["assets_pooled"] == 1
-    assert store.vector_count(f"{fb_enc.name}:late") == 1
-    store.close()
 
 
 # ------------------------------------------------------------ search + xray tests
@@ -507,7 +302,6 @@ def test_explain_search_matches_hybrid_and_reports_sib_gated(tmp_path: Path) -> 
     )
     enc = _FakeMultiHeadEncoder()
     embed(store, enc, ("document", "section"))
-    embed_sparse(store, enc, kinds=("document", "section"))
 
     rr = _StaticReranker({
         "wilkinson overview": 0.85,
@@ -543,43 +337,3 @@ def test_explain_search_matches_hybrid_and_reports_sib_gated(tmp_path: Path) -> 
     store.close()
 
 
-def test_hybrid_search_opt_in_sparse_and_colbert(tmp_path: Path) -> None:
-    store = _make_store(tmp_path)
-    _fid, aids = _add_file_assets(
-        store,
-        "rf/doc.md",
-        [
-            AssetDraft(kind="section", title="Divider", text="Wilkinson power divider RO4350B isolation", locator="s1", level=1, method="t"),
-            AssetDraft(kind="section", title="Filter", text="Hairpin bandpass filter tuning", locator="s2", level=1, method="t"),
-        ],
-    )
-    enc = _FakeMultiHeadEncoder(sparse=True, colbert=True)
-    embed(store, enc, ("section",))
-    embed_sparse(store, enc, kinds=("section",))
-
-    q = SearchQuery(text="wilkinson isolation", limit=5)
-    hits, _total = hybrid_search(store, q, encoder=enc, mode="hybrid", use_sparse=True, use_colbert=True)
-    assert hits and hits[0]["asset_id"] == aids[0]
-    assert "rerank_score" in hits[0]
-
-    ex = explain_search(store, q, encoder=enc, mode="hybrid", use_sparse=True, use_colbert=True)
-    top_cand = ex["xray"]["candidates"][0]
-    assert top_cand["sparse_score"] is not None and top_cand["sparse_score"] > 0.0
-    assert top_cand["colbert_score"] is not None
-    assert ex["xray"]["weights"]["sparse"] == pytest.approx(0.6)
-    assert "sparse_ms" in ex["xray"]["stages_ms"]
-    store.close()
-
-
-def test_pure_core_imports_without_optional_libs() -> None:
-    script = (
-        "import sys\n"
-        "for mod in ('numpy', 'onnxruntime', 'tokenizers'):\n"
-        "    sys.modules[mod] = None\n"
-        "import design_kb.multi_head\n"
-        "import design_kb.late_chunking\n"
-        "assert design_kb.multi_head.sparse_dot({'a': 1.0}, {'a': 2.0}) == 2.0\n"
-        "assert abs(design_kb.multi_head.colbert_maxsim([[1.0, 0.0]], [[1.0, 0.0]]) - 1.0) < 1e-6\n"
-    )
-    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"

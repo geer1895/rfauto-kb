@@ -1667,7 +1667,7 @@ def search_by_mask(
     cov_req = max(0.0, min(1.0, float(min_coverage)))
 
     np = _get_numpy()
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store) if exclude_nda else set()
     rows = (
@@ -1873,7 +1873,7 @@ def _related_hints(
     max_fanout: int = 64,
 ) -> list[dict[str, Any]]:
     """Walk ``asset_edges`` around a waveform asset to gather diagnostic clues."""
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     visited: set[str] = {start_asset_id}
@@ -2312,7 +2312,7 @@ def search_by_curve(
         return []
 
     np = _get_numpy()
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store) if exclude_nda else set()
     sha_matches = (
@@ -2586,7 +2586,7 @@ def search_by_normalized_shape(
         ).fetchall()
 
     np = _get_numpy()
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store) if exclude_nda else set()
     results: list[dict[str, Any]] = []

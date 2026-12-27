@@ -29,7 +29,6 @@ from design_kb.readers.sparams_csv import read_sparams_csv, summarize_sparams_cs
 from design_kb.readers.touchstone import read_touchstone
 from design_kb.review import approve, request_extraction
 from design_kb.store import SCHEMA_VERSION, Store, extract_design_facet
-from design_kb.watch import root_snapshot
 
 
 # ------------------------------------------------------------------ schema v9
@@ -93,8 +92,8 @@ def test_schema_v9_migration_and_auto_facets(tmp_path: Path) -> None:
 
     store = Store.open(db)
     try:
-        assert SCHEMA_VERSION == 15
-        assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert SCHEMA_VERSION == 16
+        assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 16
         tables = {
             r[0] for r in store.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
@@ -463,10 +462,6 @@ def test_misc_connector_fixes(tmp_path: Path) -> None:
 
     # pdf settings include doc_budget_s
     assert "doc_budget_s" in PdfConnector.settings
-
-    # watch root_snapshot accepts ~ / relative path cleanly
-    snap = root_snapshot(RootConfig(name="r", path=str(tmp_path)), set())
-    assert snap[0] >= 1
 
     # on_demand lock acquire/release round-trip
     lock_path, token = acquire_ansys_lock(tmp_path / "lockhome", stale_after_s=10)

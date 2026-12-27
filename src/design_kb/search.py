@@ -592,7 +592,7 @@ def _structured_rf_rank(
     nda_blocked: set[str] = set()
     if exclude_nda:
         try:
-            from .causal_graph import nda_asset_ids
+            from .nda import nda_asset_ids
 
             nda_blocked = nda_asset_ids(store)
         except Exception:
@@ -2495,19 +2495,6 @@ def _word_search_with_aliases(
     return merged[query.offset : query.offset + query.limit], max(total, len(merged), alias_total)
 
 
-class _ColbertRerankerAdapter:
-    """Adapt an encoder with a ColBERT head to the ``Reranker`` protocol."""
-
-    def __init__(self, encoder: Any) -> None:
-        self.name = f"colbert:{encoder.name}"
-        self._encoder = encoder
-
-    def score(self, query: str, passages: list[str]) -> list[float]:
-        from .multi_head import colbert_rerank
-
-        return colbert_rerank(self._encoder, query, passages)
-
-
 def _hybrid_search_impl(
     store: Store,
     query: SearchQuery,
@@ -2744,9 +2731,6 @@ def _hybrid_search_impl(
     # by coverage-squared RRF, then optionally rescore an adaptive candidate pool.
     using_colbert = False
     effective_reranker: Reranker | None = reranker
-    if use_colbert and effective_reranker is None and getattr(encoder, "supports_colbert", False):
-        effective_reranker = _ColbertRerankerAdapter(encoder)
-        using_colbert = True
 
     pool = max(need * 2, 60)
     t_w = time.perf_counter() if _xray is not None else 0.0
@@ -2792,13 +2776,6 @@ def _hybrid_search_impl(
             stages_ms["alias_ms"] = round((time.perf_counter() - t_a) * 1000.0, 3)
 
     sparse_ranked: list[tuple[str, float]] = []
-    if use_sparse:
-        t_sp = time.perf_counter() if _xray is not None else 0.0
-        from .multi_head import sparse_rank
-
-        sparse_ranked = sparse_rank(store, encoder, query.text, k=pool, allowed_ids=allowed)
-        if _xray is not None:
-            stages_ms["sparse_ms"] = round((time.perf_counter() - t_sp) * 1000.0, 3)
 
     struct_ranked: list[tuple[str, float]] = []
     if rf_constraints:

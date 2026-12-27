@@ -115,174 +115,25 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         code, headers, raw = _get(f"{base}/api/demo-status")
         _assert_security_headers(headers)
         ds = json.loads(raw)
-        assert code == 200 and ds["demo_fallback"] is True and ds["assets"] == 0
+        assert code == 200 and ds["demo_fallback"] is False and ds["empty"] is True and ds["assets"] == 0
 
         code, _, raw = _get(f"{base}/api/status")
         st = json.loads(raw)
-        assert code == 200 and st["demo_fallback"] is True and "wilkinson_power_divider" in st["templates"]
-        assert st.get("ui_version") == "8.0"
+        assert code == 200 and st["demo_fallback"] is False and st["empty"] is True
+        assert st.get("ui_version") == "8.0" and st.get("note")
 
-        code, _, raw = _get(f"{base}/api/case?template=wilkinson_power_divider")
-        card = json.loads(raw)
-        assert code == 200 and card["demo_fallback"] is True and card["best_examples"]
+        code, _, raw = _get(f"{base}/api/search?q=wilkinson")
+        sr = json.loads(raw)
+        assert code == 200 and sr["demo_fallback"] is False and sr["empty"] is True and sr["hits"] == []
 
-        code, _, raw = _get(f"{base}/api/accelerate?template=wilkinson_power_divider")
-        plan = json.loads(raw)
-        assert code == 200 and plan["demo_fallback"] is True and plan["basins"]
-
-        code, _, raw = _get(f"{base}/api/nearest-eval?template=wilkinson_power_divider&arm_len_mm=19.9")
-        knn = json.loads(raw)
-        assert code == 200 and knn["demo_fallback"] is True and knn["neighbors"]
-
-        code, _, raw = _get(f"{base}/api/wave-search?f_min=2.3&f_max=2.5&s11_max=-15")
-        ws = json.loads(raw)
-        assert code == 200 and ws["demo_fallback"] is True and ws["results"]
-
-        code, _, raw = _get(f"{base}/api/curve?id=demo-curve-wpd-24")
-        cv = json.loads(raw)
-        assert code == 200 and cv["demo_fallback"] is True and cv["s11"]
-
-        code, _, raw = _get(f"{base}/api/pareto?template=wilkinson_power_divider&objective=s11_db:min&objective=il_db:max&objective=cost:min")
-        pa = json.loads(raw)
-        assert code == 200 and pa["demo_fallback"] is True and pa["plot_points"][0]["z"] is not None
-
-        code, _, raw = _post(
-            f"{base}/api/verify",
-            {"citations": [{"claim": "r1", "asset_id": "demo-rule-r001", "quote": "lambda_g/4"}]},
-        )
-        ver = json.loads(raw)
-        assert code == 200 and ver["verified"] == 1
-
-        # Wave 13B v4.0 endpoints in demo fallback mode
-        code, hdrs, raw = _get(f"{base}/api/waveform-features?asset_id=demo-curve-wpd-24")
-        _assert_security_headers(hdrs)
-        wf = json.loads(raw)
-        assert code == 200 and wf["demo_fallback"] is True and wf["derived"] is True and wf["not_a_solver_result"] is True
-        assert wf["f_res_ghz"] == 2.4 and wf["gd_freqs_ghz"] and wf["tdr_peaks"]
-
-        code, _, _ = _get(f"{base}/api/waveform-features?asset_id=missing-demo-curve")
+        code, _, _ = _get(f"{base}/api/consolidate")
         assert code == 404
-
-        code, hdrs, raw = _get(f"{base}/api/compare-curves?a=demo-curve-wpd-24&b=demo-curve-wpd-24-meas&band=2.2,2.7")
-        _assert_security_headers(hdrs)
-        cmp_d = json.loads(raw)
-        assert code == 200 and cmp_d["demo_fallback"] is True and cmp_d["delta"]["symptoms"]
-        assert cmp_d["suggested_rules"] and cmp_d["delta_trace"]["delta_s11_db"]
-        # Zero dangling IDs in suggested_rules
-        for sr in cmp_d["suggested_rules"]:
-            rc, _, _ = _get(f"{base}/api/asset/{sr['asset_id']}")
-            assert rc == 200, f"dangling demo rule {sr['asset_id']}"
-
-        code, hdrs, raw = _get(f"{base}/api/jacobian?template=wilkinson_power_divider")
-        _assert_security_headers(hdrs)
-        jac = json.loads(raw)
-        assert code == 200 and jac["demo_fallback"] is True and jac["entries"]
-        for entry in jac["entries"]:
-            for aid in entry["asset_ids"]:
-                rc, _, _ = _get(f"{base}/api/asset/{aid}")
-                assert rc == 200, f"dangling demo jacobian cite {aid}"
-
-        code, hdrs, raw = _get(f"{base}/api/consolidate?template=wilkinson_power_divider")
-        _assert_security_headers(hdrs)
-        cons = json.loads(raw)
-        assert code == 200 and cons["demo_fallback"] is True and cons["n_runs"] >= 1
-
-        code, _, raw = _get(f"{base}/api/consolidate")
-        cons_lib = json.loads(raw)
-        assert code == 200 and cons_lib["demo_fallback"] is True and cons_lib["templates"]
-
-        code, hdrs, raw = _get(f"{base}/api/graph/demo-run-wpd-01?hops=2")
-        _assert_security_headers(hdrs)
-        gr = json.loads(raw)
-        assert code == 200 and gr["demo_fallback"] is True and gr["center"] == "demo-run-wpd-01"
-        assert gr["nodes"] and gr["edges"]
-        node_ids = {n["id"] for n in gr["nodes"]}
-        for edge in gr["edges"]:
-            assert edge["src"] in node_ids and edge["dst"] in node_ids
-
-        # Wave 18B v5.0 endpoints in demo fallback mode
-        code, hdrs, raw = _get(f"{base}/api/dimensionless?template=wilkinson_power_divider&f0_ghz=5.8&er=3.55&h_mm=0.508")
-        _assert_security_headers(hdrs)
-        dim = json.loads(raw)
-        assert code == 200 and dim["demo_fallback"] is True and dim["derived"] is True
-        assert dim["not_a_solver_result"] is True and dim["projected_starting_ranges"]
-        for aid in dim["citations"]:
-            assert _get(f"{base}/api/asset/{aid}")[0] == 200
-
-        code, _, _ = _get(f"{base}/api/dimensionless?f0_ghz=0&er=3.55")
-        assert code == 400
-
-        code, hdrs, raw = _get(f"{base}/api/fidelity-bias?template=wilkinson_power_divider")
-        _assert_security_headers(hdrs)
-        fb = json.loads(raw)
-        assert code == 200 and fb["demo_fallback"] is True and fb["pairs"]
-
-        code, _, _ = _get(f"{base}/api/fidelity-bias")
-        assert code == 400
-
-        code, hdrs, raw = _get(
-            f"{base}/api/hypergraph/impact?template=wilkinson_power_divider&from_substrate=ro4350b&to_substrate=fr4"
-        )
-        _assert_security_headers(hdrs)
-        hg = json.loads(raw)
-        assert code == 200 and hg["demo_fallback"] is True and hg["metric_deltas"]
-        assert hg["failure_cluster_deltas"] and hg["newly_triggered_rules"]
-
-        code, _, _ = _get(f"{base}/api/hypergraph/impact")
-        assert code == 400
-
-        code, hdrs, raw = _get(f"{base}/api/antenna-patterns")
-        _assert_security_headers(hdrs)
-        ap_list = json.loads(raw)
-        assert code == 200 and ap_list["demo_fallback"] is True and ap_list["count"] == 1
-        assert ap_list["patterns"][0]["asset_id"] == "demo-ant-patch-24"
-
-        code, hdrs, raw = _get(f"{base}/api/antenna-patterns?asset_id=demo-ant-patch-24")
-        _assert_security_headers(hdrs)
-        ap = json.loads(raw)
-        assert code == 200 and ap["peak_gain_dbi"] == 6.8 and ap["hpbw_e_deg"] == 72.0
-        assert ap["hpbw_h_deg"] == 84.0 and ap["front_to_back_db"] == 18.5
-        assert ap["sll_db"] == -14.2 and ap["xpd_db"] == 22.0
-        assert len(ap["e_plane_cut"]) == 73 and len(ap["h_plane_cut"]) == 73
-
-        code, _, _ = _get(f"{base}/api/antenna-patterns?asset_id=missing-ant")
+        code, _, _ = _get(f"{base}/api/hypergraph/impact?template=wilkinson_power_divider")
         assert code == 404
-
-        code, hdrs, raw = _get(f"{base}/api/perf-stats")
-        _assert_security_headers(hdrs)
-        ps = json.loads(raw)
-        assert code == 200 and ps["demo_fallback"] is True and ps["ui_version"] == "6.2"
-        assert ps["counts"]["antenna_patterns"] == 1 and "hyperedges" in ps["counts"]
-
-        # Wave 29B v6.1 endpoints in demo fallback mode
-        code, hdrs, raw = _get(f"{base}/api/robustness?template=wilkinson_power_divider&top_k=5")
-        _assert_security_headers(hdrs)
-        rob = json.loads(raw)
-        assert code == 200 and rob["demo_fallback"] is True and rob["derived"] is True
-        assert rob["not_a_solver_result"] is True and rob["tier_counts"]["plateau"] >= 1
-        assert rob["designs"][0]["robustness_tier"] == "plateau"
-
-        code, _, _ = _get(f"{base}/api/robustness")
-        assert code == 400
-
-        code, _, _ = _get(f"{base}/api/robustness?template=wilkinson_power_divider&metric=bad;drop")
-        assert code == 400
-
-        code, hdrs, raw = _get(f"{base}/api/sparam-hygiene?asset_id=demo-curve-wpd-24")
-        _assert_security_headers(hdrs)
-        hyg = json.loads(raw)
-        assert code == 200 and hyg["demo_fallback"] is True and hyg["is_health_verdict"] is False
-        assert hyg["derived"] is True and hyg["not_a_solver_result"] is True
-        assert hyg["max_singular_value"] is not None
-
-        code, _, _ = _get(f"{base}/api/sparam-hygiene?path=secret.s2p")
-        assert code == 400
-
-        code, _, _ = _get(f"{base}/api/sparam-hygiene?asset_id=missing-curve")
+        code, _, _ = _get(f"{base}/api/tree")
         assert code == 404
-
-        code, _, _ = _get(f"{base}/api/sparam-hygiene?asset_id=demo-curve-wpd-24&port_map=invalid")
-        assert code == 400
+        code, _, _ = _get(f"{base}/api/trajectories/preview")
+        assert code == 404
 
         code, hdrs, raw = _get(f"{base}/api/models-doctor")
         _assert_security_headers(hdrs)
@@ -298,7 +149,7 @@ def test_empty_library_activates_demo_fallback(tmp_path: Path, home: Path) -> No
         _assert_security_headers(hdrs)
         man = json.loads(raw)
         assert code == 200 and man["derived"] is True and man["not_a_solver_result"] is True
-        assert man["features"]["total"] == 30
+        assert man["features"]["total"] == 23
 
         code, _, _ = _get(f"{base}/api/compare-parts")
         assert code == 400
@@ -736,13 +587,10 @@ def test_wave8c_web_and_demo_fixes(home: Path, data: Path, monkeypatch: pytest.M
     from design_kb.web import demo_fallback
     from design_kb.web import server as web_server
 
-    # 1. demo_pareto has no dangling IDs; demo_worked_case citations verify verbatim.
-    pa = demo_fallback.demo_pareto("wilkinson_power_divider", [("s11_db", "min"), ("il_db", "max")])
-    for pt in pa["plot_points"]:
-        assert demo_fallback.demo_get_asset(pt["asset_id"]) is not None
-    case = demo_fallback.demo_worked_case()
-    ver = demo_fallback.demo_verify(case["citations"])
-    assert ver["failed"] == 0 and ver["verified"] == len(case["citations"])
+    # 1. Honest empty-library helper returns no fabricated data.
+    empty_msg = demo_fallback.empty_library_payload()
+    assert empty_msg["empty"] is True and empty_msg["demo_fallback"] is False
+    assert empty_msg["results"] == [] and empty_msg["total"] == 0
 
     # 2. _curve_payload keeps valid channels when another channel has [None, None].
     store, _ingestor = make_ingestor(home)
@@ -1020,17 +868,6 @@ def test_v4_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
         assert code == 200 and jac["derived"] is True and jac["entries"]
         assert any(e["param"] == "arm_len_mm" for e in jac["entries"])
 
-        # 4. /api/consolidate (both template & library mode)
-        code, hdrs, raw = _get(f"{base}/api/consolidate?template=wilkinson_power_divider")
-        _assert_security_headers(hdrs)
-        cons = json.loads(raw)
-        assert code == 200 and cons["derived"] is True and cons["n_runs"] == 1
-
-        code, _, raw = _get(f"{base}/api/consolidate")
-        cons_lib = json.loads(raw)
-        assert code == 200 and cons_lib["n_templates"] >= 1
-
-        # 5. /api/graph/<asset_id>
         code, hdrs, raw = _get(f"{base}/api/graph/{run_id}?hops=2")
         _assert_security_headers(hdrs)
         gr = json.loads(raw)
@@ -1049,7 +886,6 @@ def test_v4_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
 
 def test_v5_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Path) -> None:
     from design_kb import graph as graph_mod
-    from design_kb import hypergraph as hypergraph_mod
 
     data.mkdir()
     store, _ingestor = make_ingestor(home)
@@ -1134,7 +970,6 @@ def test_v5_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
     )
     store.rebuild_design_facets()
     graph_mod.build(store)
-    hypergraph_mod.rebuild_hypergraph(store)
     ant_id = store.conn.execute("SELECT asset_id FROM assets WHERE kind = 'antenna_pattern'").fetchone()[0]
     store.commit()
     store.close()
@@ -1161,9 +996,7 @@ def test_v5_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
         code, hdrs, raw = _get(
             f"{base}/api/hypergraph/impact?template=wilkinson_power_divider&from_substrate=ro4350b&to_substrate=fr4"
         )
-        _assert_security_headers(hdrs)
-        hg = json.loads(raw)
-        assert code == 200 and hg["derived"] is True and hg["cohort_a"]["count"] == 1 and hg["cohort_b"]["count"] == 1
+        assert code == 404
 
         code, hdrs, raw = _get(f"{base}/api/antenna-patterns")
         _assert_security_headers(hdrs)
@@ -1179,8 +1012,8 @@ def test_v5_endpoints_on_real_seeded_store(tmp_path: Path, home: Path, data: Pat
         _assert_security_headers(hdrs)
         ps = json.loads(raw)
         assert code == 200 and ps["demo_fallback"] is False and ps["db_bytes"] > 0
-        assert ps["counts"]["antenna_patterns"] == 1 and ps["counts"]["hyperedges"] >= 2
-        assert ps["ui_version"] == "8.0" and ps["schema_version"] == 15
+        assert ps["counts"]["antenna_patterns"] == 1
+        assert ps["ui_version"] == "8.0" and ps["schema_version"] == 16
     finally:
         server.shutdown()
         server.server_close()
@@ -1380,9 +1213,9 @@ def test_v62_manifest_compare_parts_convergence_port_map_and_duckdb(
         _assert_security_headers(hdrs)
         man = json.loads(raw)
         assert code == 200 and man["derived"] is True and man["not_a_solver_result"] is True
-        assert man["features"]["total"] == 30
-        assert man["features"]["default_on"] == 20
-        assert man["features"]["default_off"] == 10
+        assert man["features"]["total"] == 23
+        assert man["features"]["default_on"] == 18
+        assert man["features"]["default_off"] == 5
         assert man["mcp"]["full_tool_count"] >= man["mcp"]["compact_tool_count"]
         assert len(man["mcp"]["tools"]) == man["mcp"]["full_tool_count"]
 
@@ -1481,49 +1314,22 @@ def test_wave37c_web_parity_hardening(
         code, _, _ = _get(f"{ebase}/api/convergence?limit=abc")
         assert code == 400
 
-        # demo_compare_parts: known part populated, unknown part strictly None
+        # compare-parts on empty library returns real empty matrix (no fabricated data)
         code, hdrs, raw = _get(f"{ebase}/api/compare-parts?names=RO4350B,UNKNOWN_X&metrics=dk,df,nf_db")
         _assert_security_headers(hdrs)
         dcmp = json.loads(raw)
         assert code == 200
-        assert dcmp["demo_fallback"] is True and dcmp["derived"] is True and dcmp["not_a_solver_result"] is True
-        assert dcmp["parts"] == ["RO4350B", "UNKNOWN_X"]
-        assert dcmp["matrix"]["dk"]["RO4350B"]["value"] == pytest.approx(3.48)
+        assert dcmp["derived"] is True and dcmp["not_a_solver_result"] is True
+        assert dcmp["matrix"]["dk"]["RO4350B"] is None
         assert dcmp["matrix"]["dk"]["UNKNOWN_X"] is None
-        assert dcmp["matrix"]["df"]["UNKNOWN_X"] is None
-        assert dcmp["matrix"]["nf_db"]["RO4350B"] is None
-        assert dcmp["coverage"]["UNKNOWN_X"]["matched_assets"] == 0
-        assert dcmp["coverage"]["UNKNOWN_X"]["populated_metrics"] == 0
 
-        # demo_convergence: auto + solver filtering
+        # convergence on empty library returns zero real records (no fabricated data)
         code, hdrs, raw = _get(f"{ebase}/api/convergence?solver=auto")
         _assert_security_headers(hdrs)
         dconv = json.loads(raw)
         assert code == 200
-        assert dconv["demo_fallback"] is True and dconv["derived"] is True and dconv["not_a_solver_result"] is True
-        assert dconv["total_parsed"] >= 2
-        assert dconv["converged_count"] >= 1
-        assert dconv["energy_trapped_count"] >= 1
-        assert {r["solver_detected"] for r in dconv["records"]} >= {"hfss", "openems"}
-
-        code, _, raw = _get(f"{ebase}/api/convergence?solver=hfss")
-        dconv_hfss = json.loads(raw)
-        assert code == 200 and dconv_hfss["records"]
-        assert all(r["solver_detected"] == "hfss" for r in dconv_hfss["records"])
-
-        code, _, raw = _get(f"{ebase}/api/convergence?solver=openems")
-        dconv_oe = json.loads(raw)
-        assert code == 200 and dconv_oe["records"]
-        assert all(r["solver_detected"] == "openems" for r in dconv_oe["records"])
-
-        # demo_sparam_hygiene consistency with demo_curve_payload (.s2p, n_ports=2, port_pair="S21")
-        code, hdrs, raw = _get(f"{ebase}/api/sparam-hygiene?asset_id=demo-curve-wpd-24")
-        _assert_security_headers(hdrs)
-        dhyg = json.loads(raw)
-        assert code == 200
-        assert dhyg["n_ports"] == 2
-        assert dhyg["rel_path"].endswith(".s2p")
-        assert dhyg["causality"]["port_pair"] == "S21"
+        assert dconv["derived"] is True and dconv["not_a_solver_result"] is True
+        assert dconv["total_parsed"] == 0 and dconv["records"] == []
     finally:
         e_server.shutdown()
         e_server.server_close()

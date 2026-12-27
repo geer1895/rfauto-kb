@@ -7,7 +7,7 @@ Covers:
    waveform_features, rational_fingerprint, design_facets) and .rfpack.zip v2 keys.
 3. Normalized-frequency cross-band shape search u = (f - f0) / BW.
 4. Activated rational_fingerprint across DB indexing, CLI wave-fingerprint, and
-   MCP dkb_wave_fingerprint (strict 3-way parity 56 == 56 == 56).
+   MCP dkb_wave_fingerprint (strict 3-way parity 56 == 52 == 52).
 5. Zero optional dependency import isolation on core W1 modules.
 """
 
@@ -86,7 +86,7 @@ def _write_rlc_s2p(path: Path, f0_ghz: float, bw_ghz: float, n_pts: int = 121) -
 def _seed_pack_v3_source(lib_dir: Path) -> Store:
     lib_dir.mkdir(parents=True, exist_ok=True)
     store = Store.open(lib_dir / "dkb.sqlite3")
-    assert SCHEMA_VERSION == 15
+    assert SCHEMA_VERSION == 16
     store.upsert_root("r_pub", "public", "pub", False, {})
     store.upsert_root("r_nda", "secret", "nda", True, {})
 
@@ -187,7 +187,7 @@ def _seed_pack_v3_source(lib_dir: Path) -> Store:
 
 
 def test_version_is_040() -> None:
-    assert __version__ == "0.10.4"
+    assert __version__ == "0.11.0"
 
 
 def test_rfkb_pack_v3_five_table_lossless_round_trip_and_isolation(tmp_path: Path) -> None:
@@ -471,9 +471,9 @@ async def test_mcp_wave_fingerprint_and_3way_parity_56(tmp_path: Path) -> None:
 
     server = build_server(lib_dir, profile="full")
     live_tools = {t.name for t in await server.list_tools()}
-    assert len(live_tools) == 56
-    assert len(TOOL_META) == 56
-    assert len(_EXPLICIT_TOOL_CATEGORIES) == 56
+    assert len(live_tools) == 52
+    assert len(TOOL_META) == 52
+    assert len(_EXPLICIT_TOOL_CATEGORIES) == 52
     assert live_tools == set(TOOL_META) == set(_EXPLICIT_TOOL_CATEGORIES)
 
     res = await server.call_tool(
@@ -500,7 +500,7 @@ def test_w1_core_modules_import_without_optional_deps() -> None:
         "import design_kb.family_exchange\n"
         "import design_kb.waveforms\n"
         "import design_kb.rational_fingerprint\n"
-        "import design_kb.trajectory_export\n"
+        "import design_kb.nda\n"
         "print('ZERO_OPT_DEPS_OK')\n"
     )
     proc = subprocess.run(

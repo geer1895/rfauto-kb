@@ -1580,11 +1580,23 @@ def match_substrate_from_curve_or_meta(
     tolerance_er: float = 1.0,
     limit: int = 5,
 ) -> dict[str, Any]:
-    """Match public/synthetic substrates in Schema v14 ``substrates_dispersion``."""
-    from .engineering_assets import query_substrates
-
-    res = query_substrates(store, name=name_hint, limit=100)
-    rows = res.get("rows") or []
+    """Match public/synthetic substrates in Schema ``substrates_dispersion``."""
+    has_tbl = store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'substrates_dispersion'"
+    ).fetchone()
+    rows: list[dict[str, Any]] = []
+    if has_tbl is not None:
+        if name_hint and name_hint.strip():
+            raw = store.conn.execute(
+                "SELECT * FROM substrates_dispersion WHERE LOWER(name) LIKE ? "
+                "ORDER BY er_nominal ASC, name ASC LIMIT 100",
+                (f"%{name_hint.strip().lower()}%",),
+            ).fetchall()
+        else:
+            raw = store.conn.execute(
+                "SELECT * FROM substrates_dispersion ORDER BY er_nominal ASC, name ASC LIMIT 100"
+            ).fetchall()
+        rows = [dict(r) | {"is_synthetic": bool(r["is_synthetic"])} for r in raw]
     scored: list[tuple[float, dict[str, Any]]] = []
     for row in rows:
         score = 0.0

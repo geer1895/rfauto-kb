@@ -186,7 +186,7 @@ def _origin(store: Store, asset_id: str) -> dict[str, Any]:
 
 
 def _known_templates_fast(store: Store) -> list[str]:
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     try:
@@ -343,8 +343,8 @@ def design_note_items(
     query: str | None = None, limit: int = 3,
 ) -> list[dict[str, Any]]:
     """Pack items for the design notes that take part: what was learned, with the quotes it stands on."""
-    from .causal_graph import nda_asset_ids, nda_note_ids
     from .memory import notes_for
+    from .nda import nda_asset_ids, nda_note_ids
 
     nda_blocked = nda_asset_ids(store)
     blocked_notes = nda_note_ids(store, nda_blocked)
@@ -393,9 +393,9 @@ def _linked_items(
     uses, the trials and curves that come from it, the notes its evidence supports. A note is
     offered only where its scope applies, however it was reached.
     """
-    from .causal_graph import nda_asset_ids, nda_note_ids
     from .graph import ppr_expand
     from .memory import notes_for
+    from .nda import nda_asset_ids, nda_note_ids
 
     nda_blocked = nda_asset_ids(store)
     blocked_notes = nda_note_ids(store, nda_blocked)
@@ -449,7 +449,7 @@ def _linked_items(
 def _runs(store: Store, facets: Facets) -> list[dict[str, Any]]:
     if facets.real_only and facets.fake_only:
         return []
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     keys = ("run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "channel", "fidelity_tier",
@@ -576,7 +576,7 @@ def _design_facet_items(store: Store, facets: Facets, limit: int = 3) -> list[di
         return []
     if has_design is None:
         return []
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     clauses = ["df.kind = 'design'"]
@@ -650,7 +650,7 @@ def _against_the_edge(pack: dict[str, Any]) -> str:
 
 def _family_refs(store: Store, template: str, limit: int = 8) -> list[dict[str, Any]]:
     """Pull rules, templates, and sensitivity rankings explicitly linked to ``template``."""
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     tpl_low = template.lower()
@@ -759,7 +759,7 @@ def neighborhood(
     """What an asset is linked to, from the relations the library states."""
     nda_blocked: set[str] = set()
     if not include_nda:
-        from .causal_graph import nda_asset_ids
+        from .nda import nda_asset_ids
 
         nda_blocked = nda_asset_ids(store)
         if asset_id in nda_blocked:

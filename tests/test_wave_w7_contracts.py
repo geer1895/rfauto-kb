@@ -10,7 +10,7 @@ Covers:
 5. Web server WAL mode + reader-writer lock + thread-local read-only connection pool:
    true concurrent GET reads, zero `database is locked`, clean handle close on Windows.
 6. `.rfpack.zip v3` all 10 optional keys round-trip (`schema_version="1.0"`, POSIX paths).
-7. Core dependency count strictly 2 (`typer`, `pyyaml`), MCP 3-way parity (`56 == 56 == 56`),
+7. Core dependency count strictly 2 (`typer`, `pyyaml`), MCP 3-way parity (`56 == 52 == 52`),
    zero-optional-dep import isolation, and version `1.2.0`.
 """
 
@@ -27,7 +27,6 @@ from pathlib import Path
 
 from design_kb import __version__, mcp_content, orchestrator
 from design_kb import causal_graph as cg
-from design_kb import engineering_assets as ea
 from design_kb import family_exchange as fx
 from design_kb.connectors.rfauto_helm import _RFPACK_RECEIPT_OPTIONAL_KEYS
 from design_kb.contracts import AssetDraft, Level
@@ -83,10 +82,10 @@ def _insert_design_asset(
 
 
 def test_w7_version_deps_and_mcp_parity() -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.10.4"
+    assert parsed["project"]["version"] == "0.11.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}
@@ -96,7 +95,7 @@ def test_w7_version_deps_and_mcp_parity() -> None:
     srv_tools = {t.name for t in srv._tool_manager.list_tools()}
     meta_tools = set(mcp_content.TOOL_META.keys())
     orch_tools = set(orchestrator._EXPLICIT_TOOL_CATEGORIES.keys())
-    assert len(srv_tools) == len(meta_tools) == len(orch_tools) == 56
+    assert len(srv_tools) == len(meta_tools) == len(orch_tools) == 52
     assert srv_tools == meta_tools == orch_tools
 
 
@@ -136,7 +135,7 @@ def test_w7_schema_v13_to_v14_idempotent_migration(tmp_path: Path) -> None:
 
     # Re-open migrates v13 -> v14 and automatically materializes causal_remediation_edges.
     migrated = Store.open(db_path)
-    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 15
+    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 16
     edge_count = migrated.conn.execute("SELECT COUNT(*) FROM causal_remediation_edges").fetchone()[0]
     assert edge_count == 1
     for tbl in ("substrates_dispersion", "stackups", "vendor_components", "pdk_tech_nodes"):
@@ -147,7 +146,7 @@ def test_w7_schema_v13_to_v14_idempotent_migration(tmp_path: Path) -> None:
 
     # Opening again is strictly idempotent.
     again = Store.open(db_path)
-    assert again.conn.execute("PRAGMA user_version").fetchone()[0] == 15
+    assert again.conn.execute("PRAGMA user_version").fetchone()[0] == 16
     assert again.conn.execute("SELECT COUNT(*) FROM causal_remediation_edges").fetchone()[0] == 1
     again.close()
 
@@ -232,36 +231,6 @@ def test_w7_causal_materialized_unbounded_and_nda_excluded(tmp_path: Path) -> No
     store.close()
 
 
-def test_w7_engineering_asset_tables_seed_and_query(tmp_path: Path) -> None:
-    store = Store.open(tmp_path / "assets.sqlite3")
-    s1 = ea.seed_public_engineering_assets(store)
-    s2 = ea.seed_public_engineering_assets(store)  # idempotent
-    assert s1["seeded"] == s2["seeded"]
-    assert s1["derived"] is True and s1["is_health_verdict"] is False
-
-    summary = ea.engineering_assets_summary(store)
-    assert summary["counts"]["substrates_dispersion"] == 12
-    assert summary["counts"]["stackups"] == 3
-    assert summary["counts"]["vendor_components"] == 15
-    assert summary["counts"]["pdk_tech_nodes"] == 4
-
-    ds_subs = ea.query_substrates(store, dispersion_model="djordjevic_sarkar", er_max=4.0)
-    assert ds_subs["count"] >= 2
-    assert all(r["dispersion_model"] == "djordjevic_sarkar" for r in ds_subs["rows"])
-    assert all(r["source_ref"] for r in ds_subs["rows"])
-
-    hs_stk = ea.query_stackups(store, freq_ghz=28.0)
-    assert hs_stk["count"] >= 2
-    assert all(isinstance(r["layers"], list) and len(r["layers"]) > 0 for r in hs_stk["rows"])
-
-    caps = ea.query_vendor_components(store, category="capacitor")
-    assert caps["count"] >= 1 and all(r["is_synthetic"] is True for r in caps["rows"])
-
-    ihp = ea.query_pdk_tech_nodes(store, name="ihp")
-    assert ihp["count"] == 1 and ihp["rows"][0]["node_id"] == "pdk_ihp_sg13g2_open"
-    store.close()
-
-
 def test_w7_web_server_wal_rwlock_concurrent_reads(tmp_path: Path) -> None:
     lib_home = tmp_path / "web_lib"
     server, store = build_app(lib_home, host="127.0.0.1", port=0)
@@ -331,7 +300,7 @@ def test_w7_web_server_wal_rwlock_concurrent_reads(tmp_path: Path) -> None:
                         errors.append(f"{ep}: HTTP {resp.status}")
                         continue
                     data = json.loads(resp.read().decode("utf-8"))
-                    if ep == "/api/perf-stats" and data.get("schema_version") != 15:
+                    if ep == "/api/perf-stats" and data.get("schema_version") != 16:
                         errors.append(f"unexpected schema_version: {data.get('schema_version')}")
                         continue
                     with count_lock:
@@ -420,7 +389,7 @@ def test_w7_rfpack_receipt_keys_roundtrip(tmp_path: Path) -> None:
 def test_w7_zero_optional_deps_import_isolation() -> None:
     for mod in (
         "design_kb.causal_graph",
-        "design_kb.engineering_assets",
+        "design_kb.causal_graph",
         "design_kb.family_exchange",
         "design_kb.web.server",
     ):

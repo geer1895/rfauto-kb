@@ -105,8 +105,8 @@ DETAILS: dict[str, dict[str, str]] = {
     },
     "cad": {
         "level": "L1",
-        "depth": "Full Parsed & Dialect-Tested",
-        "about": "CAD files: format, units, parts and quantities; no geometry is measured",
+        "depth": "HEADER_STATS",
+        "about": "CAD files: format, units, parts and quantities; binary .x_t/.sat/.3mf inspected by header/stats only, no geometry is measured",
     },
     "ansys": {
         "level": "L1-L2",
@@ -115,8 +115,8 @@ DETAILS: dict[str, dict[str, str]] = {
     },
     "ads": {
         "level": "L1",
-        "depth": "Static Header/Text Parsed",
-        "about": "Keysight ADS workspaces (.wrk), text schematics (.dsn), and static dataset headers (.ds) without an ADS runtime",
+        "depth": "ASCII_SNIFF",
+        "about": "Keysight ADS workspaces (.wrk), text schematics (.dsn), and 64 KB ASCII-sniffed dataset headers (.ds) without an ADS runtime",
     },
     "text": {
         "level": "L1/L3",
@@ -145,7 +145,7 @@ DETAILS: dict[str, dict[str, str]] = {
     },
     "cst": {
         "level": "L1",
-        "depth": "Static Header/Text Parsed",
+        "depth": "CATALOG_ONLY",
         "about": "CST Studio Suite files: text .par/.mcs/.mod parsed statically; binary .cst/.mws/.sig/.mod cataloged with folder hints",
     },
     "sonnet": {
@@ -213,8 +213,8 @@ DETAILS: dict[str, dict[str, str]] = {
     },
     "eagle": {
         "level": "L1",
-        "depth": "Full Parsed & Dialect-Tested",
-        "about": "Eagle XML boards and schematics; a binary Altium document is registered with a note instead",
+        "depth": "CATALOG_ONLY",
+        "about": "Eagle XML boards and schematics; binary Altium documents (.schdoc/.pcbdoc/.prjpcb) are catalog-only with a note",
     },
     "gerber": {
         "level": "L1",
@@ -238,8 +238,8 @@ DETAILS: dict[str, dict[str, str]] = {
     },
     "odb": {
         "level": "L1",
-        "depth": "Full Parsed & Dialect-Tested",
-        "about": "ODB++ archives: job, units, steps and layers by name",
+        "depth": "MANIFEST_ONLY",
+        "about": "ODB++ archives: job, units, steps and layers by name (manifest/directory listing only)",
     },
     "catalog": {
         "level": "L0",

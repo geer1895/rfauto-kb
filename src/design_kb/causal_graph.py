@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from statistics import median
 from typing import Any
 
+from .nda import nda_asset_ids
 from .store import Store
 
 SCHEMA_VERSION = "dkb.causal_graph.v1"
@@ -108,65 +109,6 @@ def canonical_action_key(delta_params: Mapping[str, float], explicit_key: str | 
         return "unspecified_action"
     parts = [f"{k}:{v:+.4g}" for k, v in sorted(delta_params.items())]
     return ";".join(parts)
-
-
-def nda_asset_ids(store: Store) -> set[str]:
-    """Return all ``asset_id`` values reachable from any ``roots.nda = 1`` root.
-
-    Fails closed: database/schema errors propagate instead of silently returning
-    an empty set and disabling NDA isolation.
-    """
-    rows = store.conn.execute(
-        """
-        SELECT DISTINCT fa.asset_id
-        FROM file_assets fa
-        JOIN files f ON f.file_id = fa.file_id
-        JOIN roots r ON r.id = f.root_id
-        WHERE r.nda = 1
-        """
-    ).fetchall()
-    return {str(row[0]) for row in rows if row and row[0]}
-
-
-def nda_file_ids(store: Store) -> set[str]:
-    """Return all ``file_id`` values belonging to any ``roots.nda = 1`` root (fail-closed)."""
-    rows = store.conn.execute(
-        """
-        SELECT DISTINCT f.file_id
-        FROM files f
-        JOIN roots r ON r.id = f.root_id
-        WHERE r.nda = 1
-        """
-    ).fetchall()
-    return {str(row[0]) for row in rows if row and row[0]}
-
-
-def nda_note_ids(store: Store, nda_blocked: set[str] | None = None) -> set[str]:
-    """Return all ``note_id`` values whose evidence references any NDA asset (fail-closed)."""
-    blocked = nda_asset_ids(store) if nda_blocked is None else nda_blocked
-    if not blocked:
-        return set()
-    if not _table_exists(store, "design_note_evidence"):
-        return set()
-    out: set[str] = set()
-    ids = sorted(blocked)
-    for start in range(0, len(ids), 400):
-        chunk = ids[start : start + 400]
-        marks = ",".join("?" * len(chunk))
-        rows = store.conn.execute(
-            f"SELECT DISTINCT note_id FROM design_note_evidence WHERE asset_id IN ({marks})",
-            chunk,
-        ).fetchall()
-        for row in rows:
-            if row and row[0]:
-                out.add(str(row[0]))
-    return out
-
-
-def nda_root_names(store: Store) -> set[str]:
-    """Return all root names marked ``nda = 1`` (fail-closed)."""
-    rows = store.conn.execute("SELECT name FROM roots WHERE nda = 1").fetchall()
-    return {str(row[0]) for row in rows if row and row[0]}
 
 
 def _extract_template(fields: Mapping[str, Any]) -> str:
@@ -1024,7 +966,6 @@ __all__ = [
     "canonical_action_key",
     "component_lineage",
     "evaluate_adjoint_alignment",
-    "nda_asset_ids",
     "rank_remediations_for_symptom",
     "rebuild_causal_remediation_edges",
     "wilson_lcb",

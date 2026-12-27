@@ -17,7 +17,6 @@ from design_kb.contracts import AssetDraft, FileRecord, Level
 from design_kb.graph import build as build_graph
 from design_kb.memory import add_note, approve_note
 from design_kb.store import Store
-from design_kb.vectors import encoder_cached
 from design_kb.waveform_features import extract_waveform_features, upsert_waveform_features
 
 runner = CliRunner()
@@ -277,12 +276,6 @@ def test_wave23_service_wrappers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         exp = service.explain_search_query(store, "wilkinson", mode="word")
         assert "hits" in exp and "total" in exp and "xray" in exp
 
-        tree = service.browse_document_tree(store, file_id=meta["fid_doc"])
-        assert tree.get("files")
-
-        drill = service.drill_down_tree(store, file_id=meta["fid_doc"], locator="sec:1.1")
-        assert isinstance(drill, dict)
-
         conflicts = service.detect_note_conflicts_service(store, template=meta["template"])
         assert isinstance(conflicts, dict) and "conflicts" in conflicts
 
@@ -322,16 +315,6 @@ def test_wave23_service_wrappers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             store, meta["svg_path"], f_min_ghz=2.0, f_max_ghz=3.0, y_min_db=-30.0, y_max_db=0.0, param="S11"
         )
         assert dig["derived"] is True and len(dig["digitized"]["freqs_ghz"]) >= 2
-
-        vis = service.visual_page_search(store, "wilkinson resonance")
-        assert isinstance(vis, dict) and "hits" in vis
-
-        enc = encoder_cached("hashing")
-        lc = service.late_chunk_embed(store, enc, dry_run=True)
-        assert isinstance(lc, dict)
-
-        sp = service.sparse_embed(store, enc, limit=5)
-        assert isinstance(sp, dict)
     finally:
         store.close()
 
@@ -360,14 +343,6 @@ def test_wave23_cli_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     se = json.loads(_run_cli(home, "search", "wilkinson", "--mode", "word", "--explain", "--json").stdout)
     assert "xray" in se and se["total"] >= 1
     _run_cli(home, "search", "wilkinson", "--mode", "word", "--explain")
-
-    # tree (browse / drill / raptor)
-    tr = json.loads(_run_cli(home, "tree", meta["fid_doc"], "--json").stdout)
-    assert tr.get("files")
-    tr_loc = json.loads(_run_cli(home, "tree", meta["fid_doc"], "--locator", "sec:1.1", "--json").stdout)
-    assert isinstance(tr_loc, dict)
-    tr_rap = json.loads(_run_cli(home, "tree", meta["fid_doc"], "--raptor", "--json").stdout)
-    assert isinstance(tr_rap, dict)
 
     # note conflicts
     nc = json.loads(_run_cli(home, "note", "conflicts", "--template", meta["template"], "--json").stdout)
@@ -413,10 +388,6 @@ def test_wave23_cli_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         ).stdout
     )
     assert "digitized" in dig and "search" in dig
-
-    # visual-index search
-    vi = json.loads(_run_cli(home, "visual-index", "search", "wilkinson", "--json").stdout)
-    assert "hits" in vi
 
     # bench-diagnose
     bd = json.loads(
@@ -479,12 +450,11 @@ def test_wave23_mcp_surface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
         full = build_server(home, profile="full")
         full_tools = {t.name: t for t in await full.list_tools()}
-        assert len(full_tools) == 56
+        assert len(full_tools) == 52
 
         expected_new = {
             "dkb_features",
             "dkb_search_explain",
-            "dkb_browse_tree",
             "dkb_note_conflicts",
             "dkb_failure_radar",
             "dkb_em_manifold",
@@ -505,9 +475,6 @@ def test_wave23_mcp_surface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
         sx_res = _unwrap_tool_result(await full.call_tool("dkb_search_explain", {"query": "wilkinson", "mode": "word"}))
         assert sx_res["ok"] is True and "xray" in sx_res
-
-        tr_res = _unwrap_tool_result(await full.call_tool("dkb_browse_tree", {"file_id": meta["fid_doc"]}))
-        assert tr_res["ok"] is True
 
         nc_res = _unwrap_tool_result(await full.call_tool("dkb_note_conflicts", {"template": meta["template"]}))
         assert nc_res["ok"] is True

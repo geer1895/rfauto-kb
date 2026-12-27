@@ -198,29 +198,29 @@ guard.py                   the write guard (audit hook)
 benchmarks/                the warm-start benchmark (see docs/benchmarks.md)
 ```
 
-## Converged Runtime Architecture (`v0.5.0`, Schema `v15`)
+## Converged Runtime Architecture (`v0.11.0`, Schema `v16`)
 
-`rfauto-kb` keeps SQLite **`SCHEMA_VERSION = 15`**, mandatory core dependencies strictly at **2**
+`rfauto-kb` keeps SQLite **`SCHEMA_VERSION = 16`**, mandatory core dependencies strictly at **2**
 (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, and full 3-way MCP parity
-exact (**`56 == 56 == 56`**):
+exact (**`52 == 52 == 52`**):
 
-- **Loop Bench v6.2 (`design_kb.web.server`, `design_kb.web_static/*`)**: pure-stdlib
+- **Loop Bench v8.0 (`design_kb.web.server`, `design_kb.web_static/*`)**: pure-stdlib
   `BoundedConcurrentHTTPServer` with thread-local read-only WAL pooling (`_ReaderStorePool`,
   zero leaked handles on shutdown), zero-CDN inline W3C `SVG_NS` visualizations, `ZH`/`EN`
-  i18n, `Bench Dark`/`Lab Paper` themes, `?` glossary tooltips, and empty-library Demo Mode only.
+  i18n, `Bench Dark`/`Lab Paper` themes, `?` glossary tooltips, and honest empty-library notices
+  (no hardcoded fake demo payloads).
+- **Standalone Fail-Closed NDA Module (`nda.py`)**: `nda_asset_ids`, `nda_file_ids`,
+  `nda_note_ids`, and `nda_root_names` live in `design_kb.nda` (decoupled from `causal_graph.py`).
 - **Explicit-ID Paper Provenance (`citations.py`)**: `extract_and_link_paper_graph()` links
   `paper -> equation -> curve -> repro_run` strictly when entities share explicit citation IDs
   (`cite_key`/`arxiv_id`/`doi`/`paper_id`), `asset_id`, `file_id`, or explicit cross-reference
   fields — never inventing Cartesian-product fake edges.
-- **Honest Trajectory Export (`trajectory_export.py`)**: pure-stdlib NDA-filtered `sft`/`dpo`
-  JSONL exporter with canonical SHA-256 deduplication, failure-mode stratified DPO sampling, and
-  mandatory `clean_and_scan` 0-byte refusal.
 - **Subprocess Helper (`ansys_probe.py`)**: invoked by `connectors/ansys.py` for gated L2 PyAEDT reads.
 - **`assets_fts` / `fts_rows` Integrity**: direct SQL mutations to `assets_fts` are strictly
   confined to `Store` (`store.py`) and `search.py::rebuild_fts`.
 
-### Schema v15 Core Tables Summary (`SCHEMA_VERSION = 15`)
+### Schema v16 Core Tables Summary (`SCHEMA_VERSION = 16`)
 
 - `roots` (`nda` flag for hard isolation), `files`, `assets`, `file_assets`, `assets_fts` (FTS5 BM25 index), `fts_rows`, `asset_edges`.
-- `design_facets`, `em_manifold_index`, `waveform_signatures`, `hyperedges`, `causal_remediation_edges`, `outcome_receipts`.
-- `pack_sync_cursors`, `pack_priors`, and retained schema compatibility tables (`agent_episodes`, `episode_steps`).
+- `design_facets`, `em_manifold_index`, `waveform_signatures`, `causal_remediation_edges`, `outcome_receipts`.
+- `pack_sync_cursors`, `pack_priors` (dead ghost tables `agent_episodes` and `episode_steps` dropped in v16).

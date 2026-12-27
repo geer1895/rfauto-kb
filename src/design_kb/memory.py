@@ -543,7 +543,7 @@ def notes_for(
     """
     blocked_notes: set[str] = set()
     if not include_nda:
-        from .causal_graph import nda_asset_ids, nda_note_ids
+        from .nda import nda_asset_ids, nda_note_ids
 
         blocked_notes = nda_note_ids(store, nda_asset_ids(store))
     kept: list[tuple[float, dict[str, Any]]] = []

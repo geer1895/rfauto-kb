@@ -128,8 +128,8 @@ def _make_rfpack_zip(dest: Path) -> None:
 
 # ------------------------------------------------------------------ Version
 def test_v0103_version_and_schema_invariant() -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
 
 
 # ------------------------------------------------------------------ KB-01 & KB-02

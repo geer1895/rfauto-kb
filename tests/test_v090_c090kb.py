@@ -17,7 +17,7 @@ Covers:
 9. contract_bridge.audit_rfpack() CLI wrapper & graceful absence fallback.
 10. eval.py / eval_tasks.py: stratified by_query_class & evaluate_lobo_analogs().
 11. Hard invariants: version 0.9.0, 87 top-level *.py, SCHEMA_VERSION=15,
-    2 core deps, MCP compact 7 / full 56==56==56, zero '全链路' in README_zh.md,
+    2 core deps, MCP compact 7 / full 56== 52== 52, zero '全链路' in README_zh.md,
     byte-identical dual-mirror SKILL.md.
 """
 
@@ -778,22 +778,22 @@ def test_v090_eval_stratified_and_lobo_analogs(tmp_path: Path) -> None:
 
 # ------------------------------------------------------------------ Item 11
 def test_v090_hard_invariants() -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
 
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproj["project"]["version"] == "0.10.4"
+    assert pyproj["project"]["version"] == "0.11.0"
     assert len(pyproj["project"]["dependencies"]) == 2
 
     top_py = [p for p in (REPO_ROOT / "src" / "design_kb").iterdir() if p.is_file() and p.suffix == ".py"]
-    assert len(top_py) == 87
+    assert len(top_py) == 78
 
     srv = build_server(REPO_ROOT, profile="full")
     srv_names = set(srv._tool_manager._tools.keys())
     assert len(COMPACT_TOOLS) == 7
-    assert len(srv_names) == 56
-    assert len(TOOL_META) == 56
-    assert len(_EXPLICIT_TOOL_CATEGORIES) == 56
+    assert len(srv_names) == 52
+    assert len(TOOL_META) == 52
+    assert len(_EXPLICIT_TOOL_CATEGORIES) == 52
     assert srv_names == set(TOOL_META.keys()) == set(_EXPLICIT_TOOL_CATEGORIES.keys())
 
     readme_zh = (REPO_ROOT / "README_zh.md").read_text(encoding="utf-8")

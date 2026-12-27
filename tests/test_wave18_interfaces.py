@@ -335,19 +335,6 @@ def test_service_wave18_wrappers_end_to_end(tmp_path: Path) -> None:
         assert "hfss" in fb["tier_summaries"] and "openems" in fb["tier_summaries"]
         assert fb["pairs"]
 
-        # 4 & 5: hypergraph rebuild + counterfactual impact
-        hg_re = service.rebuild_hypergraph(store)
-        assert hg_re["facets_scanned"] >= 4 and hg_re["hyperedges"] >= 2
-        imp = service.hypergraph_impact(
-            store,
-            meta["template"],
-            from_substrate="ro4350b",
-            to_substrate="fr4",
-        )
-        assert imp["schema"] == "dkb.hypergraph.v1"
-        assert imp["cohort_a"]["count"] == 2 and imp["cohort_b"]["count"] == 2
-        assert imp["failure_cluster_deltas"]
-
         # 6, 7 & 8: pack export / inspect / import round-trip
         pack_path = tmp_path / "out" / "rf_knowledge.dkbpack"
         exported = service.export_knowledge_pack(store, pack_path, templates=[meta["template"]])
@@ -411,10 +398,6 @@ def test_cli_wave18_commands(tmp_path: Path) -> None:
     rc = json.loads(_run_cli(home, "rebuild-context", "--max-chars", "450").stdout)
     assert rc["updated"] >= 1
 
-    # rebuild-hypergraph
-    rh = json.loads(_run_cli(home, "rebuild-hypergraph").stdout)
-    assert rh["hyperedges"] >= 2
-
     # rebuild-index (flat works with zero vectors and no optional deps)
     ri = json.loads(_run_cli(home, "rebuild-index", "--backend", "flat", "--encoder", "hashing").stdout)
     assert ri["backend"] == "flat" and ri["encoder"] == "hashing"
@@ -442,32 +425,6 @@ def test_cli_wave18_commands(tmp_path: Path) -> None:
     fb = json.loads(_run_cli(home, "fidelity-bias", meta["template"]).stdout)
     assert fb["schema"] == "dkb.fidelity_bias.v1" and fb["pairs"]
     _run_cli(home, "fidelity-bias", meta["template"], "--no-json")
-
-    # hypergraph impact (JSON & human)
-    imp = json.loads(
-        _run_cli(
-            home,
-            "hypergraph",
-            "impact",
-            meta["template"],
-            "--from-substrate",
-            "ro4350b",
-            "--to-substrate",
-            "fr4",
-        ).stdout
-    )
-    assert imp["cohort_a"]["count"] == 2 and imp["cohort_b"]["count"] == 2
-    _run_cli(
-        home,
-        "hypergraph",
-        "impact",
-        meta["template"],
-        "--from-substrate",
-        "ro4350b",
-        "--to-substrate",
-        "fr4",
-        "--no-json",
-    )
 
     # pack export / inspect / import
     pack_path = tmp_path / "cli_pack.dkbpack"
@@ -519,9 +476,6 @@ def test_mcp_wave18_profiles_and_new_tools(tmp_path: Path) -> None:
 
     home = tmp_path / "lib"
     meta = _seed_library(home, tmp_path / "root")
-    store = Store.open(home / "dkb.sqlite3")
-    service.rebuild_hypergraph(store)
-    store.close()
 
     async def exercise() -> None:
         compact = build_server(home, profile="compact")
@@ -534,12 +488,11 @@ def test_mcp_wave18_profiles_and_new_tools(tmp_path: Path) -> None:
 
         full = build_server(home, profile="full")
         full_tools = {t.name: t for t in await full.list_tools()}
-        assert len(full_tools) == 56
+        assert len(full_tools) == 52
         assert set(full_tools) == set(TOOL_META)
         new_tools = {
             "dkb_dimensionless_analogs",
             "dkb_fidelity_bias",
-            "dkb_hypergraph_impact",
             "dkb_antenna_patterns",
         }
         assert new_tools.issubset(full_tools)
@@ -558,15 +511,6 @@ def test_mcp_wave18_profiles_and_new_tools(tmp_path: Path) -> None:
         fb = _unwrap_tool_result(await full.call_tool("dkb_fidelity_bias", {"template": meta["template"]}))
         assert fb["ok"] is True and fb["pairs"]
         assert validate_result("dkb_fidelity_bias", fb) == []
-
-        imp = _unwrap_tool_result(
-            await full.call_tool(
-                "dkb_hypergraph_impact",
-                {"template": meta["template"], "from_substrate": "ro4350b", "to_substrate": "fr4"},
-            )
-        )
-        assert imp["ok"] is True and imp["cohort_a"]["count"] == 2
-        assert validate_result("dkb_hypergraph_impact", imp) == []
 
         ant_list = _unwrap_tool_result(await full.call_tool("dkb_antenna_patterns", {"limit": 10}))
         assert ant_list["ok"] is True and ant_list["total"] == 1

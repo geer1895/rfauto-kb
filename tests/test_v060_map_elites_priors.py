@@ -140,10 +140,10 @@ def _seed_clustered_multi_band_store(tmp_path: Path) -> tuple[Store, str]:
 
 
 def test_v060_version_schema_deps_and_mcp_invariants() -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.10.4"
+    assert parsed["project"]["version"] == "0.11.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     assert {d.split(">=")[0].split("<")[0].strip().lower() for d in deps} == {"typer", "pyyaml"}
@@ -154,7 +154,7 @@ def test_v060_version_schema_deps_and_mcp_invariants() -> None:
 
     srv_full = build_server(profile="full")
     t_srv = {t.name for t in srv_full._tool_manager.list_tools()}
-    assert len(t_srv) == len(mcp_content.TOOL_META) == len(orchestrator._EXPLICIT_TOOL_CATEGORIES) == 56
+    assert len(t_srv) == len(mcp_content.TOOL_META) == len(orchestrator._EXPLICIT_TOOL_CATEGORIES) == 52
     assert t_srv == set(mcp_content.TOOL_META) == set(orchestrator._EXPLICIT_TOOL_CATEGORIES)
 
 
@@ -408,7 +408,7 @@ def test_v060_kb01_pre_aggregation_nda_prevents_bounds_leak_and_topk_starvation(
 def test_v060_kb02_nda_asset_ids_fails_closed(tmp_path: Path) -> None:
     import sqlite3
 
-    from design_kb.causal_graph import nda_asset_ids
+    from design_kb.nda import nda_asset_ids
 
     bad_store = Store.open(tmp_path / "broken_nda.sqlite3")
     try:

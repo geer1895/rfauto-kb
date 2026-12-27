@@ -9,7 +9,7 @@ Covers:
 - IDEA-96: NDA-safe component-to-board lineage BFS in causal_graph (+ MCP dkb_design_lineage)
 - IDEA-97: Run-to-run geometric, S-parameter & contract verdict physical diff in compare
 - IDEA-44: BEIR-aligned nDCG@10 (true cutoff 10) & unanswerable_abstention_rate in eval.py
-- Hard invariants: version 0.8.0, SCHEMA_VERSION=15, 2 core deps, 87 top-level modules, MCP 7 / 56==56==56
+- Hard invariants: version 0.8.0, SCHEMA_VERSION=15, 2 core deps, 87 top-level modules, MCP 7 / 56== 52== 52
 """
 
 from __future__ import annotations
@@ -537,15 +537,15 @@ def test_idea44_beir_ndcg10_and_unanswerable_abstention(tmp_path: Path) -> None:
 
 # ----------------------------------------------------------------- Invariants
 def test_v080_hard_invariants() -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.10.4"
+    assert parsed["project"]["version"] == "0.11.0"
     assert len(parsed["project"]["dependencies"]) == 2
     assert parsed["project"]["dependencies"] == ["typer>=0.12", "pyyaml>=6.0"]
 
     top_py = {p.name for p in (REPO_ROOT / "src" / "design_kb").glob("*.py")}
-    assert len(top_py) == 87, f"Expected 87 top-level modules, got {len(top_py)}"
+    assert len(top_py) == 78, f"Expected 78 top-level modules, got {len(top_py)}"
 
     skill_a = (REPO_ROOT / "skills" / "rfauto-kb" / "SKILL.md").read_bytes()
     skill_b = (REPO_ROOT / ".agents" / "skills" / "rfauto-kb" / "SKILL.md").read_bytes()

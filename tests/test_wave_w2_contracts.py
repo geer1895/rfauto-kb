@@ -40,7 +40,7 @@ runner = CliRunner()
 
 
 def test_version_is_050() -> None:
-    assert __version__ == "0.10.4"
+    assert __version__ == "0.11.0"
 
 
 def test_hammerstad_jensen_kirschning_jansen_physics_and_pi_vector() -> None:
@@ -264,7 +264,7 @@ async def test_mcp_3way_parity_56_and_zero_optional_deps_w2(tmp_path: Path) -> N
     lib_dir.mkdir()
     server = build_server(lib_dir, profile="full")
     live_tools = {t.name for t in await server.list_tools()}
-    assert len(live_tools) == 56
+    assert len(live_tools) == 52
     assert live_tools == set(TOOL_META) == set(_EXPLICIT_TOOL_CATEGORIES)
 
     code = (

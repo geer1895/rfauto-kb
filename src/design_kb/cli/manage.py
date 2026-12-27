@@ -1523,23 +1523,3 @@ def register(
             f"backend={report.get('backend')}  encoder={report.get('encoder')}  "
             f"count={_n(report.get('count', 0))}  dim={report.get('dim', 0)}"
         )
-
-    @app.command("rebuild-hypergraph")
-    def rebuild_hypergraph_cmd(
-        ctx: typer.Context,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print rebuild summary as JSON.")] = True,
-    ) -> None:
-        """Clear and deterministically rebuild hyperedges from stored facets and edges."""
-        from ..service import rebuild_hypergraph
-
-        session: Session = ctx.obj
-        try:
-            report = rebuild_hypergraph(session.store())
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        typer.echo(
-            f"scanned {_n(report['facets_scanned'])} facet(s)  wrote {_n(report['hyperedges'])} hyperedge(s)"
-        )

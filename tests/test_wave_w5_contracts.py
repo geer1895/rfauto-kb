@@ -76,7 +76,7 @@ def _seed_asset(
 
 
 def test_version_is_080() -> None:
-    assert __version__ == "0.10.4"
+    assert __version__ == "0.11.0"
 
 
 def test_zero_optional_deps_import_and_mcp_56_parity() -> None:
@@ -88,7 +88,7 @@ def test_zero_optional_deps_import_and_mcp_56_parity() -> None:
         "import sys\n"
         "for mod in ('numpy', 'scipy', 'PIL', 'pypdfium2', 'rapidocr_onnxruntime', 'rfauto_contract', 'rfauto'):\n"
         "    sys.modules[mod] = None\n"
-        "import design_kb.trajectory_export\n"
+        "import design_kb.nda\n"
         "print('OK')\n"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
@@ -99,7 +99,7 @@ def test_zero_optional_deps_import_and_mcp_56_parity() -> None:
     t_srv = {t.name for t in srv._tool_manager.list_tools()}
     t_meta = set(TOOL_META.keys())
     t_orch = set(_EXPLICIT_TOOL_CATEGORIES.keys())
-    assert len(t_srv) == 56
+    assert len(t_srv) == 52
     assert t_srv == t_meta == t_orch
 
 

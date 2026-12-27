@@ -603,7 +603,7 @@ def search_buckingham_pi_analogs(
         "LEFT JOIN assets a ON a.asset_id = df.asset_id "
         f"WHERE {' AND '.join(where_clauses)}"
     )
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     rows = store.conn.execute(sql).fetchall()
@@ -1031,7 +1031,7 @@ def search_dimensionless_analogs(
         f"WHERE {' AND '.join(where_clauses)}"
     )
 
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     rows = store.conn.execute(sql).fetchall()

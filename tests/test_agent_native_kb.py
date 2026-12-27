@@ -54,9 +54,9 @@ def test_no_dead_duckdb_analytics_metadata() -> None:
 
 def test_readme_feature_flags_match_builtin_features() -> None:
     expected = {spec.feature_id: spec.default_enabled for spec in BUILTIN_FEATURES}
-    assert len(expected) == 30
-    assert sum(expected.values()) == 20
-    assert sum(not v for v in expected.values()) == 10
+    assert len(expected) == 23
+    assert sum(expected.values()) == 18
+    assert sum(not v for v in expected.values()) == 5
 
     row_re = re.compile(r"^\|\s*`([a-z0-9_]+)`\s*\|\s*[a-z_]+\s*\|\s*(\*\*ON\*\*|OFF|\*\*开启\*\*|关闭)\s*\|")
     for fname, on_tok in (("README.md", "**ON**"), ("README_zh.md", "**开启**")):

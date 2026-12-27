@@ -686,7 +686,7 @@ def test_e2e_agent_directory_ingestion_retrieval_and_ab_benchmark(tmp_path: Path
     # Verify PDF substrate/table extraction in design_facets + SCHEMA_VERSION == 15 + 0 NDA leaks
     store = Store.open(lib_home / "dkb.sqlite3")
     try:
-        assert SCHEMA_VERSION == 15
+        assert SCHEMA_VERSION == 16
         pdf_facets = store.conn.execute(
             "SELECT substrate, er, h_mm, f_min_ghz, f_max_ghz FROM design_facets WHERE kind = 'design'"
         ).fetchall()
@@ -781,14 +781,14 @@ def test_digitize_pdf_figures_config_wires_through_dkb_scan(tmp_path: Path) -> N
 
 
 def test_v070_version_and_no_new_top_level_modules(tmp_path: Path) -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.10.4"
+    assert parsed["project"]["version"] == "0.11.0"
     assert len(parsed["project"]["dependencies"]) == 2
     # Assert no new top-level src/design_kb/*.py modules were added relative to baseline v0.6.0 (7ccf0ef).
     current_top = {p.name for p in (REPO_ROOT / "src" / "design_kb").glob("*.py")}
-    assert len(current_top) == 87, f"Expected 87 top-level src/design_kb/*.py modules, got {len(current_top)}"
+    assert len(current_top) == 78, f"Expected 78 top-level src/design_kb/*.py modules, got {len(current_top)}"
     # Quick sanity check that python -m design_kb works cleanly
     proc = subprocess.run(
         [sys.executable, "-m", "design_kb", "--help"],

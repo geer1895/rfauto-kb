@@ -448,12 +448,12 @@ def evaluate_lobo_analogs(
     """
     import statistics
 
-    from .causal_graph import nda_asset_ids
     from .dimensionless import (
         _extract_row_inputs,
         search_buckingham_pi_analogs,
         search_dimensionless_analogs,
     )
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     where_clauses = [

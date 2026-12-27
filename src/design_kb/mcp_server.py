@@ -42,13 +42,12 @@ INSTRUCTIONS_FULL = (
     "dkb_graph_neighbors walks asset relations, dkb_pareto_front computes trade-offs (capped at "
     "50 points by default), dkb_transfer_prior scales across bands/substrates, dkb_jacobian computes "
     "within-run empirical sensitivities, dkb_waveform_features reads derived RF waveform features, "
-    "dkb_consolidate_summary aggregates facets, notes and receipts, dkb_compare_curves compares two "
+    "dkb_compare_curves compares two "
     "S-parameter curves inside registered roots, dkb_dimensionless_analogs projects first-order "
     "guided-wavelength starting ranges across bands/substrates, dkb_fidelity_bias profiles "
-    "cross-fidelity systematic bias shifts, dkb_hypergraph_impact compares counterfactual cohort "
-    "hyperedges, dkb_antenna_patterns inspects indexed radiation patterns, dkb_features lists "
+    "cross-fidelity systematic bias shifts, dkb_antenna_patterns inspects indexed radiation patterns, dkb_features lists "
     "feature flags and availability, dkb_search_explain returns Retrieval X-Ray timings and score "
-    "breakdowns, dkb_browse_tree browses hierarchical document trees and drills down to passages, "
+    "breakdowns, "
     "dkb_note_conflicts detects conflicting design notes, dkb_failure_radar clusters recurring "
     "failure patterns, dkb_em_manifold finds cross-topology analogs in the 9-D EM manifold, "
     "dkb_knowledge_gap highlights sparse coverage areas, dkb_design_lineage traces design "
@@ -63,8 +62,8 @@ INSTRUCTIONS_FULL = (
     "dkb_solver_hints exports neutral solver_hints.json v1.0, dkb_export_targets exports neutral "
     "spec_targets.json v1.0, dkb_diagnose_symptom matches failure archetypes and refuted_by edges, "
     "dkb_hygiene_audit inspects library health and optional physics poison samples, "
-    "dkb_inspect_rfpack validates .rfpack.zip bundles read-only, dkb_export_trajectories exports "
-    "sanitized SFT/DPO verified design trajectories to JSONL, and dkb_record_note "
+    "dkb_inspect_rfpack validates .rfpack.zip bundles read-only, dkb_wave_fingerprint extracts "
+    "pole/zero fingerprints from S-parameters, and dkb_record_note "
     "proposes an evidence-checked note for human review. Heavy read tools accept optional "
     "max_tokens to compact oversized responses within a caller budget. Use dkb_verify_citations to check verbatim "
     "quotes and parameter provenance before citing them. Clients invoking on-demand reads or large "
@@ -151,18 +150,14 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         antenna_patterns,
         auto_dossier_export,
         bench_diagnose_service,
-        browse_document_tree,
         compare_curves,
         compare_design_assets,
         compat_scan_report,
-        consolidate_library,
-        consolidate_template,
         design_lineage_timeline,
         detect_note_conflicts_service,
         diagnose_design_issue,
         dimensionless_analogs,
         discover_tools,
-        drill_down_tree,
         em_manifold_search,
         empirical_jacobian,
         explain_search_query,
@@ -171,7 +166,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         fidelity_bias_profile,
         find_designs_by_spec,
         group_stats,
-        hypergraph_impact,
         knowledge_gap_report,
         library_coverage,
         list_features_status,
@@ -323,7 +317,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         its root. A design note (id starting with "note:") is returned with its
         claim, status and evidence in the same shape."""
         with lock:
-            from .causal_graph import nda_asset_ids, nda_note_ids
+            from .nda import nda_asset_ids, nda_note_ids
 
             nda_blocked = nda_asset_ids(store)
             if asset_id.startswith("note:"):
@@ -390,7 +384,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         try:
             # Use a dedicated SQLite connection so heavy file I/O does not hold the server lock.
             local_store = Store.open(db_path, threaded=False)
-            from .causal_graph import nda_root_names
+            from .nda import nda_root_names
 
             if root in nda_root_names(local_store):
                 return {"ok": False, "error": f"root is NDA-restricted: {root}", "root": root, "rel_path": rel_path}
@@ -1026,7 +1020,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 return note
 
         def _allowed_roots() -> list[Path]:
-            from .causal_graph import nda_root_names
+            from .nda import nda_root_names
 
             nda_names = nda_root_names(store)
             nda_paths: set[str] = set()
@@ -1047,7 +1041,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             return roots
 
         def _assert_under_roots(candidate: Path, allowed: list[Path]) -> Path:
-            from .causal_graph import nda_root_names
+            from .nda import nda_root_names
 
             resolved = candidate.resolve()
             r_norm = os.path.normcase(str(resolved))
@@ -1072,7 +1066,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
 
         def _resolve_curve_file(asset_id: str | None, raw_path: str | None, allowed: list[Path]) -> Path:
             if asset_id:
-                from .causal_graph import nda_asset_ids
+                from .nda import nda_asset_ids
 
                 if asset_id in nda_asset_ids(store):
                     raise ValueError(f"no such asset: {asset_id}")
@@ -1192,33 +1186,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                     return {"ok": False, "error": str(exc), "asset_id": asset_id}
 
         @server.tool()
-        def dkb_consolidate_summary(
-            template: str | None = None,
-            limit_templates: int = 20,
-            max_points: int = 5000,
-            allow_fake: bool = False,
-        ) -> dict[str, Any]:
-            """Deterministic offline consolidation over facets, design notes, and receipts.
-
-            Pass ``template`` for a single family summary, or omit to aggregate the
-            top ``limit_templates`` families by facet count. Zero model/solver calls.
-            """
-            with lock:
-                try:
-                    res = (
-                        consolidate_template(
-                            store, template, max_points=max_points, allow_fake=allow_fake
-                        )
-                        if template
-                        else consolidate_library(
-                            store, limit_templates=limit_templates, allow_fake=allow_fake
-                        )
-                    )
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc), "template": template}
-
-        @server.tool()
         def dkb_compare_curves(
             asset_id_a: str | None = None,
             asset_id_b: str | None = None,
@@ -1303,39 +1270,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                         allow_fake=allow_fake,
                         include_unverified=include_unverified,
                         max_points=max_points,
-                    )
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc), "template": template}
-
-        @server.tool()
-        def dkb_hypergraph_impact(
-            template: str,
-            from_substrate: str | None = None,
-            to_substrate: str | None = None,
-            from_band: str | None = None,
-            to_band: str | None = None,
-            from_solver: str | None = None,
-            to_solver: str | None = None,
-            allow_fake: bool = False,
-        ) -> dict[str, Any]:
-            """Compare counterfactual RF hypergraph cohorts across substrate, band, or solver.
-
-            Aggregates stored ``hyperedges`` rows without running any EM solver;
-            reports metric deltas, failure-cluster shifts, rules, and notes.
-            """
-            with lock:
-                try:
-                    res = hypergraph_impact(
-                        store,
-                        template,
-                        from_substrate=from_substrate,
-                        to_substrate=to_substrate,
-                        from_band=from_band,
-                        to_band=to_band,
-                        from_solver=from_solver,
-                        to_solver=to_solver,
-                        allow_fake=allow_fake,
                     )
                     return {"ok": True, **res}
                 except (ValueError, RuntimeError, OSError) as exc:
@@ -1429,48 +1363,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 return _apply_budget({"ok": True, **res}, max_tokens)
             except (ValueError, RuntimeError, OSError) as exc:
                 return {"ok": False, "error": str(exc), "hits": [], "total": 0, "xray": {}}
-
-        @server.tool()
-        def dkb_browse_tree(
-            file_id: str | None = None,
-            path_query: str | None = None,
-            node_id: str | None = None,
-            locator: str | None = None,
-            max_depth: int = 3,
-            limit_files: int = 10,
-            max_chars: int = 4000,
-        ) -> dict[str, Any]:
-            """Browse hierarchical document trees or drill down into a node/locator."""
-            with lock:
-                try:
-                    if node_id is not None or locator is not None:
-                        target_fid = file_id
-                        if not target_fid:
-                            preview = browse_document_tree(
-                                store, path_query=path_query, max_depth=1, limit_files=1
-                            )
-                            files = preview.get("files") or []
-                            if not files:
-                                raise ValueError("no matching file found to drill into")
-                            target_fid = str(files[0]["file_id"])
-                        res = drill_down_tree(
-                            store,
-                            file_id=target_fid,
-                            node_id=node_id,
-                            locator=locator,
-                            max_chars=max_chars,
-                        )
-                    else:
-                        res = browse_document_tree(
-                            store,
-                            file_id=file_id,
-                            path_query=path_query,
-                            max_depth=max_depth,
-                            limit_files=limit_files,
-                        )
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
 
         @server.tool()
         def dkb_note_conflicts(
@@ -1900,37 +1792,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 return _apply_budget(res, max_tokens)
             except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
                 return {"ok": False, "error": str(exc), "zip_path": zip_path}
-
-        @server.tool()
-        def dkb_export_trajectories(
-            out_path: str,
-            format: str = "sft",
-            verified_only: bool = True,
-            template: str | None = None,
-            limit: int | None = None,
-            include_notes: bool = True,
-            dedupe: bool = True,
-            stratify_dpo: bool = True,
-        ) -> dict[str, Any]:
-            """Export sanitized, NDA-filtered SFT/DPO RF design trajectories to JSONL."""
-            from .trajectory_export import TrajectoryExportRefused, export_trajectories
-
-            with lock:
-                try:
-                    res = export_trajectories(
-                        store,
-                        Path(out_path),
-                        format=format,
-                        verified_only=verified_only,
-                        template=template,
-                        limit=limit,
-                        include_notes=include_notes,
-                        dedupe=dedupe,
-                        stratify_dpo=stratify_dpo,
-                    )
-                    return {"ok": True, **res}
-                except (TrajectoryExportRefused, ValueError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
 
         @server.tool()
         def dkb_wave_fingerprint(

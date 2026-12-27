@@ -307,62 +307,41 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
         """Watch roots for changes and ingest incrementally (read-only on roots)."""
         session: Session = ctx.obj
         try:
-            if use_watchdog or no_waveforms:
-                import time
+            import time
 
-                from ..watcher import LibraryWatcher
+            from ..watcher import LibraryWatcher
 
-                cfg = session.config()
-                watcher = LibraryWatcher(
-                    cfg,
-                    poll_interval_s=interval,
-                    refresh_waveforms=not no_waveforms,
-                    use_watchdog=use_watchdog,
-                )
-                if once:
-                    result = watcher.run_once()
-                    if json_output:
-                        _emit(result, True)
-                    else:
-                        typer.echo(
-                            f"backend={result.get('backend')}  ingested={result.get('ingested', 0)}  "
-                            f"deleted={result.get('deleted', 0)}  waveforms={result.get('waveforms_refreshed', False)}"
-                        )
-                    return
-                watcher.start()
-                if not json_output:
-                    typer.echo(
-                        f"watching with LibraryWatcher (backend={watcher.backend}); Ctrl+C to stop",
-                        err=True,
-                    )
-                try:
-                    while True:
-                        time.sleep(max(0.2, interval))
-                except KeyboardInterrupt:
-                    watcher.stop()
-                if json_output:
-                    _emit(watcher.status(), True)
-                return
-
-            from ..watch import watch_roots
-
-            history = watch_roots(
-                session.config(),
-                session.store(),
-                root_name=root,
-                interval_s=interval,
-                embed_new=embed,
-                max_cycles=1 if once else None,
-                on_cycle=(
-                    None
-                    if json_output
-                    else lambda s: typer.echo(
-                        f"cycle {s['cycle']}: scanned {len(s['scanned'])} root(s), embedded {s['embedded']}"
-                    )
-                ),
+            cfg = session.config()
+            watcher = LibraryWatcher(
+                cfg,
+                poll_interval_s=interval,
+                refresh_waveforms=not no_waveforms,
+                use_watchdog=use_watchdog,
             )
+            if once:
+                result = watcher.run_once()
+                if json_output:
+                    _emit(result, True)
+                else:
+                    n_ok = sum(1 for e in result if e.get("status") == "ok") if isinstance(result, list) else 0
+                    n_del = sum(1 for e in result if e.get("event") == "deleted") if isinstance(result, list) else 0
+                    typer.echo(
+                        f"backend={watcher.backend}  ingested={n_ok}  deleted={n_del}  events={len(result)}"
+                    )
+                return
+            watcher.start()
+            if not json_output:
+                typer.echo(
+                    f"watching with LibraryWatcher (backend={watcher.backend}); Ctrl+C to stop",
+                    err=True,
+                )
+            try:
+                while True:
+                    time.sleep(max(0.2, interval))
+            except KeyboardInterrupt:
+                watcher.stop()
             if json_output:
-                _emit(history, True)
+                _emit(watcher.status(), True)
         except ValueError as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=2) from exc

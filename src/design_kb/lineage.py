@@ -142,7 +142,7 @@ def build_design_lineage(
         params,
     ).fetchall()
 
-    from .causal_graph import nda_asset_ids, nda_note_ids
+    from .nda import nda_asset_ids, nda_note_ids
 
     nda_blocked = nda_asset_ids(store)
     blocked_notes = nda_note_ids(store, nda_blocked)

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
-import warnings
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -24,8 +22,6 @@ from design_kb.em_manifold import (
     search_em_manifold,
 )
 from design_kb.failure_radar import _derive_symptoms, build_failure_radar
-from design_kb.multi_head import SparseInvertedIndex, muvera_encode_passages
-from design_kb.muvera import MUVERAConfig, MUVERAEncoder, fde_rank
 from design_kb.rational_fingerprint import (
     _extract_poles_s11,
     _refine_extremum,
@@ -455,72 +451,3 @@ def test_em_manifold_hardening(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_muvera_no_divide_warning() -> None:
-    pytest.importorskip("numpy")
-    cfg = MUVERAConfig(d=4, k_sim=1, num_repetitions=1, d_proj=4, seed=7)
-    enc = MUVERAEncoder(cfg)
-    q_tokens = [[1.0, 0.0, 0.0, 0.0]]
-    d_zero = [0.0] * enc.dim
-    d_one = enc.encode_doc([[1.0, 0.0, 0.0, 0.0]])
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", RuntimeWarning)
-        ranked = fde_rank(q_tokens, [d_zero, d_one], cfg, top_k=2, normalize=True)
-    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
-    assert ranked[0][0] == 1
-    assert ranked[1][0] == 0
-    assert ranked[1][1] == 0.0
-
-
-def test_multi_head_hardening() -> None:
-    np = pytest.importorskip("numpy")
-
-    class _NoColbert:
-        supports_colbert = False
-
-    r1 = muvera_encode_passages(_NoColbert(), ["hello"])
-    assert r1["available"] is False
-    assert r1["derived"] is True
-    assert r1["not_a_solver_result"] is True
-
-    class _MismatchColbert:
-        supports_colbert = True
-
-        def encode_multi_head(self, passages: list[str], **_: Any) -> dict[str, Any]:
-            return {"colbert": []}
-
-    r2 = muvera_encode_passages(_MismatchColbert(), ["hello"])
-    assert r2["available"] is False
-    assert r2["derived"] is True
-    assert r2["not_a_solver_result"] is True
-
-    class _EmptyColbert:
-        supports_colbert = True
-
-        def encode_multi_head(self, passages: list[str], **_: Any) -> dict[str, Any]:
-            return {"colbert": [np.zeros((0, 0), dtype=np.float32)]}
-
-    r3 = muvera_encode_passages(_EmptyColbert(), ["hello"])
-    assert r3["available"] is False
-    assert r3["derived"] is True
-    assert r3["not_a_solver_result"] is True
-
-    class _NumpyColbert:
-        supports_colbert = True
-
-        def encode_multi_head(self, passages: list[str], **_: Any) -> dict[str, Any]:
-            return {"colbert": [np.ones((2, 4), dtype=np.float32) for _ in passages]}
-
-    r_ok = muvera_encode_passages(_NumpyColbert(), ["hello", "world"])
-    assert r_ok["available"] is True
-    assert r_ok["derived"] is True
-    assert r_ok["not_a_solver_result"] is True
-    assert len(r_ok["fdes"]) == 2
-
-    # SparseInvertedIndex skips NaN/Inf weights in both add and search.
-    idx = SparseInvertedIndex()
-    idx.add("d1", {"rf": 1.0, "bad_nan": float("nan"), "bad_inf": float("inf")})
-    hits = idx.search({"rf": 1.0, "bad_nan": float("nan"), "bad_inf": float("-inf")})
-    assert len(hits) == 1
-    assert hits[0][0] == "d1"
-    assert math.isfinite(hits[0][1])
-    assert hits[0][1] == pytest.approx(1.0)

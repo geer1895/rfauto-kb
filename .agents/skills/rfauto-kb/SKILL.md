@@ -3,7 +3,7 @@ name: rfauto-kb
 description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, build Case Summaries, generate optimization acceleration plans, search S-parameter waveforms, and verify citations over CLI or MCP.
 ---
 
-# `rfauto-kb` (`design-kb`) Agent Skill (v0.10.4)
+# `rfauto-kb` (`design-kb`) Agent Skill (v0.11.0)
 
 ## Core Rules
 
@@ -23,7 +23,7 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 
 ### Discovering capabilities & comparing parts
 1. `dkb_manifest` (`dkb manifest --json`) — inspect version, features, MCP tool counts, connectors, and library scale.
-2. `dkb_discover_tools` — progressively discover relevant MCP tools without loading all 56 schemas.
+2. `dkb_discover_tools` — progressively discover relevant MCP tools without loading all 52 schemas.
 3. `dkb_compare_parts` (`dkb compare-parts <part_a> <part_b> --json`) — citation-locked side-by-side datasheet/laminate comparison matrix.
 4. `dkb_convergence` (`dkb convergence --solver auto --json`) — inspect HFSS adaptive-pass and openEMS energy-decay convergence telemetry.
 
@@ -48,7 +48,6 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> case <template> [--band LO-HI] --json`
 - `dkb --home <lib> accelerate <template> [--band LO-HI] --json`
 - `dkb --home <lib> jacobian <template> [--band LO-HI] --json`
-- `dkb --home <lib> consolidate [<template>] --json`
 - `dkb --home <lib> nearest-eval <template> k=v ... --json`
 - `dkb --home <lib> wave-search --f-min F1 --f-max F2 [--s11-max DB] [--min-coverage 0.8] [--allow-out-of-band] [--scale-invariant] [--reactance-sign inductive|capacitive] [--gamma-re RE --gamma-im IM [--gamma-radius R]] --json`
 - `dkb --home <lib> wave-features <asset_id> --json`
@@ -56,7 +55,6 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> graph explain <src_id> <dst_id> --json`
 - `dkb --home <lib> dimensionless --f0 <ghz> --er <er> [--template <tpl>] --json`
 - `dkb --home <lib> fidelity-bias <template> --json`
-- `dkb --home <lib> hypergraph impact <template> [--from-substrate <s> --to-substrate <s>] --json`
 - `dkb --home <lib> robustness <template> [--metric <m>] [--radius-pct <r>] --json`
 - `dkb --home <lib> sparam-hygiene <asset_id> [--port-map 12_34|13_24] --json`
 - `dkb --home <lib> convergence [--solver auto|hfss|openems] [--limit N] --json`
@@ -70,8 +68,7 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> export-rfpack <asset_id> --out <out.rfpack.zip> --json`
 - `dkb --home <lib> diagnose-symptom [--sparam <file.s2p>] [--symptom <txt>] [--root-cause <tag>] --json`
 - `dkb --home <lib> hygiene-audit [--check-physics] [--quarantine] --json`
-- `dkb --home <lib> export-trajectories [--verified-only|--allow-unverified] [--format sft|dpo] [--template <name>] [--limit N] --out <file.jsonl> --json`
 - `dkb --home <lib> digitize <file> --f-min F1 --f-max F2 --y-min Y1 --y-max Y2 [--out-snp out.s1p|out.s2p] [--s21-color red] [--asset-id ID] [--check-hygiene|--no-check-hygiene] --json`
-- `dkb --home <lib> features list` / `dkb --home <lib> features enable|disable <id>` (30 modular flags: 20 Default ON, 10 Default OFF)
-- `dkb --home <lib> mcp` (default 7-tool compact surface for local models; `--profile full` for all 56 tools)
-- `dkb --home <lib> serve --port 8766` (Loop Bench v6.2 web UI; Schema v15; WAL + RWLock; 41 built-in connectors)
+- `dkb --home <lib> features list` / `dkb --home <lib> features enable|disable <id>` (23 modular flags: 18 Default ON, 5 Default OFF)
+- `dkb --home <lib> mcp` (default 7-tool compact surface for local models; `--profile full` for all 52 tools)
+- `dkb --home <lib> serve --port 8766` (Loop Bench v8.0 web UI; Schema v16; WAL + RWLock; 41 built-in connectors)

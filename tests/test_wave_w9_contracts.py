@@ -13,7 +13,7 @@ Covers:
    Touchstone v1.1 export (with mandatory provenance headers), and Markdown/SVG
    datasheet table extraction.
 4. Version 1.6.0, SCHEMA_VERSION 14, mandatory core deps strictly 2 (`typer`,
-   `pyyaml`), MCP 3-way parity (56 == 56 == 56), zero-optional-dep isolation.
+   `pyyaml`), MCP 3-way parity (56 == 52 == 52), zero-optional-dep isolation.
 """
 
 from __future__ import annotations
@@ -30,10 +30,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_w9_version_deps_and_mcp_parity() -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.10.4"
+    assert parsed["project"]["version"] == "0.11.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}
@@ -43,7 +43,7 @@ def test_w9_version_deps_and_mcp_parity() -> None:
     t_srv = {t.name for t in srv._tool_manager.list_tools()}
     t_meta = set(mcp_content.TOOL_META.keys())
     t_orch = set(orchestrator._EXPLICIT_TOOL_CATEGORIES.keys())
-    assert len(t_srv) == len(t_meta) == len(t_orch) == 56
+    assert len(t_srv) == len(t_meta) == len(t_orch) == 52
     assert t_srv == t_meta == t_orch
 
 

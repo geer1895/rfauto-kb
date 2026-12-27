@@ -918,7 +918,7 @@ def build_failure_radar(
         "ORDER BY df.asset_id"
     )
 
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     raw_rows = [

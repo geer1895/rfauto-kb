@@ -38,7 +38,6 @@ from design_kb.readers.sparams_csv import _open_vna_text
 from design_kb.service import library_coverage, wave_fingerprint, waveform_search
 from design_kb.store import Store
 from design_kb.textutil import decode_touchstone_bytes
-from design_kb.watch import watch_roots
 
 
 def _synth_s21_curve() -> tuple[list[float], list[float]]:
@@ -83,7 +82,7 @@ def _synth_s11_curve() -> tuple[list[float], list[float]]:
 
 
 def test_version_is_0104() -> None:
-    assert __version__ == "0.10.4"
+    assert __version__ == "0.11.0"
 
 
 def test_s21_low_loss_passband_peak_beats_spurious_stopband_peak() -> None:
@@ -250,8 +249,6 @@ def test_cli_hints_and_early_guards(tmp_path: Path) -> None:
         cfg = LibraryConfig(home=fresh_home, roots=[RootConfig(name="lab", path=reg_dir)])
         with pytest.raises(ValueError, match="unknown root: ghost.*lab"):
             on_demand_read_file(store, cfg, "ghost", "a.txt")
-        with pytest.raises(ValueError, match="unknown root: ghost.*lab"):
-            watch_roots(cfg, store, root_name="ghost", max_cycles=1)
     finally:
         store.close()
 

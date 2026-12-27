@@ -35,7 +35,6 @@ _EXPLICIT_TOOL_CATEGORIES: dict[str, str] = {
     "dkb_search_explain": "search",
     "dkb_get": "search",
     "dkb_context": "search",
-    "dkb_browse_tree": "search",
     "dkb_find_design": "search",
     "dkb_compare": "search",
     "dkb_verify_citations": "search",
@@ -64,7 +63,6 @@ _EXPLICIT_TOOL_CATEGORIES: dict[str, str] = {
     "dkb_em_manifold": "rf_brain",
     "dkb_robustness": "rf_brain",
     "dkb_sparam_hygiene": "rf_brain",
-    "dkb_hypergraph_impact": "rf_brain",
     "dkb_bench_diagnose": "rf_brain",
     "dkb_auto_dossier": "rf_brain",
     "dkb_antenna_patterns": "rf_brain",
@@ -81,7 +79,6 @@ _EXPLICIT_TOOL_CATEGORIES: dict[str, str] = {
     "dkb_note_conflicts": "memory",
     "dkb_knowledge_gap": "memory",
     "dkb_design_lineage": "memory",
-    "dkb_consolidate_summary": "memory",
     # orchestration & benchmarking
     "dkb_manifest": "orchestration",
     "dkb_discover_tools": "orchestration",
@@ -91,7 +88,6 @@ _EXPLICIT_TOOL_CATEGORIES: dict[str, str] = {
     "dkb_diagnose_symptom": "rf_brain",
     "dkb_hygiene_audit": "library",
     "dkb_inspect_rfpack": "orchestration",
-    "dkb_export_trajectories": "orchestration",
     "dkb_wave_fingerprint": "waveform",
 }
 

@@ -20,25 +20,25 @@ TOOLS = {
     "dkb_graph", "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
     "dkb_pareto_front", "dkb_transfer_prior", "dkb_record_note",
     "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
-    "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
-    "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_hypergraph_impact", "dkb_antenna_patterns",
-    "dkb_features", "dkb_search_explain", "dkb_browse_tree", "dkb_note_conflicts",
+    "dkb_jacobian", "dkb_waveform_features", "dkb_compare_curves",
+    "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_antenna_patterns",
+    "dkb_features", "dkb_search_explain", "dkb_note_conflicts",
     "dkb_failure_radar", "dkb_em_manifold", "dkb_knowledge_gap", "dkb_design_lineage",
     "dkb_auto_dossier", "dkb_bench_diagnose", "dkb_robustness", "dkb_sparam_hygiene",
     "dkb_compat",
     "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
     "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
-    "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories", "dkb_wave_fingerprint",
+    "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_wave_fingerprint",
 }
 SCHEMAD_TOOLS = {
     "dkb_search", "dkb_get", "dkb_context", "dkb_prior_pack",
     "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
-    "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
-    "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_hypergraph_impact", "dkb_antenna_patterns",
+    "dkb_jacobian", "dkb_waveform_features", "dkb_compare_curves",
+    "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_antenna_patterns",
     "dkb_robustness", "dkb_sparam_hygiene", "dkb_compat",
     "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
     "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
-    "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories", "dkb_wave_fingerprint",
+    "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_wave_fingerprint",
 }
 
 
@@ -234,7 +234,7 @@ async def test_tool_meta_covers_exactly_the_tools_of_the_server(library: Path) -
     note = listed["dkb_record_note"]
     assert note.annotations.read_only_hint is False and note.annotations.destructive_hint is False
     assert note.annotations.idempotent_hint is False  # recorded twice is two notes
-    for name in TOOLS - {"dkb_scan", "dkb_record_note", "dkb_read_file", "dkb_hygiene_audit", "dkb_export_trajectories"}:
+    for name in TOOLS - {"dkb_scan", "dkb_record_note", "dkb_read_file", "dkb_hygiene_audit"}:
         assert listed[name].annotations.read_only_hint is True, name
         assert listed[name].annotations.destructive_hint is False, name
     for name in SCHEMAD_TOOLS:
@@ -270,7 +270,6 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
         "dkb_wave_search": {"f_min_ghz": 2.0, "f_max_ghz": 3.0},
         "dkb_jacobian": {"template": "wilkinson_power_divider"},
         "dkb_waveform_features": {"asset_id": run_asset},
-        "dkb_consolidate_summary": {"template": "wilkinson_power_divider"},
         "dkb_compare_curves": {"path_a": "missing_a.s2p", "path_b": "missing_b.s2p"},
         "dkb_dimensionless_analogs": {
             "template": "wilkinson_power_divider",
@@ -279,7 +278,6 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
             "target_h_mm": 0.508,
         },
         "dkb_fidelity_bias": {"template": "wilkinson_power_divider"},
-        "dkb_hypergraph_impact": {"template": "wilkinson_power_divider"},
         "dkb_antenna_patterns": {"limit": 10},
         "dkb_robustness": {"template": "wilkinson_power_divider"},
         "dkb_sparam_hygiene": {"asset_id": run_asset},
@@ -294,7 +292,6 @@ async def test_every_output_schema_validates_a_real_result_and_rejects_a_broken_
         "dkb_diagnose_symptom": {"symptom": "passivity"},
         "dkb_hygiene_audit": {"check_physics": False, "quarantine": False},
         "dkb_inspect_rfpack": {"zip_path": str(library / "missing.rfpack.zip")},
-        "dkb_export_trajectories": {"out_path": str(library / "trajectories_schema_test.jsonl"), "format": "sft"},
         "dkb_wave_fingerprint": {"target": "missing_asset_id"},
     }
     assert set(arguments) == SCHEMAD_TOOLS

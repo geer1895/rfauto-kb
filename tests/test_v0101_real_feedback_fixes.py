@@ -51,7 +51,6 @@ from design_kb.waveforms import (
     load_touchstone_curves,
     store_signature,
 )
-from design_kb.web.demo_fallback import demo_wave_search
 
 runner = CliRunner()
 
@@ -252,9 +251,6 @@ def test_wave_search_n_ports_alias_and_feature_mode(tmp_path: Path) -> None:
     payload = json.loads(res.stdout)
     assert [h["asset_id"] for h in payload["hits"]] == ["a4"]
 
-    demo = demo_wave_search(f_min_ghz=2.0, f_max_ghz=3.0, n_ports=4)
-    assert demo["results"][0]["n_ports"] == 4
-
 
 def test_four_port_coupler_port_map_and_isolation_symptom(tmp_path: Path) -> None:
     assert parse_port_map("1,2,3,4") == (1, 2, 3, 4)
@@ -452,4 +448,4 @@ def test_cli_hygiene_audit_and_rfpack_close_sessions(tmp_path: Path) -> None:
     assert res3.exit_code == 2
     assert res4.exit_code == 0
     assert len(closed) >= 4
-    assert __version__ == "0.10.4"
+    assert __version__ == "0.11.0"

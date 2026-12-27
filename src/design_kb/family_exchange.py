@@ -118,7 +118,7 @@ def build_solver_hints(
     anchors_hz: list[float] = []
     source_asset_ids: list[str] = []
 
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     rows = store.conn.execute(
@@ -184,7 +184,7 @@ def build_spec_targets(
     band_highs: list[float] = []
     prior_points: list[dict[str, Any]] = []
 
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     rows = store.conn.execute(
@@ -578,7 +578,7 @@ def export_rfpack(
     kb_provenance: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Export a library asset as a neutral ``.rfpack.zip`` v1.0 bundle."""
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     if asset_id in nda_asset_ids(store):
         raise FileNotFoundError(f"asset not found: {asset_id}")
@@ -682,8 +682,9 @@ def diagnose_symptom(
     adjoint-calibrated Jacobian direction alignment. Preserves all legacy keys
     for backward compatibility.
     """
-    from .causal_graph import nda_asset_ids, rank_remediations_for_symptom
+    from .causal_graph import rank_remediations_for_symptom
     from .graph import ppr_expand
+    from .nda import nda_asset_ids
 
     cap = max(1, min(int(limit), 50))
     radar = build_failure_radar(store, max_clusters=cap)
@@ -878,7 +879,7 @@ def run_hygiene_audit(
     include_nda: bool = False,
 ) -> dict[str, Any]:
     """Audit library files, convergence failures, coverage gaps, and optional physics checks."""
-    from .causal_graph import nda_asset_ids, nda_file_ids
+    from .nda import nda_asset_ids, nda_file_ids
 
     nda_blocked = set() if include_nda else nda_asset_ids(store)
     blocked_files = set() if include_nda else nda_file_ids(store)

@@ -102,8 +102,8 @@ def _add_design_asset(
 
 
 def test_version_and_schema_v13_tables(tmp_path: Path) -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
     store = Store.open(tmp_path / "dkb.sqlite3")
     tables = {
         str(r[0])
@@ -111,7 +111,7 @@ def test_version_and_schema_v13_tables(tmp_path: Path) -> None:
     }
     assert "em_manifold_index" in tables
     assert "pack_sync_cursors" in tables
-    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 15
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 16
     store.close()
 
 
@@ -339,8 +339,8 @@ def test_loop_bench_v70_endpoints_and_zero_cdn(tmp_path: Path) -> None:
 
         with urllib.request.urlopen(f"{base}/api/causal/graph", timeout=5) as resp:
             cg = json.loads(resp.read().decode("utf-8"))
-        assert cg["demo"] is True and cg["derived"] is True and cg["is_health_verdict"] is False
-        assert len(cg["edges"]) >= 2
+        assert cg["demo"] is False and cg["derived"] is True and cg["is_health_verdict"] is False
+        assert cg["edges"] == []
 
         with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
             html = resp.read().decode("utf-8")
@@ -373,5 +373,5 @@ def test_zero_optional_deps_import_and_mcp_56_parity() -> None:
     t_srv = {t.name for t in srv._tool_manager.list_tools()}
     t_meta = set(TOOL_META.keys())
     t_orch = set(_EXPLICIT_TOOL_CATEGORIES.keys())
-    assert len(t_srv) == 56
+    assert len(t_srv) == 52
     assert t_srv == t_meta == t_orch

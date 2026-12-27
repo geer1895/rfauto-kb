@@ -548,7 +548,7 @@ def _query_candidate_assets(
     if not _table_exists(store, "assets"):
         return []
     if nda_blocked is None:
-        from .causal_graph import nda_asset_ids
+        from .nda import nda_asset_ids
 
         nda_blocked = nda_asset_ids(store)
     has_facets = _table_exists(store, "design_facets")
@@ -769,7 +769,7 @@ def compare_parts(
 
     nda_blocked: set[str] | None = None
     if _table_exists(store, "assets"):
-        from .causal_graph import nda_asset_ids
+        from .nda import nda_asset_ids
 
         nda_blocked = nda_asset_ids(store)
 

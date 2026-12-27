@@ -27,7 +27,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 FACET_KINDS = frozenset({
     "design_run", "eval_point", "design_point", "s_param", "template",
@@ -520,50 +520,6 @@ CREATE TABLE IF NOT EXISTS pdk_tech_nodes (
 );
 CREATE INDEX IF NOT EXISTS idx_pdk_tech_nodes_foundry
     ON pdk_tech_nodes (foundry, process_family);
--- Schema v15: agent episode traces and 5-signal deterministic step-level PRM scores.
-CREATE TABLE IF NOT EXISTS agent_episodes (
-    episode_id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL DEFAULT '',
-    task_kind TEXT NOT NULL DEFAULT '',
-    domain TEXT NOT NULL DEFAULT 'general',
-    template TEXT NOT NULL DEFAULT '',
-    band TEXT NOT NULL DEFAULT '',
-    outcome_status TEXT NOT NULL DEFAULT 'open',
-    total_steps INTEGER NOT NULL DEFAULT 0,
-    mean_prm_score REAL,
-    final_margin_db REAL,
-    nda_clean INTEGER NOT NULL DEFAULT 1,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_agent_episodes_domain_nda
-    ON agent_episodes (domain, nda_clean, mean_prm_score DESC);
-CREATE INDEX IF NOT EXISTS idx_agent_episodes_tpl
-    ON agent_episodes (template, domain);
-CREATE TABLE IF NOT EXISTS episode_steps (
-    step_id TEXT PRIMARY KEY,
-    episode_id TEXT NOT NULL REFERENCES agent_episodes(episode_id),
-    step_index INTEGER NOT NULL,
-    action_kind TEXT NOT NULL DEFAULT '',
-    tool_name TEXT NOT NULL DEFAULT '',
-    input_json TEXT NOT NULL DEFAULT '{}',
-    output_json TEXT NOT NULL DEFAULT '{}',
-    evidence_asset_id TEXT NOT NULL DEFAULT '',
-    signal_physics REAL NOT NULL DEFAULT 0.0,
-    signal_margin_delta REAL NOT NULL DEFAULT 0.0,
-    signal_schema REAL NOT NULL DEFAULT 0.0,
-    signal_provenance REAL NOT NULL DEFAULT 0.0,
-    signal_safety REAL NOT NULL DEFAULT 1.0,
-    step_prm_score REAL NOT NULL DEFAULT 0.0,
-    prm_details_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL,
-    UNIQUE (episode_id, step_index)
-);
-CREATE INDEX IF NOT EXISTS idx_episode_steps_ep
-    ON episode_steps (episode_id, step_index);
-CREATE INDEX IF NOT EXISTS idx_episode_steps_score
-    ON episode_steps (step_prm_score DESC);
 """
 
 
@@ -1024,10 +980,10 @@ class Store:
                 rebuild_causal_remediation_edges(self)
             except Exception:
                 pass
-        if version < 15:
-            # agent_episodes and episode_steps are created idempotently by _SCHEMA.
-            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_episodes_domain_nda ON agent_episodes (domain, nda_clean, mean_prm_score DESC)")
-            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_episode_steps_ep ON episode_steps (episode_id, step_index)")
+        if version < 16:
+            # Drop unused legacy ghost tables (child first for FK safety).
+            self.conn.execute("DROP TABLE IF EXISTS episode_steps")
+            self.conn.execute("DROP TABLE IF EXISTS agent_episodes")
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 
@@ -2695,7 +2651,7 @@ class Store:
                 "design_notes": notes_by_status,
             }
 
-        from .causal_graph import nda_asset_ids, nda_file_ids
+        from .nda import nda_asset_ids, nda_file_ids
 
         visible_roots = [r for r in all_roots if not r.get("nda")]
         nda_roots_excluded = len(all_roots) - len(visible_roots)

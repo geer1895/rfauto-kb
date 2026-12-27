@@ -188,17 +188,6 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "not_a_solver_result": (_BOOL_NULL, bool, False),
         "error": (_STR_NULL, str, False),
     },
-    "dkb_consolidate_summary": {
-        "ok": (_BOOL, bool, True),
-        "schema": (_STR_NULL, str, False),
-        "template": (_STR_NULL, str, False),
-        "n_templates": (_INT_NULL, int, False),
-        "templates": (_ARR_NULL, list, False),
-        "n_facets": (_INT_NULL, int, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "error": (_STR_NULL, str, False),
-    },
     "dkb_compare_curves": {
         "ok": (_BOOL, bool, True),
         "overlap_band_ghz": (_ARR_NULL, list, False),
@@ -240,27 +229,6 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "excluded_fake": (_INT_NULL, int, False),
         "tier_summaries": (_OBJ_NULL, dict, False),
         "pairs": (_ARR_NULL, list, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_hypergraph_impact": {
-        "ok": (_BOOL, bool, True),
-        "schema": (_STR_NULL, str, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "derived_method": (_STR_NULL, str, False),
-        "solver_check_required": (_BOOL_NULL, bool, False),
-        "template": (_STR_NULL, str, False),
-        "allow_fake": (_BOOL_NULL, bool, False),
-        "filters": (_OBJ_NULL, dict, False),
-        "cohort_a": (_OBJ_NULL, dict, False),
-        "cohort_b": (_OBJ_NULL, dict, False),
-        "metric_deltas": (_OBJ_NULL, dict, False),
-        "failure_cluster_deltas": (_ARR_NULL, list, False),
-        "newly_triggered_rules": (_ARR_NULL, list, False),
-        "resolved_rules": (_ARR_NULL, list, False),
-        "contested_notes": (_ARR_NULL, list, False),
-        "validated_notes": (_ARR_NULL, list, False),
-        "citations": (_OBJ_NULL, dict, False),
         "error": (_STR_NULL, str, False),
     },
     "dkb_antenna_patterns": {
@@ -423,22 +391,6 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "present_files": (_ARR_NULL, list, False),
         "error": (_STR_NULL, str, False),
     },
-    "dkb_export_trajectories": {
-        "ok": (_BOOL, bool, True),
-        "out_path": (_STR_NULL, str, False),
-        "format": (_STR_NULL, str, False),
-        "verified_only": (_BOOL_NULL, bool, False),
-        "emitted": (_INT_NULL, int, False),
-        "bytes_written": (_INT_NULL, int, False),
-        "deduped_count": (_INT_NULL, int, False),
-        "failure_mode_counts": (_OBJ_NULL, dict, False),
-        "excluded_nda": (_INT_NULL, int, False),
-        "excluded_unverified": (_INT_NULL, int, False),
-        "excluded_refuted": (_INT_NULL, int, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "error": (_STR_NULL, str, False),
-    },
     "dkb_wave_fingerprint": {
         "ok": (_BOOL, bool, True),
         "has_features": (_BOOL_NULL, bool, False),
@@ -470,7 +422,7 @@ def output_schema_for(tool_name: str) -> dict[str, Any] | None:
     }
 
 
-_WRITERS = ("dkb_scan", "dkb_record_note", "dkb_read_file", "dkb_hygiene_audit", "dkb_export_trajectories")
+_WRITERS = ("dkb_scan", "dkb_record_note", "dkb_read_file", "dkb_hygiene_audit")
 # A scan or single-file read repeated changes nothing; a note recorded twice is two notes.
 TOOL_META: dict[str, dict[str, Any]] = {
     name: {
@@ -483,16 +435,16 @@ TOOL_META: dict[str, dict[str, Any]] = {
         "dkb_context", "dkb_graph", "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
         "dkb_pareto_front", "dkb_transfer_prior", "dkb_record_note",
         "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
-        "dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves",
-        "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_hypergraph_impact", "dkb_antenna_patterns",
-        "dkb_features", "dkb_search_explain", "dkb_browse_tree", "dkb_note_conflicts",
+        "dkb_jacobian", "dkb_waveform_features", "dkb_compare_curves",
+        "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_antenna_patterns",
+        "dkb_features", "dkb_search_explain", "dkb_note_conflicts",
         "dkb_failure_radar", "dkb_em_manifold", "dkb_knowledge_gap", "dkb_design_lineage",
         "dkb_auto_dossier", "dkb_bench_diagnose",
         "dkb_robustness", "dkb_sparam_hygiene", "dkb_compat",
         "dkb_manifest", "dkb_discover_tools", "dkb_design_brief",
         "dkb_convergence", "dkb_compare_parts",
         "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
-        "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_export_trajectories", "dkb_wave_fingerprint",
+        "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_wave_fingerprint",
     )
 }
 TOOL_META["dkb_record_note"]["annotations"] = {**_WRITE, "idempotent_hint": False}

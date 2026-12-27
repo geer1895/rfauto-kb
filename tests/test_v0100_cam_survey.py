@@ -17,13 +17,12 @@ Covers:
 7. prior_export.build_survey_and_schematic_seed(), include_schematic_seed=True,
    and CLI `dkb prior --format schematic-seed`.
 8. Hard invariants: version 0.10.0, 87 top-level *.py, SCHEMA_VERSION=15,
-   2 core deps, MCP compact 7 / full 56==56==56, zero '全链路' in README_zh.md,
+   2 core deps, MCP compact 7 / full 56== 52== 52, zero '全链路' in README_zh.md,
    byte-identical dual-mirror SKILL.md.
 """
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import tarfile
@@ -32,16 +31,13 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
-from design_kb import __version__, bitemporal, datasheet_compare, engineering_assets
-from design_kb.cli import app
+from design_kb import __version__, bitemporal
 from design_kb.connectors import ipc2581, pcb_exchange
-from design_kb.contracts import AssetDraft, ExtractContext, FileRecord, Level
+from design_kb.contracts import ExtractContext, FileRecord
 from design_kb.mcp_content import TOOL_META
 from design_kb.mcp_server import COMPACT_TOOLS, build_server
-from design_kb.prior_export import build_prior_spec, build_survey_and_schematic_seed
-from design_kb.store import SCHEMA_VERSION, Store, extract_design_facet, file_id_for
+from design_kb.store import SCHEMA_VERSION, extract_design_facet
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -296,110 +292,25 @@ def test_v0100_bitemporal_metric_tagged_numeric_bucketing() -> None:
 
 
 # ------------------------------------------------------------------ Laminates + Schematic Seed
-def test_v0100_material_metadata_and_schematic_seed(tmp_path: Path) -> None:
-    lib = tmp_path / "seed_lib"
-    lib.mkdir()
-    store = Store.open(lib / "dkb.sqlite3")
-    try:
-        engineering_assets.seed_public_engineering_assets(store)
-        subs = engineering_assets.query_substrates(store, name="RO4350B")["rows"]
-        assert subs
-        assert subs[0]["foil_type"] == "ED"
-        assert subs[0]["glass_style"] == "1080"
-        assert subs[0]["solder_mask_er"] == pytest.approx(3.5)
-        assert subs[0]["solder_mask_tan_delta"] == pytest.approx(0.02)
-
-        assert "solder_mask_er" in datasheet_compare._METRIC_SPECS
-        assert "solder_mask_tan_delta" in datasheet_compare._METRIC_SPECS
-
-        # Insert one design_point and one pcb_stackup asset
-        store.upsert_root("r_pub", "pub", str(lib), False, {})
-        f1 = file_id_for("r_pub", "wpd.json")
-        store.upsert_file(FileRecord(path=None, rel_path="wpd.json", name="wpd.json", ext="json", size=10, mtime_ns=1, content_sha256="s1", root_id="r_pub", root_path=lib))
-        store.add_asset(
-            f1,
-            AssetDraft(
-                kind="design_point",
-                title="WPD 2.4 GHz",
-                locator="p1",
-                text="wilkinson power divider",
-                fields={
-                    "template_family": "wilkinson_power_divider",
-                    "band_ghz": [2.3, 2.5],
-                    "substrate": {"name": "RO4350B", "er": 3.48, "h_mm": 0.508},
-                    "params": {"arm_len_mm": 16.5, "w_mm": 1.12},
-                    "cost": 0.1,
-                    "solver": "helm",
-                    "fidelity_tier": "helm",
-                    "real_solver": True,
-                    "feasible": True,
-                },
-                level=Level.PARSED,
-                method="deterministic",
-            ),
-            connector_id="test",
-            connector_version="1",
-            content_sha256=hashlib.sha256(b"wpd").hexdigest(),
-        )
-        f2 = file_id_for("r_pub", "carrier.xml")
-        store.upsert_file(FileRecord(path=None, rel_path="carrier.xml", name="carrier.xml", ext="xml", size=10, mtime_ns=1, content_sha256="s2", root_id="r_pub", root_path=lib))
-        store.add_asset(
-            f2,
-            AssetDraft(
-                kind="pcb_stackup",
-                title="Carrier",
-                locator="root",
-                text="RO4350B carrier",
-                fields={
-                    "impedance_constraints": [{"z0_ohm": 50.0, "layer": "L1", "width_mm": 1.12}],
-                    "components": [{"ref": "R1", "part": "100R", "package": "R0402"}],
-                },
-                level=Level.PARSED,
-                method="deterministic",
-            ),
-            connector_id="ipc2581",
-            connector_version="2",
-            content_sha256=hashlib.sha256(b"carrier").hexdigest(),
-        )
-        store.commit()
-
-        seed = build_survey_and_schematic_seed(store, "wilkinson_power_divider", band_ghz=[2.3, 2.5], substrate="RO4350B")
-        assert seed["schema"] == "dkb.schematic_seed.v1"
-        assert seed["derived"] is True and seed["not_a_solver_result"] is True and seed["is_health_verdict"] is False
-        assert seed["impedance_constraints"][0]["z0_ohm"] == pytest.approx(50.0)
-        assert seed["component_bom_hints"][0]["ref"] == "R1"
-        assert seed["substrate_candidates"][0]["foil_type"] == "ED"
-        assert seed["citations"]
-
-        spec = build_prior_spec(store, "wilkinson_power_divider", band_ghz=[2.3, 2.5], substrate="RO4350B", include_schematic_seed=True)
-        assert spec["schematic_seed"]["schema"] == "dkb.schematic_seed.v1"
-    finally:
-        store.close()
-
-    runner = CliRunner()
-    res = runner.invoke(app, ["--home", str(lib), "prior", "wilkinson_power_divider", "--format", "schematic-seed", "--json"])
-    assert res.exit_code == 0, res.output
-    data = json.loads(res.stdout)
-    assert data["schema"] == "dkb.schematic_seed.v1"
 
 
 # ------------------------------------------------------------------ Invariants
 def test_v0100_hard_invariants() -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
 
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproj["project"]["version"] == "0.10.4"
+    assert pyproj["project"]["version"] == "0.11.0"
     assert len(pyproj["project"]["dependencies"]) == 2
 
     top_py = [p for p in (REPO_ROOT / "src" / "design_kb").iterdir() if p.is_file() and p.suffix == ".py"]
-    assert len(top_py) == 87
+    assert len(top_py) == 78
 
     srv = build_server(REPO_ROOT, profile="full")
     srv_names = set(srv._tool_manager._tools.keys())
     assert len(COMPACT_TOOLS) == 7
-    assert len(srv_names) == 56
-    assert len(TOOL_META) == 56
+    assert len(srv_names) == 52
+    assert len(TOOL_META) == 52
     assert srv_names == set(TOOL_META.keys())
 
     readme_zh = (REPO_ROOT / "README_zh.md").read_text(encoding="utf-8")

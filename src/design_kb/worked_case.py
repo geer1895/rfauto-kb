@@ -273,8 +273,8 @@ def build_worked_case(
     max_chars: int = 12_000,
 ) -> dict[str, Any]:
     """Build a cited, token-budgeted Worked-Case Card for ``template``."""
-    from .causal_graph import nda_asset_ids
     from .diagnose import _pick_quote
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     tpl = template.strip()
@@ -379,7 +379,7 @@ def build_worked_case(
         for f in bad_raw
     ]
 
-    from .causal_graph import nda_note_ids
+    from .nda import nda_note_ids
 
     blocked_notes = nda_note_ids(store, nda_blocked)
     rules = _matching_rules(store, tpl, limit=8, nda_blocked=nda_blocked)

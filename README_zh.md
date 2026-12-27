@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="状态: 功能完备封板 v0.10.4" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.4)-0D9488?style=flat-square" />
+  <img alt="状态: 功能完备封板 v0.11.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.11.0)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-> **项目状态 — 功能完备封板（`v0.10.4`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite 索引、中英同义词混合搜索、按 S 参数曲线找相似设计、保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `56` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
+> **项目状态 — 功能完备封板（`v0.11.0`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite WAL + FTS5 索引（Schema `v16`）、中英同义词混合搜索、按 S 参数曲线找相似设计、故障闭环保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `52` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
 
 ## 30 秒看懂：它是干什么的？
 
@@ -59,7 +59,7 @@
 </p>
 
 - **只读扫描与 41 类格式解析**：系统审计钩子锁住源目录只读不写，免许可读取 `.sNp`、静态 `.aedt`、KiCad / Gerber / Excellon / IPC-2581 / ODB++、双栏 IEEE PDF / Office 和 `.rfpack.zip` 求解包，自动跳过 `*.aedtresults` 和 `.vscode` 等缓存目录。
-- **单个 SQLite 文件搞定**：核心只依赖 `typer` 和 `pyyaml` 两个包，使用 SQLite WAL + FTS5（Schema `v15`），按 L0–L4 五级深度能读多少存多少。
+- **单个 SQLite 文件搞定**：核心只依赖 `typer` 和 `pyyaml` 两个包，使用 SQLite WAL + FTS5（Schema `v16`），按 L0–L4 五级深度能读多少存多少。
 - **不用大模型也能搜得准**：`BM25F` 混合数值筛选、公式/单位统一、`75` 组中英射频同义词、按 S 参数曲线找相似设计（默认过滤带外无关结果），所有统计与参考范围均明确标明 `derived=True`、`not_a_solver_result=True`。
 - **默认挡住保密（NDA）目录**：在汇总、波形检索、网页、导出和 MCP 之前直接排除标记为保密的目录，只有本机命令行显式加 `--include-nda` 才查看。
 - **延伸阅读**：图文并茂的流程、隔离边界与踩坑复盘见 [技术指南](docs/TECHNICAL_OVERVIEW_zh.md)（完整设计见 [architecture.md](docs/architecture.md) 与 [privacy.md](docs/privacy.md)）。
@@ -93,7 +93,7 @@
 
 ```bash
 # 方式 A：直接安装从 GitHub Release 下载的 wheel 包（离线开箱即用）
-pip install design_kb-0.10.4-py3-none-any.whl
+pip install design_kb-0.11.0-py3-none-any.whl
 
 # 方式 B：解压 GitHub 源码压缩包（ZIP/tar.gz）后直接安装
 pip install .                          # 或：pip install ".[mcp]" / ".[docs,ocr]"
@@ -102,7 +102,7 @@ pip install .                          # 或：pip install ".[mcp]" / ".[docs,oc
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # 核心功能：目录索引、全文与参数筛选、波形匹配、参考范围
-pip install -e ".[mcp]"                # + MCP 服务（默认 7 个常用工具，可展开到 56 个）
+pip install -e ".[mcp]"                # + MCP 服务（默认 7 个常用工具，可展开到 52 个）
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与本地 OCR
 pip install -e ".[all]"                # 全部宽松协议可选依赖（不需要 AEDT 许可）
 ```
@@ -147,12 +147,11 @@ dkb --home dkb-demo-library serve --port 8780
 
 ## 可选模块与功能开关（30 项：20 默认开启，10 默认关闭）
 
-全部 30 项内置功能都在 `design_kb.features` 中登记（不会隐式导入可选依赖），第三方也可以通过 `design_kb.plugins` entry point 挂载自定义模块。
+全部 23 项内置功能都在 `design_kb.features` 中登记（不会隐式导入可选依赖），第三方也可以通过 `design_kb.plugins` entry point 挂载自定义模块。
 
 | Feature ID | 类别 | 默认状态 | 可选依赖 / CLI | 一句话用途 |
 | :--- | :--- | :--- | :--- | :--- |
 | `retrieval_xray` | retrieval | **开启** | — | 说明每条搜索结果的得分来源和过滤原因。 |
-| `tree_index` | retrieval | **开启** | — | 按层级为已扫描文件生成摘要树目录。 |
 | `bitemporal_conflicts` | memory | **开启** | — | 对比不同时间记录的参数，标出前后矛盾的地方。 |
 | `failure_radar` | rf_brain | **开启** | — | 归类以前失败的案例，跑相似仿真前提前提醒。 |
 | `em_manifold` | rf_brain | **开启** | — | 按无量纲电磁参数范围查找相近设计。 |
@@ -169,17 +168,11 @@ dkb --home dkb-demo-library serve --port 8780
 | `solver_convergence` | rf_brain | **开启** | — | 读取 HFSS 网格迭代和 openEMS 能量衰减收敛记录。 |
 | `datasheet_compare` | rf_brain | **开启** | — | 把已入库的器件数据手册规格并排对比。 |
 | `orchestrator_manifest` | automation | **开启** | — | 提供工具清单、MCP 按需展开和仿真前简报。 |
-| `trajectory_export` | automation | **开启** | — | 导出已脱敏且排除 NDA 的设计过程记录（JSONL）。 |
-| `late_chunking` | retrieval | 关闭 | — | 在切段前保留上下文信息的延迟分块。 |
-| `bge_m3_multi_head` | retrieval | 关闭 | `vectors` | 基于本地 ONNX BGE-M3 的可选语义检索。 |
-| `visual_page_index` | multimodal | 关闭 | `ocr`, `pillow` | 给 PDF 和报告页面建图像块向量索引。 |
 | `mineru_marker_parser` | parsing | 关闭 | `mineru\|marker` | 调用本地 MinerU 或 Marker 解析复杂论文 PDF。 |
 | `plot_digitizer` | multimodal | 关闭 | `pillow` | 从截图曲线里重新读出 S 参数数据点。 |
 | `bench_photo_diag` | multimodal | 关闭 | `pillow` | 结合设计笔记辅助查看实测台架和 PCB 照片。 |
 | `file_watcher` | automation | 关闭 | `watchdog` | 监听目录变化并自动增量更新资料库。 |
-| `raptor_llm_tree` | memory | 关闭 | — | 可选的大模型层级摘要生成。 |
 | `multi_lib_federation` | federation | 关闭 | — | 同时只读查询多个挂载的本地资料库。 |
-| `muvera_fde` | retrieval | 关闭 | — | 把多向量压缩成定长编码以加快近似查找。 |
 | `rational_fingerprint` | rf_brain | **开启** | — | 从历史 S 参数里提取主极点、Q 值和零点特征。 |
 
 管理开关的命令：
@@ -187,7 +180,7 @@ dkb --home dkb-demo-library serve --port 8780
 ```bash
 dkb --home <lib> features list
 dkb --home <lib> features enable multi_lib_federation
-dkb --home <lib> features disable raptor_llm_tree
+dkb --home <lib> features disable failure_radar
 ```
 
 也可以写进 `dkb.toml`（环境变量 `DKB_FEATURE_<ID>=1/0` 优先级更高）：
@@ -225,4 +218,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.10.4` 纯修复补丁版：补齐了 `dkb --version` / `-V` 立即返回（不创建 `dkb.sqlite3`）以及 `main()` 中非 UTF-8 终端输出 `reconfigure(errors="replace")` 保护，并针对 `wave-fingerprint` 与 `sparam-hygiene` 在打开 SQLite 前拦截目录与缺失 Touchstone/路径参数（退出码 `2`，零残留空库）；优化了 `wave-fingerprint` 极点排序（`S21` 优先低插损真实通带峰值、`S11` 优先最深反射谷，避免阻带伪峰排前）以及缓存特征复用条件（仅在 `port_pair == (2, 1)` 且模式匹配时复用并按请求截断），同时将过时的 `'add-root'` 提示修正为 `'dkb --home ... root add <name> <path>'`，为 `scan`、`root add`/`remove`、`coverage`、`library_coverage`、`read`、`watch`、空参数 `wave-search` 与目录曲率加载补充了可复制的操作提示；以及对于 Windows 中文/非 ASCII 路径兼容（`pdfium.PdfDocument` 改用二进制流 `autoclose=True`、`mineru`/`marker` 拷贝至 ASCII `input.pdf`、`decode_touchstone_bytes` 先严格 UTF-8 再回退 `latin-1`、Windows 下 `gdstk.read_oas` 先拷贝 ASCII 临时文件、VNA CSV 在 `utf-8-sig` 失败后先试 `gb18030` 再回退 `latin-1`，以及 `ansys`/`cad`/`pcb_exchange` 复用 `_decode_zip_member_name`）实现了更改。保持 Schema `v15`、仅 2 个核心依赖、MCP 默认 `7` 个 / 完整 `56` 个工具以及 `87` 个顶层模块不变。目前版本 v0.10.4。
+更新日志：本次更新了 `v0.11.0`（"Operation True Gold" 去伪存真精简版）：移除了 10 个冗余/夸大模块（`muvera`、`late_chunking`、`visual_index`、`hypergraph`、`trajectory_export`、`multi_head`、`tree_index`、`consolidate`、`watch`、`engineering_assets`），并将 2,861 行硬编码假数据 `web/demo_fallback.py` 替换为 26 行诚实的空库提示助手（同时清理 `web/server.py` 中 34 处假空库分支与内联 `demo_edges`）；优化了架构解耦与数据模式——删除空置幽灵表 `agent_episodes` 与 `episode_steps`（Schema `v15` -> `v16`），将故障闭环 NDA 过滤函数（`nda_asset_ids`、`nda_file_ids`、`nda_note_ids`、`nda_root_names`）从 `causal_graph.py` 抽离为独立的 `design_kb.nda` 模块；以及对于 `compat.py` 连接器解析深度标签实现了诚实修正（`odb` -> `MANIFEST_ONLY`、`cad` -> `HEADER_STATS`、`eagle`/`cst` -> `CATALOG_ONLY`、`ads` -> `ASCII_SNIFF`）。保持 Apache-2.0、仅 2 个核心依赖（`typer`、`pyyaml`）、MCP 默认 `7` 个 / 完整 `52` 个工具三向完全一致、`23` 项功能开关（`18` 开 / `5` 关）、`76` 个顶层模块（共 `128` 个 `.py` 文件），并通过全部 52 个 MCP 工具零 NDA 泄漏验证。目前版本 v0.11.0。

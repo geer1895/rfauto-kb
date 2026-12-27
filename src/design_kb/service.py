@@ -341,8 +341,8 @@ def prior_pack(
     excluded = {"nda": 0, "other_fidelity": 0, "fake_channel": 0, "no_params": 0, "no_cost": 0, "duplicates": 0}
     candidates: list[dict[str, Any]] = []
 
-    from .causal_graph import nda_asset_ids
     from .contract_bridge import is_contract_verified
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     seen_nda_ids: set[str] = set()
@@ -639,7 +639,7 @@ def verify_answer_citations(
     from .citations import verify_citations
 
     if not include_nda and claims:
-        from .causal_graph import nda_asset_ids, nda_note_ids
+        from .nda import nda_asset_ids, nda_note_ids
 
         nda_blocked = nda_asset_ids(store)
         blocked_notes = nda_note_ids(store, nda_blocked)
@@ -849,7 +849,7 @@ def get_asset_or_note(
     from pathlib import Path
 
     if not include_nda:
-        from .causal_graph import nda_asset_ids, nda_note_ids
+        from .nda import nda_asset_ids, nda_note_ids
 
         nda_blocked = nda_asset_ids(store)
         if asset_id.startswith("note:"):
@@ -1089,7 +1089,7 @@ def wave_fingerprint(
     candidate = Path(target)
     if candidate.is_file():
         if store is not None and not include_nda:
-            from .causal_graph import nda_root_names
+            from .nda import nda_root_names
 
             resolved = candidate.resolve()
             for rname in nda_root_names(store):
@@ -1111,7 +1111,7 @@ def wave_fingerprint(
     if store is None:
         raise FileNotFoundError(f"Touchstone file not found: {target}")
     if not include_nda:
-        from .causal_graph import nda_asset_ids
+        from .nda import nda_asset_ids
 
         if str(target) in nda_asset_ids(store):
             raise KeyError(f"no Touchstone file or indexed waveform for {target!r}")
@@ -1250,7 +1250,7 @@ def waveform_features(
 ) -> dict[str, Any] | None:
     """Return derived RF waveform features for ``asset_id``, or ``None`` if absent."""
     if not include_nda:
-        from .causal_graph import nda_asset_ids
+        from .nda import nda_asset_ids
 
         if str(asset_id) in nda_asset_ids(store):
             return None
@@ -1297,20 +1297,6 @@ def candidate_ood_score(plan: Mapping[str, Any], params: Mapping[str, float]) ->
     return score_candidate_ood(plan, params)
 
 
-def consolidate_template(store: Store, template: str, **kwargs: Any) -> dict[str, Any]:
-    """Deterministic offline consolidation report for one ``template`` family."""
-    from .consolidate import consolidate_template as _consolidate_template
-
-    return _consolidate_template(store, template, **kwargs)
-
-
-def consolidate_library(store: Store, **kwargs: Any) -> dict[str, Any]:
-    """Deterministic offline consolidation report across top templates in the library."""
-    from .consolidate import consolidate_library as _consolidate_library
-
-    return _consolidate_library(store, **kwargs)
-
-
 def explain_asset_path(store: Store, src_id: str, dst_id: str, **kwargs: Any) -> dict[str, Any]:
     """Find and explain the shortest relation path between ``src_id`` and ``dst_id``."""
     from .graph import explain_path
@@ -1355,20 +1341,6 @@ def fidelity_bias_profile(store: Store, template: str, **kwargs: Any) -> dict[st
     from .fidelity_bias import build_fidelity_bias_profile
 
     return build_fidelity_bias_profile(store, template, **kwargs)
-
-
-def rebuild_hypergraph(store: Store) -> dict[str, Any]:
-    """Clear and deterministically rebuild ``hyperedges`` from stored facets and edges."""
-    from .hypergraph import rebuild_hypergraph as _rebuild_hypergraph
-
-    return _rebuild_hypergraph(store)
-
-
-def hypergraph_impact(store: Store, template: str, **kwargs: Any) -> dict[str, Any]:
-    """Compare counterfactual cohort hyperedges for ``template``."""
-    from .hypergraph import counterfactual_impact
-
-    return counterfactual_impact(store, template, **kwargs)
 
 
 def export_knowledge_pack(store: Store, out_path: str | Path, **kwargs: Any) -> dict[str, Any]:
@@ -1423,7 +1395,7 @@ def antenna_patterns(
     include_nda: bool = False,
 ) -> dict[str, Any]:
     """List indexed ``antenna_pattern`` summaries or fetch one pattern with full fields."""
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = set() if include_nda else nda_asset_ids(store)
     if asset_id:
@@ -1523,20 +1495,6 @@ def explain_search_query(
 
     q = SearchQuery(text=query) if isinstance(query, str) else query
     return explain_search(store, q, **kwargs)
-
-
-def browse_document_tree(store: Store, **kwargs: Any) -> dict[str, Any]:
-    """Return a compact hierarchical document tree over ingested files."""
-    from .tree_index import browse_tree
-
-    return browse_tree(store, **kwargs)
-
-
-def drill_down_tree(store: Store, **kwargs: Any) -> dict[str, Any]:
-    """Drill down into a document tree node or locator with verbatim passages."""
-    from .tree_index import drill_down
-
-    return drill_down(store, **kwargs)
 
 
 def detect_note_conflicts_service(store: Store, **kwargs: Any) -> dict[str, Any]:
@@ -1659,27 +1617,6 @@ def digitize_plot_and_search(
     }
 
 
-def visual_page_search(store: Store, query_text: str, **kwargs: Any) -> dict[str, Any]:
-    """Search indexed visual document pages using ColBERT MaxSim patch scoring."""
-    from .visual_index import search_visual_pages
-
-    return search_visual_pages(store, query_text, **kwargs)
-
-
-def late_chunk_embed(store: Store, encoder: Any, **kwargs: Any) -> dict[str, Any]:
-    """Run late chunking over library files into a dedicated vector namespace."""
-    from .late_chunking import late_chunk_library
-
-    return late_chunk_library(store, encoder, **kwargs)
-
-
-def sparse_embed(store: Store, encoder: Any, **kwargs: Any) -> dict[str, int]:
-    """Compute and persist sparse lexical weights for library assets."""
-    from .multi_head import embed_sparse
-
-    return embed_sparse(store, encoder, **kwargs)
-
-
 def robustness_atlas_report(
     store: Store,
     *,
@@ -1721,7 +1658,7 @@ def sparam_hygiene_report(
         if store is None:
             raise ValueError("store is required when inspecting by asset_id")
         if not include_nda:
-            from .causal_graph import nda_asset_ids
+            from .nda import nda_asset_ids
 
             if str(target) in nda_asset_ids(store):
                 raise KeyError(f"no such s_param asset: {target}")

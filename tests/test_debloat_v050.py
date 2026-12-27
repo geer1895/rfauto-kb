@@ -18,7 +18,6 @@ from design_kb.citations import extract_and_link_paper_graph
 from design_kb.features import BUILTIN_FEATURES
 from design_kb.mcp_server import COMPACT_TOOLS, build_server, client_config
 from design_kb.store import SCHEMA_VERSION, Store, utcnow
-from design_kb.trajectory_export import export_trajectories, preview_trajectories
 from design_kb.web.server import BoundedConcurrentHTTPServer, build_app
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -26,15 +25,15 @@ SRC_ROOT = REPO_ROOT / "src" / "design_kb"
 
 
 def test_v050_version_schema_deps_and_features() -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.10.4"
+    assert parsed["project"]["version"] == "0.11.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}
     assert dep_names == {"typer", "pyyaml"}
-    assert len(BUILTIN_FEATURES) == 30
+    assert len(BUILTIN_FEATURES) == 23
     assert all(spec.feature_id != "duckdb_analytics" for spec in BUILTIN_FEATURES)
 
 
@@ -71,7 +70,7 @@ def test_v050_mcp_default_compact_and_full_parity() -> None:
     t_srv = {t.name for t in srv_full._tool_manager.list_tools()}
     t_meta = set(mcp_content.TOOL_META.keys())
     t_orch = set(orchestrator._EXPLICIT_TOOL_CATEGORIES.keys())
-    assert len(t_srv) == len(t_meta) == len(t_orch) == 56
+    assert len(t_srv) == len(t_meta) == len(t_orch) == 52
     assert t_srv == t_meta == t_orch
 
 
@@ -185,7 +184,8 @@ def test_v050_removed_web_routes_return_404_and_pool_closes_cleanly(tmp_path: Pa
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=5) as resp:
             assert resp.status == 200
             status = json.loads(resp.read().decode("utf-8"))
-            assert status["demo_fallback"] is True
+            assert status["demo_fallback"] is False
+        assert status["empty"] is True
     finally:
         server.shutdown()
         server.server_close()
@@ -199,27 +199,6 @@ def test_v050_removed_web_routes_return_404_and_pool_closes_cleanly(tmp_path: Pa
     assert not db_file.exists()
 
 
-def test_v050_trajectory_export_only_sft_and_dpo(tmp_path: Path) -> None:
-    store = Store.open(tmp_path / "traj.sqlite3")
-    try:
-        for removed_fmt in ("grpo", "rlvr", "step_prm", "prm_dpo"):
-            try:
-                preview_trajectories(store, format=removed_fmt)
-                raise AssertionError(f"expected ValueError for removed format {removed_fmt!r}")
-            except ValueError:
-                pass
-            try:
-                export_trajectories(store, tmp_path / f"{removed_fmt}.jsonl", format=removed_fmt)
-                raise AssertionError(f"expected ValueError for removed format {removed_fmt!r}")
-            except ValueError:
-                pass
-        res = preview_trajectories(store, format="sft")
-        assert res["format"] == "sft"
-        assert res["emitted"] == 0
-    finally:
-        store.close()
-
-
 def test_v050_zero_optional_deps_import_isolation() -> None:
     proc = subprocess.run(
         [
@@ -228,7 +207,7 @@ def test_v050_zero_optional_deps_import_isolation() -> None:
             (
                 "import sys; "
                 "import design_kb, design_kb.citations, design_kb.mcp_server, "
-                "design_kb.trajectory_export, design_kb.web.server; "
+                "design_kb.web.server; "
                 "assert 'rfauto' not in sys.modules"
             ),
         ],

@@ -34,7 +34,6 @@ from design_kb.store import SCHEMA_VERSION, Store
 
 EXPECTED_DEFAULT_ON = {
     "retrieval_xray",
-    "tree_index",
     "bitemporal_conflicts",
     "failure_radar",
     "em_manifold",
@@ -51,28 +50,22 @@ EXPECTED_DEFAULT_ON = {
     "solver_convergence",
     "datasheet_compare",
     "orchestrator_manifest",
-    "trajectory_export",
     "rational_fingerprint",
 }
 
 EXPECTED_DEFAULT_OFF = {
-    "late_chunking",
-    "bge_m3_multi_head",
-    "visual_page_index",
     "mineru_marker_parser",
     "plot_digitizer",
     "bench_photo_diag",
     "file_watcher",
-    "raptor_llm_tree",
     "multi_lib_federation",
-    "muvera_fde",
 }
 
 
 # ------------------------------------------------------------ feature registry
 def test_builtin_features_exact_set_and_defaults() -> None:
-    assert len(BUILTIN_FEATURES) == 30
-    assert len(FEATURE_BY_ID) == 30
+    assert len(BUILTIN_FEATURES) == 23
+    assert len(FEATURE_BY_ID) == 23
     on_ids = {s.feature_id for s in BUILTIN_FEATURES if s.default_enabled}
     off_ids = {s.feature_id for s in BUILTIN_FEATURES if not s.default_enabled}
     assert on_ids == EXPECTED_DEFAULT_ON
@@ -87,47 +80,47 @@ def test_builtin_features_exact_set_and_defaults() -> None:
 def test_resolve_features_precedence_and_env_parsing() -> None:
     with patch("design_kb.plugins.registry.discover_plugin_features", return_value=[]):
         defaults = resolve_features(env={})
-        assert len(defaults) == 30
+        assert len(defaults) == 23
         assert defaults["retrieval_xray"] is True
-        assert defaults["late_chunking"] is False
+        assert defaults["plot_digitizer"] is False
 
         cfg_over = resolve_features(
-            overrides={"retrieval_xray": False, "late_chunking": True, "plot_digitizer": True},
+            overrides={"retrieval_xray": False, "plot_digitizer": True, "multi_lib_federation": True},
             env={},
         )
         assert cfg_over["retrieval_xray"] is False
-        assert cfg_over["late_chunking"] is True
         assert cfg_over["plot_digitizer"] is True
+        assert cfg_over["multi_lib_federation"] is True
 
         env_over = resolve_features(
-            overrides={"retrieval_xray": False, "late_chunking": True},
+            overrides={"retrieval_xray": False, "multi_lib_federation": True},
             env={
                 "DKB_FEATURE_RETRIEVAL_XRAY": "YES",
-                "DKB_FEATURE_LATE_CHUNKING": "0",
+                "DKB_FEATURE_MULTI_LIB_FEDERATION": "0",
                 "DKB_FEATURE_FILE_WATCHER": "on",
                 "DKB_FEATURE_PLOT_DIGITIZER": "off",
-                "DKB_FEATURE_TREE_INDEX": "false",
+                "DKB_FEATURE_FAILURE_RADAR": "false",
                 "DKB_FEATURE_BENCH_PHOTO_DIAG": "True",
                 "DKB_FEATURE_EM_MANIFOLD": "no",
-                "DKB_FEATURE_BGE_M3_MULTI_HEAD": "1",
+                "DKB_FEATURE_MINERU_MARKER_PARSER": "1",
                 "DKB_FEATURE_KNOWLEDGE_GAP": "  ",
             },
         )
         assert env_over["retrieval_xray"] is True
-        assert env_over["late_chunking"] is False
+        assert env_over["multi_lib_federation"] is False
         assert env_over["file_watcher"] is True
         assert env_over["plot_digitizer"] is False
-        assert env_over["tree_index"] is False
+        assert env_over["failure_radar"] is False
         assert env_over["bench_photo_diag"] is True
         assert env_over["em_manifold"] is False
-        assert env_over["bge_m3_multi_head"] is True
+        assert env_over["mineru_marker_parser"] is True
         assert env_over["knowledge_gap"] is True  # whitespace ignored -> default
 
         with pytest.raises(ValueError, match="invalid boolean"):
-            resolve_features(env={"DKB_FEATURE_TREE_INDEX": "maybe"})
+            resolve_features(env={"DKB_FEATURE_FAILURE_RADAR": "maybe"})
 
         with pytest.raises(ValueError, match="must be a boolean"):
-            resolve_features(overrides={"tree_index": "true"}, env={})  # type: ignore[dict-item]
+            resolve_features(overrides={"failure_radar": "true"}, env={})  # type: ignore[dict-item]
 
 
 def test_unknown_feature_graceful_and_config_rejection(tmp_path: Path) -> None:
@@ -138,18 +131,18 @@ def test_unknown_feature_graceful_and_config_rejection(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="non-empty string"):
             cfg.set_feature("   ", True)
         with pytest.raises(ValueError, match="must be a boolean"):
-            cfg.set_feature("tree_index", 1)  # type: ignore[arg-type]
+            cfg.set_feature("failure_radar", 1)  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="unknown feature"):
             cfg.set_feature("does_not_exist", True)
 
 
 def test_list_features_structure_and_extras_check(tmp_path: Path) -> None:
     cfg = LibraryConfig(home=tmp_path / "lib")
-    cfg.features["late_chunking"] = True
+    cfg.features["plot_digitizer"] = True
     env = {"DKB_FEATURE_FILE_WATCHER": "1"}
     with patch("design_kb.plugins.registry.discover_plugin_features", return_value=[]):
         items = list_features(config=cfg, env=env)
-    assert len(items) == 30
+    assert len(items) == 23
     required_keys = {
         "feature_id",
         "category",
@@ -171,8 +164,8 @@ def test_list_features_structure_and_extras_check(tmp_path: Path) -> None:
         assert isinstance(item["missing_extras"], list)
 
     assert by_id["retrieval_xray"]["source"] == "default"
-    assert by_id["late_chunking"]["source"] == "config"
-    assert by_id["late_chunking"]["enabled"] is True
+    assert by_id["plot_digitizer"]["source"] == "config"
+    assert by_id["plot_digitizer"]["enabled"] is True
     assert by_id["file_watcher"]["source"] == "env"
     assert by_id["file_watcher"]["enabled"] is True
 
@@ -248,7 +241,7 @@ def test_plugins_discovery_handles_broken_and_valid_entries(tmp_path: Path) -> N
         ]
         listed = list_features(config=LibraryConfig(home=tmp_path / "lib"), env={})
         by_id = {item["feature_id"]: item for item in listed}
-        assert len(listed) == 32
+        assert len(listed) == 25
         assert by_id["vendor_smith_chart"]["third_party"] is True
         assert by_id["factory_helper"]["third_party"] is True
         # Built-in feature must NOT be overwritten by colliding plugin entry.
@@ -297,8 +290,8 @@ def test_schema_v11_fresh_and_v10_lossless_migration(tmp_path: Path) -> None:
     fresh_path = tmp_path / "fresh.sqlite3"
     fresh = Store.open(fresh_path)
     try:
-        assert SCHEMA_VERSION == 15
-        assert fresh.conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert SCHEMA_VERSION == 16
+        assert fresh.conn.execute("PRAGMA user_version").fetchone()[0] == 16
         tables = {r[0] for r in fresh.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {
             "asset_sparse_vectors",
@@ -349,7 +342,7 @@ def test_schema_v11_fresh_and_v10_lossless_migration(tmp_path: Path) -> None:
 
     migrated = Store.open(mig_path)
     try:
-        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 16
         tables = {r[0] for r in migrated.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"asset_sparse_vectors", "visual_page_index", "tree_summaries"}.issubset(tables)
         note_cols = {r[1] for r in migrated.conn.execute("PRAGMA table_info(design_notes)")}

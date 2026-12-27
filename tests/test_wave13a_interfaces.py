@@ -357,13 +357,6 @@ def test_service_wave13a_wrappers(tmp_path: Path) -> None:
         ood = service.candidate_ood_score(plan, {"arm_len_mm": 19.0, "w_mm": 1.5})
         assert "ood" in ood
 
-        ct = service.consolidate_template(store, meta["template"])
-        assert ct["schema"] == "dkb.consolidate.v1" and ct["n_runs"] == 1 and ct["excluded_fake"] == 2
-        ct_all = service.consolidate_template(store, meta["template"], allow_fake=True)
-        assert ct_all["n_runs"] == 2 and ct_all["excluded_fake"] == 0
-        cl = service.consolidate_library(store, limit_templates=5)
-        assert cl["schema"] == "dkb.consolidate.v1" and cl["n_templates"] >= 1
-
         path = service.explain_asset_path(store, meta["ep_ids"][0], meta["run_hfss"], max_hops=3)
         assert path["found"] is True and path["hops"] >= 1
 
@@ -384,13 +377,6 @@ def test_cli_wave13a_commands(tmp_path: Path) -> None:
     jac = json.loads(_run_cli(home, "jacobian", meta["template"]).stdout)
     assert jac["schema"] == "dkb.jacobian.v1" and jac["derived"] is True
     _run_cli(home, "jacobian", meta["template"], "--no-json")
-
-    # consolidate (single template & library)
-    ct = json.loads(_run_cli(home, "consolidate", meta["template"]).stdout)
-    assert ct["template"] == meta["template"] and ct["n_facets"] >= 1
-    cl = json.loads(_run_cli(home, "consolidate", "--limit-templates", "3").stdout)
-    assert cl["n_templates"] >= 1
-    _run_cli(home, "consolidate", "--no-json")
 
     # compare-curves (JSON, --suggest-rules, missing file exit 1)
     cc = json.loads(
@@ -459,9 +445,9 @@ def test_mcp_wave13a_profiles_tools_and_path_guard(tmp_path: Path) -> None:
 
         full = build_server(home, profile="full")
         full_tools = {t.name: t for t in await full.list_tools()}
-        assert len(full_tools) == 56
+        assert len(full_tools) == 52
         assert set(full_tools) == set(TOOL_META)
-        new_tools = {"dkb_jacobian", "dkb_waveform_features", "dkb_consolidate_summary", "dkb_compare_curves"}
+        new_tools = {"dkb_jacobian", "dkb_waveform_features", "dkb_compare_curves"}
         assert new_tools.issubset(full_tools)
         for name in new_tools:
             assert name in full.instructions
@@ -477,12 +463,6 @@ def test_mcp_wave13a_profiles_tools_and_path_guard(tmp_path: Path) -> None:
         assert wf["ok"] is True and validate_result("dkb_waveform_features", wf) == []
         wf_miss = _unwrap_tool_result(await full.call_tool("dkb_waveform_features", {"asset_id": "nope"}))
         assert wf_miss["ok"] is False and validate_result("dkb_waveform_features", wf_miss) == []
-
-        # dkb_consolidate_summary
-        cs = _unwrap_tool_result(await full.call_tool("dkb_consolidate_summary", {"template": meta["template"]}))
-        assert cs["ok"] is True and validate_result("dkb_consolidate_summary", cs) == []
-        cs_lib = _unwrap_tool_result(await full.call_tool("dkb_consolidate_summary", {"limit_templates": 5}))
-        assert cs_lib["ok"] is True and cs_lib["n_templates"] >= 1
 
         # dkb_compare_curves (asset_id & relative path)
         cc_id = _unwrap_tool_result(

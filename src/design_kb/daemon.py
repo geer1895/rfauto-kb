@@ -50,8 +50,6 @@ ALLOW_LISTED_METHODS = frozenset({
     "nearest_eval",
     "prior_pack",
     "empirical_jacobian",
-    "consolidate_template",
-    "consolidate_library",
     "waveform_features",
     "search_waveforms_by_features",
     "find_designs_by_spec",
@@ -256,10 +254,6 @@ class _DaemonState:
                 return service.prior_pack(self.store, **args)
             if method == "empirical_jacobian":
                 return service.empirical_jacobian(self.store, **args)
-            if method == "consolidate_template":
-                return service.consolidate_template(self.store, **args)
-            if method == "consolidate_library":
-                return service.consolidate_library(self.store, **args)
             if method == "waveform_features":
                 return service.waveform_features(self.store, **args)
             if method == "search_waveforms_by_features":

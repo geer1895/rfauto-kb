@@ -282,11 +282,10 @@ def test_daemon_lifecycle_auth_and_rpc(tmp_path: Path) -> None:
         assert search_resp["result"]["total"] >= 1
         assert search_resp["result"]["hits"][0]["title"] == "Wilkinson 2.4 GHz HFSS Run"
 
-        cons_resp = rpc_call(home, "consolidate_template", {"template": "wilkinson_power_divider"})
-        assert cons_resp is not None and cons_resp["ok"] is True
-        assert cons_resp["result"]["template"] == "wilkinson_power_divider"
+        jac_resp = rpc_call(home, "empirical_jacobian", {"template": "wilkinson_power_divider"})
+        assert jac_resp is not None and jac_resp["ok"] is True
 
-        assert "consolidate_template" in ALLOW_LISTED_METHODS
+        assert "empirical_jacobian" in ALLOW_LISTED_METHODS
         assert client.health()["queries_served"] == 2
 
         code, err = _raw_http(

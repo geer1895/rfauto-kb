@@ -48,7 +48,6 @@ from design_kb.service import (
     waveform_features,
 )
 from design_kb.store import Store, extract_design_facet
-from design_kb.tree_index import browse_tree, drill_down
 from design_kb.waveform_features import extract_waveform_features
 from design_kb.waveforms import rebuild_waveform_signatures
 from design_kb.web.server import build_app
@@ -542,8 +541,6 @@ def test_p1_direct_id_nda_gates_service_cli_and_web(tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             neighborhood(store, env["nda_run_aid"])
         _assert_no_canary(neighbors(store, [env["nda_run_aid"]]), "graph.neighbors")
-        assert browse_tree(store, file_id=env["nda_ds_fid"])["files"] == []
-        assert drill_down(store, file_id=env["nda_ds_fid"], locator="s1")["found"] is False
         with pytest.raises(KeyError):
             sparam_hygiene_report(store, env["nda_s2p_aid"])
         assert waveform_features(store, env["nda_s2p_aid"]) is None
@@ -591,7 +588,7 @@ def test_p1_direct_id_nda_gates_service_cli_and_web(tmp_path: Path) -> None:
         thread.join(timeout=5)
 
 
-def test_p1_exhaustive_all_56_mcp_tools_zero_nda_leak(tmp_path: Path) -> None:
+def test_p1_exhaustive_all_52_mcp_tools_zero_nda_leak(tmp_path: Path) -> None:
     mcp_mod = pytest.importorskip("design_kb.mcp_server")
     env = _build_mixed_nda_library(tmp_path)
     server = mcp_mod.build_server(env["home"], profile="full")
@@ -599,7 +596,7 @@ def test_p1_exhaustive_all_56_mcp_tools_zero_nda_leak(tmp_path: Path) -> None:
     async def _run() -> list[str]:
         tools = await server.list_tools()
         names = [t.name for t in tools]
-        assert len(names) == 56, f"expected 56 full MCP tools, got {len(names)}"
+        assert len(names) == 52, f"expected 52 full MCP tools, got {len(names)}"
 
         call_args: dict[str, dict[str, Any]] = {
             "dkb_search": {"query": "branchline_coupler"},
@@ -636,18 +633,15 @@ def test_p1_exhaustive_all_56_mcp_tools_zero_nda_leak(tmp_path: Path) -> None:
             "dkb_nearest_eval": {"template": "branchline_coupler", "params": {"w_mm": 1.1}},
             "dkb_jacobian": {"template": "branchline_coupler"},
             "dkb_waveform_features": {"asset_id": env["nda_s2p_aid"]},
-            "dkb_consolidate_summary": {},
             "dkb_compare_curves": {
                 "asset_id_a": env["pub_s2p_aid"],
                 "asset_id_b": env["nda_s2p_aid"],
             },
             "dkb_dimensionless_analogs": {"target_f0_ghz": 2.4, "target_er": 3.5},
             "dkb_fidelity_bias": {"template": "branchline_coupler"},
-            "dkb_hypergraph_impact": {"template": "branchline_coupler", "param": "w_mm"},
             "dkb_antenna_patterns": {},
             "dkb_features": {},
             "dkb_search_explain": {"query": "branchline_coupler"},
-            "dkb_browse_tree": {"file_id": env["nda_ds_fid"]},
             "dkb_note_conflicts": {"template": "branchline_coupler"},
             "dkb_failure_radar": {},
             "dkb_em_manifold": {"target_features": {"f0_ghz": 2.4, "er": 3.5}},
@@ -668,7 +662,6 @@ def test_p1_exhaustive_all_56_mcp_tools_zero_nda_leak(tmp_path: Path) -> None:
             "dkb_diagnose_symptom": {"symptom": "poor_isolation"},
             "dkb_hygiene_audit": {},
             "dkb_inspect_rfpack": {"zip_path": str(env["nda_dir"] / "missing.rfpack.zip")},
-            "dkb_export_trajectories": {"out_path": str(tmp_path / "traj.jsonl")},
             "dkb_wave_fingerprint": {"target": env["nda_s2p_aid"]},
         }
         assert set(call_args) == set(names)
@@ -684,11 +677,11 @@ def test_p1_exhaustive_all_56_mcp_tools_zero_nda_leak(tmp_path: Path) -> None:
                 _assert_no_canary(res, f"MCP:{name}", ignore=ignore)
             except AssertionError as exc:
                 leaks.append(str(exc).splitlines()[0])
-        assert not leaks, "NDA leaks detected across 56 MCP tools:\n" + "\n".join(leaks)
+        assert not leaks, "NDA leaks detected across 52 MCP tools:\n" + "\n".join(leaks)
         return names
 
     tested = asyncio.run(_run())
-    assert len(tested) == 56
+    assert len(tested) == 52
 
 
 def test_p1_touchstone_negative_freq_and_reciprocity_null(tmp_path: Path) -> None:

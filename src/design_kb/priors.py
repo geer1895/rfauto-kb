@@ -68,8 +68,8 @@ def outcome_points_pack(
     (runs record the same quantity under plain and band-suffixed names, such as
     ``s11_db_max_in_band@2.3-2.5``); such a point's cost is the run's own, or 0 when it has none.
     """
-    from .causal_graph import nda_asset_ids
     from .contract_bridge import is_contract_verified
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     n_nda_excluded = 0

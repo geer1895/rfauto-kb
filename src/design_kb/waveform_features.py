@@ -1384,7 +1384,7 @@ def search_by_features(
     rows = store.conn.execute(sql, params).fetchall()
     nda_blocked: set[str] = set()
     if exclude_nda:
-        from .causal_graph import nda_asset_ids
+        from .nda import nda_asset_ids
 
         nda_blocked = nda_asset_ids(store)
 

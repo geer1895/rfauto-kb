@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +11,6 @@ import pytest
 from design_kb import search as search_mod
 from design_kb.config import LibraryConfig
 from design_kb.contracts import AssetDraft, FileRecord
-from design_kb.late_chunking import late_chunk_file, late_chunk_library
 from design_kb.search import (
     SearchQuery,
     _high_idf_narrow_terms,
@@ -305,59 +303,6 @@ class _ColbertStoreProxy:
 
     def set_colbert_vectors(self, asset_id: str, encoder_key: str, vectors: list[list[float]]) -> None:
         self.saved.append((asset_id, encoder_key, vectors))
-
-
-def test_p114_late_chunk_blocks_colbert_into_dense_and_writes_colbert_separately(tmp_path: Path) -> None:
-    store = _make_store(tmp_path)
-    fid, aids = _add_file_assets(
-        store,
-        "notes/divider.md",
-        [
-            AssetDraft(kind="document", title="Wilkinson", text="Power divider on RO4350B", locator="root", level=1, method="t"),
-            AssetDraft(kind="section", title="Isolation", text="Measured isolation 22 dB", locator="s1", level=1, method="t"),
-        ],
-    )
-    enc = _FakeColbertSpaceEncoder()
-
-    # space='dense' MUST NOT pool ColBERT vectors into asset_vectors!
-    res_dense = late_chunk_file(store, fid, enc, namespace="late", space="dense")
-    assert res_dense["space"] == "dense"
-    assert res_dense["mode"] == "contextual_window"
-    assert res_dense["space_guard"] == "avoided_colbert_to_dense_mix"
-    assert enc.token_calls == []
-    assert enc.passage_calls == 1
-    dense_vecs = dict(store.vectors(f"{enc.name}:late"))
-    assert aids[1] in dense_vecs
-    # Vector came from dense encode_passages ([0.5, 0.5, 0.5, 0.5]), NOT ColBERT ([1, 0, 0, 0]).
-    assert dense_vecs[aids[1]][0] == pytest.approx(0.5, abs=1e-5)
-    assert dense_vecs[aids[1]][1] == pytest.approx(0.5, abs=1e-5)
-
-    # space='colbert' on a plain Store without set_colbert_vectors raises cleanly instead of mixing spaces.
-    with pytest.raises(NotImplementedError, match="set_colbert_vectors"):
-        late_chunk_file(store, fid, enc, namespace="colbert", space="colbert")
-
-    # With set_colbert_vectors available, stores L2-normalized token matrices without touching asset_vectors.
-    proxy = _ColbertStoreProxy(store)
-    res_cb = late_chunk_file(proxy, fid, enc, namespace="colbert", space="colbert")  # type: ignore[arg-type]
-    assert res_cb["space"] == "colbert"
-    assert res_cb["mode"] == "late_chunking_colbert"
-    assert res_cb["assets_pooled"] == 1
-    assert enc.token_calls[-1] == "colbert"
-    assert store.vector_count(f"{enc.name}:colbert") == 0
-    assert len(proxy.saved) == 1
-    saved_aid, saved_key, saved_mat = proxy.saved[0]
-    assert saved_aid == aids[1]
-    assert saved_key == f"{enc.name}:colbert"
-    assert len(saved_mat) >= 3
-    for tok_vec in saved_mat:
-        assert math.isclose(math.sqrt(sum(v * v for v in tok_vec)), 1.0, rel_tol=1e-5)
-        assert tok_vec[0] == pytest.approx(1.0, abs=1e-5)
-
-    # late_chunk_library forwards space cleanly.
-    lib_res = late_chunk_library(store, enc, namespace="late-lib", space="dense")
-    assert lib_res["space"] == "dense"
-    assert lib_res["assets_pooled"] == 1
-    store.close()
 
 
 def test_onnx_encoder_token_embedding_space_and_prefer_space_strictness() -> None:

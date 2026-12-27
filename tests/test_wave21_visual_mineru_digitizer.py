@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,14 +18,6 @@ from design_kb.plot_digitizer import (
     search_by_digitized_plot,
 )
 from design_kb.store import Store
-from design_kb.visual_index import (
-    DeterministicVisualPatchEncoder,
-    ExternalVlmVisualEncoder,
-    index_visual_pages,
-    pack_patches,
-    search_visual_pages,
-    unpack_patches,
-)
 from design_kb.waveforms import extract_waveform_signature, store_signature
 
 
@@ -102,77 +93,6 @@ def _make_resonant_s11_db(freqs_ghz: list[float], f_res: float = 2.45, depth_db:
 
 
 # ------------------------------------------------------------------ visual_index
-
-
-def test_patch_pack_unpack_roundtrip() -> None:
-    mat = [[1.5, -2.25, 0.0, 3.75], [-0.5, 4.0, 1.25, -8.0]]
-    blob = pack_patches(mat)
-    assert len(blob) == 2 * 4 * 4
-    restored = unpack_patches(blob, patch_dim=4)
-    assert len(restored) == 2
-    for row_a, row_b in zip(mat, restored, strict=True):
-        for a, b in zip(row_a, row_b, strict=True):
-            assert math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-6)
-    with pytest.raises(ValueError):
-        unpack_patches(blob + b"\x00", patch_dim=4)
-
-
-def test_visual_index_and_maxsim_search(tmp_path: Path) -> None:
-    pil_image = pytest.importorskip("PIL.Image")
-    red_path = tmp_path / "red_plot.png"
-    blue_path = tmp_path / "blue_plot.png"
-    pil_image.new("RGB", (64, 64), (220, 30, 30)).save(red_path)
-    pil_image.new("RGB", (64, 64), (20, 50, 230)).save(blue_path)
-
-    store = _make_store(tmp_path)
-    enc = DeterministicVisualPatchEncoder(grid=4, patch_dim=32)
-
-    r_red = index_visual_pages(store, red_path, encoder=enc, text_hints={1: "red smith chart"})
-    r_blue = index_visual_pages(store, blue_path, encoder=enc, text_hints={1: "blue s11 return loss"})
-    assert r_red["status"] == "ok" and r_red["pages_indexed"] == 1
-    assert r_blue["status"] == "ok" and r_blue["pages_indexed"] == 1
-    assert r_blue["derived"] is True and r_blue["not_a_solver_result"] is True
-
-    res = search_visual_pages(store, "blue s11", encoder=enc, top_k=5)
-    assert res["n_pages_searched"] == 2
-    assert res["encoder"] == enc.name
-    assert res["derived"] is True
-    assert res["not_a_solver_result"] is True
-    assert len(res["hits"]) == 2
-    assert res["hits"][0]["page_id"] == r_blue["page_ids"][0]
-    assert res["hits"][0]["score"] > res["hits"][1]["score"]
-    store.close()
-
-
-def test_visual_index_pdf_unavailable_without_pypdfium2(tmp_path: Path) -> None:
-    pdf_path = tmp_path / "doc.pdf"
-    _write_minimal_pdf(pdf_path)
-    store = _make_store(tmp_path)
-    import builtins
-
-    real_import = builtins.__import__
-
-    def fake_import(name, *args, **kwargs):
-        if name == "pypdfium2":
-            raise ImportError("simulated missing pypdfium2")
-        return real_import(name, *args, **kwargs)
-
-    with patch.object(builtins, "__import__", side_effect=fake_import):
-        res = index_visual_pages(store, pdf_path)
-    assert res["status"] == "unavailable"
-    assert res["pages_indexed"] == 0
-    store.close()
-
-
-def test_external_vlm_encoder_rejects_remote_unless_opted_in() -> None:
-    with pytest.raises(ValueError, match="non-loopback"):
-        ExternalVlmVisualEncoder("https://example.com/encode")
-    with pytest.raises(ValueError, match="scheme"):
-        ExternalVlmVisualEncoder("file:///tmp/model")
-    local = ExternalVlmVisualEncoder("http://127.0.0.1:8080/encode")
-    assert local.allow_remote is False
-    remote = ExternalVlmVisualEncoder("https://example.com/encode", allow_remote=True)
-    assert remote.allow_remote is True
 
 
 # ------------------------------------------------------------------ mineru_marker + pdf.py

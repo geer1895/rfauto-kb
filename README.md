@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="Status: Feature-Complete v0.10.4" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.10.4)-0D9488?style=flat-square" />
+  <img alt="Status: Feature-Complete v0.11.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.11.0)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center">English | <a href="README_zh.md">简体中文</a></p>
 
-> **Project Status — Feature-Complete (`v0.10.4`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing, bilingual synonym and formula search, curve-based lookup, NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `56` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
+> **Project Status — Feature-Complete (`v0.11.0`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing (Schema `v16`), bilingual synonym and formula search, curve-based lookup, fail-closed NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `52` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
 
 ## What Is This in 30 Seconds?
 
@@ -59,7 +59,7 @@ Think of **`rfauto-kb`** as **a private, offline library for your past RF projec
 </p>
 
 - **Read-only scanning & 41 parsers**: Python audit hooks lock source folders read-only while parsing `.sNp`, static `.aedt`, KiCad/Gerber/Excellon/IPC-2581/ODB++, two-column IEEE PDFs, Office docs, and `.rfpack.zip` bundles—skipping `*.aedtresults` and `.vscode` noise automatically.
-- **Tiny single-file SQLite core**: only `typer` and `pyyaml` required; SQLite WAL + FTS5 (Schema `v15`) indexes files across L0–L4 parsing levels.
+- **Tiny single-file SQLite core**: only `typer` and `pyyaml` required; SQLite WAL + FTS5 (Schema `v16`) indexes files across L0–L4 parsing levels.
 - **Accurate search without an LLM**: `BM25F` mixed with unit-aware numeric filters, formula normalization, `75` bilingual RF synonym groups, and curve search that drops unrelated out-of-band sweeps by default. Every summary carries `derived=True` and `not_a_solver_result=True`.
 - **NDA folders blocked by default**: restricted roots are excluded before ranking, summaries, web display, MCP, and export. Only local CLI users can pass `--include-nda` explicitly.
 - **Deep dive**: read the plain-language [Technical Guide](docs/TECHNICAL_OVERVIEW.md) (or [architecture.md](docs/architecture.md) and [privacy.md](docs/privacy.md)).
@@ -93,7 +93,7 @@ Built with plain ES modules (zero external CDN requests) with **Bench Dark** and
 
 ```bash
 # Option A: Install directly from a downloaded GitHub Release wheel (offline-ready)
-pip install design_kb-0.10.4-py3-none-any.whl
+pip install design_kb-0.11.0-py3-none-any.whl
 
 # Option B: Unzip a GitHub source archive (ZIP/tar.gz) and install
 pip install .                          # or: pip install ".[mcp]" / ".[docs,ocr]"
@@ -102,7 +102,7 @@ pip install .                          # or: pip install ".[mcp]" / ".[docs,ocr]
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # core: index, search, filters, curves, historical ranges
-pip install -e ".[mcp]"                # + MCP server (7 compact default, 56 full tools)
+pip install -e ".[mcp]"                # + MCP server (7 compact default, 52 full tools)
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and local OCR
 pip install -e ".[all]"                # all permissively licensed extras (no AEDT license needed)
 ```
@@ -147,12 +147,11 @@ See [CHANGELOG.md](CHANGELOG.md) for the full item-by-item history.
 
 ## Optional Modules & Feature Flags (30 Total: 20 Default ON, 10 Default OFF)
 
-All 30 built-in capabilities are registered in `design_kb.features` without hidden optional imports. Third-party extensions can hook into `design_kb.plugins`.
+All 23 built-in capabilities are registered in `design_kb.features` without hidden optional imports. Third-party extensions can hook into `design_kb.plugins`.
 
 | Feature ID | Category | Default | Optional Extra / CLI | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | `retrieval_xray` | retrieval | **ON** | — | Explain why each search hit ranked where it did or got filtered out. |
-| `tree_index` | retrieval | **ON** | — | Build a folder-style summary tree over indexed files. |
 | `bitemporal_conflicts` | memory | **ON** | — | Spot design notes recorded at different times that contradict each other. |
 | `failure_radar` | rf_brain | **ON** | — | Group past failures and warn before similar runs. |
 | `em_manifold` | rf_brain | **ON** | — | Look up nearby designs by dimensionless EM parameters. |
@@ -169,17 +168,11 @@ All 30 built-in capabilities are registered in `design_kb.features` without hidd
 | `solver_convergence` | rf_brain | **ON** | — | Read HFSS adaptive-pass and openEMS energy-decay convergence logs. |
 | `datasheet_compare` | rf_brain | **ON** | — | Compare indexed RF part datasheet specs side by side. |
 | `orchestrator_manifest` | automation | **ON** | — | Expose the tool manifest, progressive MCP discovery, and briefs. |
-| `trajectory_export` | automation | **ON** | — | Export sanitized, NDA-free verified design logs to JSONL. |
-| `late_chunking` | retrieval | OFF | — | Context-preserving chunking before segment pooling. |
-| `bge_m3_multi_head` | retrieval | OFF | `vectors` | Optional semantic retrieval using local ONNX BGE-M3. |
-| `visual_page_index` | multimodal | OFF | `ocr`, `pillow` | Store multi-patch visual embeddings for PDF/report pages. |
 | `mineru_marker_parser` | parsing | OFF | `mineru\|marker` | Run local MinerU or Marker on complex scientific PDFs. |
 | `plot_digitizer` | multimodal | OFF | `pillow` | Digitize S-parameter curves from raster plot screenshots. |
 | `bench_photo_diag` | multimodal | OFF | `pillow` | Review bench or PCB photos alongside design notes. |
 | `file_watcher` | automation | OFF | `watchdog` | Watch source folders for incremental re-indexing. |
-| `raptor_llm_tree` | memory | OFF | — | Optional LLM-generated hierarchical summaries. |
 | `multi_lib_federation` | federation | OFF | — | Query multiple attached local libraries read-only. |
-| `muvera_fde` | retrieval | OFF | — | Compress multi-vector embeddings for faster approximate search. |
 | `rational_fingerprint` | rf_brain | **ON** | — | Extract dominant poles, Q, and zeros from recorded S-parameters. |
 
 Manage flags from the CLI:
@@ -187,7 +180,7 @@ Manage flags from the CLI:
 ```bash
 dkb --home <lib> features list
 dkb --home <lib> features enable multi_lib_federation
-dkb --home <lib> features disable raptor_llm_tree
+dkb --home <lib> features disable failure_radar
 ```
 
 Or persist them in `dkb.toml` (`DKB_FEATURE_<ID>=1/0` overrides temporarily):
@@ -225,4 +218,4 @@ See [docs/connectors.md](docs/connectors.md) for the generated table of built-in
 
 ## Release Notes
 
-Release Notes: `v0.10.4` is a bugfix-only patch release. It fixes `wave-fingerprint` resonant pole ranking so true low-loss `S21` passband peaks rank above spurious stopband peaks (and deepest `S11` dips rank first), and ensures cached `stored_features` fingerprints are reused only when `port_pair == (2, 1)` and `mode` matches (with slicing to `max_poles`/`max_zeros`). It adds eager `dkb --version` / `-V` (without creating `dkb.sqlite3`) and non-UTF-8 stdout/stderr `reconfigure(errors="replace")` in `main()`, replaces the stale `'add-root'` hint with `'dkb --home ... root add <name> <path>'`, adds copyable hints for `unknown root` / directory / swapped arguments across `scan`, `root add`, `root remove`, `coverage`, `library_coverage`, `read`, `watch`, and empty `wave-search`, and blocks directories and missing Touchstone/path-like targets in `wave-fingerprint` and `sparam-hygiene` before opening SQLite (exit `2`, zero stray DB). It also hardens Windows non-ASCII paths: binary stream open (`autoclose=True`) for `pdfium.PdfDocument`, ASCII `input.pdf` staging for `mineru`/`marker`, strict UTF-8 before `latin-1` in `decode_touchstone_bytes`, Windows ASCII copy before `gdstk.read_oas`, `gb18030` before `latin-1` in VNA CSV reading, and `_decode_zip_member_name` reuse in `ansys`, `cad`, and `pcb_exchange`. Invariants remain unchanged: SQLite Schema `v15`, strictly 2 core dependencies, `compact 7 / full 56` MCP tools, and `87` top-level modules. Current version: `v0.10.4`.
+Release Notes: `v0.11.0` ("Operation True Gold") removes dead/redundant/overclaimed modules (`muvera`, `late_chunking`, `visual_index`, `hypergraph`, `trajectory_export`, `multi_head`, `tree_index`, `consolidate`, `watch`, `engineering_assets`) and replaces the 2,861-line hardcoded `web/demo_fallback.py` fake payload module with a 26-line honest empty-library notice helper (also removing 34 fake empty branches and inline `demo_edges` from `web/server.py`). It drops dead SQLite ghost tables `agent_episodes` and `episode_steps` (Schema `v15` -> `v16`), extracts fail-closed NDA helpers (`nda_asset_ids`, `nda_file_ids`, `nda_note_ids`, `nda_root_names`) out of `causal_graph.py` into standalone `design_kb.nda`, and corrects overclaimed `compat.py` verification-depth labels (`odb` -> `MANIFEST_ONLY`, `cad` -> `HEADER_STATS`, `eagle`/`cst` -> `CATALOG_ONLY`, `ads` -> `ASCII_SNIFF`). Invariants verified: Apache-2.0, strictly 2 core dependencies (`typer`, `pyyaml`), `compact 7 / full 52` MCP tools with exact 3-way parity, `23` feature flags (`18` ON / `5` OFF), `76` top-level modules (`128` total `.py` files), and zero NDA leakage across all `52` MCP tools. Current version: `v0.11.0`.

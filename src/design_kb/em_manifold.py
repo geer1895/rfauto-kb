@@ -885,7 +885,7 @@ def _load_rules(
     if not has_assets:
         return []
     if nda_blocked is None:
-        from .causal_graph import nda_asset_ids
+        from .nda import nda_asset_ids
 
         nda_blocked = nda_asset_ids(store)
     if has_files is None:
@@ -1295,7 +1295,7 @@ def _build_manifold_index_rows(
     )
 
     now_iso = datetime.now(UTC).isoformat(timespec="seconds")
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     batch: list[tuple[Any, ...]] = []
@@ -1498,7 +1498,7 @@ def search_em_manifold(
             "not_a_solver_result": True,
         }
 
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
 

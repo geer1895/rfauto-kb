@@ -11,7 +11,7 @@ Covers:
 5. `plot_digitizer.digitize_svg_advanced` (log-frequency axis, dual-Y scales,
    multi-panel splitting) and `match_substrate_from_curve_or_meta` linked to
    Schema v14 `substrates_dispersion`.
-6. Version 1.4.0, core deps strictly 2 (typer, pyyaml), MCP 3-way parity (56==56==56),
+6. Version 1.4.0, core deps strictly 2 (typer, pyyaml), MCP 3-way parity (56== 52== 52),
    zero-optional-dep import isolation.
 """
 
@@ -41,10 +41,10 @@ def _synth_resonance_curve(f0_norm: float, bw_norm: float, depth_db: float, n: i
 
 
 def test_w8_version_deps_and_mcp_parity() -> None:
-    assert __version__ == "0.10.4"
-    assert SCHEMA_VERSION == 15
+    assert __version__ == "0.11.0"
+    assert SCHEMA_VERSION == 16
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.10.4"
+    assert parsed["project"]["version"] == "0.11.0"
     deps = parsed["project"]["dependencies"]
     assert len(deps) == 2
     dep_names = {d.split(">=")[0].split("<")[0].strip().lower() for d in deps}
@@ -54,7 +54,7 @@ def test_w8_version_deps_and_mcp_parity() -> None:
     t_srv = {t.name for t in srv._tool_manager.list_tools()}
     t_meta = set(mcp_content.TOOL_META.keys())
     t_orch = set(orchestrator._EXPLICIT_TOOL_CATEGORIES.keys())
-    assert len(t_srv) == len(t_meta) == len(t_orch) == 56
+    assert len(t_srv) == len(t_meta) == len(t_orch) == 52
     assert t_srv == t_meta == t_orch
 
 

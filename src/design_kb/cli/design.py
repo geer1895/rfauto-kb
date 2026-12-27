@@ -626,51 +626,6 @@ def register(app: typer.Typer) -> None:
                 f"sign_consistency={entry.get('sign_consistency')}  n={entry.get('n_observations')}"
             )
 
-    @app.command()
-    def consolidate(
-        ctx: typer.Context,
-        template: Annotated[str | None, typer.Argument(help="Template family; omit to summarize top templates.")] = None,
-        limit_templates: Annotated[
-            int, typer.Option("--limit-templates", help="Maximum templates to summarize when omitted.")
-        ] = 20,
-        allow_fake: Annotated[
-            bool, typer.Option("--allow-fake", help="Include stand-in/fake fidelity records.")
-        ] = False,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the summary as JSON.")] = True,
-    ) -> None:
-        """Run deterministic offline consolidation over facets, notes, and outcome receipts."""
-        from ..service import consolidate_library, consolidate_template
-
-        session: Session = ctx.obj
-        try:
-            store = session.store()
-            report = (
-                consolidate_template(store, template, allow_fake=allow_fake)
-                if template
-                else consolidate_library(store, limit_templates=limit_templates, allow_fake=allow_fake)
-            )
-        except (ValueError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        if template:
-            typer.echo(
-                f"{report.get('template')}: {report.get('n_facets', 0)} facet(s) "
-                f"({report.get('n_runs', 0)} run(s), {report.get('n_eval_points', 0)} point(s), "
-                f"{report.get('n_s_params', 0)} s_param(s))"
-            )
-        else:
-            typer.echo(f"consolidated {report.get('n_templates', 0)} template(s)")
-            for item in report.get("templates") or []:
-                typer.echo(
-                    f"  {item.get('template')}: {item.get('n_facets', 0)} facet(s), "
-                    f"{item.get('n_runs', 0)} run(s), {item.get('n_eval_points', 0)} point(s)"
-                )
-
     @app.command("compare-curves")
     def compare_curves(
         ctx: typer.Context,
@@ -803,61 +758,6 @@ def register(app: typer.Typer) -> None:
             typer.echo(f"  {pair['from_tier']} -> {pair['to_tier']} (n={pair['n_from']}/{pair['n_to']}, {pair['confidence']})")
             for metric, shift in (pair.get("metric_shifts") or {}).items():
                 typer.echo(f"    {metric}: {shift['from_median']} -> {shift['to_median']} (delta={shift['shift']:+g})")
-
-    hypergraph_app = typer.Typer(
-        no_args_is_help=True,
-        help="RF co-occurrence hypergraph and counterfactual impact analysis.",
-    )
-
-    @hypergraph_app.command("impact")
-    def hypergraph_impact_cmd(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
-        from_substrate: Annotated[str | None, typer.Option("--from-substrate", help="Baseline substrate.")] = None,
-        to_substrate: Annotated[str | None, typer.Option("--to-substrate", help="Target substrate.")] = None,
-        from_band: Annotated[str | None, typer.Option("--from-band", help="Baseline band bucket.")] = None,
-        to_band: Annotated[str | None, typer.Option("--to-band", help="Target band bucket.")] = None,
-        from_solver: Annotated[str | None, typer.Option("--from-solver", help="Baseline solver name.")] = None,
-        to_solver: Annotated[str | None, typer.Option("--to-solver", help="Target solver name.")] = None,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print impact report as JSON.")] = True,
-    ) -> None:
-        """Compare counterfactual hyperedge cohorts across substrate, band, or solver."""
-        from ..service import hypergraph_impact
-
-        session: Session = ctx.obj
-        try:
-            report = hypergraph_impact(
-                session.store(),
-                template,
-                from_substrate=from_substrate,
-                to_substrate=to_substrate,
-                from_band=from_band,
-                to_band=to_band,
-                from_solver=from_solver,
-                to_solver=to_solver,
-                allow_fake=allow_fake,
-            )
-        except (ValueError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        typer.echo(
-            f"{template}: cohort_a={report['cohort_a']['count']} point(s), "
-            f"cohort_b={report['cohort_b']['count']} point(s)"
-        )
-        for metric, delta in (report.get("metric_deltas") or {}).items():
-            typer.echo(f"  {metric}: {delta['from']} -> {delta['to']} (delta={delta['delta']:+g})")
-        if report.get("newly_triggered_rules"):
-            typer.echo("  newly triggered rules: " + ", ".join(report["newly_triggered_rules"]))
-        if report.get("resolved_rules"):
-            typer.echo("  resolved rules: " + ", ".join(report["resolved_rules"]))
-
-    app.add_typer(hypergraph_app, name="hypergraph")
 
     @app.command()
     def antenna(
@@ -1583,72 +1483,4 @@ def register(app: typer.Typer) -> None:
             f"poison={len(res['poison_samples'])}  "
             f"quarantined={len(res['quarantined_asset_ids'])}  "
             f"physics={res['physics_audit_status']}"
-        )
-
-    @app.command("export-trajectories")
-    def export_trajectories_cmd(
-        ctx: typer.Context,
-        out: Annotated[Path, typer.Option("--out", help="Destination JSONL file path.")],
-        format: Annotated[str, typer.Option("--format", help="Dataset format: sft or dpo.")] = "sft",
-        verified_only: Annotated[
-            bool,
-            typer.Option(
-                "--verified-only/--allow-unverified",
-                help="Restrict SFT exports to verified/approved designs only.",
-            ),
-        ] = True,
-        template: Annotated[str | None, typer.Option("--template", help="Optional template_family filter.")] = None,
-        limit: Annotated[int | None, typer.Option("--limit", help="Maximum records to emit.")] = None,
-        include_notes: Annotated[
-            bool,
-            typer.Option("--include-notes/--no-notes", help="Include approved design notes as reasoning context."),
-        ] = True,
-        dedupe: Annotated[
-            bool,
-            typer.Option(
-                "--dedupe/--no-dedupe",
-                help="Deduplicate identical parameter-metric evaluations by canonical SHA-256 fingerprint.",
-            ),
-        ] = True,
-        stratify_dpo: Annotated[
-            bool,
-            typer.Option(
-                "--stratify-dpo/--no-stratify-dpo",
-                help="Balance DPO pairs round-robin across physical failure modes.",
-            ),
-        ] = True,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Export sanitized, provenance-cited SFT/DPO RF design trajectories to JSONL."""
-        from ..trajectory_export import TrajectoryExportRefused, export_trajectories
-
-        session: Session = ctx.obj
-        try:
-            res = export_trajectories(
-                session.store(),
-                out,
-                format=format,
-                verified_only=verified_only,
-                template=template,
-                limit=limit,
-                include_notes=include_notes,
-                dedupe=dedupe,
-                stratify_dpo=stratify_dpo,
-            )
-        except ValueError as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        except TrajectoryExportRefused as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(res, True)
-            return
-        typer.echo(
-            f"export-trajectories ({res['format']}): emitted={res['emitted']}  "
-            f"deduped={res.get('deduped_count', 0)}  "
-            f"excluded_nda={res['excluded_nda']}  excluded_unverified={res['excluded_unverified']}  "
-            f"excluded_refuted={res['excluded_refuted']}  -> {res['out_path']}"
         )

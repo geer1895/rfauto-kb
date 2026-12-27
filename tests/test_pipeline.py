@@ -599,28 +599,34 @@ def test_a_member_is_stale_only_when_the_connector_that_read_it_changed(tmp_path
 
 def test_watch_roots_detects_new_file_and_ingests_incrementally(tmp_path: Path, home: Path, data: Path) -> None:
     from design_kb.config import LibraryConfig
-    from design_kb.watch import watch_roots
+    from design_kb.watcher import LibraryWatcher
 
     data.mkdir()
     (data / "first.md").write_text("# First\ninitial line\n", encoding="utf-8")
     store, _ing = make_ingestor(home)
+    store.close()
     cfg = LibraryConfig(home=home, roots=[_root(data)])
     cfg.save()
 
-    h1 = watch_roots(cfg, store, guard=False, max_cycles=1)
-    assert len(h1) == 1 and h1[0]["scanned"][0]["ok"] == 1
-    assert store.get_file("demo", "first.md")["status"] == "ok"
+    watcher = LibraryWatcher(cfg, poll_interval_s=0.05, use_watchdog=False, refresh_waveforms=False)
+    r1 = watcher.run_once()
+    assert len(r1) == 1 and r1[0]["status"] == "ok"
 
-    # Drop a second file and run two more cycles via max_cycles=2: cycle 1 picks it up, cycle 2 skips.
+    # Drop a second file and run again: picks up only the new file, then idle on next cycle.
     (data / "second.md").write_text("# Second\nnew simulation run note\n", encoding="utf-8")
-    seen_cycles: list[dict] = []
-    watch_roots(cfg, store, interval_s=0.01, guard=False, max_cycles=2, on_cycle=seen_cycles.append)
-    # First cycle inside watch_roots scans both files incrementally (second.md ok=1, first.md skipped=1);
-    # second cycle finds identical snapshot so scanned == [].
-    assert len(seen_cycles) == 2
-    assert seen_cycles[0]["scanned"][0]["ok"] == 1
-    assert seen_cycles[1]["scanned"] == []
-    assert store.get_file("demo", "second.md")["status"] == "ok"
+    r2 = watcher.run_once()
+    assert len(r2) == 1 and r2[0]["rel_path"] == "second.md"
+    r3 = watcher.run_once()
+    assert r3 == []
+
+    from design_kb.store import Store
+
+    check = Store.open(home / "dkb.sqlite3")
+    try:
+        assert check.get_file("demo", "first.md")["status"] == "ok"
+        assert check.get_file("demo", "second.md")["status"] == "ok"
+    finally:
+        check.close()
 
 
 def test_what_a_scan_reports_as_missing_counts_only_what_went_missing_and_stayed(tmp_path: Path, home: Path, data: Path) -> None:

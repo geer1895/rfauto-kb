@@ -253,8 +253,8 @@ def find_by_spec(
         allow_fake=allow_fake,
         include_unverified=include_unverified,
     )
-    from .causal_graph import nda_asset_ids
     from .contract_bridge import is_contract_verified
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     if cand_ids is not None:

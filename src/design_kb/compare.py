@@ -68,7 +68,7 @@ def compare_assets(
 
     nda_blocked: set[str] = set()
     if not include_nda:
-        from .causal_graph import nda_asset_ids
+        from .nda import nda_asset_ids
 
         nda_blocked = nda_asset_ids(store)
 
@@ -230,7 +230,7 @@ def compare_assets(
         "citations": citations,
     }
     if len(unique_ids) == 2:
-        from .causal_graph import nda_asset_ids
+        from .nda import nda_asset_ids
 
         blocked = nda_asset_ids(store)
         if unique_ids[0] not in blocked and unique_ids[1] not in blocked:
@@ -397,7 +397,7 @@ def diff_design_runs(
     run_b: str,
 ) -> dict[str, Any]:
     """Produce a run-to-run geometric, S-parameter, and contract verdict diff (NDA-safe)."""
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     blocked = nda_asset_ids(store)
     asset_a = _resolve_run_asset(store, run_a, blocked)

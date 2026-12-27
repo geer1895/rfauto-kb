@@ -303,7 +303,7 @@ def collect_negative_priors(
 
     Returns ``(negative_priors, n_nda_excluded)``.
     """
-    from .causal_graph import nda_asset_ids
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     n_nda_excluded = 0
@@ -428,8 +428,7 @@ def build_survey_and_schematic_seed(
     hints, and NDA-safe ``negative_priors`` cautions. Always marked
     ``derived=True, not_a_solver_result=True, is_health_verdict=False``.
     """
-    from .causal_graph import nda_asset_ids
-    from .engineering_assets import query_stackups, query_substrates
+    from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     spec = build_prior_spec(
@@ -448,8 +447,44 @@ def build_survey_and_schematic_seed(
     if target_f0 is None and band_ghz and len(band_ghz) == 2 and _is_num(band_ghz[0]) and _is_num(band_ghz[1]):
         target_f0 = 0.5 * (float(band_ghz[0]) + float(band_ghz[1]))
 
-    sub_rows = query_substrates(store, name=substrate or None, limit=5).get("rows") or []
-    stk_rows = query_stackups(store, freq_ghz=target_f0, limit=5).get("rows") or []
+    sub_rows: list[dict[str, Any]] = []
+    if store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'substrates_dispersion'"
+    ).fetchone() is not None:
+        if substrate and substrate.strip():
+            raw_subs = store.conn.execute(
+                "SELECT * FROM substrates_dispersion WHERE LOWER(name) LIKE ? "
+                "ORDER BY er_nominal ASC, name ASC LIMIT 5",
+                (f"%{substrate.strip().lower()}%",),
+            ).fetchall()
+        else:
+            raw_subs = store.conn.execute(
+                "SELECT * FROM substrates_dispersion ORDER BY er_nominal ASC, name ASC LIMIT 5"
+            ).fetchall()
+        sub_rows = [dict(r) | {"is_synthetic": bool(r["is_synthetic"])} for r in raw_subs]
+
+    stk_rows: list[dict[str, Any]] = []
+    if store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stackups'"
+    ).fetchone() is not None:
+        if target_f0 is not None:
+            raw_stks = store.conn.execute(
+                "SELECT * FROM stackups WHERE freq_min_ghz <= ? AND freq_max_ghz >= ? "
+                "ORDER BY layer_count ASC, name ASC LIMIT 5",
+                (float(target_f0), float(target_f0)),
+            ).fetchall()
+        else:
+            raw_stks = store.conn.execute(
+                "SELECT * FROM stackups ORDER BY layer_count ASC, name ASC LIMIT 5"
+            ).fetchall()
+        for r in raw_stks:
+            item = dict(r)
+            try:
+                item["layers"] = json.loads(item.pop("layers_json", "[]") or "[]")
+            except (ValueError, TypeError):
+                item["layers"] = []
+            item["is_synthetic"] = bool(item.get("is_synthetic"))
+            stk_rows.append(item)
 
     # Collect PCB/IPC-2581 impedance constraints & component hints (strictly NDA-filtered).
     impedance_rules: list[dict[str, Any]] = []
@@ -538,8 +573,8 @@ def build_prior_spec(
     exclude_target_le: float | None = None,
 ) -> dict[str, Any]:
     """Build an optimizer-ready prior spec with PiBO distributions, drift guard, and diverse seeds."""
-    from .causal_graph import nda_asset_ids
     from .contract_bridge import is_contract_verified
+    from .nda import nda_asset_ids
     from .service import prior_pack
 
     nda_blocked = nda_asset_ids(store)

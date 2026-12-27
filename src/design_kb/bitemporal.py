@@ -19,8 +19,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .causal_graph import nda_asset_ids
 from .memory import _bands_overlap, _normalize_tpl, _note_columns, _parse_band, _scope_matches
+from .nda import nda_asset_ids
 from .store import Store
 from .textutil import meaningful, tokenize
 

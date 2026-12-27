@@ -1084,7 +1084,7 @@ def neighbors(
     nda_blocked: set[str] = set()
     blocked_notes: set[str] = set()
     if not include_nda:
-        from .causal_graph import nda_asset_ids, nda_note_ids
+        from .nda import nda_asset_ids, nda_note_ids
 
         nda_blocked = nda_asset_ids(store)
         blocked_notes = nda_note_ids(store, nda_blocked)

@@ -1,12 +1,12 @@
 # `rfauto-kb` (`design-kb`) Technical Guide: Turning Messy RF Project Folders into a Private Offline Library
 
-**Version:** `0.10.4` · **License:** Apache-2.0 · **Stack:** Python 3.11+ (core deps: `typer` and `pyyaml` only; single-file SQLite WAL + FTS5) · **简体中文:** [TECHNICAL_OVERVIEW_zh.md](TECHNICAL_OVERVIEW_zh.md)
+**Version:** `0.11.0` · **License:** Apache-2.0 · **Stack:** Python 3.11+ (core deps: `typer` and `pyyaml` only; single-file SQLite WAL + FTS5) · **简体中文:** [TECHNICAL_OVERVIEW_zh.md](TECHNICAL_OVERVIEW_zh.md)
 
 ## What This Tool Solves
 
 `rfauto-kb` (Python package `design-kb`, CLI `dkb`) is a local, offline library for RF and microwave project files. It takes scattered folders—S-parameter sweeps (`.sNp` / `.ts`), static `.aedt` files, KiCad / Gerber / Excellon / IPC-2581 / ODB++ fabrication data, two-column IEEE PDFs, part datasheets, and `.rfpack.zip` solver bundles—and indexes them into a single SQLite file where every search hit points back to the exact source file and section.
 
-It keeps core dependencies strictly to `typer` and `pyyaml` (`87` top-level modules, no LLM required), locks source folders read-only using Python audit hooks, keeps NDA-marked folders out of shared surfaces by default, and includes fast scanning (`dkb scan --fast`), a local bilingual web UI, and progressive MCP tools for AI coding agents.
+It keeps core dependencies strictly to `typer` and `pyyaml` (`76` top-level modules, `128` total `.py` files, no LLM required), locks source folders read-only using Python audit hooks, keeps NDA-marked folders out of shared surfaces by default via standalone `design_kb.nda`, and includes fast scanning (`dkb scan --fast`), a local bilingual web UI (zero hardcoded fake demo data), and progressive MCP tools (`7` compact / `52` full).
 
 <p align="center">
   <picture>
@@ -15,7 +15,7 @@ It keeps core dependencies strictly to `typer` and `pyyaml` (`87` top-level modu
     <img alt="rfauto-kb overall architecture" src="../assets/kb-architecture-light.svg" width="100%" />
   </picture>
 </p>
-<p align="center"><em>Fig. 1. Overall layout of <code>rfauto-kb</code> (v0.10.4): read-only parsers handle 41 engineering formats, store results in one local SQLite file, and serve the CLI, offline web UI, and progressive MCP tools (7 compact / 56 full).</em></p>
+<p align="center"><em>Fig. 1. Overall layout of <code>rfauto-kb</code> (v0.11.0): read-only parsers handle 41 engineering formats, store results in one local SQLite file (Schema v16), and serve the CLI, offline web UI, and progressive MCP tools (7 compact / 52 full).</em></p>
 
 ---
 
@@ -88,7 +88,7 @@ flowchart LR
 ### 3.4 Fabrication Files and Context-Friendly MCP Tools
 
 - **PCB/CAM support**: single-pass `IPC-2581` XML parsing with controlled-impedance rules; exact Gerber `G02/G03` arc extents, aperture widths in mm, and fill-region counts; Excellon drill diameters, routed slots, and blind/backdrill spans; in-memory ODB++ `matrix` listing; and SHA-256 / path-traversal-checked `.rfpack.zip` (`v1.0`) bundles.
-- **Progressive MCP tools**: starts in `compact` mode with just `7` common tools so AI agents do not waste prompt budget on 56 schemas at once; `dkb_discover_tools` reveals the remaining `49` on demand.
+- **Progressive MCP tools**: starts in `compact` mode with just `7` common tools so AI agents do not waste prompt budget on 52 schemas at once; `dkb_discover_tools` reveals the remaining `45` on demand.
 - **Conflict detection without cross-unit noise**: buckets comparisons by `(metric_tag, unit)` so return loss in dB and insertion loss in dB are never falsely reported as conflicting.
 
 ---
@@ -116,8 +116,8 @@ When an archive contains an exact duplicate of an already-indexed standalone fil
 
 | Metric | Measured Result | Notes |
 | :--- | :--- | :--- |
-| Footprint & structure | **`2` core deps**, **`87` modules**, `SCHEMA_VERSION = 15` | Core requires only `typer` and `pyyaml` |
-| MCP tool count parity | **`compact 7` / `full 56 == 56 == 56`** | Server, docs, and tests stay in lockstep |
+| Footprint & structure | **`2` core deps**, **`76` top-level modules (`128` total `.py`)**, `SCHEMA_VERSION = 16` | Core requires only `typer` and `pyyaml` |
+| MCP tool count parity | **`compact 7` / `full 52 == 52 == 52`** | Server, docs, and tests stay in lockstep |
 | Retrieval & abstention | **`nDCG@10 = 1.0`**, **`abstention = 1.0`** | Zero made-up hits on unanswerable queries |
 | Multi-format folder eval | **`Recall@5 >= 0.95`**, **`MRR@5 >= 0.88`** | `0` out-of-band noise, `0` NDA leaks |
 | Gerber arc extrema test | **`200/200`** random quarter-circle arcs | Handles 4 candidate centers & degenerate arcs |
@@ -140,7 +140,7 @@ When an archive contains an exact duplicate of an already-indexed standalone fil
 | Approach We Tried / Dropped | What Actually Went Wrong | Replacement We Shipped |
 | :--- | :--- | :--- |
 | Mandatory vector DB & LLM runtime | Heavy offline install, network risk, and brittle exact-token recall on RF part IDs | 2-dep SQLite + `BM25F` core with optional local ONNX `[vectors]` |
-| Exposing all `56` MCP tools upfront | Wasted prompt budget and confused tool routing | Default `compact` (`7` tools) + on-demand `dkb_discover_tools` |
+| Exposing all `52` MCP tools upfront | Wasted prompt budget and confused tool routing | Default `compact` (`7` tools) + on-demand `dkb_discover_tools` |
 | Filtering NDA items after aggregation | Aggregate stats could leak restricted data or crowd out open hits | Exclude `roots.nda = 1` before ranking and aggregation |
 | Line-order PDF parsing & missing `pypdfium2` | Scrambled 2-column tables and subscripts; `.[docs]` silently fell back to L0 | Column-aware order, subscript merge, booktabs support, `pypdfium2>=4` |
 | Endpoint-only Gerber arcs & 2-pass IPC-2581 | Wrong `G74` arc boxes; double memory on `48 MB` XML files | Exact 4-center arc bounds + single-pass parser (`318 -> 116` LOC) |
@@ -150,7 +150,7 @@ When an archive contains an exact duplicate of an already-indexed standalone fil
 
 ## 7. Current Status, Honest Limits & Further Reading
 
-- **Status — Feature-Complete (`v0.10.4`, Maintenance Mode)**: day-to-day offline search, curve matching, fabrication file indexing, and NDA isolation are mature and stable. No further major features are planned; future updates will cover bug fixes and format compatibility.
+- **Status — Feature-Complete (`v0.11.0`, Maintenance Mode)**: day-to-day offline search, curve matching, fabrication file indexing, and fail-closed NDA isolation are mature, de-hyped, and stable. No further major features are planned; future updates will cover bug fixes and format compatibility.
 - **Honest PDF limit**: pure rule-based PDF parsing (`pdfplumber` + thin-line/caption heuristics) works well on clean native vector tables, but does not reliably parse scanned PDFs, screenshots, or complex merged cells. For heavy scanned literature tables, enable the optional `docling` backend already wired into the repo.
 - **Not a simulator or physics judge**: `rfauto-kb` never solves EM fields and never issues pass/fail physics verdicts (`is_health_verdict=False` on `sparam-hygiene`). Use `rfauto-contract` for passivity, reciprocity, and spec checks.
 - **Offline by default**: no cloud uploads, no runtime weight downloads, no reverse `import rfauto`, and read-only `?mode=ro` mounting when used as a plugin.

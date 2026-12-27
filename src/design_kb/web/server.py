@@ -18,12 +18,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import consolidate as consolidate_mod
 from .. import dimensionless as dimensionless_mod
 from .. import fidelity_bias as fidelity_bias_mod
 from .. import finder as finder_mod
 from .. import graph as graph_mod
-from .. import hypergraph as hypergraph_mod
 from .. import jacobian as jacobian_mod
 from .. import waveform_features as wf_mod
 from ..acceleration import build_acceleration_plan, nearest_eval_lookup
@@ -52,7 +50,6 @@ from ..service import (
 )
 from ..store import Store
 from ..synonyms import load_library_synonyms
-from ..tree_index import browse_tree
 from ..vectors import encoder_cached, reranker_cached
 from ..waveforms import search_by_curve, search_by_mask
 from ..worked_case import build_worked_case
@@ -108,7 +105,7 @@ def _sanitize_json(value: Any) -> Any:
 
 
 def _known_templates(store: Store) -> list[str]:
-    from ..causal_graph import nda_asset_ids
+    from ..nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
     names: set[str] = set()
@@ -213,7 +210,7 @@ def _curve_payload(
 ) -> tuple[int, dict[str, Any]]:
     """Build ``/api/curve`` response, keeping disk reads strictly outside SQLite lock."""
     with lock:
-        from ..causal_graph import nda_asset_ids
+        from ..nda import nda_asset_ids
 
         if asset_id in nda_asset_ids(store):
             return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {asset_id}"}
@@ -470,7 +467,7 @@ def _waveform_features_payload(
 ) -> tuple[int, dict[str, Any]]:
     """Return persisted ``waveform_features`` or compute live from the curve file outside DB lock."""
     with lock:
-        from ..causal_graph import nda_asset_ids
+        from ..nda import nda_asset_ids
 
         if asset_id in nda_asset_ids(store):
             return HTTPStatus.NOT_FOUND, {"error": f"no such asset: {asset_id}"}
@@ -586,7 +583,7 @@ def _compare_curves_payload(
     band_ghz: list[float] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     with lock:
-        from ..causal_graph import nda_asset_ids
+        from ..nda import nda_asset_ids
 
         nda_blocked = nda_asset_ids(store)
         asset_a = None if id_a in nda_blocked else store.get_asset(id_a)
@@ -1203,14 +1200,15 @@ def build_app(
                     row = store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()
                     n_assets = int(row[0]) if row else 0
                     tpls = _known_templates(store)
-                is_demo = n_assets == 0
+                is_empty = n_assets == 0
                 self._send_json(
                     HTTPStatus.OK,
                     {
-                        "demo_fallback": is_demo,
+                        "demo_fallback": False,
+                        "empty": is_empty,
                         "assets": n_assets,
-                        "templates": [demo_fallback.DEMO_TEMPLATE] if is_demo else tpls,
-                        "note": demo_fallback.DEMO_NOTE if is_demo else "",
+                        "templates": tpls,
+                        "note": demo_fallback.EMPTY_LIBRARY_NOTICE if is_empty else "",
                     },
                 )
                 return
@@ -1219,8 +1217,9 @@ def build_app(
                 with lock:
                     data = store.status(exclude_nda=True)
                     data["templates"] = _known_templates(store)
-                is_demo = int(data.get("assets") or 0) == 0
-                data["demo_fallback"] = is_demo
+                is_empty = int(data.get("assets") or 0) == 0
+                data["demo_fallback"] = False
+                data["empty"] = is_empty
                 data["ui_version"] = "8.0"
                 data["workbench"] = "Loop Bench v8.0"
                 data["models"] = {
@@ -1231,8 +1230,8 @@ def build_app(
                     "query_expansion": config.search.query_expansion,
                     "synonyms_file": bool(config.search.synonyms_file),
                 }
-                if is_demo:
-                    data = demo_fallback.demo_status(data)
+                if is_empty:
+                    data["note"] = demo_fallback.EMPTY_LIBRARY_NOTICE
                 self._send_json(HTTPStatus.OK, data)
                 return
 
@@ -1262,7 +1261,7 @@ def build_app(
                 if _is_empty() and not use_federated:
                     self._send_json(
                         HTTPStatus.OK,
-                        demo_fallback.demo_search(q=q, kinds=kinds or None, limit=limit, offset=offset),
+                        demo_fallback.empty_library_payload(query=q, hits=[], total=0, mode=mode),
                     )
                     return
                 # Initialize ONNX encoder/reranker and load synonyms OUTSIDE the SQLite lock.
@@ -1409,11 +1408,8 @@ def build_app(
                     asset.setdefault("library_role", "attached")
                     self._send_json(HTTPStatus.OK, asset)
                     return
-                if _is_empty():
-                    asset = demo_fallback.demo_get_asset(aid)
-                else:
-                    with lock:
-                        asset = get_asset_or_note(store, aid)
+                with lock:
+                    asset = get_asset_or_note(store, aid)
                 if asset is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"no such asset: {aid}"})
                     return
@@ -1430,9 +1426,6 @@ def build_app(
                     budget = max(200, min(int((qs.get("budget") or ["6000"])[0]), 50000))
                 except ValueError:
                     budget = 6000
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_context(q))
-                    return
                 try:
                     enc = _encoder()
                     rr = _reranker()
@@ -1460,9 +1453,6 @@ def build_app(
                 method = (qs.get("method") or ["iqr"])[0].strip() or "iqr"
                 substrate = (qs.get("substrate") or [""])[0].strip() or None
                 fidelity = (qs.get("fidelity") or [""])[0].strip() or None
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_prior(template, method=method))
-                    return
                 try:
                     f0 = _parse_float((qs.get("f0") or [""])[0])
                     top = max(1, min(int((qs.get("top") or ["5"])[0]), 50))
@@ -1502,9 +1492,6 @@ def build_app(
                     band = _parse_band((qs.get("band") or [""])[0])
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_diagnose(q, template))
                     return
                 # ONNX init and synonym loading outside SQLite lock.
                 try:
@@ -1548,9 +1535,6 @@ def build_app(
                 method = (qs.get("method") or ["iqr"])[0].strip() or "iqr"
                 substrate = (qs.get("substrate") or [""])[0].strip() or None
                 fidelity = (qs.get("fidelity") or [""])[0].strip() or None
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_prior_spec(template, method=method))
-                    return
                 try:
                     f0 = _parse_float((qs.get("f0") or [""])[0])
                     seeds = max(0, min(int((qs.get("seeds") or ["3"])[0]), 20))
@@ -1579,9 +1563,6 @@ def build_app(
                 raw_ids = list(qs.get("id", []))
                 for csv_ids in qs.get("ids", []):
                     raw_ids.extend(part.strip() for part in csv_ids.split(",") if part.strip())
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_compare(raw_ids))
-                    return
                 try:
                     with lock:
                         res = compare_design_assets(store, raw_ids)
@@ -1596,9 +1577,6 @@ def build_app(
                 substrate = (qs.get("substrate") or [""])[0].strip() or None
                 template = (qs.get("template") or [""])[0].strip() or None
                 fidelity = (qs.get("fidelity") or [""])[0].strip() or None
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_find())
-                    return
                 try:
                     f0 = _parse_float((qs.get("f0") or [""])[0])
                     s11_max = _parse_float((qs.get("s11_max") or [""])[0])
@@ -1631,10 +1609,6 @@ def build_app(
                 asset_id = (qs.get("id") or [""])[0].strip()
                 if not asset_id:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "id parameter is required"})
-                    return
-                if _is_empty():
-                    status, payload = demo_fallback.demo_curve_payload(asset_id)
-                    self._send_json(status, payload)
                     return
                 try:
                     status, payload = _curve_payload(store, lock, config, asset_id)
@@ -1676,9 +1650,6 @@ def build_app(
                 if len({name for name, _direction in objectives}) != len(objectives):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "the same metric was given twice"})
                     return
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_pareto(template, objectives))
-                    return
                 allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
                 raw_limit = (qs.get("limit") or [""])[0].strip()
                 try:
@@ -1704,9 +1675,6 @@ def build_app(
                 if not template:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
                     return
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_pareto_metrics(template))
-                    return
                 allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
                 with lock:
                     res = _pareto_metrics(store, template, allow_fake=allow_fake)
@@ -1725,9 +1693,6 @@ def build_app(
                     max_chars = max(500, min(int((qs.get("max_chars") or ["12000"])[0]), 60000))
                 except ValueError:
                     max_chars = 12000
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_worked_case(template))
-                    return
                 try:
                     with lock:
                         card = build_worked_case(
@@ -1752,9 +1717,6 @@ def build_app(
                 band = (qs.get("band") or [""])[0].strip() or None
                 substrate = (qs.get("substrate") or [""])[0].strip() or None
                 real_only = _parse_bool((qs.get("real_only") or [""])[0])
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_acceleration_plan(template))
-                    return
                 try:
                     with lock:
                         plan = build_acceleration_plan(
@@ -1789,9 +1751,6 @@ def build_app(
                         {"error": "provide at least one numeric parameter via params={...} or query flags"},
                     )
                     return
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_nearest_eval(template, params, k=k))
-                    return
                 try:
                     with lock:
                         res = nearest_eval_lookup(
@@ -1818,10 +1777,6 @@ def build_app(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                if _is_empty():
-                    status, payload = demo_fallback.demo_waveform_features(asset_id)
-                    self._send_json(status, payload)
-                    return
                 status, payload = _waveform_features_payload(store, lock, config, asset_id, band=band)
                 self._send_json(status, payload)
                 return
@@ -1837,9 +1792,6 @@ def build_app(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_compare_curves(id_a, id_b, band_ghz=band))
-                    return
                 status, payload = _compare_curves_payload(store, lock, config, id_a, id_b, band_ghz=band)
                 self._send_json(status, payload)
                 return
@@ -1853,9 +1805,6 @@ def build_app(
                 substrate = (qs.get("substrate") or [""])[0].strip() or None
                 real_only = _parse_bool((qs.get("real_only") or [""])[0])
                 allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_jacobian(template))
-                    return
                 try:
                     with lock:
                         res = jacobian_mod.build_empirical_jacobian(
@@ -1872,23 +1821,6 @@ def build_app(
                 self._send_json(HTTPStatus.OK, res)
                 return
 
-            if path == "/api/consolidate":
-                template = (qs.get("template") or [""])[0].strip() or None
-                allow_fake = (qs.get("allow_fake") or ["false"])[0].strip().lower() in (
-                    "1", "true", "yes", "on"
-                )
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_consolidate(template))
-                    return
-                with lock:
-                    if template:
-                        res = consolidate_mod.consolidate_template(
-                            store, template, allow_fake=allow_fake
-                        )
-                    else:
-                        res = consolidate_mod.consolidate_library(store, allow_fake=allow_fake)
-                self._send_json(HTTPStatus.OK, res)
-                return
 
             if path.startswith("/api/graph/"):
                 aid = unquote(path[len("/api/graph/") :]).strip()
@@ -1901,12 +1833,8 @@ def build_app(
                 except ValueError:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "hops and limit must be integers"})
                     return
-                if _is_empty():
-                    status, payload = demo_fallback.demo_graph(aid, hops=hops)
-                    self._send_json(status, payload)
-                    return
                 with lock:
-                    from ..causal_graph import nda_asset_ids, nda_note_ids
+                    from ..nda import nda_asset_ids, nda_note_ids
 
                     nda_blocked = nda_asset_ids(store)
                     if aid.startswith("note:"):
@@ -1946,17 +1874,6 @@ def build_app(
                 if h_mm is not None and h_mm <= 0:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "h_mm must be a positive finite number"})
                     return
-                if _is_empty():
-                    self._send_json(
-                        HTTPStatus.OK,
-                        demo_fallback.demo_dimensionless(
-                            template=template,
-                            f0_ghz=f0_ghz,
-                            er=er,
-                            h_mm=h_mm,
-                        ),
-                    )
-                    return
                 try:
                     with lock:
                         res = dimensionless_mod.search_dimensionless_analogs(
@@ -1980,9 +1897,6 @@ def build_app(
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
                     return
                 allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_fidelity_bias(template))
-                    return
                 try:
                     with lock:
                         res = fidelity_bias_mod.build_fidelity_bias_profile(
@@ -1996,57 +1910,9 @@ def build_app(
                 self._send_json(HTTPStatus.OK, res)
                 return
 
-            if path == "/api/hypergraph/impact":
-                template = (qs.get("template") or [""])[0].strip()
-                if not template:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
-                    return
-                from_sub = (qs.get("from_substrate") or [""])[0].strip() or None
-                to_sub = (qs.get("to_substrate") or [""])[0].strip() or None
-                from_band = (qs.get("from_band") or [""])[0].strip() or None
-                to_band = (qs.get("to_band") or [""])[0].strip() or None
-                from_solver = (qs.get("from_solver") or [""])[0].strip() or None
-                to_solver = (qs.get("to_solver") or [""])[0].strip() or None
-                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                if _is_empty():
-                    self._send_json(
-                        HTTPStatus.OK,
-                        demo_fallback.demo_hypergraph_impact(
-                            template,
-                            from_substrate=from_sub,
-                            to_substrate=to_sub,
-                            from_band=from_band,
-                            to_band=to_band,
-                            from_solver=from_solver,
-                            to_solver=to_solver,
-                        ),
-                    )
-                    return
-                try:
-                    with lock:
-                        res = hypergraph_mod.counterfactual_impact(
-                            store,
-                            template,
-                            from_substrate=from_sub,
-                            to_substrate=to_sub,
-                            from_band=from_band,
-                            to_band=to_band,
-                            from_solver=from_solver,
-                            to_solver=to_solver,
-                            allow_fake=allow_fake,
-                        )
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, res)
-                return
 
             if path == "/api/antenna-patterns":
                 asset_id = (qs.get("asset_id") or [""])[0].strip() or None
-                if _is_empty():
-                    status, payload = demo_fallback.demo_antenna_patterns(asset_id)
-                    self._send_json(status, payload)
-                    return
                 status, payload = _antenna_patterns_payload(store, lock, asset_id)
                 self._send_json(status, payload)
                 return
@@ -2059,8 +1925,6 @@ def build_app(
                     telemetry=telemetry,
                     reader_pool=reader_pool,
                 )
-                if _is_empty():
-                    stats = demo_fallback.demo_perf_stats(stats)
                 self._send_json(HTTPStatus.OK, stats)
                 return
 
@@ -2106,19 +1970,6 @@ def build_app(
                         return
                 elif f_max < f_min:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "f_max must be >= f_min"})
-                    return
-                if _is_empty():
-                    self._send_json(
-                        HTTPStatus.OK,
-                        demo_fallback.demo_wave_search(
-                            f_min_ghz=f_min if f_min is not None else 0.0,
-                            f_max_ghz=f_max if f_max is not None else 0.0,
-                            s11_max_db=s11_max,
-                            s21_min_db=s21_min,
-                            n_ports=n_ports,
-                            scale_invariant=scale_invariant,
-                        ),
-                    )
                     return
                 try:
                     with lock:
@@ -2183,7 +2034,8 @@ def build_app(
                         "default_on": default_on,
                         "default_off": default_off,
                         "enabled_count": enabled_count,
-                        "demo_fallback": _is_empty(),
+                        "demo_fallback": False,
+                        "empty": _is_empty(),
                     },
                 )
                 return
@@ -2198,9 +2050,6 @@ def build_app(
                     limit = max(1, min(int((qs.get("limit") or ["12"])[0]), 50))
                 except ValueError:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
-                    return
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_search_explain(q))
                     return
                 try:
                     enc = _encoder() if mode != "word" else None
@@ -2231,26 +2080,6 @@ def build_app(
                 self._send_json(HTTPStatus.OK, res)
                 return
 
-            if path == "/api/tree":
-                q = (qs.get("q") or [""])[0].strip()
-                try:
-                    max_depth = max(1, min(int((qs.get("max_depth") or ["3"])[0]), 6))
-                    limit_files = max(1, min(int((qs.get("limit_files") or ["12"])[0]), 50))
-                except ValueError:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "max_depth and limit_files must be integers"})
-                    return
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_tree(q, max_depth=max_depth))
-                    return
-                with lock:
-                    res = browse_tree(
-                        store,
-                        path_query=q or None,
-                        max_depth=max_depth,
-                        limit_files=limit_files,
-                    )
-                self._send_json(HTTPStatus.OK, res)
-                return
 
             if path == "/api/failure-radar":
                 template = (qs.get("template") or [""])[0].strip() or None
@@ -2259,9 +2088,6 @@ def build_app(
                     max_clusters = max(1, min(int((qs.get("max_clusters") or ["10"])[0]), 50))
                 except ValueError:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "max_clusters must be an integer"})
-                    return
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_failure_radar(template))
                     return
                 with lock:
                     res = build_failure_radar(
@@ -2300,15 +2126,6 @@ def build_app(
                     target_features["s21_pass_db"] = s21_pass
                 if not target_features:
                     target_features = {"fbw_10db_pct": 12.0, "q_loaded": 8.3, "er": 3.55}
-                if _is_empty():
-                    self._send_json(
-                        HTTPStatus.OK,
-                        demo_fallback.demo_em_manifold(
-                            target_features=target_features,
-                            exclude_template=exclude_template,
-                        ),
-                    )
-                    return
                 with lock:
                     res = search_em_manifold(
                         store,
@@ -2331,9 +2148,6 @@ def build_app(
                 except ValueError:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "top and sparse_threshold must be integers"})
                     return
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_knowledge_gap(template))
-                    return
                 with lock:
                     res = analyze_knowledge_gaps(
                         store,
@@ -2355,16 +2169,6 @@ def build_app(
                     limit = max(1, min(int((qs.get("limit") or ["60"])[0]), 200))
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                if _is_empty():
-                    self._send_json(
-                        HTTPStatus.OK,
-                        demo_fallback.demo_lineage(
-                            raw_template or demo_fallback.DEMO_TEMPLATE,
-                            delta_key=delta_key,
-                            delta_val=delta_val,
-                        ),
-                    )
                     return
                 if not raw_template:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
@@ -2404,12 +2208,12 @@ def build_app(
                 return
 
             if path == "/api/dossier":
-                template = (qs.get("template") or [""])[0].strip() or demo_fallback.DEMO_TEMPLATE
+                template = (qs.get("template") or [""])[0].strip()
+                if not template:
+                    self._send_json(HTTPStatus.OK, demo_fallback.empty_library_payload(template=""))
+                    return
                 run_id = (qs.get("run_id") or [""])[0].strip() or None
                 allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_dossier(template))
-                    return
                 try:
                     with lock:
                         res = build_auto_dossier(
@@ -2430,9 +2234,6 @@ def build_app(
                 template = (qs.get("template") or [""])[0].strip()
                 band = (qs.get("band") or [""])[0].strip()
                 include_resolved = _parse_bool((qs.get("include_resolved") or [""])[0])
-                if _is_empty():
-                    self._send_json(HTTPStatus.OK, demo_fallback.demo_note_conflicts(template or None))
-                    return
                 with lock:
                     res = detect_note_conflicts(
                         store,
@@ -2461,17 +2262,6 @@ def build_app(
                     top_k = max(1, min(int((qs.get("top_k") or ["10"])[0]), 50))
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                if _is_empty():
-                    self._send_json(
-                        HTTPStatus.OK,
-                        demo_fallback.demo_robustness(
-                            template,
-                            metric=metric,
-                            radius_pct=radius_pct,
-                            top_k=top_k,
-                        ),
-                    )
                     return
                 from ..robustness import compute_robustness_atlas
 
@@ -2504,10 +2294,6 @@ def build_app(
                         HTTPStatus.BAD_REQUEST,
                         {"error": f"invalid port_map: {port_map!r} (expected '12_34' or '13_24')"},
                     )
-                    return
-                if _is_empty():
-                    code, payload = demo_fallback.demo_sparam_hygiene(asset_id)
-                    self._send_json(code, payload)
                     return
                 from ..sparam_hygiene import (
                     _is_touchstone_ext,
@@ -2597,12 +2383,6 @@ def build_app(
                 for chunk in qs.get("metrics", []):
                     raw_metrics.extend(part.strip() for part in chunk.split(",") if part.strip())
                 metrics_arg = raw_metrics or None
-                if _is_empty():
-                    self._send_json(
-                        HTTPStatus.OK,
-                        demo_fallback.demo_compare_parts(raw_names, metrics=metrics_arg),
-                    )
-                    return
                 try:
                     from ..datasheet_compare import compare_parts
 
@@ -2629,12 +2409,6 @@ def build_app(
                 except ValueError:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
                     return
-                if _is_empty():
-                    self._send_json(
-                        HTTPStatus.OK,
-                        demo_fallback.demo_convergence(solver=solver),
-                    )
-                    return
                 try:
                     from ..solver_convergence import analyze_library_convergence
 
@@ -2648,76 +2422,6 @@ def build_app(
                 self._send_json(HTTPStatus.OK, res)
                 return
 
-            if path == "/api/trajectories/preview":
-                fmt = (qs.get("format") or ["sft"])[0].strip().lower() or "sft"
-                if fmt not in ("sft", "dpo"):
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST,
-                        {"error": f"invalid format: {fmt!r} (expected 'sft' or 'dpo')"},
-                    )
-                    return
-                verified_only = True
-                if "verified_only" in qs:
-                    verified_only = _parse_bool((qs.get("verified_only") or ["1"])[0])
-                template = (qs.get("template") or [""])[0].strip() or None
-                try:
-                    limit = max(1, min(int((qs.get("limit") or ["10"])[0]), 50))
-                except ValueError:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
-                    return
-                include_notes = True
-                if "include_notes" in qs:
-                    include_notes = _parse_bool((qs.get("include_notes") or ["1"])[0])
-                dedupe = True
-                if "dedupe" in qs:
-                    dedupe = _parse_bool((qs.get("dedupe") or ["1"])[0])
-                stratify_dpo = True
-                if "stratify_dpo" in qs:
-                    stratify_dpo = _parse_bool((qs.get("stratify_dpo") or ["1"])[0])
-                if _is_empty():
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {
-                            "format": fmt,
-                            "verified_only": verified_only,
-                            "template": template,
-                            "dedupe": dedupe,
-                            "stratify_dpo": stratify_dpo,
-                            "emitted": 0,
-                            "records": [],
-                            "candidates_scanned": 0,
-                            "excluded_nda": 0,
-                            "excluded_unverified": 0,
-                            "excluded_refuted": 0,
-                            "deduped_count": 0,
-                            "failure_mode_counts": {},
-                            "derived": True,
-                            "not_a_solver_result": True,
-                        },
-                    )
-                    return
-                try:
-                    from ..trajectory_export import TrajectoryExportRefused, preview_trajectories
-
-                    with lock:
-                        res = preview_trajectories(
-                            store,
-                            format=fmt,
-                            verified_only=verified_only,
-                            template=template,
-                            limit=limit,
-                            include_notes=include_notes,
-                            dedupe=dedupe,
-                            stratify_dpo=stratify_dpo,
-                        )
-                except TrajectoryExportRefused as exc:
-                    self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
-                    return
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, _sanitize_json(res))
-                return
 
             if path == "/api/causal/graph":
                 tpl = (qs.get("template") or [""])[0].strip() or None
@@ -2726,68 +2430,6 @@ def build_app(
                     limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 50))
                 except ValueError:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
-                    return
-                if _is_empty():
-                    demo_edges = [
-                        {
-                            "symptom_code": "s11_high_freq_shift",
-                            "template": tpl or "wilkinson_power_divider",
-                            "action_key": "lengthen_arm",
-                            "delta_params": {"arm_len_mm": 0.6},
-                            "n_validated": 6,
-                            "n_refuted": 0,
-                            "n_total": 6,
-                            "success_rate": 1.0,
-                            "wilson_lcb": 0.6097,
-                            "median_margin_gain_db": 4.8,
-                            "source_asset_ids": ["demo-run-01"],
-                            "receipt_ids": ["demo-cr-01"],
-                            "edge_sources": ["causal_receipt"],
-                        },
-                        {
-                            "symptom_code": "poor_isolation",
-                            "template": tpl or "wilkinson_power_divider",
-                            "action_key": "tune_r_iso",
-                            "delta_params": {"r_iso_ohm": 10.0},
-                            "n_validated": 4,
-                            "n_refuted": 1,
-                            "n_total": 5,
-                            "success_rate": 0.8,
-                            "wilson_lcb": 0.3755,
-                            "median_margin_gain_db": 3.1,
-                            "source_asset_ids": ["demo-run-02"],
-                            "receipt_ids": ["demo-cr-02"],
-                            "edge_sources": ["outcome_receipt"],
-                        },
-                        {
-                            "symptom_code": "s11_high_freq_shift",
-                            "template": tpl or "wilkinson_power_divider",
-                            "action_key": "shorten_arm",
-                            "delta_params": {"arm_len_mm": -0.5},
-                            "n_validated": 1,
-                            "n_refuted": 3,
-                            "n_total": 4,
-                            "success_rate": 0.25,
-                            "wilson_lcb": 0.0456,
-                            "median_margin_gain_db": -1.8,
-                            "source_asset_ids": ["demo-run-03"],
-                            "receipt_ids": ["demo-cr-03"],
-                            "edge_sources": ["outcome_receipt"],
-                        },
-                    ]
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {
-                            "schema": "dkb.causal_graph.v1",
-                            "demo": True,
-                            "n_edges": len(demo_edges),
-                            "n_nda_excluded_assets": 0,
-                            "edges": demo_edges[:limit],
-                            "derived": True,
-                            "not_a_solver_result": True,
-                            "is_health_verdict": False,
-                        },
-                    )
                     return
                 from ..causal_graph import build_causal_remediation_graph
 
@@ -2893,9 +2535,6 @@ def build_app(
                     {"error": "expected a JSON list or {'citations': [...]}"},
                 )
                 return
-            if _is_empty():
-                self._send_json(HTTPStatus.OK, demo_fallback.demo_verify(claims))
-                return
             with lock:
                 report = verify_answer_citations(store, claims)
             self._send_json(HTTPStatus.OK, report)
@@ -2977,9 +2616,6 @@ def build_app(
                     clean_masks.append({"f_min": f_min, "f_max": f_max, "s11_max": s11_max})
             if not clean_points and not clean_masks:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "provide non-empty points or masks"})
-                return
-            if _is_empty():
-                self._send_json(HTTPStatus.OK, demo_fallback.demo_sketch_search(clean_points, clean_masks))
                 return
             limit = 20
             raw_limit = payload.get("limit")
@@ -3068,8 +2704,8 @@ def build_app(
         def _handle_rfpack_inspect(self) -> None:
             import base64
 
-            from ..causal_graph import nda_root_names
             from ..family_exchange import inspect_rfpack, inspect_rfpack_bytes
+            from ..nda import nda_root_names
 
             try:
                 length = int(self.headers.get("Content-Length") or "0")

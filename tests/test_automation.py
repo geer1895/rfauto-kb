@@ -108,4 +108,4 @@ def test_powershell_post_run_hook_runs_watch_once_on_temp_library(tmp_path: Path
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
-    assert isinstance(payload, list) and payload[0]["scanned"][0]["ok"] == 1
+    assert isinstance(payload, list) and len(payload) == 1 and payload[0]["status"] == "ok"
