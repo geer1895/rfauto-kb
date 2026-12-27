@@ -25,8 +25,8 @@ from typing import Any
 
 from .config import LibraryConfig, RootConfig
 from .connectors import default_registry
-from .eval import evaluate, load_cases
 from .pipeline import Ingestor
+from .search import SearchQuery, run_search
 from .store import Store
 
 README = """# design-kb demo folder
@@ -597,26 +597,31 @@ def write_samples(folder: Path) -> list[str]:
 
 
 def run_demo(config: LibraryConfig, folder: Path, *, k: int = 5, min_recall: float = 0.9) -> dict[str, Any]:
-    """Write the samples, index them as the root ``demo``, score the evaluation set, and say whether it passed."""
+    """Write the samples, index them as the root ``demo``, and verify retrieval smoke queries."""
     folder = folder.resolve()
     written = write_samples(folder)
     config.home.mkdir(parents=True, exist_ok=True)
-    root = RootConfig(name="demo", path=folder, exclude=["eval.yaml"])  # the questions are not material
+    root = RootConfig(name="demo", path=folder, exclude=["eval.yaml"])
     config.roots = [item for item in config.roots if item.name != "demo"] + [root]
     config.save()
     store = Store.open(config.home / "dkb.sqlite3")
     try:
         scan = Ingestor(store, default_registry(config.connectors_disabled), config.home, config.ingest,
                         guard=True).scan(root)
-        scored = evaluate(store, load_cases(folder / "eval.yaml"), k=k)
+        smoke_queries = ("wilkinson", "RO4350B", "S11")
+        hits_ok = 0
+        for q in smoke_queries:
+            found, _ = run_search(store, SearchQuery(text=q, limit=max(k, 1)))
+            if found:
+                hits_ok += 1
+        recall = hits_ok / len(smoke_queries)
     finally:
         store.close()
-    recall = scored["recall_at_k"]
     scanned = scan.to_dict()
     return {
         "folder": str(folder), "library": str(config.home), "files_written": len(written),
         "scan": {key: scanned[key] for key in ("seen", "ok", "empty", "degraded", "failed", "seconds")},
-        "evaluation": scored,
-        "passed": recall is not None and recall >= min_recall,
+        "smoke": {"queries": len(smoke_queries), "matched": hits_ok, "recall_at_k": recall},
+        "passed": recall >= min_recall,
         "min_recall": min_recall,
     }

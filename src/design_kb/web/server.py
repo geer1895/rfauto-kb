@@ -1,13 +1,13 @@
-"""Read-only local loopback HTTP server for the Loop Bench v7.0 web workbench."""
+"""Read-only local loopback HTTP server for the Loop Bench 0.12.0 web workbench."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import math
-import os
 import re
 import shutil
+import socket
 import sqlite3
 import threading
 import time
@@ -18,25 +18,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import dimensionless as dimensionless_mod
-from .. import fidelity_bias as fidelity_bias_mod
 from .. import finder as finder_mod
 from .. import graph as graph_mod
-from .. import jacobian as jacobian_mod
 from .. import waveform_features as wf_mod
-from ..acceleration import build_acceleration_plan, nearest_eval_lookup
-from ..bitemporal import detect_note_conflicts
 from ..config import LibraryConfig
 from ..connectors.sparam_file import read_curve
 from ..context import context_pack
-from ..dossier import build_auto_dossier
-from ..em_manifold import search_em_manifold
-from ..failure_radar import build_failure_radar
 from ..features import list_features
-from ..knowledge_gap import analyze_knowledge_gaps
-from ..lineage import build_design_lineage, what_if_preview
 from ..pareto import _drop_unrecorded_cost, _gather_points, compute_pareto_front
-from ..prior_export import parse_bound_flag
+from ..priors import parse_bound_flag
 from ..search import SearchQuery, explain_search
 from ..service import (
     compare_design_assets,
@@ -52,7 +42,6 @@ from ..store import Store
 from ..synonyms import load_library_synonyms
 from ..vectors import encoder_cached, reranker_cached
 from ..waveforms import search_by_curve, search_by_mask
-from ..worked_case import build_worked_case
 from . import demo_fallback
 
 MAX_POST_BYTES = 16 * 1024 * 1024  # 16 MiB hard cap on POST bodies
@@ -1046,7 +1035,6 @@ def _perf_stats_payload(
         "design_facets",
         "waveform_signatures",
         "waveform_features",
-        "hyperedges",
         "inference_cache",
         "asset_edges",
         "asset_duplicates",
@@ -1139,7 +1127,7 @@ def build_app(
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Cache-Control", "no-store")
 
-        def _drain_or_close(self, max_bytes: int = 65536) -> None:
+        def _drain_or_close(self, max_bytes: int = 262144) -> None:
             raw_len = self.headers.get("Content-Length")
             try:
                 length = int(raw_len) if raw_len is not None else 0
@@ -1154,6 +1142,35 @@ def build_app(
             elif length > max_bytes:
                 self.close_connection = True
 
+        def _send_error_and_drain(self, status: HTTPStatus, payload: dict[str, Any], max_drain: int = 262144) -> None:
+            """Send 400/413 cleanly on Windows without triggering TCP RST ([WinError 10053])."""
+            self.close_connection = True
+            self._send_json(status, payload)
+            try:
+                self.wfile.flush()
+            except OSError:
+                pass
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            try:
+                raw_len = self.headers.get("Content-Length")
+                remaining = int(raw_len) if raw_len is not None else 0
+            except ValueError:
+                remaining = 0
+            if remaining > 0:
+                to_drain = min(remaining, max_drain)
+                try:
+                    self.connection.settimeout(0.2)
+                    while to_drain > 0:
+                        chunk = self.rfile.read(min(to_drain, 65536))
+                        if not chunk:
+                            break
+                        to_drain -= len(chunk)
+                except OSError:
+                    pass
+
         def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -1163,6 +1180,7 @@ def build_app(
             self._security_headers()
             self.end_headers()
             self.wfile.write(body)
+            self.wfile.flush()
 
         def _send_json(self, status: int, payload: Any) -> None:
             clean = _sanitize_json(payload)
@@ -1681,91 +1699,6 @@ def build_app(
                 self._send_json(HTTPStatus.OK, res)
                 return
 
-            if path == "/api/case":
-                template = (qs.get("template") or [""])[0].strip()
-                if not template:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
-                    return
-                band = (qs.get("band") or [""])[0].strip() or None
-                substrate = (qs.get("substrate") or [""])[0].strip() or None
-                real_only = _parse_bool((qs.get("real_only") or [""])[0])
-                try:
-                    max_chars = max(500, min(int((qs.get("max_chars") or ["12000"])[0]), 60000))
-                except ValueError:
-                    max_chars = 12000
-                try:
-                    with lock:
-                        card = build_worked_case(
-                            store,
-                            template,
-                            band=band,
-                            substrate=substrate,
-                            real_solver_only=real_only,
-                            max_chars=max_chars,
-                        )
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, card)
-                return
-
-            if path == "/api/accelerate":
-                template = (qs.get("template") or [""])[0].strip()
-                if not template:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
-                    return
-                band = (qs.get("band") or [""])[0].strip() or None
-                substrate = (qs.get("substrate") or [""])[0].strip() or None
-                real_only = _parse_bool((qs.get("real_only") or [""])[0])
-                try:
-                    with lock:
-                        plan = build_acceleration_plan(
-                            store,
-                            template,
-                            band=band,
-                            substrate=substrate,
-                            real_solver_only=real_only,
-                        )
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, plan)
-                return
-
-            if path == "/api/nearest-eval":
-                template = (qs.get("template") or [""])[0].strip()
-                if not template:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
-                    return
-                band = (qs.get("band") or [""])[0].strip() or None
-                substrate = (qs.get("substrate") or [""])[0].strip() or None
-                try:
-                    k = max(1, min(int((qs.get("k") or ["5"])[0]), 50))
-                    params = _parse_nearest_params(qs)
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                if not params:
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST,
-                        {"error": "provide at least one numeric parameter via params={...} or query flags"},
-                    )
-                    return
-                try:
-                    with lock:
-                        res = nearest_eval_lookup(
-                            store,
-                            template,
-                            params,
-                            band=band,
-                            substrate=substrate,
-                            k=k,
-                        )
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, res)
-                return
 
             if path == "/api/waveform-features":
                 asset_id = (qs.get("asset_id") or qs.get("id") or [""])[0].strip()
@@ -1794,31 +1727,6 @@ def build_app(
                     return
                 status, payload = _compare_curves_payload(store, lock, config, id_a, id_b, band_ghz=band)
                 self._send_json(status, payload)
-                return
-
-            if path == "/api/jacobian":
-                template = (qs.get("template") or [""])[0].strip()
-                if not template:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
-                    return
-                band = (qs.get("band") or [""])[0].strip() or None
-                substrate = (qs.get("substrate") or [""])[0].strip() or None
-                real_only = _parse_bool((qs.get("real_only") or [""])[0])
-                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                try:
-                    with lock:
-                        res = jacobian_mod.build_empirical_jacobian(
-                            store,
-                            template,
-                            band=band,
-                            substrate=substrate,
-                            real_solver_only=real_only,
-                            allow_fake=allow_fake,
-                        )
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, res)
                 return
 
 
@@ -1852,62 +1760,6 @@ def build_app(
                     "derived": True,
                 })
                 self._send_json(HTTPStatus.OK, sub)
-                return
-
-            if path == "/api/dimensionless":
-                template = (qs.get("template") or [""])[0].strip() or None
-                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                try:
-                    f0_ghz = _parse_float((qs.get("f0_ghz") or [""])[0])
-                    er = _parse_float((qs.get("er") or [""])[0])
-                    h_mm = _parse_float((qs.get("h_mm") or [""])[0])
-                    k = max(1, min(int((qs.get("k") or ["8"])[0]), 50))
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                if f0_ghz is None or f0_ghz <= 0:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "f0_ghz must be a positive finite number"})
-                    return
-                if er is None or er <= 0:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "er must be a positive finite number"})
-                    return
-                if h_mm is not None and h_mm <= 0:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "h_mm must be a positive finite number"})
-                    return
-                try:
-                    with lock:
-                        res = dimensionless_mod.search_dimensionless_analogs(
-                            store,
-                            template=template,
-                            target_f0_ghz=f0_ghz,
-                            target_er=er,
-                            target_h_mm=h_mm,
-                            top_k=k,
-                            allow_fake=allow_fake,
-                        )
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, res)
-                return
-
-            if path == "/api/fidelity-bias":
-                template = (qs.get("template") or [""])[0].strip()
-                if not template:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
-                    return
-                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                try:
-                    with lock:
-                        res = fidelity_bias_mod.build_fidelity_bias_profile(
-                            store,
-                            template,
-                            allow_fake=allow_fake,
-                        )
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, res)
                 return
 
 
@@ -2081,321 +1933,6 @@ def build_app(
                 return
 
 
-            if path == "/api/failure-radar":
-                template = (qs.get("template") or [""])[0].strip() or None
-                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                try:
-                    max_clusters = max(1, min(int((qs.get("max_clusters") or ["10"])[0]), 50))
-                except ValueError:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "max_clusters must be an integer"})
-                    return
-                with lock:
-                    res = build_failure_radar(
-                        store,
-                        template=template,
-                        max_clusters=max_clusters,
-                        allow_fake=allow_fake,
-                    )
-                self._send_json(HTTPStatus.OK, res)
-                return
-
-            if path == "/api/em-manifold":
-                exclude_template = (qs.get("exclude_template") or [""])[0].strip() or None
-                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                try:
-                    fbw = _parse_float((qs.get("fbw") or [""])[0])
-                    q_val = _parse_float((qs.get("q") or [""])[0])
-                    er = _parse_float((qs.get("er") or [""])[0])
-                    s11_min = _parse_float((qs.get("s11_min_db") or [""])[0])
-                    s21_pass = _parse_float((qs.get("s21_pass_db") or [""])[0])
-                    top_k = max(1, min(int((qs.get("top_k") or ["10"])[0]), 50))
-                    min_dims = max(1, min(int((qs.get("min_shared_dims") or ["2"])[0]), 9))
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                target_features: dict[str, float] = {}
-                if fbw is not None:
-                    target_features["fbw_10db_pct"] = fbw
-                if q_val is not None:
-                    target_features["q_loaded"] = q_val
-                if er is not None:
-                    target_features["er"] = er
-                if s11_min is not None:
-                    target_features["s11_min_db"] = s11_min
-                if s21_pass is not None:
-                    target_features["s21_pass_db"] = s21_pass
-                if not target_features:
-                    target_features = {"fbw_10db_pct": 12.0, "q_loaded": 8.3, "er": 3.55}
-                with lock:
-                    res = search_em_manifold(
-                        store,
-                        target_features=target_features,
-                        exclude_template=exclude_template,
-                        top_k=top_k,
-                        min_shared_dims=min_dims,
-                        allow_fake=allow_fake,
-                        allow_rebuild=False,
-                    )
-                self._send_json(HTTPStatus.OK, res)
-                return
-
-            if path == "/api/knowledge-gap":
-                template = (qs.get("template") or [""])[0].strip() or None
-                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                try:
-                    top_rec = max(1, min(int((qs.get("top") or ["8"])[0]), 30))
-                    sparse_th = max(1, min(int((qs.get("sparse_threshold") or ["5"])[0]), 100))
-                except ValueError:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "top and sparse_threshold must be integers"})
-                    return
-                with lock:
-                    res = analyze_knowledge_gaps(
-                        store,
-                        template=template,
-                        allow_fake=allow_fake,
-                        top_recommendations=top_rec,
-                        sparse_threshold=sparse_th,
-                    )
-                self._send_json(HTTPStatus.OK, res)
-                return
-
-            if path == "/api/lineage":
-                raw_template = (qs.get("template") or [""])[0].strip()
-                run_id = (qs.get("run_id") or [""])[0].strip() or None
-                delta_key = (qs.get("delta_key") or [""])[0].strip() or None
-                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                try:
-                    delta_val = _parse_float((qs.get("delta_val") or [""])[0])
-                    limit = max(1, min(int((qs.get("limit") or ["60"])[0]), 200))
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                if not raw_template:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "template parameter is required"})
-                    return
-                template = raw_template
-                try:
-                    with lock:
-                        res = build_design_lineage(
-                            store,
-                            template,
-                            run_id=run_id,
-                            limit=limit,
-                            allow_fake=allow_fake,
-                        )
-                        if delta_key and delta_val is not None:
-                            base_params: dict[str, float] = {}
-                            for ms in reversed(res.get("milestones") or []):
-                                raw_p = ms.get("params")
-                                if isinstance(raw_p, dict) and raw_p:
-                                    for pk, pv in raw_p.items():
-                                        if isinstance(pv, (int, float)) and not isinstance(pv, bool) and math.isfinite(float(pv)):
-                                            base_params[str(pk)] = float(pv)
-                                    if base_params:
-                                        break
-                            if base_params:
-                                res["what_if"] = what_if_preview(
-                                    store,
-                                    template,
-                                    base_params=base_params,
-                                    deltas={delta_key: delta_val},
-                                    allow_fake=allow_fake,
-                                )
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, res)
-                return
-
-            if path == "/api/dossier":
-                template = (qs.get("template") or [""])[0].strip()
-                if not template:
-                    self._send_json(HTTPStatus.OK, demo_fallback.empty_library_payload(template=""))
-                    return
-                run_id = (qs.get("run_id") or [""])[0].strip() or None
-                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                try:
-                    with lock:
-                        res = build_auto_dossier(
-                            store,
-                            template,
-                            run_id=run_id,
-                            include_latex=True,
-                            include_svg=False,
-                            allow_fake=allow_fake,
-                        )
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, res)
-                return
-
-            if path == "/api/note-conflicts":
-                template = (qs.get("template") or [""])[0].strip()
-                band = (qs.get("band") or [""])[0].strip()
-                include_resolved = _parse_bool((qs.get("include_resolved") or [""])[0])
-                with lock:
-                    res = detect_note_conflicts(
-                        store,
-                        template=template,
-                        band=band,
-                        include_resolved=include_resolved,
-                    )
-                self._send_json(HTTPStatus.OK, res)
-                return
-
-            if path == "/api/robustness":
-                template = (qs.get("template") or [""])[0].strip()
-                if not template:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "query parameter template is required"})
-                    return
-                metric = (qs.get("metric") or ["s11_max_db"])[0].strip() or "s11_max_db"
-                if not _SAFE_METRIC_RE.match(metric):
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"invalid metric identifier: {metric!r}"})
-                    return
-                allow_fake = _parse_bool((qs.get("allow_fake") or [""])[0])
-                try:
-                    raw_radius = _parse_float((qs.get("radius_pct") or [""])[0])
-                    radius_pct = 0.08 if raw_radius is None else raw_radius
-                    if radius_pct <= 0.0 or radius_pct > 5.0:
-                        raise ValueError("radius_pct must be in (0, 5.0]")
-                    top_k = max(1, min(int((qs.get("top_k") or ["10"])[0]), 50))
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                from ..robustness import compute_robustness_atlas
-
-                with lock:
-                    res = compute_robustness_atlas(
-                        store,
-                        template=template,
-                        metric=metric,
-                        radius_pct=radius_pct,
-                        top_k=top_k,
-                        allow_fake=allow_fake,
-                    )
-                self._send_json(HTTPStatus.OK, res)
-                return
-
-            if path == "/api/sparam-hygiene":
-                if "path" in qs or "file" in qs:
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST,
-                        {"error": "arbitrary filesystem paths are not allowed; pass asset_id only"},
-                    )
-                    return
-                asset_id = (qs.get("asset_id") or [""])[0].strip()
-                if not asset_id:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "query parameter asset_id is required"})
-                    return
-                port_map = (qs.get("port_map") or ["12_34"])[0].strip() or "12_34"
-                if port_map not in ("12_34", "13_24"):
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST,
-                        {"error": f"invalid port_map: {port_map!r} (expected '12_34' or '13_24')"},
-                    )
-                    return
-                from ..sparam_hygiene import (
-                    _is_touchstone_ext,
-                    _telemetry_from_indexed_fields,
-                    inspect_sparam_file,
-                )
-                from ..store import STATUS_MISSING
-
-                try:
-                    with lock:
-                        asset = store.get_asset(asset_id)
-                        if asset is None:
-                            raise KeyError(f"asset not found: {asset_id}")
-                        file_rows = [
-                            (str(r["rel_path"] or ""), str(r["root_name"]), str(r["root_path"]))
-                            for r in store.conn.execute(
-                                "SELECT f.rel_path, r.name AS root_name, r.path AS root_path "
-                                "FROM file_assets fa "
-                                "JOIN files f ON f.file_id = fa.file_id "
-                                "JOIN roots r ON r.id = f.root_id "
-                                "WHERE fa.asset_id = ? AND f.status != ? "
-                                "ORDER BY f.rel_path",
-                                (asset_id, STATUS_MISSING),
-                            ).fetchall()
-                        ]
-                    # Heavy Touchstone/CSV parsing, SVD, and FFT run outside the SQLite lock.
-                    res = None
-                    first_rel_path: str | None = None
-                    for rel_path, root_name, root_path in file_rows:
-                        if first_rel_path is None and rel_path:
-                            first_rel_path = rel_path
-                        if "\x00" in rel_path:
-                            raise ValueError("invalid path containing null byte")
-                        root_resolved = Path(root_path).resolve()
-                        resolved = (root_resolved / rel_path).resolve()
-                        if not resolved.is_relative_to(root_resolved):
-                            raise ValueError(
-                                f"path traversal rejected for asset {asset_id}: {rel_path!r}"
-                            )
-                        ext = resolved.suffix.lstrip(".").lower()
-                        if resolved.is_file() and (_is_touchstone_ext(ext) or ext in ("ts", "csv")):
-                            report = inspect_sparam_file(resolved, diff_port_map=port_map)
-                            report["source"] = "file"
-                            report["asset_id"] = asset_id
-                            report["rel_path"] = rel_path
-                            report["root"] = root_name
-                            res = report
-                            break
-                    if res is None:
-                        res = _telemetry_from_indexed_fields(asset, first_rel_path)
-                except KeyError as exc:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-                    return
-                except (ValueError, OSError) as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._send_json(HTTPStatus.OK, res)
-                return
-
-            if path == "/api/manifest":
-                raw_inc = (qs.get("include_tools") or [""])[0].strip().lower()
-                include_tools = raw_inc not in ("0", "false", "no", "off") if raw_inc else True
-                try:
-                    from ..orchestrator import build_orchestrator_manifest
-
-                    with lock:
-                        res = build_orchestrator_manifest(store, config=config, include_tools=include_tools)
-                except (ValueError, RuntimeError, OSError) as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                res.setdefault("derived", True)
-                res.setdefault("not_a_solver_result", True)
-                self._send_json(HTTPStatus.OK, res)
-                return
-
-            if path == "/api/compare-parts":
-                raw_names: list[str] = []
-                for chunk in qs.get("names", []):
-                    raw_names.extend(part.strip() for part in chunk.split(",") if part.strip())
-                if not raw_names:
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST,
-                        {"error": "query parameter names is required (comma-separated part names)"},
-                    )
-                    return
-                raw_metrics: list[str] = []
-                for chunk in qs.get("metrics", []):
-                    raw_metrics.extend(part.strip() for part in chunk.split(",") if part.strip())
-                metrics_arg = raw_metrics or None
-                try:
-                    from ..datasheet_compare import compare_parts
-
-                    with lock:
-                        res = compare_parts(store, raw_names, metrics=metrics_arg)
-                except (ValueError, RuntimeError, OSError) as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                res.setdefault("derived", True)
-                res.setdefault("not_a_solver_result", True)
-                self._send_json(HTTPStatus.OK, res)
-                return
-
             if path == "/api/convergence":
                 solver = (qs.get("solver") or ["auto"])[0].strip().lower() or "auto"
                 if solver not in ("auto", "hfss", "openems"):
@@ -2422,23 +1959,6 @@ def build_app(
                 self._send_json(HTTPStatus.OK, res)
                 return
 
-
-            if path == "/api/causal/graph":
-                tpl = (qs.get("template") or [""])[0].strip() or None
-                sym = (qs.get("symptom") or [""])[0].strip() or None
-                try:
-                    limit = max(1, min(int((qs.get("limit") or ["20"])[0]), 50))
-                except ValueError:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
-                    return
-                from ..causal_graph import build_causal_remediation_graph
-
-                with lock:
-                    res = build_causal_remediation_graph(store, template=tpl, symptom=sym)
-                res["edges"] = res["edges"][:limit]
-                res["demo"] = False
-                self._send_json(HTTPStatus.OK, _sanitize_json(res))
-                return
 
             if path == "/api/models-doctor":
                 duck_avail, duck_ver = _probe_duckdb()
@@ -2493,9 +2013,6 @@ def build_app(
             if parsed.path == "/api/waveforms/sketch-search":
                 self._handle_sketch_search()
                 return
-            if parsed.path == "/api/rfpack/inspect":
-                self._handle_rfpack_inspect()
-                return
             if parsed.path != "/api/verify":
                 self._drain_or_close()
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown endpoint: {parsed.path}"})
@@ -2503,12 +2020,10 @@ def build_app(
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:
-                self.close_connection = True
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+                self._send_error_and_drain(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
                 return
             if length > MAX_POST_BYTES:
-                self.close_connection = True
-                self._send_json(
+                self._send_error_and_drain(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                     {"error": f"request body exceeds limit ({MAX_POST_BYTES} bytes)"},
                 )
@@ -2543,12 +2058,10 @@ def build_app(
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:
-                self.close_connection = True
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+                self._send_error_and_drain(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
                 return
             if length > MAX_SKETCH_POST_BYTES:
-                self.close_connection = True
-                self._send_json(
+                self._send_error_and_drain(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                     {"error": f"sketch request body exceeds limit ({MAX_SKETCH_POST_BYTES} bytes)"},
                 )
@@ -2701,107 +2214,6 @@ def build_app(
                 },
             )
 
-        def _handle_rfpack_inspect(self) -> None:
-            import base64
-
-            from ..family_exchange import inspect_rfpack, inspect_rfpack_bytes
-            from ..nda import nda_root_names
-
-            try:
-                length = int(self.headers.get("Content-Length") or "0")
-            except ValueError:
-                self.close_connection = True
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
-                return
-            if length > MAX_POST_BYTES:
-                self.close_connection = True
-                self._send_json(
-                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                    {"error": f"rfpack request body exceeds limit ({MAX_POST_BYTES} bytes)"},
-                )
-                return
-            if length <= 0:
-                self._drain_or_close()
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"error": f"request body must be 1..{MAX_POST_BYTES} bytes"},
-                )
-                return
-            raw = self.rfile.read(length)
-            ctype = (self.headers.get("Content-Type") or "").lower()
-            try:
-                if "application/json" in ctype:
-                    payload = json.loads(raw.decode("utf-8"))
-                    if not isinstance(payload, dict):
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "expected JSON object"})
-                        return
-                    if isinstance(payload.get("data_base64"), str):
-                        blob = base64.b64decode(payload["data_base64"], validate=True)
-                        name = str(payload.get("name") or "bundle.rfpack.zip")
-                        report = inspect_rfpack_bytes(blob, source_name=name)
-                    elif isinstance(payload.get("path"), str) and payload["path"].strip():
-                        cand = Path(payload["path"].strip()).resolve()
-                        cand_norm = os.path.normcase(str(cand))
-                        with lock:
-                            nda_names = nda_root_names(store)
-                            all_db_roots = list(store.list_roots())
-                        nda_norms = {
-                            os.path.normcase(str(Path(r["path"]).resolve()))
-                            for r in all_db_roots
-                            if r["name"] in nda_names
-                        }
-                        for r in config.roots:
-                            if r.nda:
-                                nda_norms.add(os.path.normcase(str(Path(r.path).resolve())))
-                        for nda_norm in nda_norms:
-                            try:
-                                if os.path.commonpath([nda_norm, cand_norm]) == nda_norm:
-                                    self._send_json(
-                                        HTTPStatus.FORBIDDEN,
-                                        {"error": "path is outside registered non-NDA roots"},
-                                    )
-                                    return
-                            except ValueError:
-                                continue
-                        allowed_norms: set[str] = set()
-                        for r in config.roots:
-                            if not r.nda and r.name not in nda_names:
-                                allowed_norms.add(os.path.normcase(str(Path(r.path).resolve())))
-                        for r in all_db_roots:
-                            if r["name"] not in nda_names:
-                                allowed_norms.add(os.path.normcase(str(Path(r["path"]).resolve())))
-                        in_allowed = False
-                        for root_norm in allowed_norms:
-                            if root_norm in nda_norms:
-                                continue
-                            try:
-                                if os.path.commonpath([root_norm, cand_norm]) == root_norm:
-                                    in_allowed = True
-                                    break
-                            except ValueError:
-                                continue
-                        if not in_allowed:
-                            self._send_json(
-                                HTTPStatus.FORBIDDEN,
-                                {"error": "path is outside registered non-NDA roots"},
-                            )
-                            return
-                        report = inspect_rfpack(cand)
-                    else:
-                        self._send_json(
-                            HTTPStatus.BAD_REQUEST,
-                            {"error": "expected 'data_base64' or 'path' in JSON body"},
-                        )
-                        return
-                else:
-                    report = inspect_rfpack_bytes(raw, source_name="upload.rfpack.zip")
-            except FileNotFoundError as exc:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-                return
-            except (UnicodeDecodeError, ValueError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                return
-            self._send_json(HTTPStatus.OK, _sanitize_json(report))
 
     server = BoundedConcurrentHTTPServer(
         (host, int(port)),

@@ -1455,15 +1455,10 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
             plumb_ok = False
             builder.note(f"tables could not be read (pdfplumber failed to open file): {type(exc).__name__}")
 
-    from ..config import _coerce_bool
-
-    raw_digitize = ctx.settings.get("digitize_pdf_figures", False)
-    digitize_opt = False if raw_digitize is None else _coerce_bool("ingest.digitize_pdf_figures", raw_digitize)
     figures = saved = 0
     for page in pages:
         order = 0
         matched_captions: set[str] = set()
-        page_curves: dict[str, Any] | None = None
         for picture in page.pictures:
             box, (width, height) = picture.box, picture.pixels
             area = (box[2] - box[0]) * (box[3] - box[1])
@@ -1484,13 +1479,6 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
             hints = _extract_rf_figure_hints(" ".join(piece for piece in (caption, *hpath) if piece))
             if hints is not None:
                 fig_fields["rf_figure_hints"] = hints
-            if digitize_opt:
-                if page_curves is None:
-                    try:
-                        page_curves = extract_pdf_figure_curves(path, page_no=page.number)
-                    except Exception as exc:
-                        page_curves = {"available": False, "reason": str(exc)}
-                fig_fields["curve_extraction"] = page_curves
             builder.add_figure(
                 f"p{page.number}:f{order}", caption=caption, page=page.number,
                 fields=fig_fields,
@@ -1515,13 +1503,6 @@ def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path
             hints = _extract_rf_figure_hints(" ".join(piece for piece in (cap_text, *hpath) if piece))
             if hints is not None:
                 fig_fields["rf_figure_hints"] = hints
-            if digitize_opt:
-                if page_curves is None:
-                    try:
-                        page_curves = extract_pdf_figure_curves(path, page_no=page.number)
-                    except Exception as exc:
-                        page_curves = {"available": False, "reason": str(exc)}
-                fig_fields["curve_extraction"] = page_curves
             builder.add_figure(
                 f"p{page.number}:f{order}", caption=cap_text, page=page.number,
                 fields=fig_fields,
@@ -1949,84 +1930,3 @@ def _read_mineru_marker(backend: str, pdfium, ctx: ExtractContext) -> Iterable[A
         yield from _read_default(pdfium, ctx, backend_note=reason)
         return
     yield from drafts
-
-
-def extract_pdf_figure_curves(
-    pdf_path: str | Path,
-    *,
-    page_no: int | None = None,
-    param: str = "S11",
-    trace_color: str = "auto",
-    n_points: int = 101,
-    fallback_axes: tuple[float, float, float, float] | None = None,
-) -> dict[str, Any]:
-    """Bridge PDF embedded/rendered figures into ``plot_digitizer.digitize_image_auto``.
-
-    Optional ``pypdfium2`` and ``Pillow`` are strictly lazy-imported. When missing,
-    returns ``available=False`` honestly without raising.
-    """
-    import tempfile
-
-    base: dict[str, Any] = {
-        "available": False,
-        "source": str(pdf_path),
-        "figures": [],
-        "derived": True,
-        "not_a_solver_result": True,
-        "is_health_verdict": False,
-    }
-    target = Path(pdf_path)
-    if not target.is_file():
-        return {**base, "reason": f"pdf not found: {target.name}"}
-    try:
-        pdfium = import_module("pypdfium2")
-        from PIL import Image  # noqa: F401
-    except ImportError as exc:
-        return {**base, "reason": f"optional dependency unavailable: {exc}"}
-
-    from ..plot_digitizer import digitize_image_auto
-
-    results: list[dict[str, Any]] = []
-    fh = open(target, "rb")
-    try:
-        doc = pdfium.PdfDocument(fh, autoclose=True)
-    except Exception:
-        fh.close()
-        raise
-    try:
-        total_pages = len(doc)
-        if page_no is not None:
-            idx_list = [page_no - 1] if 1 <= page_no <= total_pages else []
-        else:
-            idx_list = list(range(total_pages))
-        with tempfile.TemporaryDirectory() as td:
-            for p_idx in idx_list:
-                page = doc[p_idx]
-                bitmap = page.render(scale=OCR_SCALE)
-                pil_img = bitmap.to_pil()
-                img_path = Path(td) / f"page_{p_idx + 1}.png"
-                pil_img.save(img_path)
-                try:
-                    dig = digitize_image_auto(
-                        img_path,
-                        param=param,
-                        trace_color=trace_color,
-                        n_points=n_points,
-                        fallback_axes=fallback_axes,
-                    )
-                    results.append({"page_no": p_idx + 1, "digitized": dig})
-                except ValueError as exc:
-                    results.append({"page_no": p_idx + 1, "error": str(exc)})
-                finally:
-                    page.close()
-    finally:
-        doc.close()
-
-    return {
-        "available": True,
-        "source": target.name,
-        "figures": results,
-        "derived": True,
-        "not_a_solver_result": True,
-        "is_health_verdict": False,
-    }

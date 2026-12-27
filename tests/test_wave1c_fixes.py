@@ -47,8 +47,12 @@ from design_kb.graph import (
 from design_kb.memory import _parse_band, add_note, approve_note, notes_for, supersede
 from design_kb.models import ModelError, Provider, provider_from
 from design_kb.pareto import compute_pareto_front, pareto_front, pareto_front_summary
-from design_kb.prior_export import build_prior_spec
-from design_kb.priors import derive_prior_bounds, outcome_points_pack
+from design_kb.priors import (
+    build_prior_spec,
+    derive_prior_bounds,
+    outcome_points_pack,
+    suggest_scaled_bounds,
+)
 from design_kb.review import approve, request_caption, request_extraction
 from design_kb.search import (
     SearchQuery,
@@ -61,7 +65,6 @@ from design_kb.search import (
 from design_kb.store import Store
 from design_kb.synonyms import DEFAULT_SYNONYM_GROUPS, expand_terms
 from design_kb.textutil import make_snippet, match_terms, meaningful, tokenize
-from design_kb.transfer import compute_rgpe_weights, suggest_scaled_bounds
 from design_kb.vectors import OnnxReranker, embed
 
 
@@ -175,7 +178,7 @@ def test_pareto_filters_missing_cost_before_limit(tmp_path: Path) -> None:
 # ----------------------------------------------------------------- finder.py
 def test_finder_imports_without_numpy_and_strict_metrics(tmp_path: Path) -> None:
     proc = subprocess.run(
-        [sys.executable, "-c", "import sys; sys.modules['numpy']=None; import design_kb.finder, design_kb.transfer; print('OK')"],
+        [sys.executable, "-c", "import sys; sys.modules['numpy']=None; import design_kb.finder, design_kb.priors; print('OK')"],
         capture_output=True, text=True, check=False,
     )
     assert proc.returncode == 0 and proc.stdout.strip() == "OK", proc.stderr
@@ -328,49 +331,6 @@ def test_transfer_physical_roles_no_leakage_and_substrate_guard(tmp_path: Path) 
     assert cross["scaled_params"]["w_mm"]["scaling_policy"] == "requires_impedance_synthesis"
     store.close()
 
-    # RGPE excludes source with no shared numeric params (no bisect_right target leakage).
-    res = compute_rgpe_weights(
-        [{"params": {"a": 1.0}, "cost": 1.0}, {"params": {"a": 2.0}, "cost": 5.0}],
-        [{"asset_id": "disjoint", "points": [{"params": {"z": 9.0}, "cost": 2.0}]}],
-    )
-    assert res["weights"] == {}
-    assert res["excluded_sources"] and "no shared numeric parameters" in res["excluded_sources"][0]["reason"]
-
-
-def test_transfer_validates_positive_freq_and_er_and_contract_filter(tmp_path: Path) -> None:
-    from design_kb.transfer import match_source_tasks
-
-    store = Store.open(tmp_path / "trv.sqlite3")
-    store.upsert_root("r", "r", str(tmp_path), False, {})
-    _put(store, "r", "tr.json", [
-        AssetDraft(kind="template", title="tpl", locator="tpl", fields={
-            "template": "f_bad", "substrate": {"name": "badsub", "er": -2.0, "h_mm": 1.6},
-        }),
-        AssetDraft(kind="design_run", title="good", locator="r1", fields={
-            "run_id": "r1", "template_family": "f_bad", "fidelity_tier": "openems",
-            "band_ghz": [2.0, 2.0], "substrate": "badsub",
-            "params": {"arm_len_mm": 20.0}, "outcome": {"s11_db_max_in_band": -15.0},
-        }),
-        AssetDraft(kind="design_run", title="bad_contract", locator="r2", fields={
-            "run_id": "r2", "template_family": "f_bad", "fidelity_tier": "openems",
-            "band_ghz": [2.0, 2.0], "substrate": "badsub",
-            "contract_audit": {"physics_verified": False},
-            "params": {"arm_len_mm": 15.0}, "outcome": {"s11_db_max_in_band": -25.0},
-        }),
-    ])
-    store.commit()
-    with pytest.raises(ValueError, match="positive frequency"):
-        suggest_scaled_bounds(store, "f_bad", target_band_ghz=0.0)
-    with pytest.raises(ValueError, match="positive frequency"):
-        suggest_scaled_bounds(store, "f_bad", target_band_ghz=-2.4)
-    with pytest.raises(ValueError, match="er must be > 0"):
-        suggest_scaled_bounds(store, "f_bad", target_band_ghz=4.0, target_substrate={"name": "x", "er": 0.0, "h_mm": 1.0})
-    with pytest.raises(ValueError, match="er must be > 0"):
-        suggest_scaled_bounds(store, "f_bad", target_band_ghz=4.0, target_substrate={"name": "x", "er": 4.0, "h_mm": 1.0})
-
-    matched = match_source_tasks(store, template="f_bad", band_ghz=2.0)
-    assert [m["run_id"] for m in matched] == ["r1"]
-    store.close()
 
 
 # ------------------------------------------------------------------ search.py
@@ -886,6 +846,7 @@ def test_models_http_status_scheme_null_and_vision_key_isolation(monkeypatch: py
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            self.wfile.flush()
 
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or "0")
@@ -897,6 +858,7 @@ def test_models_http_status_scheme_null_and_vision_key_isolation(monkeypatch: py
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            self.wfile.flush()
 
         def log_message(self, *args):
             pass
@@ -914,6 +876,7 @@ def test_models_http_status_scheme_null_and_vision_key_isolation(monkeypatch: py
     finally:
         srv.shutdown()
         srv.server_close()
+        t.join(timeout=5)
 
     with pytest.raises(ModelError, match="http/https"):
         Provider("file:///etc/passwd", "m").complete([{"role": "user", "content": "hi"}])

@@ -37,7 +37,7 @@ def _assert_json_safe(drafts: list) -> None:
 # ------------------------------------------------------------------------- ADS
 def test_ads_wrk_xml_and_text(tmp_path: Path) -> None:
     conn = AdsConnector()
-    assert conn.id == "ads" and conn.extensions == ("wrk", "dsn", "ds")
+    assert conn.id == "ads" and conn.extensions == ("wrk", "dsn", "ds", "subst")
 
     xml_wrk = tmp_path / "pa_2g4.wrk"
     xml_wrk.write_text(

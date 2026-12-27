@@ -142,17 +142,60 @@ def _edge_rows(note_id: str, asset_ids: list[str]) -> list[tuple[str, str, str, 
     return [(f"note:{note_id}", asset_id, EDGE_REL, 1.0, EDGE_METHOD) for asset_id in asset_ids]
 
 
+_FIDELITY_RANK: dict[str, int] = {
+    "fake": 0,
+    "surrogate": 1,
+    "openems": 2,
+    "fem": 3,
+    "hfss": 3,
+    "cst": 3,
+    "ads": 3,
+    "sonnet": 3,
+    "em": 3,
+    "measured": 4,
+    "vna": 4,
+}
+_TIER_ALIASES: dict[str, str] = {
+    "measurement": "measured",
+    "bench": "measured",
+    "lab": "measured",
+    "vna_measurement": "vna",
+    "open_ems": "openems",
+    "synthetic": "fake",
+    "mock": "fake",
+    "dummy": "fake",
+}
+
+
+def _normalize_fidelity_tier(tier: str | None) -> str:
+    raw = str(tier or "").strip().lower()
+    if not raw:
+        return ""
+    if raw in _FIDELITY_RANK:
+        return raw
+    if raw in _TIER_ALIASES:
+        return _TIER_ALIASES[raw]
+    best_tier = ""
+    best_rank = -1
+    for tok in re.split(r"[^a-z0-9]+", raw):
+        if not tok:
+            continue
+        cand = _TIER_ALIASES.get(tok, tok)
+        if cand in _FIDELITY_RANK and _FIDELITY_RANK[cand] > best_rank:
+            best_tier = cand
+            best_rank = _FIDELITY_RANK[cand]
+    return best_tier
+
+
 def _infer_fidelity_tier(store: Store, asset_ids: list[str]) -> str:
     """Infer the highest fidelity tier supported by linked evidence assets."""
-    from .bitemporal import fidelity_rank, normalize_fidelity_tier
-
     best_tier = ""
     best_rank = -1
 
     def _consider(raw: Any) -> None:
         nonlocal best_tier, best_rank
-        tier = normalize_fidelity_tier(str(raw or ""))
-        rank = fidelity_rank(tier)
+        tier = _normalize_fidelity_tier(str(raw or ""))
+        rank = _FIDELITY_RANK.get(tier, -1)
         if tier and rank > best_rank:
             best_tier = tier
             best_rank = rank

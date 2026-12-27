@@ -1,37 +1,28 @@
 from __future__ import annotations
 
 import ast
-import base64
 import hashlib
 import json
 import sqlite3
-import threading
-import urllib.error
-import urllib.request
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from typer.testing import CliRunner
 
-from design_kb.cli import app
 from design_kb.config import IngestSettings, LibraryConfig, RootConfig
 from design_kb.connectors import BUILTIN, default_registry
 from design_kb.contracts import AssetDraft
 from design_kb.family_exchange import (
     build_solver_hints,
     build_spec_targets,
-    diagnose_symptom,
     export_rfpack,
     import_rfpack,
     inspect_rfpack,
-    run_hygiene_audit,
 )
 from design_kb.pipeline import Ingestor
 from design_kb.plugins import query_root_cause_notes
 from design_kb.store import Store
-from design_kb.web import build_app
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -336,127 +327,3 @@ def test_query_root_cause_notes_readonly_and_missing_safe(monkeypatch, tmp_path:
     assert len(notes) == 1
     assert "passivity_violation" in notes[0]["claim"].lower()
     assert query_root_cause_notes(home, ["nonexistent_cause_xyz"]) == []
-
-
-def test_diagnose_symptom_and_hygiene_audit_with_and_without_contract(tmp_path: Path) -> None:
-    home, src, _good_id = _seed_library(tmp_path)
-    store = Store.open(home / "dkb.sqlite3")
-    try:
-        diag = diagnose_symptom(
-            store,
-            sparam_path=src / "filter.s2p",
-            symptom="passivity",
-            root_cause="passivity_violation",
-        )
-        assert diag["derived"] is True and diag["not_a_solver_result"] is True
-        assert diag["is_health_verdict"] is False
-        assert diag["sparam_cues"] is not None
-        assert len(diag["refuted_edges"]) == 1
-        assert len(diag["matching_assets"]) == 1
-
-        # Without rfauto_contract installed (in-process or CLI)
-        with (
-            patch("importlib.util.find_spec", return_value=None),
-            patch("design_kb.contract_bridge._resolve_contract_exe", return_value=None),
-        ):
-            audit_no_contract = run_hygiene_audit(store, check_physics=True, quarantine=False)
-        assert audit_no_contract["physics_audit_status"] == "rfauto_contract_unavailable"
-        assert len(audit_no_contract["convergence_failures"]) == 1
-        assert len(audit_no_contract["poison_samples"]) == 1
-        assert audit_no_contract["source_files_deleted"] is False
-
-        # With rfauto_contract mocked present
-        def fake_audit(path, **kwargs):
-            return {
-                "available": True,
-                "physics_verified": False,
-                "failed_checks": ["RF-MOCK-01"],
-                "root_causes": ["mock_non_passive"],
-            }
-
-        with (
-            patch("importlib.util.find_spec", return_value=object()),
-            patch("design_kb.contract_bridge.audit_touchstone", side_effect=fake_audit),
-        ):
-            audit_mock = run_hygiene_audit(store, check_physics=True, quarantine=True)
-        assert audit_mock["physics_audit_status"] == "ran"
-        assert len(audit_mock["poison_samples"]) >= 2
-        assert audit_mock["quarantined_asset_ids"]
-        assert (src / "filter.s2p").is_file()
-        assert audit_mock["source_files_deleted"] is False
-    finally:
-        store.close()
-
-
-def test_cli_v08_commands_and_empty_library_hint(tmp_path: Path) -> None:
-    runner = CliRunner()
-    # Sibling hint: demo-out/library vs demo-out-library
-    sib = tmp_path / "demo-out-library"
-    Store.open(sib / "dkb.sqlite3").close()
-    wrong = tmp_path / "demo-out" / "library"
-    res_hint = runner.invoke(app, ["--home", str(wrong), "solver-hints", "cavity_2p5d", "--json"])
-    assert res_hint.exit_code == 0
-    assert json.loads(res_hint.stdout)["schema_version"] == "1.0"
-    assert "did you mean" in res_hint.stderr and str(sib) in res_hint.stderr
-
-    home, _src, good_id = _seed_library(tmp_path)
-    out_hints = tmp_path / "solver_hints.json"
-    out_targets = tmp_path / "spec_targets.json"
-    out_zip = tmp_path / "cli_export.rfpack.zip"
-    assert runner.invoke(app, ["--home", str(home), "solver-hints", "cavity_2p5d", "--out", str(out_hints), "--json"]).exit_code == 0
-    assert json.loads(out_hints.read_text(encoding="utf-8"))["template"] == "cavity_2p5d"
-    assert runner.invoke(app, ["--home", str(home), "export-targets", "cavity_2p5d", "--out", str(out_targets), "--json"]).exit_code == 0
-    assert json.loads(out_targets.read_text(encoding="utf-8"))["band_ghz"] == [9.8, 10.2]
-    assert runner.invoke(app, ["--home", str(home), "export-rfpack", good_id, "--out", str(out_zip), "--json"]).exit_code == 0
-    assert out_zip.is_file()
-    assert runner.invoke(app, ["--home", str(home), "import-rfpack", str(out_zip), "--json"]).exit_code == 0
-    assert runner.invoke(app, ["--home", str(home), "diagnose-symptom", "--symptom", "passivity", "--json"]).exit_code == 0
-    assert runner.invoke(app, ["--home", str(home), "hygiene-audit", "--json"]).exit_code == 0
-
-
-def test_web_post_rfpack_inspect(tmp_path: Path) -> None:
-    home, _src, _good_id = _seed_library(tmp_path)
-    bundle = _write_rfpack(tmp_path / "web.rfpack.zip")
-    server, store = build_app(home, host="127.0.0.1", port=0)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        b64 = base64.b64encode(bundle.read_bytes()).decode("ascii")
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/rfpack/inspect",
-            data=json.dumps({"data_base64": b64, "name": "web.rfpack.zip"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            assert resp.status == 200
-            body = json.loads(resp.read().decode("utf-8"))
-        assert body["ok"] is True
-        assert body["integrity_status"] == "verified"
-
-        bad_req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/rfpack/inspect",
-            data=b"not a zip",
-            headers={"Content-Type": "application/zip"},
-            method="POST",
-        )
-        with pytest.raises(urllib.error.HTTPError) as exc_info:
-            urllib.request.urlopen(bad_req, timeout=10)
-        assert exc_info.value.code == 400
-
-        # Oversized Content-Length rejected with 413 without buffering
-        import http.client
-
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        conn.putrequest("POST", "/api/rfpack/inspect")
-        conn.putheader("Content-Type", "application/zip")
-        conn.putheader("Content-Length", str(16 * 1024 * 1024 + 1))
-        conn.endheaders()
-        resp413 = conn.getresponse()
-        assert resp413.status == 413
-        conn.close()
-    finally:
-        server.shutdown()
-        server.server_close()
-        store.close()

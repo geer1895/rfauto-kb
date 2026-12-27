@@ -1,6 +1,6 @@
 # `rfauto-kb`（`design-kb`）技术说明：把杂乱的本地射频工程整理成可搜索的离线资料库
 
-**版本：** `0.11.0` · **协议：** Apache-2.0 · **运行环境：** Python 3.11+（核心仅依赖 `typer` 和 `pyyaml`，单文件 SQLite WAL + FTS5） · **English:** [TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md)
+**版本：** `0.12.0` · **协议：** Apache-2.0 · **运行环境：** Python 3.11+（核心仅依赖 `typer` 和 `pyyaml`，单文件 SQLite WAL + FTS5） · **English:** [TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md)
 
 ## 这个工具解决什么问题
 
@@ -15,7 +15,7 @@
     <img alt="rfauto-kb 总体结构图" src="../assets/kb-architecture-zh-light.svg" width="100%" />
   </picture>
 </p>
-<p align="center"><em>图 1. <code>rfauto-kb</code>（v0.11.0）的整体结构：只读读取 41 类工程文件，存进单个本地 SQLite 数据库（Schema v16），再提供命令行检索、离线网页界面和按需展开的 MCP 工具（默认 7 个 / 完整 52 个）。</em></p>
+<p align="center"><em>图 1. <code>rfauto-kb</code>（v0.12.0）的整体结构：只读读取 41 类工程文件，存进单个本地 SQLite 数据库（Schema v17），再提供命令行检索、离线网页界面和按需展开的 MCP 工具（默认 7 个 / 完整 52 个）。</em></p>
 
 ---
 
@@ -116,7 +116,7 @@ flowchart TD
 
 | 测试项目 | 实测结果 | 说明 |
 | :--- | :--- | :--- |
-| 安装体量与结构 | **`2` 个核心依赖**、**`76` 个顶层模块（共 `128` 个 `.py`）**、`SCHEMA_VERSION = 16` | 核心只装 `typer` 和 `pyyaml` |
+| 安装体量与结构 | **`2` 个核心依赖**、**`76` 个顶层模块（共 `128` 个 `.py`）**、`SCHEMA_VERSION = 17` | 核心只装 `typer` 和 `pyyaml` |
 | MCP 工具数量一致性 | **`compact 7` / `full 52 == 52 == 52`** | 服务端、文档与测试完全对齐 |
 | 检索与拒答评测 | **`nDCG@10 = 1.0`**、**`abstention = 1.0`** | 资料库里没有答案的问题不乱编命中 |
 | 多格式目录评测 | **`Recall@5 >= 0.95`**、**`MRR@5 >= 0.88`** | `0` 条带外噪声混入，`0` 条保密泄漏 |
@@ -150,7 +150,7 @@ flowchart TD
 
 ## 7. 当前状态、客观边界与延伸阅读
 
-- **项目状态（`v0.11.0` 功能完备封板，维护模式）**：作为本地只读的射频工程资料库，日常检索、波形对比、制造文件整理和故障闭环保密隔离都已经去伪存真且稳定。后续基本不再加新功能，只做 Bug 修复与兼容性维护。
+- **项目状态（`v0.12.0` 功能完备封板，维护模式）**：作为本地只读的射频工程资料库，日常检索、波形对比、制造文件整理和故障闭环保密隔离都已经去伪存真且稳定。后续基本不再加新功能，只做 Bug 修复与兼容性维护。
 - **客观边界**：纯规则 PDF 解析（`pdfplumber` + 细横线和图题锚定）适合规整的原生矢量表格，碰到扫描件、截图表格或复杂多层合并单元格会力不从心；有重度文献表格抽取需求时，直接启用仓内预留的可选 `docling` 后端即可。
 - **不代替仿真器，也不下健康判决**：`rfauto-kb` 不算电磁场，也不判 S 参数合不合格（`sparam-hygiene` 明确标 `is_health_verdict=False`）；物理无源/互易检查请交给 `rfauto-contract`。
 - **零默认外联**：不上传云端、不自动下载模型权重、不反向 `import rfauto`；作为插件被挂载时只以 `?mode=ro` 只读打开数据库。

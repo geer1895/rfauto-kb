@@ -11,7 +11,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from design_kb.cli_dedup import app as dedup_app
+from design_kb.cli.manage import dedup_app
 from design_kb.config import DedupSettings, LibraryConfig
 from design_kb.contracts import AssetDraft, FileRecord
 from design_kb.dedup import (

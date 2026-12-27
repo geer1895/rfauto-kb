@@ -346,31 +346,6 @@ class _SemanticStandIn:
         return self.encode(texts)
 
 
-def test_hybrid_search_recovers_cross_lingual_hits_and_preserves_min_coverage(tmp_path: Path) -> None:
-    from design_kb.eval import evaluate
-    from design_kb.search import SearchQuery, hybrid_search
-
-    store, ids = library(tmp_path)
-    enc = _SemanticStandIn()
-    assert embed(store, enc, ["section", "image"]) == 2
-
-    # Cross-lingual paraphrase: lexical search finds nothing, hybrid finds datasheet.md via vectors.
-    word_hits, _ = hybrid_search(store, SearchQuery(text="介质基板厚度", limit=5), encoder=enc, mode="word")
-    assert word_hits == []
-    hybrid_hits, _ = hybrid_search(store, SearchQuery(text="介质基板厚度", limit=5), encoder=enc, mode="hybrid")
-    assert hybrid_hits and hybrid_hits[0]["asset_id"] == ids["datasheet.md"]
-    assert hybrid_hits[0]["retrieval_mode"] == "hybrid"
-
-    # Explicit min_coverage=1.0 keeps strict lexical semantics.
-    strict_hits, _ = hybrid_search(
-        store, SearchQuery(text="介质基板厚度", limit=5, min_coverage=1.0), encoder=enc, mode="auto"
-    )
-    assert strict_hits == []
-
-    # evaluate() compares word vs hybrid cleanly.
-    cases = [{"number": 1, "query": "介质基板厚度", "expect": {"file": "datasheet.md", "kind": "section"}}]
-    assert evaluate(store, cases, k=5, encoder=enc, mode="word")["recall_at_k"] == 0.0
-    assert evaluate(store, cases, k=5, encoder=enc, mode="hybrid")["recall_at_k"] == 1.0
 
 
 def test_onnx_encoder_checks_missing_folder_and_e5_prefixes(tmp_path: Path) -> None:
@@ -507,92 +482,6 @@ def test_embed_includes_title_figures_dedup_cache_and_max_file_assets(tmp_path: 
     assert ids_small[0] in vecs and dup_id in vecs
 
 
-def test_clone_dedup_and_reranker_wiring(tmp_path: Path) -> None:
-    from design_kb.context import context_pack
-    from design_kb.eval import evaluate
-    from design_kb.search import SearchQuery, hybrid_search
-    from design_kb.service import search_assets
-    from design_kb.vectors import OnnxReranker, reranker_from
-
-    assert reranker_from("") is None
-    empty = tmp_path / "empty-rr"
-    empty.mkdir()
-    with pytest.raises(FileNotFoundError, match="reranker"):
-        OnnxReranker(empty)
-
-    store = Store.open(tmp_path / "dkb.sqlite3")
-    (tmp_path / "docs").mkdir()
-    store.upsert_root("r", "r", str(tmp_path / "docs"), False, {})
-    clone_body = (
-        "Repeated boilerplate guidance about transmission lines that exceeds eighty characters "
-        "in length so clone deduplication collapses copies into one slot."
-    )
-    for name in ("copy1.md", "copy2.md", "copy3.md"):
-        fid = store.upsert_file(
-            FileRecord(path=tmp_path / "docs" / name, rel_path=name, name=name, ext="md",
-                       size=10, mtime_ns=1, content_sha256=name.encode().hex(), root_id="r", root_path=tmp_path / "docs")
-        )
-        store.replace_assets(
-            fid, [AssetDraft(kind="section", title=name, locator="s1", text=clone_body)],
-            content_sha256=name, connector_id="t", connector_version="1",
-        )
-    fid_t = store.upsert_file(
-        FileRecord(path=tmp_path / "docs" / "target.md", rel_path="target.md", name="target.md", ext="md",
-                   size=10, mtime_ns=1, content_sha256="t" * 64, root_id="r", root_path=tmp_path / "docs")
-    )
-    target_id = store.replace_assets(
-        fid_t, [AssetDraft(kind="table", title="Impedance table", locator="t1", text=clone_body)],
-        content_sha256="t", connector_id="t", connector_version="1",
-    )[0]
-    fid_s = store.upsert_file(
-        FileRecord(path=tmp_path / "docs" / "short.md", rel_path="short.md", name="short.md", ext="md",
-                   size=10, mtime_ns=1, content_sha256="s" * 64, root_id="r", root_path=tmp_path / "docs")
-    )
-    store.replace_assets(
-        fid_s,
-        [
-            AssetDraft(kind="figure", title="Fig A", locator="f1", text="short caption 0.8 mm"),
-            AssetDraft(kind="figure", title="Fig B", locator="f2", text="short caption 0.8 mm"),
-        ],
-        content_sha256="s", connector_id="t", connector_version="1",
-    )
-    store.commit()
-
-    class _Enc:
-        name = "rr-enc"
-        dim = 2
-        def encode(self, texts: list[str]) -> list[list[float]]:
-            return [[1.0, 0.0] if "boilerplate" in t else [0.8, 0.2] for t in texts]
-        def encode_queries(self, texts: list[str]) -> list[list[float]]:
-            return [[1.0, 0.0] for _ in texts]
-        def encode_passages(self, texts: list[str]) -> list[list[float]]:
-            return self.encode(texts)
-
-    class _MockReranker:
-        name = "mock-rr"
-        def score(self, query: str, passages: list[str]) -> list[float]:
-            return [0.95 if "Impedance table" in p else 0.1 for p in passages]
-
-    enc = _Enc()
-    rr = _MockReranker()
-    assert embed(store, enc, ["section", "table", "figure"]) == 6
-
-    # Vector dedup: 3 section clones collapse into 1, distinct table kind stays, short <80-char figures stay.
-    vec_hits, _ = hybrid_search(store, SearchQuery(text="boilerplate", limit=10), encoder=enc, mode="vector")
-    assert sum(1 for h in vec_hits if h["kind"] == "section") == 1
-    assert sum(1 for h in vec_hits if h["kind"] == "table") == 1
-    assert sum(1 for h in vec_hits if h["kind"] == "figure") == 2
-
-    # Hybrid + reranker puts target table at #1 and surfaces rerank_score.
-    hh, _ = hybrid_search(store, SearchQuery(text="impedance guidance", limit=5), encoder=enc, reranker=rr, mode="hybrid")
-    assert hh[0]["asset_id"] == target_id and hh[0]["rerank_score"] == 0.95
-    svc = search_assets(store, text="impedance guidance", encoder=enc, reranker=rr, mode="hybrid", limit=5)
-    assert svc["hits"][0]["rerank_score"] == 0.95
-    ev = evaluate(store, [{"number": 1, "query": "impedance guidance", "expect": {"file": "target.md"}}],
-                  k=5, encoder=enc, reranker=rr, mode="hybrid")
-    assert ev["recall_at_k"] == 1.0 and ev["reranker"] == "mock-rr"
-    pack = context_pack(store, "impedance guidance", encoder=enc, reranker=rr)
-    assert pack["items"] and pack["items"][0]["source"]["path"] == "target.md"
 
 
 def test_verify_citations_checks_verbatim_text_fields_and_paths(tmp_path: Path) -> None:

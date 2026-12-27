@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 
 from design_kb.cli import app
 from design_kb.contracts import AssetDraft, FileRecord
-from design_kb.prior_export import build_prior_spec, pibo_prior_density
+from design_kb.priors import build_prior_spec, pibo_prior_density
 from design_kb.service import verify_answer_citations
 from design_kb.store import Store
 

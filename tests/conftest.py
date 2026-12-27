@@ -13,6 +13,12 @@ from design_kb.store import Store
 
 
 @pytest.fixture(autouse=True)
+def _isolate_dkb_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Ensure tests never create or pollute a default home/root dkb.sqlite3."""
+    monkeypatch.setenv("DKB_HOME", str(tmp_path / "_isolated_dkb_home"))
+
+
+@pytest.fixture(autouse=True)
 def _clean_logging():
     """Library loggers must not keep handlers bound to a previous test's streams."""
     logger = logging.getLogger("design_kb")

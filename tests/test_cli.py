@@ -122,64 +122,6 @@ def test_cli_package_exports_and_session_close(tmp_path: Path) -> None:
     session.close()  # idempotent
 
 
-def test_eval_json_returns_exit_code_one_for_all_three_modes(tmp_path: Path) -> None:
-    from design_kb.contracts import AssetDraft, FileRecord
-    from design_kb.store import Store
-
-    home = tmp_path / "lib"
-    docs = tmp_path / "docs"
-    docs.mkdir(parents=True)
-    (docs / "a.md").write_text("alpha beta", encoding="utf-8")
-    store = Store.open(home / "dkb.sqlite3")
-    store.upsert_root("docs", "docs", str(docs), False, {})
-    fid = store.upsert_file(
-        FileRecord(
-            path=docs / "a.md", rel_path="a.md", name="a.md", ext="md",
-            size=10, mtime_ns=1, content_sha256="a" * 64, root_id="docs", root_path=docs,
-        )
-    )
-    store.replace_assets(
-        fid, [AssetDraft(kind="section", title="s", locator="s1", text="alpha beta")],
-        content_sha256="a" * 64, connector_id="test", connector_version="1",
-    )
-    store.close()
-
-    # --set --json below min_recall
-    bad_set = tmp_path / "set.yaml"
-    bad_set.write_text('- query: "nonexistentzzz"\n  expect: {file: "nope.md"}\n', encoding="utf-8-sig")
-    res_set = run(home, "eval", "--set", str(bad_set), "--min-recall", "0.9", "--json", expect=1)
-    assert _json(res_set)["recall_at_k"] == 0.0
-
-    # --tasks --json with failing task
-    bad_tasks = tmp_path / "tasks.yaml"
-    bad_tasks.write_text(
-        "tasks:\n"
-        "  - id: fail-me\n"
-        "    tool: find_designs_by_spec\n"
-        "    inputs: {}\n"
-        "    expect: {min_matches: 1, template_family: missing_family}\n",
-        encoding="utf-8-sig",
-    )
-    res_tasks = run(home, "eval", "--tasks", str(bad_tasks), "--json", expect=1)
-    assert _json(res_tasks)["passed"] == 0
-
-    # --diff --json with recall regression (and UTF-8 BOM tolerance)
-    base = tmp_path / "base.json"
-    curr = tmp_path / "curr.json"
-    base.write_text(
-        json.dumps({"k": 5, "recall_at_k": 1.0, "mrr": 1.0, "results": [
-            {"number": 1, "query": "q1", "status": "passed", "rank": 1}
-        ]}),
-        encoding="utf-8-sig",
-    )
-    curr.write_text(
-        json.dumps({"k": 5, "recall_at_k": 0.0, "mrr": 0.0, "results": [
-            {"number": 1, "query": "q1", "status": "failed", "rank": None}
-        ]}),
-        encoding="utf-8-sig",
-    )
-    res_diff = run(home, "eval", "--diff", str(base), str(curr), "--json", expect=1)
-    assert _json(res_diff)["recall_down"] is True
 
 
 def test_embed_and_similar_encoder_priority(tmp_path: Path, data: Path, monkeypatch) -> None:
@@ -271,16 +213,6 @@ def test_design_and_waveform_cli_commands(tmp_path: Path, data: Path) -> None:
 
     facets = _json(run(home, "rebuild-facets", "--json"))
     assert facets["facets_written"] >= 1
-
-    card = _json(run(home, "case", "wilkinson_power_divider", "--band", "2.3-2.5", "--json"))
-    assert card["schema"] == "dkb.worked_case.v1"
-
-    plan = _json(run(home, "accelerate", "wilkinson_power_divider", "--real-only", "--json"))
-    assert plan["schema"] == "dkb.acceleration_plan.v1"
-
-    knn = _json(run(home, "nearest-eval", "wilkinson_power_divider", "arm_len_mm=21.0", "-k", "2", "--json"))
-    assert knn["schema"] == "dkb.nearest_eval.v1"
-    run(home, "nearest-eval", "wilkinson_power_divider", "badparam", expect=2)
 
     wf = _json(run(home, "rebuild-waveforms", "--json"))
     assert set(wf) == {"scanned", "indexed", "skipped", "failed"}

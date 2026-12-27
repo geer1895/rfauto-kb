@@ -26,65 +26,28 @@ from typing import Any
 
 INSTRUCTIONS_FULL = (
     "design-kb is a local knowledge base of engineering design files: simulation runs, "
-    "measurements, netlists, datasheets, papers. Use dkb_search for free text (with automatic "
-    "hybrid word + vector ranking when local vectors are embedded) or structured filters, "
-    "dkb_get to read one result in full (supports max_chars/offset pagination), dkb_case for a "
-    "token-budgeted Worked-Case Card of a template family, dkb_accelerate for empirical "
-    "optimization basins, parameter ranges and dimension hints, dkb_wave_search for S-parameter "
-    "mask or curve similarity search, and dkb_read_file to ingest a single file on demand. "
-    "Always search first before reading an .aedt/.aedtz file on demand (static L1 runs without "
-    "launching vendor tools; L2 PyAEDT requires explicit server configuration and allow_aedt=true). "
-    "In the full profile, dkb_stats and dkb_coverage summarize the library, dkb_context gathers "
-    "runs, points and passages for one question, dkb_prior_pack and dkb_prior_spec provide "
-    "historical points and PiBO/Optuna priors, dkb_nearest_eval runs k-NN lookup over recorded "
-    "evaluations, dkb_compare compares recorded assets side by side, dkb_find_design filters by "
-    "target specs, dkb_diagnose gathers troubleshooting rules and sensitivity rankings, "
-    "dkb_graph_neighbors walks asset relations, dkb_pareto_front computes trade-offs (capped at "
-    "50 points by default), dkb_transfer_prior scales across bands/substrates, dkb_jacobian computes "
-    "within-run empirical sensitivities, dkb_waveform_features reads derived RF waveform features, "
-    "dkb_compare_curves compares two "
-    "S-parameter curves inside registered roots, dkb_dimensionless_analogs projects first-order "
-    "guided-wavelength starting ranges across bands/substrates, dkb_fidelity_bias profiles "
-    "cross-fidelity systematic bias shifts, dkb_antenna_patterns inspects indexed radiation patterns, dkb_features lists "
-    "feature flags and availability, dkb_search_explain returns Retrieval X-Ray timings and score "
-    "breakdowns, "
-    "dkb_note_conflicts detects conflicting design notes, dkb_failure_radar clusters recurring "
-    "failure patterns, dkb_em_manifold finds cross-topology analogs in the 9-D EM manifold, "
-    "dkb_knowledge_gap highlights sparse coverage areas, dkb_design_lineage traces design "
-    "evolution and empirical what-if deltas, dkb_auto_dossier exports reproducible design dossiers, "
-    "dkb_bench_diagnose performs multimodal bench co-diagnosis, dkb_robustness computes "
-    "empirical neighborhood robustness atlases, dkb_sparam_hygiene audits S-parameter passivity, "
-    "reciprocity and sweep hygiene, dkb_compat inspects folder compatibility and optional parser "
-    "recommendations read-only, dkb_manifest exposes the orchestrator capability manifest, "
-    "dkb_discover_tools discovers MCP tools progressively, dkb_design_brief composes a one-shot "
-    "pre-simulation brief, dkb_convergence summarizes HFSS/openEMS convergence telemetry, "
-    "dkb_compare_parts builds citation-locked datasheet comparison matrices, "
-    "dkb_solver_hints exports neutral solver_hints.json v1.0, dkb_export_targets exports neutral "
-    "spec_targets.json v1.0, dkb_diagnose_symptom matches failure archetypes and refuted_by edges, "
-    "dkb_hygiene_audit inspects library health and optional physics poison samples, "
-    "dkb_inspect_rfpack validates .rfpack.zip bundles read-only, dkb_wave_fingerprint extracts "
-    "pole/zero fingerprints from S-parameters, and dkb_record_note "
-    "proposes an evidence-checked note for human review. Heavy read tools accept optional "
-    "max_tokens to compact oversized responses within a caller budget. Use dkb_verify_citations to check verbatim "
-    "quotes and parameter provenance before citing them. Clients invoking on-demand reads or large "
-    "queries should set tool_timeout_sec >= 300. Every result names the file it came from; quote "
-    "that path when you cite it. The library reports what files record and never computes physics."
+    "measurements, netlists, datasheets, papers. Use dkb_search for free text (hybrid word + "
+    "vector ranking when local vectors exist) or structured filters, dkb_get to read one asset "
+    "in full (supports max_chars/offset pagination), dkb_context to gather runs/points/passages "
+    "for one question, dkb_find_design to filter by RF specs, dkb_compare to compare assets side "
+    "by side, dkb_verify_citations to verify verbatim quotes before citing them, dkb_status and "
+    "dkb_stats to inspect library counts, dkb_scan to index folders, dkb_read_file to ingest a "
+    "single file on demand, dkb_wave_search for S-parameter mask/curve search, "
+    "dkb_waveform_features for derived RF features, dkb_compare_curves for curve diffs inside "
+    "registered roots, dkb_antenna_patterns for radiation patterns, dkb_prior_pack for historical "
+    "design points, dkb_pareto_front for recorded trade-offs, dkb_diagnose for rules/sensitivities/"
+    "bounds, dkb_record_note for evidence-checked pending notes, dkb_graph for asset relations, "
+    "dkb_convergence for solver convergence telemetry, dkb_inspect_rfpack for read-only "
+    ".rfpack.zip validation, and dkb_solver_hints / dkb_export_targets for neutral JSON exports. "
+    "Every result names the file it came from; quote that path when you cite it. "
+    "The library reports what files record and never computes physics."
 )
 
 INSTRUCTIONS_COMPACT = (
-    "design-kb is a local knowledge base of engineering design files: simulation runs, "
-    "measurements, netlists, datasheets, papers. This compact profile exposes 7 core tools: "
-    "dkb_search for free text (with automatic hybrid word + vector ranking when local vectors "
-    "are embedded) or structured filters, dkb_get to read one result in full (supports "
-    "max_chars/offset pagination), dkb_case for a token-budgeted Worked-Case Card of a template "
-    "family, dkb_accelerate for empirical optimization basins, parameter ranges and dimension hints, "
-    "dkb_wave_search for S-parameter mask or curve similarity search, dkb_read_file to ingest a "
-    "single file on demand, and dkb_verify_citations to check verbatim quotes and parameter "
-    "provenance before citing them. Always search first before reading an .aedt/.aedtz file on "
-    "demand (static L1 runs without launching vendor tools; L2 PyAEDT requires explicit server "
-    "configuration and allow_aedt=true). Clients invoking on-demand reads or large queries should "
-    "set tool_timeout_sec >= 300. Every result names the file it came from; quote that path when "
-    "you cite it. The library reports what files record and never computes physics."
+    "design-kb is a local knowledge base of engineering design files. This compact profile exposes "
+    "7 core tools: dkb_search, dkb_get, dkb_context, dkb_find_design, dkb_wave_search, "
+    "dkb_read_file, and dkb_verify_citations. Every result names the file it came from; "
+    "quote that path when you cite it. The library reports what files record and never computes physics."
 )
 
 INSTRUCTIONS = INSTRUCTIONS_FULL
@@ -92,8 +55,8 @@ INSTRUCTIONS = INSTRUCTIONS_FULL
 COMPACT_TOOLS = frozenset({
     "dkb_search",
     "dkb_get",
-    "dkb_case",
-    "dkb_accelerate",
+    "dkb_context",
+    "dkb_find_design",
     "dkb_wave_search",
     "dkb_read_file",
     "dkb_verify_citations",
@@ -132,6 +95,32 @@ def _load_mcp():
     return MCPServer
 
 
+class _LazyStore:
+    """Defer opening ``dkb.sqlite3`` until the first real tool/resource/prompt access."""
+
+    def __init__(self, db_path: Path, lock: threading.RLock) -> None:
+        self._db_path = db_path
+        self._lock = lock
+        self._store: Any = None
+
+    def _get(self) -> Any:
+        with self._lock:
+            if self._store is None:
+                from .store import Store
+
+                self._store = Store.open(self._db_path, threaded=True)
+            return self._store
+
+    def close(self) -> None:
+        with self._lock:
+            if self._store is not None:
+                self._store.close()
+                self._store = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._get(), name)
+
+
 def build_server(home: str | Path | None = None, *, profile: str = "compact") -> Any:
     """Build the server. Split out from ``main`` so tests can drive it directly."""
     if profile not in ("compact", "full"):
@@ -146,47 +135,26 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
     from .pipeline import Ingestor
     from .search import SearchQuery
     from .service import (
-        acceleration_plan,
         antenna_patterns,
-        auto_dossier_export,
-        bench_diagnose_service,
         compare_curves,
         compare_design_assets,
-        compat_scan_report,
-        design_lineage_timeline,
-        detect_note_conflicts_service,
         diagnose_design_issue,
-        dimensionless_analogs,
-        discover_tools,
-        em_manifold_search,
-        empirical_jacobian,
-        explain_search_query,
-        export_prior_spec,
-        failure_radar_report,
-        fidelity_bias_profile,
         find_designs_by_spec,
         group_stats,
-        knowledge_gap_report,
         library_coverage,
-        list_features_status,
-        nearest_eval,
         prior_pack,
         read_single_file,
-        robustness_atlas_report,
         search_assets,
-        sparam_hygiene_report,
         verify_answer_citations,
         waveform_features,
         waveform_search,
-        what_if_preview_service,
-        worked_case,
     )
     from .store import Store
 
     config = LibraryConfig.load(home)
     db_path = config.home / "dkb.sqlite3"
-    store = Store.open(db_path, threaded=True)
     lock = threading.RLock()
+    store = _LazyStore(db_path, lock)
     server = _load_mcp()(
         name="design-kb",
         version=__version__,
@@ -346,6 +314,78 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 asset = {**asset, **_paginate_text(asset.get("text") or "", max_chars, offset)}
             return asset
 
+    @server.tool()
+    def dkb_context(query: str, budget_chars: int = 6000, max_items: int = 14,
+                    allow_fake: bool = False, max_tokens: int | None = None) -> dict[str, Any]:
+        """Gather the material for one question, within a budget, each item with its origin.
+
+        The question is read for a template family ("wilkinson", "功分器"), a
+        frequency ("2.4GHz"), a substrate ("FR-4", "RO4350B") and whether
+        real-solver evidence is wanted ("hfss", "measured"). The pack brings
+        together the runs of that family, the best points recorded for it and
+        the passages that speak to what was not recognised, and it says which
+        facets it used.
+
+        Args:
+            query: The question in plain words.
+            budget_chars: How much text to gather in all (default 6000).
+            max_items: At most this many items.
+            allow_fake: Include points from the analytic stand-in channel.
+
+        Use this before dkb_search when the question is about a design; use
+        dkb_search to page through everything that matches."""
+        encoder = get_encoder()
+        reranker = get_reranker()
+        if encoder is not None or reranker is not None:
+            local_store = Store.open(db_path, threaded=False)
+            try:
+                result = context_pack(local_store, query, budget_chars=budget_chars, max_items=max_items,
+                                      allow_fake=allow_fake, encoder=encoder, reranker=reranker)
+            finally:
+                local_store.close()
+            return _apply_budget(result, max_tokens)
+        with lock:
+            result = context_pack(store, query, budget_chars=budget_chars, max_items=max_items,
+                                  allow_fake=allow_fake, encoder=None, reranker=None)
+        return _apply_budget(result, max_tokens)
+
+    @server.tool()
+    def dkb_find_design(
+        f0_ghz: float | None = None,
+        band_ghz: list[float] | None = None,
+        s11_max_db: float | None = None,
+        s21_min_db: float | None = None,
+        n_ports: int | None = None,
+        substrate: str | None = None,
+        template_family: str | None = None,
+        fidelity: str | None = None,
+        allow_fake: bool = False,
+        kinds: list[str] | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """Find recorded designs, eval points, or S-parameters matching explicit RF specifications.
+
+        Filters only against recorded fields (never invents missing specs),
+        computes S11/S21 pass margins, ranks real-solver hits first, and returns
+        verify-ready ``citations``.
+        """
+        with lock:
+            return find_designs_by_spec(
+                store,
+                f0_ghz=f0_ghz,
+                band_ghz=band_ghz,
+                s11_max_db=s11_max_db,
+                s21_min_db=s21_min_db,
+                n_ports=n_ports,
+                substrate=substrate,
+                template_family=template_family,
+                fidelity=fidelity,
+                allow_fake=allow_fake,
+                kinds=kinds,
+                limit=limit,
+            )
+
+
     if full_profile:
         dkb_get.__doc__ = (
             "One asset in full, by the asset_id a search returned.\n\n"
@@ -403,67 +443,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             if local_store is not None:
                 local_store.close()
 
-    @server.tool()
-    def dkb_case(
-        template: str,
-        band: str | None = None,
-        substrate: str | None = None,
-        real_solver_only: bool = False,
-        max_examples: int = 5,
-        max_anti_patterns: int = 4,
-        max_chars: int = 12_000,
-    ) -> dict[str, Any]:
-        """Build a token-budgeted, cited Worked-Case Card for a template family.
-
-        Bundles best passing examples, anti-patterns, matching troubleshooting
-        rules, recorded sensitivity rankings, tuning trajectories, and verbatim
-        citations within ``max_chars``.
-        """
-        with lock:
-            try:
-                card = worked_case(
-                    store,
-                    template,
-                    band=band,
-                    substrate=substrate,
-                    real_solver_only=real_solver_only,
-                    max_examples=max_examples,
-                    max_anti_patterns=max_anti_patterns,
-                    max_chars=max_chars,
-                )
-                return {"ok": True, **card}
-            except (ValueError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc)}
-
-    @server.tool()
-    def dkb_accelerate(
-        template: str,
-        band: str | None = None,
-        substrate: str | None = None,
-        real_solver_only: bool = False,
-        max_points: int = 5000,
-        max_basins: int = 5,
-    ) -> dict[str, Any]:
-        """Build an empirical optimization acceleration plan for a template family.
-
-        Derived from historical design facets: parameter quantile ranges,
-        clustered basins, sensitivity/elasticity dimension hints, caution zones,
-        and multi-fidelity deltas. Always verify proposals with a solver.
-        """
-        with lock:
-            try:
-                plan = acceleration_plan(
-                    store,
-                    template,
-                    band=band,
-                    substrate=substrate,
-                    real_solver_only=real_solver_only,
-                    max_points=max_points,
-                    max_basins=max_basins,
-                )
-                return {"ok": True, **plan}
-            except (ValueError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc)}
 
     @server.tool()
     def dkb_wave_search(
@@ -541,13 +520,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             with lock:
                 return store.status(exclude_nda=True)
 
-        @server.tool()
-        def dkb_coverage() -> dict[str, Any]:
-            """Which families of files were understood how far, and which file types
-            still have no connector (level 0). Use it to see whether a kind of file
-            you are about to ask about was actually read."""
-            with lock:
-                return library_coverage(store)
 
         @server.tool()
         def dkb_stats(
@@ -613,40 +585,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 )
             return _apply_budget(result, max_tokens)
 
-        @server.tool()
-        def dkb_context(query: str, budget_chars: int = 6000, max_items: int = 14,
-                        allow_fake: bool = False, max_tokens: int | None = None) -> dict[str, Any]:
-            """Gather the material for one question, within a budget, each item with its origin.
-
-            The question is read for a template family ("wilkinson", "功分器"), a
-            frequency ("2.4GHz"), a substrate ("FR-4", "RO4350B") and whether
-            real-solver evidence is wanted ("hfss", "measured"). The pack brings
-            together the runs of that family, the best points recorded for it and
-            the passages that speak to what was not recognised, and it says which
-            facets it used.
-
-            Args:
-                query: The question in plain words.
-                budget_chars: How much text to gather in all (default 6000).
-                max_items: At most this many items.
-                allow_fake: Include points from the analytic stand-in channel.
-
-            Use this before dkb_search when the question is about a design; use
-            dkb_search to page through everything that matches."""
-            encoder = get_encoder()
-            reranker = get_reranker()
-            if encoder is not None or reranker is not None:
-                local_store = Store.open(db_path, threaded=False)
-                try:
-                    result = context_pack(local_store, query, budget_chars=budget_chars, max_items=max_items,
-                                          allow_fake=allow_fake, encoder=encoder, reranker=reranker)
-                finally:
-                    local_store.close()
-                return _apply_budget(result, max_tokens)
-            with lock:
-                result = context_pack(store, query, budget_chars=budget_chars, max_items=max_items,
-                                      allow_fake=allow_fake, encoder=None, reranker=None)
-            return _apply_budget(result, max_tokens)
 
         @server.tool()
         def dkb_graph(asset_id: str, hops: int = 1) -> dict[str, Any]:
@@ -771,42 +709,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                     "notes": [],
                 }
 
-        @server.tool()
-        def dkb_prior_spec(
-            template_family: str,
-            target_bounds: dict[str, Any] | None = None,
-            band_ghz: list[float] | None = None,
-            f0_ghz: float | None = None,
-            substrate: str | None = None,
-            fidelity: str | None = None,
-            allow_fake: bool = False,
-            include_outcomes: bool = True,
-            method: str = "iqr",
-            n_diverse_seeds: int = 3,
-        ) -> dict[str, Any]:
-            """Export optimizer-ready PiBO/Optuna prior search space, drift guard, and diverse seeds.
-
-            Returns truncated-Gaussian ``pibo_priors``, ``optuna_search_space``,
-            cross-vintage ``drift_guard`` against optional ``target_bounds``,
-            farthest-point ``diverse_seeds``, and verbatim ``citations``.
-            """
-            with lock:
-                try:
-                    return export_prior_spec(
-                        store,
-                        template_family,
-                        target_bounds=target_bounds,
-                        band_ghz=band_ghz,
-                        f0_ghz=f0_ghz,
-                        substrate=substrate,
-                        fidelity=fidelity,
-                        allow_fake=allow_fake,
-                        include_outcomes=include_outcomes,
-                        method=method,
-                        n_diverse_seeds=n_diverse_seeds,
-                    )
-                except ValueError as exc:
-                    return {"error": str(exc), "template_family": template_family}
 
         @server.tool()
         def dkb_compare(asset_ids: list[str]) -> dict[str, Any]:
@@ -822,65 +724,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 except ValueError as exc:
                     return {"error": str(exc), "asset_ids": asset_ids}
 
-        @server.tool()
-        def dkb_find_design(
-            f0_ghz: float | None = None,
-            band_ghz: list[float] | None = None,
-            s11_max_db: float | None = None,
-            s21_min_db: float | None = None,
-            n_ports: int | None = None,
-            substrate: str | None = None,
-            template_family: str | None = None,
-            fidelity: str | None = None,
-            allow_fake: bool = False,
-            kinds: list[str] | None = None,
-            limit: int = 20,
-        ) -> dict[str, Any]:
-            """Find recorded designs, eval points, or S-parameters matching explicit RF specifications.
-
-            Filters only against recorded fields (never invents missing specs),
-            computes S11/S21 pass margins, ranks real-solver hits first, and returns
-            verify-ready ``citations``.
-            """
-            with lock:
-                return find_designs_by_spec(
-                    store,
-                    f0_ghz=f0_ghz,
-                    band_ghz=band_ghz,
-                    s11_max_db=s11_max_db,
-                    s21_min_db=s21_min_db,
-                    n_ports=n_ports,
-                    substrate=substrate,
-                    template_family=template_family,
-                    fidelity=fidelity,
-                    allow_fake=allow_fake,
-                    kinds=kinds,
-                    limit=limit,
-                )
-
-        @server.tool()
-        def dkb_graph_neighbors(
-            asset_ids: list[str], hops: int = 1, limit: int = 200,
-        ) -> dict[str, Any]:
-            """What the relations between assets lead to, each with the path it was reached by.
-
-            Relations are read out of what the assets record (no model): a run uses
-            a template and fired on rules, a trial is derived from its run, a curve
-            measures a run, a passage is part of its document, an approved design
-            note is supported by its evidence. Use it to chain evidence: the rule
-            for a symptom, the runs it fired on, their template and their curves.
-
-            Args:
-                asset_ids: Ids to start from (from dkb_search, dkb_context, dkb_diagnose).
-                hops: How many relations to follow, 1 to 3.
-                limit: At most this many ids (default 200).
-
-            Returns "nodes" (id, kind, title, hops, and "why": the relation and the
-            id it came from), "edges", and "notes": any design notes reached, in full."""
-            with lock:
-                from .graph import neighbors
-
-                return neighbors(store, asset_ids, hops=max(1, min(hops, 3)), limit=max(1, limit))
 
         @server.tool()
         def dkb_pareto_front(
@@ -926,56 +769,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 except ValueError as exc:
                     return {"error": str(exc), "template_family": template_family, "front": [], "ranks": []}
 
-        @server.tool()
-        def dkb_transfer_prior(
-            template_family: str,
-            band_ghz: list[float] | None = None,
-            substrate: str | dict[str, Any] | None = None,
-            target_trials: list[dict[str, Any]] | None = None,
-            top_k: int = 5,
-        ) -> dict[str, Any]:
-            """For a target with no exact match in the library: the nearest recorded tasks and a scaling.
-
-            For a new band or substrate. "sources" ranks recorded runs by template,
-            centre-frequency and substrate agreement, each with its distances. With
-            "target_trials" (the target's own trials, [{"params": {...}, "metrics" or
-            "cost": ...}]) "weights" gives each source a rank-weighted weight from
-            how consistently it orders them. "scaled_bounds" moves the recorded
-            lengths with the guided wavelength (1 / (f sqrt(er))).
-
-            Args:
-                template_family: The model name runs record.
-                band_ghz: Target band [low, high].
-                substrate: As recorded by name, or {"er": 3.66, "h_mm": 0.508}.
-                target_trials: Optional trials of the target already evaluated.
-                top_k: How many source tasks (default 5).
-
-            The scaling is derived (derived=true, cross_task_transfer=true): a
-            first-order starting range that must be checked with a solver; every
-            number says so under "warnings"."""
-            with lock:
-                from .transfer import (
-                    compute_rgpe_weights,
-                    match_source_tasks,
-                    suggest_scaled_bounds,
-                )
-
-                try:
-                    sources = match_source_tasks(
-                        store, template=template_family, band_ghz=band_ghz, substrate=substrate, top_k=top_k,
-                        substrates=config.substrates)
-                    scaled = suggest_scaled_bounds(
-                        store, template_family, target_band_ghz=band_ghz, target_substrate=substrate,
-                        substrates=config.substrates)
-                except (ValueError, RuntimeError) as exc:
-                    return {"error": str(exc), "template_family": template_family, "sources": []}
-                result: dict[str, Any] = {
-                    "template_family": template_family, "band_ghz": band_ghz, "sources": sources,
-                    "scaled_bounds": scaled,
-                }
-                if target_trials:
-                    result["weights"] = compute_rgpe_weights(target_trials, sources)
-                return result
 
         @server.tool()
         def dkb_record_note(
@@ -1097,72 +890,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 raise ValueError(f"curve file not found inside registered roots: {raw_path}")
             raise ValueError("provide asset_id_a/asset_id_b or path_a/path_b")
 
-        @server.tool()
-        def dkb_nearest_eval(
-            template: str,
-            params: dict[str, float],
-            band: str | None = None,
-            substrate: str | None = None,
-            k: int = 5,
-            max_points: int = 5000,
-        ) -> dict[str, Any]:
-            """Normalized Euclidean k-NN lookup over historical evaluations for ``template``.
-
-            Returns the nearest recorded parameter vectors and an inverse-distance
-            weighted empirical estimate (explicitly flagged ``not_a_solver_result``).
-            """
-            with lock:
-                try:
-                    res = nearest_eval(
-                        store,
-                        template,
-                        params,
-                        band=band,
-                        substrate=substrate,
-                        k=k,
-                        max_points=max_points,
-                    )
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
-
-        @server.tool()
-        def dkb_jacobian(
-            template: str,
-            band: str | None = None,
-            substrate: str | None = None,
-            real_solver_only: bool = False,
-            allow_fake: bool = False,
-            include_unverified: bool = False,
-            max_points: int = 5000,
-            adjoint_gradients: dict[str, Any] | None = None,
-        ) -> dict[str, Any]:
-            """Compute empirical within-run Jacobian and gradient estimates for ``template``.
-
-            Strictly derived from recorded evaluation groups (single-parameter finite
-            differences and standardized local ridge regression). Optionally calibrates
-            slopes against exact ``rfauto-helm`` ``adjoint_gradients``. Always flagged
-            ``derived=True`` and ``not_a_solver_result=True``.
-            """
-            with lock:
-                try:
-                    res = empirical_jacobian(
-                        store,
-                        template,
-                        band=band,
-                        substrate=substrate,
-                        real_solver_only=real_solver_only,
-                        allow_fake=allow_fake,
-                        include_unverified=include_unverified,
-                        max_points=max_points,
-                    )
-                    if adjoint_gradients is not None:
-                        from .jacobian import calibrate_jacobian_with_adjoint
-
-                        res["adjoint_calibration"] = calibrate_jacobian_with_adjoint(res, adjoint_gradients)
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc), "template": template}
 
         @server.tool()
         def dkb_waveform_features(asset_id: str) -> dict[str, Any]:
@@ -1216,64 +943,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 except (ValueError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc)}
 
-        @server.tool()
-        def dkb_dimensionless_analogs(
-            target_f0_ghz: float,
-            target_er: float,
-            template: str | None = None,
-            target_h_mm: float | None = None,
-            top_k: int = 10,
-            allow_fake: bool = False,
-            dispersive: bool = False,
-        ) -> dict[str, Any]:
-            """Find prior RF designs and project dimensionless starting ranges.
-
-            Projects length/lambda_g and width/h ratios to ``target_f0_ghz``,
-            ``target_er``, and optional ``target_h_mm``. Set ``dispersive=True``
-            for Hammerstad-Jensen + Kirschning-Jansen Buckingham-Pi scaling. Every
-            projection is flagged ``derived=True``, ``not_a_solver_result=True``,
-            and ``solver_check_required=True``.
-            """
-            with lock:
-                try:
-                    res = dimensionless_analogs(
-                        store,
-                        template=template,
-                        target_f0_ghz=target_f0_ghz,
-                        target_er=target_er,
-                        target_h_mm=target_h_mm,
-                        top_k=top_k,
-                        allow_fake=allow_fake,
-                        dispersive=dispersive,
-                    )
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
-
-        @server.tool()
-        def dkb_fidelity_bias(
-            template: str,
-            allow_fake: bool = False,
-            include_unverified: bool = False,
-            max_points: int = 5000,
-        ) -> dict[str, Any]:
-            """Profile cross-fidelity systematic bias shifts across solver/measurement tiers.
-
-            Summarizes recorded distributions per tier and derives median shifts
-            plus pre-compensation hints with traceable ``asset_id`` citations.
-            """
-            with lock:
-                try:
-                    res = fidelity_bias_profile(
-                        store,
-                        template,
-                        allow_fake=allow_fake,
-                        include_unverified=include_unverified,
-                        max_points=max_points,
-                    )
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc), "template": template}
 
         @server.tool()
         def dkb_antenna_patterns(
@@ -1293,366 +962,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 except (ValueError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc), "asset_id": asset_id}
 
-        @server.tool()
-        def dkb_features() -> dict[str, Any]:
-            """List all design-kb feature flags with effective enabled state and availability."""
-            try:
-                items = list_features_status(config)
-                return {"ok": True, "features": items, "total": len(items)}
-            except (ValueError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc), "features": [], "total": 0}
-
-        @server.tool()
-        def dkb_search_explain(
-            query: str,
-            kinds: list[str] | None = None,
-            where: list[str] | None = None,
-            root: list[str] | None = None,
-            limit: int = 10,
-            mode: str = "auto",
-            expand: bool | None = None,
-            use_sparse: bool = False,
-            use_colbert: bool = False,
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            """Run search with Retrieval X-Ray stage timings and per-hit score breakdown."""
-            try:
-                from .synonyms import load_library_synonyms
-
-                conditions = parse(where)
-                encoder = get_encoder() if mode != "word" else None
-                reranker = get_reranker() if mode != "word" else None
-                use_expand = config.search.query_expansion if expand is None else expand
-                extra = load_library_synonyms(config) if use_expand else ()
-                sq = SearchQuery(
-                    text=query,
-                    kinds=list(kinds or []),
-                    roots=list(root or []),
-                    where=conditions,
-                    limit=limit,
-                )
-                if encoder is not None or reranker is not None:
-                    local_store = Store.open(db_path, threaded=False)
-                    try:
-                        res = explain_search_query(
-                            local_store,
-                            sq,
-                            encoder=encoder,
-                            reranker=reranker,
-                            mode=mode,
-                            expand=use_expand,
-                            extra_synonyms=extra,
-                            use_sparse=use_sparse,
-                            use_colbert=use_colbert,
-                        )
-                    finally:
-                        local_store.close()
-                else:
-                    with lock:
-                        res = explain_search_query(
-                            store,
-                            sq,
-                            encoder=None,
-                            reranker=None,
-                            mode=mode,
-                            expand=use_expand,
-                            extra_synonyms=extra,
-                            use_sparse=use_sparse,
-                            use_colbert=use_colbert,
-                        )
-                return _apply_budget({"ok": True, **res}, max_tokens)
-            except (ValueError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc), "hits": [], "total": 0, "xray": {}}
-
-        @server.tool()
-        def dkb_note_conflicts(
-            template: str = "",
-            band: str = "",
-            include_resolved: bool = False,
-        ) -> dict[str, Any]:
-            """Detect conflicting design notes across overlapping scopes and timelines."""
-            with lock:
-                try:
-                    res = detect_note_conflicts_service(
-                        store,
-                        template=template,
-                        band=band,
-                        include_resolved=include_resolved,
-                    )
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
-
-        @server.tool()
-        def dkb_failure_radar(
-            template: str | None = None,
-            max_clusters: int = 10,
-            allow_fake: bool = False,
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            """Cluster recurring historical failure patterns and parameter caution zones."""
-            with lock:
-                try:
-                    res = failure_radar_report(
-                        store,
-                        template=template,
-                        max_clusters=max_clusters,
-                        allow_fake=allow_fake,
-                    )
-                    return _apply_budget({"ok": True, **res}, max_tokens)
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
-
-        @server.tool()
-        def dkb_em_manifold(
-            target_features: dict[str, float],
-            exclude_template: str | None = None,
-            top_k: int = 10,
-            min_shared_dims: int = 2,
-            allow_fake: bool = False,
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            """Search cross-topology analogs in the dimensionless 9-D EM manifold."""
-            with lock:
-                try:
-                    res = em_manifold_search(
-                        store,
-                        target_features=target_features,
-                        exclude_template=exclude_template,
-                        top_k=top_k,
-                        min_shared_dims=min_shared_dims,
-                        allow_fake=allow_fake,
-                    )
-                    return _apply_budget({"ok": True, **res}, max_tokens)
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
-
-        @server.tool()
-        def dkb_knowledge_gap(
-            template: str | None = None,
-            allow_fake: bool = False,
-            top_recommendations: int = 8,
-            sparse_threshold: int = 5,
-        ) -> dict[str, Any]:
-            """Analyze sparse coverage regions and recommend follow-up experiments."""
-            with lock:
-                try:
-                    res = knowledge_gap_report(
-                        store,
-                        template=template,
-                        allow_fake=allow_fake,
-                        top_recommendations=top_recommendations,
-                        sparse_threshold=sparse_threshold,
-                    )
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
-
-        @server.tool()
-        def dkb_design_lineage(
-            template: str,
-            run_id: str | None = None,
-            limit: int = 60,
-            base_params: dict[str, float] | None = None,
-            what_if_deltas: dict[str, float] | None = None,
-            component: str | None = None,
-            allow_fake: bool = False,
-        ) -> dict[str, Any]:
-            """Build the design evolution timeline, optional what-if preview, and component-to-board lineage."""
-            with lock:
-                try:
-                    res = design_lineage_timeline(
-                        store,
-                        template,
-                        run_id=run_id,
-                        limit=limit,
-                        allow_fake=allow_fake,
-                    )
-                    if what_if_deltas:
-                        res["what_if"] = what_if_preview_service(
-                            store,
-                            template,
-                            base_params=base_params or {},
-                            deltas=what_if_deltas,
-                            allow_fake=allow_fake,
-                        )
-                    if component:
-                        from .causal_graph import component_lineage
-
-                        res["component_lineage"] = component_lineage(store, component)
-                    return {"ok": True, **res}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc), "template": template}
-
-        @server.tool()
-        def dkb_auto_dossier(
-            template: str,
-            run_id: str | None = None,
-            include_latex: bool = True,
-            include_svg: bool = True,
-            allow_fake: bool = False,
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            """Generate an in-memory design dossier with markdown, LaTeX tables, SVG, and citations."""
-            with lock:
-                try:
-                    res = auto_dossier_export(
-                        store,
-                        template,
-                        run_id=run_id,
-                        out_dir=None,
-                        include_latex=include_latex,
-                        include_svg=include_svg,
-                        allow_fake=allow_fake,
-                    )
-                    return _apply_budget({"ok": True, **res}, max_tokens)
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc), "template": template}
-
-        @server.tool()
-        def dkb_bench_diagnose(
-            template: str = "",
-            symptom: str = "",
-            photo_path: str | None = None,
-            vna_image_path: str | None = None,
-            touchstone_path: str | None = None,
-            allow_fake: bool = False,
-        ) -> dict[str, Any]:
-            """Run multimodal bench co-diagnosis over optional photos, VNA plots, and Touchstone files.
-
-            All supplied file paths are resolved strictly inside registered library roots.
-            """
-            with lock:
-                try:
-                    allowed = _allowed_roots()
-
-                    def _safe_file(raw: str | None) -> Path | None:
-                        if not raw:
-                            return None
-                        if not allowed:
-                            raise ValueError("no registered roots available for bench file path")
-                        return _resolve_curve_file(None, raw, allowed)
-
-                    res = bench_diagnose_service(
-                        store,
-                        template=template,
-                        symptom=symptom,
-                        photo_path=_safe_file(photo_path),
-                        vna_image_path=_safe_file(vna_image_path),
-                        touchstone_path=_safe_file(touchstone_path),
-                        allow_fake=allow_fake,
-                    )
-                    return {"ok": True, **res}
-                except (ValueError, FileNotFoundError, RuntimeError, OSError, ImportError) as exc:
-                    return {"ok": False, "error": str(exc)}
-
-        @server.tool()
-        def dkb_robustness(
-            template: str,
-            metric: str = "s11_max_db",
-            radius_pct: float = 0.08,
-            top_k: int = 10,
-            allow_fake: bool = False,
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            """Compute empirical neighborhood robustness atlas for ``template``."""
-            with lock:
-                try:
-                    res = robustness_atlas_report(
-                        store,
-                        template=template,
-                        metric=metric,
-                        radius_pct=radius_pct,
-                        top_k=top_k,
-                        allow_fake=allow_fake,
-                    )
-                    return _apply_budget(res, max_tokens)
-                except (ValueError, RuntimeError, OSError, ImportError) as exc:
-                    return {"ok": False, "error": str(exc), "template": template}
-
-        @server.tool()
-        def dkb_sparam_hygiene(asset_id: str, diff_port_map: str = "12_34") -> dict[str, Any]:
-            """Audit an S-parameter asset for passivity, reciprocity, and sweep hygiene."""
-            with lock:
-                try:
-                    return sparam_hygiene_report(store, asset_id, diff_port_map=diff_port_map)
-                except (KeyError, ValueError, RuntimeError, OSError, ImportError) as exc:
-                    return {"ok": False, "error": str(exc), "asset_id": asset_id}
-
-        @server.tool()
-        def dkb_compat(folder: str, max_files: int = 50_000) -> dict[str, Any]:
-            """Inspect a folder read-only and report connector compatibility and extra hints."""
-            with lock:
-                try:
-                    allowed = _allowed_roots()
-                    if not allowed:
-                        raise ValueError("no registered roots available for compat scan")
-                    resolved = _assert_under_roots(Path(folder), allowed)
-                    return compat_scan_report(resolved, max_files=max_files)
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc), "folder": folder}
-
-        @server.tool()
-        def dkb_manifest(include_tools: bool = True) -> dict[str, Any]:
-            """Return the orchestrator capability manifest (features, MCP tools, connectors, library)."""
-            from .orchestrator import build_orchestrator_manifest
-
-            with lock:
-                try:
-                    report = build_orchestrator_manifest(
-                        store, config=config, include_tools=include_tools
-                    )
-                    return {"ok": True, **report}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
-
-        @server.tool()
-        def dkb_discover_tools(
-            query: str = "",
-            category: str | None = None,
-            max_results: int = 10,
-            compact_only: bool = False,
-        ) -> dict[str, Any]:
-            """Discover relevant MCP tools progressively without loading all schemas."""
-            try:
-                return discover_tools(
-                    query=query,
-                    category=category,
-                    max_results=max_results,
-                    compact_only=compact_only,
-                )
-            except (ValueError, RuntimeError, OSError) as exc:
-                return {"ok": False, "error": str(exc), "tools": [], "matched": 0}
-
-        @server.tool()
-        def dkb_design_brief(
-            template: str,
-            band: str = "",
-            substrate: str = "",
-            target_features: dict[str, float] | None = None,
-            candidate_params: dict[str, Any] | None = None,
-            parts: list[str] | None = None,
-            top_k: int = 5,
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            """Compose a one-shot pre-simulation design brief with warnings and citations."""
-            from .orchestrator import build_design_brief
-
-            with lock:
-                try:
-                    res = build_design_brief(
-                        store,
-                        template=template,
-                        band=band,
-                        substrate=substrate,
-                        target_features=target_features,
-                        candidate_params=candidate_params,
-                        part_names=parts or (),
-                        top_k=top_k,
-                    )
-                    return _apply_budget({"ok": True, **res}, max_tokens)
-                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc), "template": template}
 
         @server.tool()
         def dkb_convergence(
@@ -1670,27 +979,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc)}
 
-        @server.tool()
-        def dkb_compare_parts(
-            names: list[str],
-            metrics: list[str] | None = None,
-            limit_per_part: int = 20,
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            """Build a citation-locked side-by-side datasheet/laminate comparison matrix."""
-            from .datasheet_compare import compare_parts
-
-            with lock:
-                try:
-                    res = compare_parts(
-                        store,
-                        names,
-                        metrics=metrics,
-                        limit_per_part=limit_per_part,
-                    )
-                    return _apply_budget({"ok": True, **res}, max_tokens)
-                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc), "parts": names}
 
         @server.tool()
         def dkb_solver_hints(
@@ -1724,57 +1012,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
                     return {"ok": False, "error": str(exc), "template": template}
 
-        @server.tool()
-        def dkb_diagnose_symptom(
-            sparam_path: str | None = None,
-            symptom: str | None = None,
-            root_cause: str | None = None,
-            template: str | None = None,
-            adjoint_gradients: dict[str, Any] | None = None,
-            limit: int = 10,
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            """Match symptoms via PPR, EM manifold, Wilson-LCB Causal Remediation Graph, and adjoint sign."""
-            from .family_exchange import diagnose_symptom
-
-            with lock:
-                try:
-                    res = diagnose_symptom(
-                        store,
-                        sparam_path=sparam_path,
-                        symptom=symptom,
-                        root_cause=root_cause,
-                        template=template,
-                        adjoint_gradients=adjoint_gradients,
-                        limit=limit,
-                    )
-                    return _apply_budget({"ok": True, **res}, max_tokens)
-                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
-
-        @server.tool()
-        def dkb_hygiene_audit(
-            check_physics: bool = False,
-            quarantine: bool = False,
-            contract_exe: str | None = None,
-            limit: int = 200,
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            """Audit missing/corrupt files, convergence failures, coverage gaps, and optional physics checks."""
-            from .family_exchange import run_hygiene_audit
-
-            with lock:
-                try:
-                    res = run_hygiene_audit(
-                        store,
-                        check_physics=check_physics,
-                        quarantine=quarantine,
-                        contract_exe=contract_exe,
-                        limit=limit,
-                    )
-                    return _apply_budget({"ok": True, **res}, max_tokens)
-                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
 
         @server.tool()
         def dkb_inspect_rfpack(
@@ -1793,34 +1030,6 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
                 return {"ok": False, "error": str(exc), "zip_path": zip_path}
 
-        @server.tool()
-        def dkb_wave_fingerprint(
-            target: str,
-            port_pair: list[int] | None = None,
-            mode: str = "auto",
-            max_poles: int = 6,
-            max_zeros: int = 6,
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            """Extract dominant poles, loaded Q, and transmission zeros from a recorded S-parameter sweep."""
-            from .service import wave_fingerprint
-
-            pair = (2, 1)
-            if port_pair and len(port_pair) == 2:
-                pair = (int(port_pair[0]), int(port_pair[1]))
-            with lock:
-                try:
-                    res = wave_fingerprint(
-                        store,
-                        target,
-                        port_pair=pair,
-                        mode=mode,
-                        max_poles=max_poles,
-                        max_zeros=max_zeros,
-                    )
-                    return _apply_budget({"ok": True, **res}, max_tokens)
-                except (KeyError, FileNotFoundError, ValueError, OSError) as exc:
-                    return {"ok": False, "error": str(exc), "target": target}
 
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.
     register(server, store, lock=lock, profile=profile)

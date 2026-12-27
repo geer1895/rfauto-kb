@@ -883,6 +883,7 @@ def ppr_expand(
     top_k: int = 12,
     skip: Sequence[str] = (REL_NEAR_DUPLICATE,),
     max_neighbors: int = 256,
+    include_nda: bool = False,
 ) -> list[dict[str, Any]]:
     """Personalized PageRank over the edges, walked in both directions.
 
@@ -896,8 +897,25 @@ def ppr_expand(
     Relations named in ``skip`` are not walked; by default that is
     ``near_duplicate_of``, which only says where else a text is.
     ``max_neighbors`` caps per-node fan-out to guard against super-hub blowup.
+    NDA-restricted assets and notes referencing NDA evidence are never crossed
+    or returned unless ``include_nda=True`` (fail-closed).
     """
-    seeds = sorted({str(seed) for seed in seed_ids if str(seed)})
+    nda_blocked: set[str] = set()
+    blocked_notes: set[str] = set()
+    if not include_nda:
+        from .nda import nda_asset_ids, nda_note_ids
+
+        nda_blocked = nda_asset_ids(store)
+        blocked_notes = nda_note_ids(store, nda_blocked)
+
+    def _is_blocked(node_id: str) -> bool:
+        if include_nda:
+            return False
+        if node_id.startswith(_NOTE_PREFIX):
+            return node_id[len(_NOTE_PREFIX):] in blocked_notes
+        return node_id in nda_blocked
+
+    seeds = sorted({str(seed) for seed in seed_ids if str(seed) and not _is_blocked(str(seed))})
     if not seeds or steps < 0 or top_k <= 0:
         return []
     alpha = min(max(float(alpha), 0.0), 1.0)
@@ -907,7 +925,13 @@ def ppr_expand(
     cap = max(int(max_neighbors), 1)
 
     def _incident(node: str) -> list[tuple[str, str, float]]:
-        inc = out_adj.get(node, []) + in_adj.get(node, [])
+        if _is_blocked(node):
+            return []
+        inc = [
+            item
+            for item in (out_adj.get(node, []) + in_adj.get(node, []))
+            if not _is_blocked(item[0])
+        ]
         if len(inc) > cap:
             inc.sort(key=lambda item: (-item[2], item[0], item[1]))
             inc = inc[:cap]
@@ -940,8 +964,8 @@ def ppr_expand(
     while head < len(queue):
         node = queue[head]
         head += 1
-        forward = [(other, rel, False, w) for other, rel, w in out_adj.get(node, [])]
-        backward = [(other, rel, True, w) for other, rel, w in in_adj.get(node, [])]
+        forward = [(other, rel, False, w) for other, rel, w in out_adj.get(node, []) if not _is_blocked(other)]
+        backward = [(other, rel, True, w) for other, rel, w in in_adj.get(node, []) if not _is_blocked(other)]
         edges_here = forward + backward
         if len(edges_here) > cap:
             edges_here.sort(key=lambda part: (-part[3], part[0], part[1], part[2]))
@@ -952,7 +976,11 @@ def ppr_expand(
                 parent[other] = (node, f"~{rel}" if back else rel)
                 queue.append(other)
     ranked = sorted(
-        ((node, mass) for node, mass in scores.items() if node not in seed_set and mass > 0.0),
+        (
+            (node, mass)
+            for node, mass in scores.items()
+            if node not in seed_set and not _is_blocked(node) and mass > 0.0
+        ),
         key=lambda item: (-item[1], item[0]),
     )
     results: list[dict[str, Any]] = []
@@ -997,12 +1025,14 @@ def explain_path(
     *,
     max_hops: int = 4,
     skip: Sequence[str] = (REL_NEAR_DUPLICATE,),
+    include_nda: bool = False,
 ) -> dict[str, Any]:
     """Shortest undirected BFS path between ``src_id`` and ``dst_id`` over ``asset_edges``.
 
     Uses the cached adjacency lists. Returns
     ``{"found", "hops", "nodes", "edges", "summary"}`` where each edge is
     ``{"src", "rel", "dst"}`` and backward edges are prefixed with ``~``.
+    NDA-restricted nodes are never crossed or returned unless ``include_nda=True``.
     """
     src = str(src_id or "")
     dst = str(dst_id or "")
@@ -1010,6 +1040,23 @@ def explain_path(
         "found": False, "hops": -1, "nodes": [], "edges": [], "summary": "",
     }
     if not src or not dst or max_hops < 0:
+        return not_found
+    nda_blocked: set[str] = set()
+    blocked_notes: set[str] = set()
+    if not include_nda:
+        from .nda import nda_asset_ids, nda_note_ids
+
+        nda_blocked = nda_asset_ids(store)
+        blocked_notes = nda_note_ids(store, nda_blocked)
+
+    def _is_blocked(node_id: str) -> bool:
+        if include_nda:
+            return False
+        if node_id.startswith(_NOTE_PREFIX):
+            return node_id[len(_NOTE_PREFIX):] in blocked_notes
+        return node_id in nda_blocked
+
+    if _is_blocked(src) or _is_blocked(dst):
         return not_found
     if src == dst:
         label = _node_label(store, src, {})
@@ -1026,8 +1073,8 @@ def explain_path(
         head += 1
         if depth >= max_hops:
             continue
-        forward = [(other, rel, False) for other, rel, _w in out_adj.get(node, [])]
-        backward = [(other, rel, True) for other, rel, _w in in_adj.get(node, [])]
+        forward = [(other, rel, False) for other, rel, _w in out_adj.get(node, []) if not _is_blocked(other)]
+        backward = [(other, rel, True) for other, rel, _w in in_adj.get(node, []) if not _is_blocked(other)]
         for other, rel, is_back in sorted(forward + backward, key=lambda part: (part[0], part[2], part[1])):
             if other in visited:
                 continue

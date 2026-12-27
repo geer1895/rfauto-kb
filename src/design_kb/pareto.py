@@ -395,7 +395,14 @@ def _with_outcome_metrics(store: Store, points: list[dict[str, Any]]) -> list[di
     Both are what the record says, and a run is read here the way ``priors.outcome_points_pack``
     reads it, so a family whose runs have no trial records still has points to compare.
     """
-    wanted = [pt["asset_id"] for pt in points if pt.get("asset_id") and not isinstance(pt.get("metrics"), dict)]
+    from .nda import nda_asset_ids
+
+    blocked = nda_asset_ids(store)
+    wanted = [
+        pt["asset_id"]
+        for pt in points
+        if pt.get("asset_id") and str(pt["asset_id"]) not in blocked and not isinstance(pt.get("metrics"), dict)
+    ]
     found: dict[str, dict[str, Any]] = {}
     for start in range(0, len(wanted), 400):
         chunk = wanted[start : start + 400]
@@ -414,7 +421,7 @@ def _with_outcome_metrics(store: Store, points: list[dict[str, Any]]) -> list[di
     for pt in points:
         if not isinstance(pt.get("metrics"), dict) and pt.get("asset_id") in found:
             pt["metrics"] = dict(found[pt["asset_id"]])
-    return points
+    return [pt for pt in points if str(pt.get("asset_id") or "") not in blocked]
 
 
 def _drop_unrecorded_cost(store: Store, points: list[dict[str, Any]]) -> None:
@@ -424,7 +431,14 @@ def _drop_unrecorded_cost(store: Store, points: list[dict[str, Any]]) -> None:
     sorted. A front over ``cost`` must not be told that run was free: without the key the point is
     left out with the reason, like any other missing metric.
     """
-    wanted = [str(pt["asset_id"]) for pt in points if "cost" in pt and pt.get("asset_id")]
+    from .nda import nda_asset_ids
+
+    blocked = nda_asset_ids(store)
+    wanted = [
+        str(pt["asset_id"])
+        for pt in points
+        if "cost" in pt and pt.get("asset_id") and str(pt["asset_id"]) not in blocked
+    ]
     recorded: set[str] = set()
     for start in range(0, len(wanted), 400):
         chunk = wanted[start : start + 400]
@@ -462,19 +476,24 @@ def _gather_points(
     The count returned is that of the stand-in channel candidates the real-solver filter left out.
     """
     from .contract_bridge import is_contract_verified
+    from .nda import nda_asset_ids
     from .priors import enrich_pack_metrics, outcome_points_pack
     from .service import prior_pack
 
+    blocked = nda_asset_ids(store)
     points = [
         dict(pt)
         for pt in outcome_points_pack(
             store, template, metric_key=None, allow_fake=not real_only, include_unverified=include_unverified
         ).get("points")
         or []
+        if str(pt.get("asset_id") or "") not in blocked
     ]
     seen = {pt.get("asset_id") for pt in points}
     pack = prior_pack(store, template, top_k=_UNCAPPED, allow_fake=not real_only)
     for pt in _with_outcome_metrics(store, enrich_pack_metrics(store, pack).get("points") or []):
+        if str(pt.get("asset_id") or "") in blocked:
+            continue
         if pt.get("asset_id") not in seen:
             points.append(dict(pt))
             seen.add(pt.get("asset_id"))

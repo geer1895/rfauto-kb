@@ -1,6 +1,6 @@
 # rfauto-kb (design-kb)
 
-> Local-first, read-only RF/EDA engineering knowledge base and prior store (Apache-2.0, **feature-complete `v0.11.0` maintenance mode**, 2 mandatory core deps, 41 built-in connectors, Schema `v16`, zero runtime downloads, GitHub-only distribution — no PyPI).
+> Local-first, read-only RF/EDA engineering knowledge base and prior store (Apache-2.0, **feature-complete `v0.12.0` maintenance mode**, 2 mandatory core deps, 41 built-in connectors, Schema `v17`, zero runtime downloads, GitHub-only distribution — no PyPI).
 
 ## Agent Entry Points
 - [AGENTS.md](AGENTS.md): Task-to-command table, exit codes (`0/1/2`), MCP profiles, family hooks, and repo rules.
@@ -12,7 +12,7 @@
 - [docs/architecture.md](docs/architecture.md): Library folder layout, roots, pipeline guarantees, and SQLite schema.
 - [docs/search.md](docs/search.md): Lexical, faceted, waveform, and optional vector retrieval pipeline.
 - [docs/connectors.md](docs/connectors.md): Generated table of all 41 built-in connectors.
-- [docs/mcp.md](docs/mcp.md): MCP compact (7-tool default) and full (52-tool) server guide.
+- [docs/mcp.md](docs/mcp.md): MCP compact (7-tool default) and full (23-tool) server guide.
 - [docs/privacy.md](docs/privacy.md): Read-only write guard, NDA isolation, and export scrubbing.
 
 ## Key CLI Commands (Always pass `--home <lib>` BEFORE subcommand)
@@ -32,9 +32,9 @@
 - `dkb --home <lib> diagnose-symptom --symptom passivity [--template tpl] [--adjoint-gradients g.json] --json`
 - `dkb --home <lib> jacobian wilkinson_power_divider [--adjoint-gradients g.json] --json`
 - `dkb --home <lib> digitize plot.png --f-min 1 --f-max 6 --y-min -40 --y-max 0 --out-snp draft.s1p --json`
-- `dkb --home <lib> mcp` (default compact 7-tool; pass `--profile full` for all 52 tools)
+- `dkb --home <lib> mcp` (default compact 7-tool; pass `--profile full` for all 23 tools)
 - `dkb --home <lib> serve --port 8766`
 
 ## Installation (GitHub-Only, No PyPI)
-- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.11.0
+- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.12.0
 - Source: `git clone https://github.com/geer1895/rfauto-kb.git && cd rfauto-kb && pip install -e "."`

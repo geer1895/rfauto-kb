@@ -591,12 +591,9 @@ def _structured_rf_rank(
         return []
     nda_blocked: set[str] = set()
     if exclude_nda:
-        try:
-            from .nda import nda_asset_ids
+        from .nda import nda_asset_ids
 
-            nda_blocked = nda_asset_ids(store)
-        except Exception:
-            nda_blocked = set()
+        nda_blocked = nda_asset_ids(store)
 
     rows_by_id: dict[str, dict[str, Any]] = {}
     try:
@@ -1826,7 +1823,15 @@ def related_hits(
     The ranking of the hits themselves is not touched: measured on a real library, letting these
     take the last places of a result pushed out hits that answered the question.
     """
-    seeds = [hit["asset_id"] for hit in hits[:_GRAPH_SEEDS] if not hit["asset_id"].startswith(_NOTE_PREFIX)]
+    from .nda import nda_asset_ids, nda_note_ids
+
+    nda_blocked = nda_asset_ids(store)
+    blocked_notes = nda_note_ids(store, nda_blocked)
+    seeds = [
+        hit["asset_id"]
+        for hit in hits[:_GRAPH_SEEDS]
+        if not hit["asset_id"].startswith(_NOTE_PREFIX) and hit["asset_id"] not in nda_blocked
+    ]
     if not seeds or limit <= 0:
         return []
     allowed = matching_asset_ids(store, SearchQuery(kinds=list(kinds or []), roots=list(roots or [])))
@@ -1846,8 +1851,13 @@ def related_hits(
         if node.startswith(_NOTE_PREFIX):
             if kinds:
                 continue
-            hit = _note_hit(store, node[len(_NOTE_PREFIX):], query_text, _GRAPH_WEIGHT * top * item["score"])
+            note_id = node[len(_NOTE_PREFIX):]
+            if note_id in blocked_notes:
+                continue
+            hit = _note_hit(store, note_id, query_text, _GRAPH_WEIGHT * top * item["score"])
         else:
+            if node in nda_blocked:
+                continue
             if allowed is not None and node not in allowed:
                 continue
             hit = _hit_from_asset(store, node, query_text, score=_GRAPH_WEIGHT * top * item["score"],

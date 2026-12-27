@@ -198,13 +198,13 @@ guard.py                   the write guard (audit hook)
 benchmarks/                the warm-start benchmark (see docs/benchmarks.md)
 ```
 
-## Converged Runtime Architecture (`v0.11.0`, Schema `v16`)
+## Converged Runtime Architecture (`v0.12.0`, Schema `v17`)
 
-`rfauto-kb` keeps SQLite **`SCHEMA_VERSION = 16`**, mandatory core dependencies strictly at **2**
+`rfauto-kb` keeps SQLite **`SCHEMA_VERSION = 17`**, mandatory core dependencies strictly at **2**
 (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, and full 3-way MCP parity
 exact (**`52 == 52 == 52`**):
 
-- **Loop Bench v8.0 (`design_kb.web.server`, `design_kb.web_static/*`)**: pure-stdlib
+- **Loop Bench 0.12.0 (`design_kb.web.server`, `design_kb.web_static/*`)**: pure-stdlib
   `BoundedConcurrentHTTPServer` with thread-local read-only WAL pooling (`_ReaderStorePool`,
   zero leaked handles on shutdown), zero-CDN inline W3C `SVG_NS` visualizations, `ZH`/`EN`
   i18n, `Bench Dark`/`Lab Paper` themes, `?` glossary tooltips, and honest empty-library notices
@@ -219,8 +219,8 @@ exact (**`52 == 52 == 52`**):
 - **`assets_fts` / `fts_rows` Integrity**: direct SQL mutations to `assets_fts` are strictly
   confined to `Store` (`store.py`) and `search.py::rebuild_fts`.
 
-### Schema v16 Core Tables Summary (`SCHEMA_VERSION = 16`)
+### Schema v17 Core Tables Summary (`SCHEMA_VERSION = 17`)
 
 - `roots` (`nda` flag for hard isolation), `files`, `assets`, `file_assets`, `assets_fts` (FTS5 BM25 index), `fts_rows`, `asset_edges`.
 - `design_facets`, `em_manifold_index`, `waveform_signatures`, `causal_remediation_edges`, `outcome_receipts`.
-- `pack_sync_cursors`, `pack_priors` (dead ghost tables `agent_episodes` and `episode_steps` dropped in v16).
+- `pack_sync_cursors`, `pack_priors` (dead ghost tables `agent_episodes` and `episode_steps` dropped in v17).

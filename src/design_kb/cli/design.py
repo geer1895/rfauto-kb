@@ -80,7 +80,7 @@ def register(app: typer.Typer) -> None:
         stand-in channel are left out unless --allow-fake is given. Use
         --format schematic-seed for a provenance-cited survey-to-schematic seed.
         """
-        from ..prior_export import build_survey_and_schematic_seed
+        from ..priors import build_survey_and_schematic_seed
         from ..service import prior_pack
 
         session: Session = ctx.obj
@@ -134,7 +134,7 @@ def register(app: typer.Typer) -> None:
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the prior spec as JSON.")] = True,
     ) -> None:
         """Export PiBO/Optuna prior search space, drift guard, and diverse warm-start seeds."""
-        from ..prior_export import parse_bound_flag
+        from ..priors import parse_bound_flag
         from ..service import export_prior_spec
 
         session: Session = ctx.obj
@@ -388,23 +388,10 @@ def register(app: typer.Typer) -> None:
         substrate: Annotated[
             str | None, typer.Option("--substrate", help='Substrate as recorded, or "er=3.66,h=0.508".')
         ] = None,
-        trials: Annotated[
-            str | None,
-            typer.Option(
-                "--trials",
-                help="JSON file of the target's own trials [{params, metrics}]: adds the ranking-consistency weights.",
-            ),
-        ] = None,
-        top_k: Annotated[int, typer.Option("--top", help="How many source tasks.")] = 5,
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print JSON.")] = True,
     ) -> None:
-        """For a target with no exact match in the library: the nearest recorded tasks and a first-order scaling.
-
-        The scaling moves the recorded lengths with the guided wavelength
-        (1 / (f sqrt(er))). It is a derived starting range, labelled as one on
-        every number, and has to be checked with a solver.
-        """
-        from ..transfer import compute_rgpe_weights, match_source_tasks, suggest_scaled_bounds
+        """First-order guided-wavelength scaling of a family's recorded lengths."""
+        from ..priors import suggest_scaled_bounds
 
         session: Session = ctx.obj
         wanted: Any = substrate
@@ -417,13 +404,7 @@ def register(app: typer.Typer) -> None:
                         'write the substrate as a name or "er=3.66,h=0.508"',
                         param_hint="--substrate",
                     )
-                try:
-                    num = float(value.strip())
-                except ValueError as exc:
-                    raise typer.BadParameter(
-                        f"substrate value for {key.strip()!r} must be a finite number, got {value!r}",
-                        param_hint="--substrate",
-                    ) from exc
+                num = float(value.strip())
                 if not math.isfinite(num) or num <= 0:
                     raise typer.BadParameter(
                         f"substrate value for {key.strip()!r} must be finite and > 0, got {value!r}",
@@ -433,18 +414,10 @@ def register(app: typer.Typer) -> None:
         try:
             store = session.store()
             cfg = session.config()
-            sources = match_source_tasks(
-                store,
-                template=template,
-                band_ghz=list(band) if band else None,
-                substrate=wanted,
-                top_k=top_k,
-                substrates=cfg.substrates,
-            )
             scaled = suggest_scaled_bounds(
                 store,
                 template,
-                target_band_ghz=list(band) if band else None,
+                target_band_ghz=list(band) if band else 2.4,
                 target_substrate=wanted,
                 substrates=cfg.substrates,
             )
@@ -456,22 +429,9 @@ def register(app: typer.Typer) -> None:
         result: dict[str, Any] = {
             "template": template,
             "band_ghz": list(band) if band else None,
-            "sources": sources,
             "scaled_bounds": scaled,
         }
-        if trials:
-            try:
-                own = _read_json_file(Path(trials))
-            except (OSError, ValueError) as exc:
-                typer.secho(f"cannot read the trials: {exc}", err=True)
-                raise typer.Exit(code=2) from exc
-            result["weights"] = compute_rgpe_weights(own, sources)
         if not json_output:
-            for source in sources:
-                typer.echo(
-                    f"  source {source['run_id']}  {source['template_family']}  band {source.get('band_ghz')}  "
-                    f"distances {json.dumps(source['distances'])}"
-                )
             for name, entry in scaled.get("scaled_params", {}).items():
                 if entry.get("scaled"):
                     typer.echo(
@@ -482,149 +442,8 @@ def register(app: typer.Typer) -> None:
                     typer.echo(f"  {name}: not scaled ({entry.get('reason')})")
             for warning in scaled.get("warnings", []):
                 typer.echo(f"  {warning}")
-            typer.echo("derived by first-order wavelength scaling: a starting range, to be checked with a solver")
             return
         _emit(result, True)
-
-    @app.command()
-    def case(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
-        band: Annotated[str | None, typer.Option("--band", help="Band string LO-HI in GHz, e.g. 2.3-2.5.")] = None,
-        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
-        real_only: Annotated[bool, typer.Option("--real-only", help="Only real EM solver records.")] = False,
-        max_chars: Annotated[int, typer.Option("--max-chars", help="Character budget for the card.")] = 12000,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the Worked-Case Card as JSON.")] = True,
-    ) -> None:
-        """Build a token-budgeted, cited Worked-Case Card for a template family."""
-        from ..service import worked_case
-
-        session: Session = ctx.obj
-        try:
-            card = worked_case(
-                session.store(),
-                template,
-                band=band,
-                substrate=substrate,
-                real_solver_only=real_only,
-                max_chars=max_chars,
-            )
-        except ValueError as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        finally:
-            session.close()
-        _emit(card, json_output)
-
-    @app.command()
-    def accelerate(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
-        band: Annotated[str | None, typer.Option("--band", help="Band string LO-HI in GHz, e.g. 2.3-2.5.")] = None,
-        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
-        real_only: Annotated[bool, typer.Option("--real-only", help="Only real EM solver records.")] = False,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the plan as JSON.")] = True,
-    ) -> None:
-        """Build an empirical optimization acceleration plan for a template family."""
-        from ..service import acceleration_plan
-
-        session: Session = ctx.obj
-        try:
-            plan = acceleration_plan(
-                session.store(),
-                template,
-                band=band,
-                substrate=substrate,
-                real_solver_only=real_only,
-            )
-        except ValueError as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        finally:
-            session.close()
-        _emit(plan, json_output)
-
-    @app.command("nearest-eval")
-    def nearest_eval(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
-        param: Annotated[list[str], typer.Argument(help="Parameter values as PARAM=VAL.")],
-        band: Annotated[str | None, typer.Option("--band", help="Band string LO-HI in GHz, e.g. 2.3-2.5.")] = None,
-        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
-        k: Annotated[int, typer.Option("-k", "--k", help="Number of nearest evaluations to return.")] = 5,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print results as JSON.")] = True,
-    ) -> None:
-        """Normalized Euclidean k-NN lookup over historical evaluations."""
-        from ..service import nearest_eval as run_nearest_eval
-
-        session: Session = ctx.obj
-        try:
-            params = _parse_params(param)
-            result = run_nearest_eval(
-                session.store(),
-                template,
-                params,
-                band=band,
-                substrate=substrate,
-                k=k,
-            )
-        except ValueError as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        finally:
-            session.close()
-        _emit(result, json_output)
-
-    @app.command()
-    def jacobian(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
-        band: Annotated[str | None, typer.Option("--band", help="Band string LO-HI in GHz, e.g. 2.3-2.5.")] = None,
-        substrate: Annotated[str | None, typer.Option("--substrate", help="Substrate name.")] = None,
-        real_only: Annotated[bool, typer.Option("--real-only", help="Only real EM solver records.")] = False,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        adjoint_gradients: Annotated[
-            Path | None,
-            typer.Option("--adjoint-gradients", help="Optional rfauto-helm gradients.json for calibration."),
-        ] = None,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print the Jacobian report as JSON.")] = True,
-    ) -> None:
-        """Compute empirical within-run Jacobian and gradient estimates for a template family."""
-        from ..service import empirical_jacobian
-
-        session: Session = ctx.obj
-        try:
-            report = empirical_jacobian(
-                session.store(),
-                template,
-                band=band,
-                substrate=substrate,
-                real_solver_only=real_only,
-                allow_fake=allow_fake,
-            )
-            if adjoint_gradients is not None:
-                from ..jacobian import calibrate_jacobian_with_adjoint
-
-                adj_payload = _read_json_file(adjoint_gradients)
-                report["adjoint_calibration"] = calibrate_jacobian_with_adjoint(report, adj_payload)
-        except (ValueError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        typer.echo(
-            f"{report.get('template')}: {report.get('n_eval_points', 0)} point(s) in "
-            f"{report.get('n_groups', 0)} group(s), {len(report.get('entries') or [])} entry/entries"
-        )
-        for entry in (report.get("entries") or [])[:20]:
-            typer.echo(
-                f"  {entry.get('metric')} / {entry.get('param')}: "
-                f"slope={entry.get('median_slope')}  elasticity={entry.get('median_elasticity')}  "
-                f"sign_consistency={entry.get('sign_consistency')}  n={entry.get('n_observations')}"
-            )
 
     @app.command("compare-curves")
     def compare_curves(
@@ -679,85 +498,6 @@ def register(app: typer.Typer) -> None:
         if rules:
             typer.echo(f"suggested rules: {len(rules)}")
 
-    @app.command()
-    def dimensionless(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
-        f0: Annotated[float, typer.Option("--f0", help="Target centre frequency in GHz.")],
-        er: Annotated[float, typer.Option("--er", help="Target substrate relative permittivity.")],
-        h_mm: Annotated[float | None, typer.Option("--h-mm", help="Target substrate thickness in mm.")] = None,
-        top_k: Annotated[int, typer.Option("--top-k", help="Maximum analogs to return.")] = 10,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        dispersive: Annotated[
-            bool,
-            typer.Option("--dispersive", help="Use Hammerstad-Jensen + Kirschning-Jansen Buckingham-Pi scaling."),
-        ] = False,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print results as JSON.")] = True,
-    ) -> None:
-        """Project guided-wavelength or dispersive Buckingham-Pi dimensionless ratios to a target spec."""
-        from ..service import dimensionless_analogs
-
-        session: Session = ctx.obj
-        try:
-            report = dimensionless_analogs(
-                session.store(),
-                template=template,
-                target_f0_ghz=f0,
-                target_er=er,
-                target_h_mm=h_mm,
-                top_k=top_k,
-                allow_fake=allow_fake,
-                dispersive=dispersive,
-            )
-        except (ValueError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        typer.echo(
-            f"{template}: {report.get('returned_count', 0)}/{report.get('candidate_count', 0)} analog(s)  "
-            f"target lambda_g={report['query']['target_lambda_g_mm']} mm"
-        )
-        for pk, span in sorted((report.get("projected_starting_ranges") or {}).items()):
-            typer.echo(
-                f"  {pk}: {span['min_mm']} .. {span['median_mm']} .. {span['max_mm']} mm "
-                f"({span['basis']}, n={span['count']})"
-            )
-        typer.echo(report.get("warning") or "derived first-order estimate; verify in an EM solver")
-
-    @app.command("fidelity-bias")
-    def fidelity_bias(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print profile as JSON.")] = True,
-    ) -> None:
-        """Profile cross-fidelity systematic bias shifts from recorded design facets."""
-        from ..service import fidelity_bias_profile
-
-        session: Session = ctx.obj
-        try:
-            report = fidelity_bias_profile(session.store(), template, allow_fake=allow_fake)
-        except (ValueError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        typer.echo(
-            f"{template}: {report.get('facets_considered', 0)} facet(s), "
-            f"{len(report.get('tier_summaries') or {})} tier(s), "
-            f"{len(report.get('pairs') or [])} pair(s)"
-        )
-        for pair in report.get("pairs") or []:
-            typer.echo(f"  {pair['from_tier']} -> {pair['to_tier']} (n={pair['n_from']}/{pair['n_to']}, {pair['confidence']})")
-            for metric, shift in (pair.get("metric_shifts") or {}).items():
-                typer.echo(f"    {metric}: {shift['from_median']} -> {shift['to_median']} (delta={shift['shift']:+g})")
 
     @app.command()
     def antenna(
@@ -805,367 +545,6 @@ def register(app: typer.Typer) -> None:
             gain_str = f"  gain={gain} dBi" if gain is not None else ""
             typer.echo(f"  {item['asset_id']}  {item['title']}{gain_str}")
 
-    @app.command("radar")
-    def radar_cmd(
-        ctx: typer.Context,
-        template: Annotated[str | None, typer.Option("--template", help="Restrict to a template family.")] = None,
-        max_clusters: Annotated[int, typer.Option("--max-clusters", help="Maximum failure clusters.")] = 10,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Cluster recurring historical failure patterns and parameter caution zones."""
-        from ..service import failure_radar_report
-
-        session: Session = ctx.obj
-        try:
-            report = failure_radar_report(
-                session.store(),
-                template=template,
-                max_clusters=max_clusters,
-                allow_fake=allow_fake,
-            )
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        archetypes = report.get("archetypes") or []
-        typer.echo(f"{len(archetypes)} failure archetype(s) (scanned {report.get('n_failures_scanned', 0)})")
-        for item in archetypes:
-            typer.echo(f"  [{item.get('archetype_id')}] count={item.get('count')}  {item.get('label', '')}")
-
-    @app.command("em-manifold")
-    def em_manifold_cmd(
-        ctx: typer.Context,
-        f0: Annotated[float | None, typer.Option("--f0", help="Target centre frequency in GHz.")] = None,
-        fbw: Annotated[float | None, typer.Option("--fbw", help="Target -10 dB fractional bandwidth (%).")] = None,
-        q: Annotated[float | None, typer.Option("--q", help="Target loaded Q factor.")] = None,
-        er: Annotated[float | None, typer.Option("--er", help="Substrate relative permittivity.")] = None,
-        h_mm: Annotated[float | None, typer.Option("--h-mm", help="Substrate thickness in mm.")] = None,
-        s11: Annotated[float | None, typer.Option("--s11", help="Target minimum S11 in dB.")] = None,
-        gd_ripple: Annotated[float | None, typer.Option("--gd-ripple", help="Group-delay ripple in ns.")] = None,
-        ports: Annotated[int | None, typer.Option("--ports", help="Number of ports.")] = None,
-        exclude_template: Annotated[
-            str | None, typer.Option("--exclude-template", help="Exclude this template for cross-topology analogs.")
-        ] = None,
-        top_k: Annotated[int, typer.Option("--top-k", help="Maximum analogs to return.")] = 10,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Search cross-topology RF analogs in the dimensionless 9-D EM manifold."""
-        from ..service import em_manifold_search
-
-        target: dict[str, float] = {}
-        if f0 is not None:
-            target["f0_ghz"] = f0
-        if fbw is not None:
-            target["fbw_10db_pct"] = fbw
-        if q is not None:
-            target["q_loaded"] = q
-        if er is not None:
-            target["er"] = er
-        if h_mm is not None:
-            target["h_mm"] = h_mm
-        if s11 is not None:
-            target["s11_min_db"] = s11
-        if gd_ripple is not None:
-            target["gd_ripple_ns"] = gd_ripple
-        if ports is not None:
-            target["n_ports"] = float(ports)
-
-        session: Session = ctx.obj
-        try:
-            report = em_manifold_search(
-                session.store(),
-                target_features=target,
-                exclude_template=exclude_template,
-                top_k=top_k,
-                allow_fake=allow_fake,
-            )
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        analogs = report.get("analogs") or []
-        typer.echo(f"{len(analogs)} analog(s) (scanned {report.get('n_candidates_scanned', 0)})")
-        for item in analogs:
-            typer.echo(
-                f"  [{item.get('template')}] dist={item.get('distance')}  "
-                f"shared={item.get('shared_dims')}  id={item.get('asset_id')}"
-            )
-
-    @app.command("knowledge-gap")
-    def knowledge_gap_cmd(
-        ctx: typer.Context,
-        template: Annotated[str | None, typer.Option("--template", help="Restrict to a template family.")] = None,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        top: Annotated[int, typer.Option("--top", help="Maximum recommendations to return.")] = 8,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Analyze sparse coverage regions and recommend high-value follow-up experiments."""
-        from ..service import knowledge_gap_report
-
-        session: Session = ctx.obj
-        try:
-            report = knowledge_gap_report(
-                session.store(),
-                template=template,
-                allow_fake=allow_fake,
-                top_recommendations=top,
-            )
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        gaps = report.get("gaps") or []
-        anchors = report.get("recommended_anchors") or []
-        typer.echo(f"{len(gaps)} gap(s), {len(anchors)} recommended anchor(s)")
-        for item in anchors:
-            typer.echo(f"  - [{item.get('priority', '?')}] {item.get('reason', item.get('description', item))}")
-
-    @app.command("lineage")
-    def lineage_cmd(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
-        run_id: Annotated[str | None, typer.Option("--run-id", help="Restrict timeline to a single run_id.")] = None,
-        limit: Annotated[int, typer.Option("--limit", help="Maximum timeline events.")] = 60,
-        what_if: Annotated[
-            list[str] | None,
-            typer.Option("--what-if", help="Parameter delta as KEY=DELTA for first-order preview. Repeatable."),
-        ] = None,
-        base: Annotated[
-            list[str] | None,
-            typer.Option("--base", help="Base parameter value as KEY=VAL for --what-if. Repeatable."),
-        ] = None,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Show recorded design evolution lineage and optional empirical what-if preview."""
-        from ..service import design_lineage_timeline, what_if_preview_service
-
-        session: Session = ctx.obj
-        try:
-            store = session.store()
-            report = design_lineage_timeline(
-                store,
-                template,
-                run_id=run_id,
-                limit=limit,
-                allow_fake=allow_fake,
-            )
-            if what_if:
-                deltas = _parse_params(what_if)
-                base_params = _parse_params(base or [])
-                if not base_params:
-                    # Fall back to the latest milestone's recorded params when available.
-                    for ev in reversed(report.get("milestones") or []):
-                        if isinstance(ev.get("params"), dict) and ev["params"]:
-                            base_params = {
-                                str(k): float(v)
-                                for k, v in ev["params"].items()
-                                if isinstance(v, (int, float)) and not isinstance(v, bool)
-                            }
-                            break
-                report["what_if"] = what_if_preview_service(
-                    store,
-                    template,
-                    base_params=base_params,
-                    deltas=deltas,
-                    allow_fake=allow_fake,
-                )
-        except (ValueError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        milestones = report.get("milestones") or []
-        typer.echo(f"{template}: {len(milestones)} lineage milestone(s) (total {report.get('n_total', len(milestones))})")
-        for ev in milestones[:15]:
-            typer.echo(f"  {ev.get('event_time', ev.get('timestamp', ''))}  run={ev.get('run_id', '')}  cost={ev.get('cost')}")
-        if "what_if" in report:
-            typer.echo("what-if preview computed (derived first-order estimate; not a solver result)")
-
-    @app.command("dossier")
-    def dossier_cmd(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
-        run_id: Annotated[str | None, typer.Option("--run-id", help="Restrict dossier to one run_id.")] = None,
-        out_dir: Annotated[Path | None, typer.Option("--out-dir", help="Optional folder to write dossier files.")] = None,
-        no_latex: Annotated[bool, typer.Option("--no-latex", help="Skip LaTeX tables.")] = False,
-        no_svg: Annotated[bool, typer.Option("--no-svg", help="Skip SVG summary chart.")] = False,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Build a reproducible design dossier with markdown, LaTeX tables, SVG summary, and citations."""
-        from ..service import auto_dossier_export
-
-        session: Session = ctx.obj
-        try:
-            report = auto_dossier_export(
-                session.store(),
-                template,
-                run_id=run_id,
-                out_dir=out_dir,
-                include_latex=not no_latex,
-                include_svg=not no_svg,
-                allow_fake=allow_fake,
-            )
-        except (ValueError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        typer.echo(
-            f"dossier {report.get('template')}: points={report.get('n_points', 0)}  "
-            f"rules={report.get('n_rules', 0)}  notes={report.get('n_notes', 0)}"
-        )
-        written = report.get("written_files") or []
-        if written:
-            typer.echo("wrote: " + ", ".join(str(p) for p in written))
-
-    @app.command("bench-diagnose")
-    def bench_diagnose_cmd(
-        ctx: typer.Context,
-        template: Annotated[str | None, typer.Option("--template", help="Optional template family.")] = None,
-        symptom: Annotated[str, typer.Option("--symptom", help="Observed bench issue or symptom.")] = "",
-        photo: Annotated[Path | None, typer.Option("--photo", help="Board/connector photo file.")] = None,
-        vna_image: Annotated[Path | None, typer.Option("--vna-image", help="VNA plot SVG or image file.")] = None,
-        touchstone: Annotated[Path | None, typer.Option("--touchstone", help="Measured Touchstone (.sNp/.ts) file.")] = None,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Run multimodal bench co-diagnosis over photos, VNA plots, and Touchstone measurements."""
-        from ..service import bench_diagnose_service
-
-        session: Session = ctx.obj
-        try:
-            report = bench_diagnose_service(
-                session.store(),
-                template=template or "",
-                symptom=symptom,
-                photo_path=photo,
-                vna_image_path=vna_image,
-                touchstone_path=touchstone,
-                allow_fake=allow_fake,
-            )
-        except (ValueError, FileNotFoundError, RuntimeError, OSError, ImportError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        actions = report.get("checklist") or report.get("actions") or []
-        typer.echo(f"bench-diagnose: {len(actions)} check(s)")
-        for item in actions[:10]:
-            if isinstance(item, dict):
-                typer.echo(f"  - [{item.get('priority', '?')}] {item.get('action', item.get('title', item))}")
-            else:
-                typer.echo(f"  - {item}")
-
-    @app.command("robustness")
-    def robustness_cmd(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Option("--template", help="Template family, e.g. wilkinson_power_divider.")],
-        metric: Annotated[str, typer.Option("--metric", help="Recorded metric name to evaluate flatness on.")] = "s11_max_db",
-        radius_pct: Annotated[float, typer.Option("--radius-pct", help="Relative parameter neighborhood radius.")] = 0.08,
-        top_k: Annotated[int, typer.Option("--top-k", help="Maximum feasible designs to return.")] = 10,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Compute empirical neighborhood robustness atlas for a template family."""
-        from ..service import robustness_atlas_report
-
-        session: Session = ctx.obj
-        try:
-            report = robustness_atlas_report(
-                session.store(),
-                template=template,
-                metric=metric,
-                radius_pct=radius_pct,
-                top_k=top_k,
-                allow_fake=allow_fake,
-            )
-        except (ValueError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        typer.echo(
-            f"robustness {report['template']} ({report['metric']}): "
-            f"ranked={report['n_ranked']}/{report['n_feasible_candidates']} feasible  "
-            f"tiers={report['tier_counts']}"
-        )
-        for item in report.get("designs") or []:
-            typer.echo(
-                f"  [{item['robustness_tier']:22s}] score={item['flatness_score']}  "
-                f"metric={item['metric_value']}  id={item['asset_id']}"
-            )
-
-    @app.command("sparam-hygiene")
-    def sparam_hygiene_cmd(
-        ctx: typer.Context,
-        target: Annotated[str, typer.Argument(help="Local S-parameter file path (.sNp/.ts/.csv) or indexed asset_id.")],
-        port_map: Annotated[
-            str,
-            typer.Option("--port-map", help="Differential port pairing for 4-port files: 12_34 or 13_24."),
-        ] = "12_34",
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Audit S-parameter passivity, reciprocity, and sweep hygiene (factual telemetry only)."""
-        from ..service import sparam_hygiene_report
-        from ..waveforms import is_touchstone_ext
-
-        session: Session = ctx.obj
-        candidate = Path(target)
-        if candidate.is_dir():
-            session.close()
-            typer.secho(
-                f"error: expected an S-parameter file (.sNp/.ts/.csv) or indexed asset_id, got directory: {target}",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        looks_like_path = (
-            "/" in target
-            or "\\" in target
-            or is_touchstone_ext(candidate.suffix)
-            or candidate.suffix.lower() == ".csv"
-        )
-        if not candidate.is_file() and looks_like_path:
-            session.close()
-            typer.secho(f"S-parameter file not found: {target}", err=True)
-            raise typer.Exit(code=2)
-        try:
-            if candidate.is_file():
-                session.close()
-                report = sparam_hygiene_report(None, path=candidate, diff_port_map=port_map)
-            else:
-                report = sparam_hygiene_report(session.store(), target, diff_port_map=port_map)
-        except (KeyError, ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        typer.echo(
-            f"sparam-hygiene: ports={report.get('n_ports')}  points={report.get('n_points')}  "
-            f"max_sv={report.get('max_singular_value')}  max_recip_db={report.get('max_reciprocity_dev_db')}  "
-            f"flags={report.get('flags') or []}"
-        )
 
     @app.command("convergence")
     def convergence_cmd(
@@ -1203,94 +582,6 @@ def register(app: typer.Typer) -> None:
             f"diverged={report.get('diverged_count', 0)}"
         )
 
-    @app.command("compare-parts")
-    def compare_parts_cmd(
-        ctx: typer.Context,
-        names: Annotated[list[str], typer.Argument(help="Two or more part/laminate names to compare.")],
-        metrics: Annotated[
-            str | None,
-            typer.Option("--metrics", help="Comma-separated metric filter (e.g. dk,df,h_mm)."),
-        ] = None,
-        limit: Annotated[int, typer.Option("--limit", help="Maximum matched assets inspected per part.")] = 20,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Build a citation-locked side-by-side datasheet/laminate comparison matrix."""
-        from ..service import compare_library_parts
-
-        session: Session = ctx.obj
-        target_home = session.home or session.config().home
-        session.close()
-        expanded_names = [part.strip() for raw in names for part in raw.split(",") if part.strip()]
-        metric_list = [m.strip() for m in metrics.split(",") if m.strip()] if metrics else None
-        try:
-            report = compare_library_parts(
-                target_home,
-                expanded_names,
-                metrics=metric_list,
-                limit_per_part=limit,
-            )
-        except ValueError as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        except (FileNotFoundError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        if json_output:
-            _emit(report, True)
-            return
-        typer.echo(
-            f"compare-parts: parts={report.get('parts') or []}  "
-            f"metrics={report.get('metrics') or []}  "
-            f"conflicts={len(report.get('conflicts') or [])}"
-        )
-
-    @app.command("design-brief")
-    def design_brief_cmd(
-        ctx: typer.Context,
-        template: Annotated[str, typer.Argument(help="Template family, e.g. wilkinson_power_divider.")],
-        band: Annotated[str, typer.Option("--band", help="Optional band range, e.g. 2.3-2.5 GHz.")] = "",
-        substrate: Annotated[str, typer.Option("--substrate", help="Optional substrate name.")] = "",
-        parts: Annotated[
-            str | None,
-            typer.Option("--parts", help="Optional comma-separated part/laminate names to compare."),
-        ] = None,
-        top_k: Annotated[int, typer.Option("--top-k", help="Top entries per section.")] = 5,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Compose a one-shot pre-simulation design brief with warnings and citations."""
-        from ..service import get_design_brief
-
-        session: Session = ctx.obj
-        target_home = session.home or session.config().home
-        session.close()
-        part_names = tuple(p.strip() for p in parts.split(",") if p.strip()) if parts else ()
-        try:
-            report = get_design_brief(
-                target_home,
-                template=template,
-                band=band,
-                substrate=substrate,
-                part_names=part_names,
-                top_k=top_k,
-            )
-        except ValueError as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        except (FileNotFoundError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        if json_output:
-            _emit(report, True)
-            return
-        sections = report.get("sections") or {}
-        sec_summary = ", ".join(
-            f"{k}={v.get('status') if isinstance(v, dict) else '?'}" for k, v in sections.items()
-        )
-        typer.echo(
-            f"design-brief {report.get('template')}: {sec_summary}  "
-            f"warnings={len(report.get('warnings') or [])}  "
-            f"citations={len(report.get('citations') or [])}"
-        )
 
     @app.command("solver-hints")
     def solver_hints_cmd(
@@ -1387,51 +678,6 @@ def register(app: typer.Typer) -> None:
             return
         typer.echo(f"exported {asset_id} -> {res['out_path']} ({len(res['files'])} sidecars)")
 
-    @app.command("diagnose-symptom")
-    def diagnose_symptom_cmd(
-        ctx: typer.Context,
-        sparam: Annotated[Path | None, typer.Option("--sparam", help="Optional Touchstone file for anomaly cues.")] = None,
-        symptom: Annotated[str | None, typer.Option("--symptom", help="Symptom keywords.")] = None,
-        root_cause: Annotated[str | None, typer.Option("--root-cause", help="Root-cause tag filter.")] = None,
-        template: Annotated[str | None, typer.Option("--template", help="Optional template family filter.")] = None,
-        adjoint_gradients: Annotated[
-            Path | None,
-            typer.Option("--adjoint-gradients", help="Optional rfauto-helm gradients.json for direction alignment."),
-        ] = None,
-        limit: Annotated[int, typer.Option("--limit", help="Max matched items.")] = 10,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Match failure archetypes, refuted_by edges, and causal Wilson-LCB remediations."""
-        from ..family_exchange import diagnose_symptom
-
-        session: Session = ctx.obj
-        try:
-            adj_payload = _read_json_file(adjoint_gradients) if adjoint_gradients is not None else None
-            res = diagnose_symptom(
-                session.store(),
-                sparam_path=sparam,
-                symptom=symptom,
-                root_cause=root_cause,
-                template=template,
-                adjoint_gradients=adj_payload if isinstance(adj_payload, dict) else None,
-                limit=limit,
-            )
-        except FileNotFoundError as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        except ValueError as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(res, True)
-            return
-        typer.echo(
-            f"diagnose-symptom: archetypes={len(res['matched_archetypes'])}  "
-            f"assets={len(res['matching_assets'])}  refuted_edges={len(res['refuted_edges'])}  "
-            f"remediations={len(res.get('recommended_remediations') or [])}"
-        )
 
     @app.command("hygiene-audit")
     def hygiene_audit_cmd(

@@ -878,8 +878,15 @@ def analyze_library_convergence(
             "LIMIT ?"
         )
 
+    from .nda import nda_asset_ids
+
+    nda_blocked = nda_asset_ids(store)
     params.append(max_rows)
-    rows = store.conn.execute(sql, params).fetchall()
+    rows = [
+        row
+        for row in store.conn.execute(sql, params).fetchall()
+        if str(row[0] or "") not in nda_blocked
+    ]
 
     records: list[dict[str, Any]] = []
     flag_counter: Counter[str] = Counter()

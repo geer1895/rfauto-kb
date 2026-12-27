@@ -181,6 +181,70 @@ def _parse_wrk_text(text: str, fallback_name: str) -> dict[str, Any]:
     }
 
 
+_MSUB_KV_RE = re.compile(r"\b(Er|TanD|H|Cond|T|Hu|Rough)\s*=\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(mm|mil|um|m)?", re.IGNORECASE)
+
+
+def _unit_to_mm(val: float, unit: str) -> float:
+    u = (unit or "mm").lower()
+    if u == "mil":
+        return val * 0.0254
+    if u == "um":
+        return val * 0.001
+    if u == "m":
+        return val * 1000.0
+    return val
+
+
+def _parse_subst_xml(text: str) -> dict[str, Any] | None:
+    """Safely parse ADS ``.subst`` XML into normalized ``substrate`` metadata."""
+    import xml.etree.ElementTree as ET
+
+    if "<" not in text:
+        return None
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    er_val: float | None = None
+    tan_d_val: float | None = None
+    h_mm_val: float | None = None
+    layers: list[dict[str, Any]] = []
+    for elem in root.iter():
+        tag = elem.tag.split("}")[-1].lower()
+        attrib = {k.lower(): v for k, v in elem.attrib.items()}
+        if tag in ("substrate", "dielectric", "material", "layer"):
+            layer_info: dict[str, Any] = {"tag": tag}
+            for k in ("name", "materialname", "er", "permittivity", "tand", "loss", "thickness", "thickness_unit"):
+                if k in attrib:
+                    layer_info[k] = attrib[k]
+            for ek in ("er", "permittivity"):
+                if er_val is None and ek in attrib:
+                    try:
+                        er_val = float(attrib[ek])
+                    except ValueError:
+                        pass
+            for tk in ("tand", "tan_delta", "loss", "losstangent"):
+                if tan_d_val is None and tk in attrib:
+                    try:
+                        tan_d_val = float(attrib[tk])
+                    except ValueError:
+                        pass
+            if h_mm_val is None and "thickness" in attrib:
+                try:
+                    h_mm_val = _unit_to_mm(float(attrib["thickness"]), attrib.get("thickness_unit", "mm"))
+                except ValueError:
+                    pass
+            if len(layer_info) > 1 and len(layers) < MAX_ITEMS:
+                layers.append(layer_info)
+    out = _compact({
+        "format": "ADS substrate (XML)",
+        "parse_depth": "full_text",
+        "substrate": _compact({"er": er_val, "tan_delta": tan_d_val, "h_mm": h_mm_val}),
+        "layers": layers,
+    })
+    return out if ("substrate" in out or "layers" in out) else None
+
+
 def _parse_dsn_text(text: str) -> dict[str, Any] | None:
     if not _ADS_DSN_TOKEN_RE.search(text):
         return None
@@ -192,6 +256,7 @@ def _parse_dsn_text(text: str) -> dict[str, Any] | None:
     substrates: list[str] = []
     subst_seen: set[str] = set()
     tokens_found: set[str] = set()
+    substrate_props: dict[str, float] = {}
 
     for raw in text.splitlines():
         line = raw.strip()
@@ -212,8 +277,21 @@ def _parse_dsn_text(text: str) -> dict[str, Any] | None:
             _dedupe_append(ports, port_seen, f"Term {m.group(1).strip()}")
         elif m := _DSN_SUBSTRATE_RE.match(line):
             _dedupe_append(substrates, subst_seen, m.group(1).strip())
+        if "MSUB" in line.upper():
+            for km in _MSUB_KV_RE.finditer(line):
+                k = km.group(1).lower()
+                try:
+                    num = float(km.group(2))
+                except ValueError:
+                    continue
+                if k == "er" and "er" not in substrate_props:
+                    substrate_props["er"] = num
+                elif k == "tand" and "tan_delta" not in substrate_props:
+                    substrate_props["tan_delta"] = num
+                elif k == "h" and "h_mm" not in substrate_props:
+                    substrate_props["h_mm"] = _unit_to_mm(num, km.group(3) or "mm")
 
-    return {
+    result: dict[str, Any] = {
         "format": "ADS schematic (text)",
         "parse_depth": "full_text",
         "components": components,
@@ -222,6 +300,9 @@ def _parse_dsn_text(text: str) -> dict[str, Any] | None:
         "substrates": substrates,
         "tokens": sorted(tokens_found),
     }
+    if substrate_props:
+        result["substrate"] = substrate_props
+    return result
 
 
 def _probe_ds_header(raw: bytes) -> dict[str, Any] | None:
@@ -290,7 +371,7 @@ def _compact(data: dict[str, Any]) -> dict[str, Any]:
 class AdsConnector:
     id = "ads"
     version = "1"
-    extensions = ("wrk", "dsn", "ds")
+    extensions = ("wrk", "dsn", "ds", "subst")
 
     def extract(self, ctx: ExtractContext) -> Iterable[AssetDraft]:
         rec = ctx.file
@@ -329,8 +410,52 @@ class AdsConnector:
             yield from self._extract_dsn(ctx, data)
         elif ext == "ds":
             yield from self._extract_ds(ctx, data)
+        elif ext == "subst":
+            yield from self._extract_subst(ctx, data)
         else:
             raise ValueError(f"ADS file could not be read: unsupported extension .{ext}")
+
+    def _extract_subst(self, ctx: ExtractContext, data: bytes) -> Iterable[AssetDraft]:
+        rec = ctx.file
+        if _ENTITY_RE.search(data):
+            yield AssetDraft(
+                kind="pcb_stackup",
+                title=rec.name,
+                locator="root",
+                text=rec.name,
+                fields=_compact({**catalog_fields(rec), "note": "declares XML entities: registered, not parsed"}),
+                tags=["ads", "subst"],
+                level=Level.CATALOG,
+            )
+            return
+        from ..textutil import decode_text_bytes
+
+        text = decode_text_bytes(data, errors="replace")
+        parsed = _parse_subst_xml(text)
+        if parsed is None:
+            yield AssetDraft(
+                kind="pcb_stackup",
+                title=rec.name,
+                locator="root",
+                text=rec.name,
+                fields=_compact({**catalog_fields(rec), "format": "ADS substrate", "note": "no XML substrate properties parsed"}),
+                tags=["ads", "subst"],
+                level=Level.CATALOG,
+            )
+            return
+        sub = parsed.get("substrate") or {}
+        searchable = " ".join([rec.name, *(f"{k}={v}" for k, v in sub.items())])
+        yield AssetDraft(
+            kind="pcb_stackup",
+            title=rec.name,
+            locator="root",
+            text=searchable,
+            fields=_compact({**catalog_fields(rec), **parsed}),
+            tags=["ads", "subst", "substrate"],
+            level=Level.PARSED,
+            method="deterministic",
+            evidence={"text_sha256": text_hash(searchable), "parser": "ads_subst"},
+        )
 
     def _extract_wrk(self, ctx: ExtractContext, data: bytes) -> Iterable[AssetDraft]:
         rec = ctx.file

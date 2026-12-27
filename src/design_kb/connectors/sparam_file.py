@@ -55,7 +55,7 @@ _DB_FROM = {
 }
 _TOUCHSTONE = ("s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "snp")
 _TOUCHSTONE_PATTERN = re.compile(r"^s\d+p$", re.IGNORECASE)
-_OTHER = {"ts": "Touchstone 2.0", "cit": "CITIfile", "cta": "CITIfile", "cft": "CITIfile", "mdf": "MDIF"}
+_OTHER = {"ts": "Touchstone 2.0", "cti": "CITIfile", "cit": "CITIfile", "cta": "CITIfile", "cft": "CITIfile", "mdf": "MDIF"}
 _NONLINEAR = {"xnp": "Keysight X-Parameters", "p2d": "P2D nonlinear RF"}
 _BINARY_CONTAINER_MAGICS = (
     b"\x89HDF\r\n\x1a\n",
@@ -148,7 +148,7 @@ _N_COLUMN = re.compile(r"n(\d+)_?(\d+)([xy])", re.IGNORECASE)
 _NUMBER_PREFIX = re.compile(r"[-+0-9.EeDd]+")  # a CITIfile VAR_LIST value carries its unit behind it
 _NAME_IJ_SEP = re.compile(r"^s(\d+)_(\d+)$", re.IGNORECASE)
 _NAME_IJ_COMPACT = re.compile(r"^s(\d+)$", re.IGNORECASE)
-_CITI_PAIRS = {"RI": "RI", "MAI": "MA", "DB": "DB", "MAG": None}
+_CITI_PAIRS = {"RI": "RI", "MA": "MA", "MAGANGLE": "MA", "MAI": "MA", "DB": "DB", "DBANGLE": "DB", "MAG": None}
 
 
 def _numpy():
@@ -596,7 +596,7 @@ def _parse_citifile(text: str) -> dict[str, Any] | None:
     variables, arrays, constants = [], [], []
     var_list: list[tuple[float, str]] = []
     segments: list[list[list[float]]] = []
-    inside = listing = False
+    inside = listing = seg_listing = False
     data_rows = 0
     for raw in text.splitlines():
         words = raw.split()
@@ -629,6 +629,23 @@ def _parse_citifile(text: str) -> dict[str, Any] | None:
             listing = True
         elif keyword == "VAR_LIST_END":
             listing = False
+        elif keyword == "SEG_LIST_BEGIN":
+            seg_listing = True
+        elif keyword == "SEG_LIST_END":
+            seg_listing = False
+        elif seg_listing and keyword == "SEG" and len(rest) >= 3:
+            parsed_seg = _var_values(" ".join(rest[:2]))
+            n_seg = _whole(rest[2])
+            if len(parsed_seg) == 2 and n_seg is not None and n_seg >= 1:
+                f0, u0 = parsed_seg[0]
+                f1, u1 = parsed_seg[1]
+                unit_seg = u0 or u1 or "HZ"
+                if n_seg == 1:
+                    var_list.append((f0, unit_seg))
+                else:
+                    step = (f1 - f0) / (n_seg - 1)
+                    for k in range(n_seg):
+                        var_list.append((f0 + step * k, unit_seg))
         elif listing:
             var_list.extend(_var_values(raw))
         elif inside:
@@ -662,7 +679,7 @@ def _iter_citi_points(
     arrays = parsed["arrays"]
     segments = parsed["segments"]
     var_list = parsed["var_list"]
-    unit = next((suffix for _v, suffix in var_list if suffix in _UNITS), "")
+    unit = next((suffix for _v, suffix in var_list if suffix in _UNITS), "HZ" if var_list else "")
     meta: dict[str, Any] = {
         "unit": unit or None,
         "format": None,
@@ -843,7 +860,7 @@ def _parse_mdif(text: str, *, max_rows: int = 5000) -> dict[str, Any] | None:
         elif words[0].startswith("%"):
             current["columns"] = rest[:64]
         elif words[0].startswith("#"):
-            if not option and len(rest) >= 3 and rest[0].upper() in _UNITS:
+            if not option:
                 opt = parse_option_line(raw)
                 if opt is not None:
                     option = opt
@@ -963,8 +980,9 @@ def _iter_mdif_points(
         meta["error"] = "no option line states a frequency unit and a data format"
         return iter(()), meta
     multiplier = _FREQ_MULTIPLIER[unit]
+    _mdif_kinds = {"ACDATA", "S_PARAMS", "SPARAM", "DSCRDATA", "GMDIF"}
     for sweep, rows in zip(parsed["sweeps"], parsed["rows_per_sweep"], strict=True):
-        if sweep["kind"].upper() != "ACDATA" or not rows:
+        if sweep["kind"].upper() not in _mdif_kinds or not rows:
             continue
         freq_idx, spec, note = _mdif_column_spec(sweep["columns"], len(rows[0]))
         if freq_idx is None or not spec:

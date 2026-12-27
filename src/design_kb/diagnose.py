@@ -14,6 +14,9 @@ from .synonyms import SynonymGroup
 
 
 def _known_templates(store: Store) -> list[str]:
+    from .nda import nda_asset_ids
+
+    blocked = nda_asset_ids(store)
     try:
         has_facet = store.conn.execute(
             "SELECT 1 FROM design_facets WHERE kind IN ('design_run', 'sensitivity_ranking') LIMIT 1"
@@ -22,17 +25,19 @@ def _known_templates(store: Store) -> list[str]:
         has_facet = None
     if has_facet is not None:
         return sorted({
-            str(row[0]).strip()
+            str(row[1]).strip()
             for row in store.conn.execute(
-                "SELECT DISTINCT template FROM design_facets "
+                "SELECT asset_id, template FROM design_facets "
                 "WHERE kind IN ('design_run', 'sensitivity_ranking') AND template != ''"
             )
-            if row[0] and str(row[0]).strip()
+            if str(row[0]) not in blocked and row[1] and str(row[1]).strip()
         })
     names: set[str] = set()
     for row in store.conn.execute(
-        "SELECT fields_json FROM assets WHERE kind IN ('design_run', 'sensitivity_ranking')"
+        "SELECT asset_id, fields_json FROM assets WHERE kind IN ('design_run', 'sensitivity_ranking')"
     ):
+        if str(row["asset_id"]) in blocked:
+            continue
         fields = json.loads(row["fields_json"] or "{}")
         for key in ("template_family", "template"):
             val = fields.get(key)
@@ -153,12 +158,17 @@ def _find_sensitivities(
     extra_synonyms: tuple[SynonymGroup, ...],
     limit: int = 3,
 ) -> list[dict[str, Any]]:
+    from .nda import nda_asset_ids
+
+    blocked = nda_asset_ids(store)
     out: list[dict[str, Any]] = []
     if resolved_template:
         norm_target = _normalize_tpl(resolved_template)
         prefix_target = resolved_template.lower().split("_", 1)[0]
         scored_rows: list[tuple[int, str, dict[str, Any]]] = []
         for row in store.conn.execute("SELECT asset_id, title, fields_json FROM assets WHERE kind = 'sensitivity_ranking'"):
+            if str(row["asset_id"]) in blocked:
+                continue
             fields = json.loads(row["fields_json"] or "{}")
             tpl = str(fields.get("template") or "")
             norm_tpl = _normalize_tpl(tpl)
@@ -233,8 +243,10 @@ def _design_notes(
 def _related(store: Store, seeds: list[str], top_k: int = 10) -> list[dict[str, Any]]:
     """What the relations lead to from the evidence already gathered, each with the path it was reached by."""
     from .graph import ppr_expand
+    from .nda import nda_asset_ids
 
-    known = set(seeds)
+    blocked = nda_asset_ids(store)
+    known = set(seeds) | blocked
     out: list[dict[str, Any]] = []
     for reached in ppr_expand(store, seeds, top_k=top_k):
         node = reached["id"]

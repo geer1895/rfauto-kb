@@ -460,8 +460,31 @@ def _detect_1x_layout(
 
 
 def _separate_noise_rows(rows: list[list[float]], n_ports: int, filler_rows: bool, columns: int) -> tuple[list[list[float]], int]:
-    """Split trailing noise-parameter rows from Touchstone 1.x network rows."""
-    if filler_rows or (n_ports <= 2 and columns == 1 + 2 * n_ports * n_ports):
+    """Split trailing noise-parameter rows from Touchstone 1.x network rows.
+
+    Detects the standard Touchstone 1.0 noise block boundary via frequency
+    rollback (``f <= f_prev``) on complete rows before falling back to token
+    count divisibility checks.
+    """
+    if not rows:
+        return rows, 0
+    if n_ports <= 2 and columns == 1 + 2 * n_ports * n_ports:
+        complete_freqs = [r[0] for r in rows if len(r) == columns and r]
+        if len(complete_freqs) >= 2:
+            ascending = complete_freqs[1] >= complete_freqs[0]
+            prev_f: float | None = None
+            for idx, row in enumerate(rows):
+                if len(row) == columns and row:
+                    cur_f = row[0]
+                    if prev_f is not None and (
+                        (ascending and cur_f <= prev_f) or (not ascending and cur_f >= prev_f)
+                    ):
+                        return rows[:idx], len(rows) - idx
+                    prev_f = cur_f
+        data = [r for r in rows if len(r) == columns]
+        noise = sum(1 for r in rows if len(r) != columns and len(r) in (5, 6))
+        return data, noise
+    if filler_rows:
         data = [r for r in rows if len(r) == columns]
         noise = sum(1 for r in rows if len(r) != columns and len(r) in (5, 6))
         return data, noise
@@ -469,7 +492,6 @@ def _separate_noise_rows(rows: list[list[float]], n_ports: int, filler_rows: boo
     total = sum(len(r) for r in rows)
     if total % needed == 0:
         return rows, 0
-    # Strip trailing 5/6-token rows until divisible by needed
     trimmed = list(rows)
     noise = 0
     while trimmed and sum(len(r) for r in trimmed) % needed != 0 and len(trimmed[-1]) in (5, 6):
@@ -565,7 +587,29 @@ def iter_points_2x(
 
     order = matrix_order(ports, mat_fmt, two_port_order=two_port_order)
     is_triangular = mat_fmt.lower().startswith(("lower", "upper"))
-    names = [param_name(r, c, ports) for r, c in order]
+    mm_tokens = [tok.strip().lower() for tok in str(parsed.get("mixed_mode_order") or "").split() if tok.strip()]
+    is_mixed_mode = bool(mm_tokens)
+    meta["mixed_mode"] = is_mixed_mode
+    if is_mixed_mode:
+        # Map Touchstone 2.0 [Mixed-Mode Order] tokens cleanly:
+        # either explicit matrix entries (e.g. Sdd11 Sdc12 ...) or port labels (e.g. D1,2 C1,2)
+        # whose count matches the number of ports.
+        _mm_entry_re = re.compile(r"^s(?:dd|dc|cd|cc)\d+_?\d+$")
+        mm_names: list[str] = []
+        if len(mm_tokens) == len(order) and all(_mm_entry_re.match(tok) for tok in mm_tokens):
+            mm_names = list(mm_tokens)
+        elif len(mm_tokens) == ports:
+            port_labels = [tok.replace(",", "") for tok in mm_tokens]
+            if all(lbl.startswith(("d", "c", "s")) and len(lbl) >= 2 for lbl in port_labels):
+                for r, c in order:
+                    lr, lc = port_labels[r], port_labels[c]
+                    if lr[0] in ("d", "c") and lc[0] in ("d", "c"):
+                        mm_names.append(f"s{lr[0]}{lc[0]}{r + 1}{c + 1}")
+                    else:
+                        mm_names.append(param_name(r, c, ports))
+        names = mm_names if len(mm_names) == len(order) else [param_name(r, c, ports) for r, c in order]
+    else:
+        names = [param_name(r, c, ports) for r, c in order]
     gen, _ = _rows_to_points(rows, ports, mat_fmt, filler_rows=filler)
     meta["assembled"] = True
 
@@ -601,7 +645,16 @@ def info_from_parsed(
         info.reference_text = option["reference_impedance_comment"]
 
     if info.version_2:
-        return info  # Touchstone 2.0 is assembled by SParamFileConnector / iter_points_2x
+        gen_2x, meta_2x = iter_points_2x(parsed)
+        info.n_ports = meta_2x.get("n_ports")
+        freqs_2x = [f for f, _n, _p in gen_2x if math.isfinite(f) and f >= 0.0]
+        info.n_points = len(freqs_2x)
+        if freqs_2x:
+            info.f_min_hz = min(freqs_2x)
+            info.f_max_hz = max(freqs_2x)
+        if meta_2x.get("mixed_mode"):
+            info.issues.append("mixed-mode matrix ordering declared via [Mixed-Mode Order]")
+        return info
 
     rows: list[list[float]] = parsed["network_rows"]
     if not rows or sum(len(r) for r in rows) < 3:

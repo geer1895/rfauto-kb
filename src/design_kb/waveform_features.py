@@ -159,32 +159,10 @@ def _complex_to_db(z: complex) -> float:
 
 
 def _unwrap_phase(phases_rad: Sequence[float]) -> list[float]:
-    """Unwrap phase angles (radians) by removing 2*pi discontinuities (pure Python)."""
-    if not phases_rad:
-        return []
-    two_pi = 2.0 * math.pi
-    out: list[float] = []
-    prev_raw: float | None = None
-    prev_u: float | None = None
-    for raw in phases_rad:
-        cur = float(raw)
-        if not math.isfinite(cur):
-            out.append(cur)
-            continue
-        if prev_raw is None or prev_u is None:
-            out.append(cur)
-            prev_raw = cur
-            prev_u = cur
-            continue
-        delta = cur - prev_raw
-        wrapped = ((delta + math.pi) % two_pi) - math.pi
-        if wrapped == -math.pi and delta > 0.0:
-            wrapped = math.pi
-        cur_u = prev_u + wrapped
-        out.append(cur_u)
-        prev_raw = cur
-        prev_u = cur_u
-    return out
+    """Delegate phase unwrapping to shared ``waveforms.unwrap_phase``."""
+    from .waveforms import unwrap_phase
+
+    return unwrap_phase(phases_rad)
 
 
 def _wrap_deg(angle_deg: float) -> float:
@@ -962,17 +940,69 @@ def extract_waveform_features(
     return _sanitize_json(feats)
 
 
-def load_multiport_curves(path: str | Path) -> dict[str, Any]:
-    """Load all complex port-pair traces from a Touchstone (.sNp) or S-parameter CSV file.
+def _load_multiport_citi_or_mdif(file_path: Path) -> dict[str, Any]:
+    """Load complex S-parameters from CITIfile (.cti/.cit/.cta/.cft) or MDIF (.mdf)."""
+    from .connectors.sparam_file import (
+        _iter_citi_points,
+        _iter_mdif_points,
+        _parse_citifile,
+        _parse_mdif,
+    )
+    from .textutil import decode_touchstone_bytes
 
-    Reuses ``readers.touchstone`` and ``readers.sparams_csv``. Magnitude-only CSV
-    columns (no phase) are placed into ``s_params_db`` rather than fabricating zero phase.
-    """
+    raw = file_path.read_bytes()[:_MAX_BYTES]
+    text = decode_touchstone_bytes(raw)
+    ext = file_path.suffix.lower().lstrip(".")
+    if ext == "mdf":
+        parsed = _parse_mdif(text, max_rows=100_000)
+        if parsed is None:
+            raise ValueError(f"cannot parse MDIF file: {file_path.name}")
+        pt_iter, meta = _iter_mdif_points(parsed)
+    else:
+        parsed = _parse_citifile(text)
+        if parsed is None:
+            raise ValueError(f"cannot parse CITIfile: {file_path.name}")
+        pt_iter, meta = _iter_citi_points(parsed)
+    if not meta.get("aligned", meta.get("found", False)):
+        raise ValueError(str(meta.get("error") or f"cannot extract points from {file_path.name}"))
+    data_fmt = str(meta.get("format") or "RI").upper()
+    freqs_hz: list[float] = []
+    s_complex: dict[str, list[complex]] = {}
+    for freq_hz, names, pairs in pt_iter:
+        if not math.isfinite(freq_hz) or freq_hz < 0.0:
+            continue
+        freqs_hz.append(freq_hz)
+        for name, pair in zip(names, pairs, strict=False):
+            key = name.lower()
+            s_complex.setdefault(key, []).append(_pair_to_complex(pair[0], pair[1], data_fmt))
+    if not freqs_hz or not s_complex:
+        raise ValueError(f"no S-parameter points extracted from {file_path.name}")
+    # Infer port count from parameter names (e.g. s11, s21 -> 2 ports).
+    n_ports = 1
+    for key in s_complex:
+        if key.startswith("s"):
+            digits = [ch for ch in key[1:] if ch.isdigit()]
+            if digits:
+                n_ports = max(n_ports, max(int(d) for d in digits))
+    return {
+        "freqs_hz": freqs_hz,
+        "s_params_complex": s_complex,
+        "s_params_db": {},
+        "n_ports": n_ports,
+        "format": data_fmt,
+    }
+
+
+def load_multiport_curves(path: str | Path) -> dict[str, Any]:
+    """Load all complex port-pair traces from Touchstone, S-parameter CSV, CITIfile, or MDIF."""
     file_path = Path(path)
     if not file_path.is_file():
         raise ValueError(f"curve file not found: {file_path}")
-    if file_path.suffix.lower() == ".csv":
+    ext = file_path.suffix.lower()
+    if ext == ".csv":
         return _load_multiport_csv(file_path)
+    if ext in (".cti", ".cit", ".cta", ".cft", ".mdf"):
+        return _load_multiport_citi_or_mdif(file_path)
     return _load_multiport_touchstone(file_path)
 
 

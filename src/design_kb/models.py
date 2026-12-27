@@ -128,9 +128,12 @@ class Provider:
                 except ValueError:
                     pass
         except urllib.error.HTTPError as exc:
-            info["status_code"] = exc.code
-            info["reachable"] = False
-            info["error"] = f"HTTP {exc.code}: {exc.read()[:160].decode('utf-8', 'replace')}"
+            try:
+                info["status_code"] = exc.code
+                info["reachable"] = False
+                info["error"] = f"HTTP {exc.code}: {exc.read()[:160].decode('utf-8', 'replace')}"
+            finally:
+                exc.close()
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             info["reachable"] = False
             info["error"] = str(exc)

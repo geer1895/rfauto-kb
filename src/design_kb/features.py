@@ -34,7 +34,7 @@ class FeatureSpec:
 
 
 BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
-    # ---- Default ON (17; plus rational_fingerprint at end = 18 ON total) ----
+    # ---- Default ON ----
     FeatureSpec(
         feature_id="retrieval_xray",
         category="retrieval",
@@ -43,69 +43,6 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         module_path="design_kb.search",
         description_en="Explain per-candidate retrieval scores, fusion ranks, and filter drops.",
         description_zh="解释每条检索候选的得分拆解、融合排序与过滤原因。",
-    ),
-    FeatureSpec(
-        feature_id="bitemporal_conflicts",
-        category="memory",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.bitemporal",
-        description_en="Track event time vs. ingest time and surface conflicting design notes.",
-        description_zh="区分事件时间与入库时间，检测相互冲突的设计笔记。",
-    ),
-    FeatureSpec(
-        feature_id="failure_radar",
-        category="rf_brain",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.failure_radar",
-        description_en="Cluster historical RF design failures and warn before similar runs.",
-        description_zh="聚类历史射频设计失败案例并在相似仿真前发出预警。",
-    ),
-    FeatureSpec(
-        feature_id="em_manifold",
-        category="rf_brain",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.em_manifold",
-        description_en="Organize RF designs over dimensionless EM parameter neighborhoods.",
-        description_zh="基于无量纲电磁参数邻域组织与检索射频设计。",
-    ),
-    FeatureSpec(
-        feature_id="knowledge_gap",
-        category="memory",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.knowledge_gap",
-        description_en="Highlight under-covered bands, substrates, templates, and missing evidence.",
-        description_zh="识别频段、基板、模板与证据覆盖不足的知识盲区。",
-    ),
-    FeatureSpec(
-        feature_id="design_lineage",
-        category="memory",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.lineage",
-        description_en="Trace provenance across templates, runs, S-parameters, and derived notes.",
-        description_zh="追踪模板、仿真运行、S 参数与衍生笔记间的血缘关系。",
-    ),
-    FeatureSpec(
-        feature_id="auto_dossier",
-        category="automation",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.dossier",
-        description_en="Assemble structured design dossiers from facets, waveforms, and notes.",
-        description_zh="汇总指标分面、波形特征与笔记生成结构化设计档案。",
-    ),
-    FeatureSpec(
-        feature_id="pack_signing",
-        category="federation",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.pack",
-        description_en="Sign and verify exported knowledge packs with integrity digests.",
-        description_zh="为导出的知识包提供完整性签名与校验。",
     ),
     FeatureSpec(
         feature_id="sketch_search",
@@ -124,24 +61,6 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         module_path="design_kb.formula_normalizer",
         description_en="Normalize RF formulas, units, and symbolic terms before lexical indexing.",
         description_zh="在词法索引前归一化射频公式、单位与符号表达。",
-    ),
-    FeatureSpec(
-        feature_id="robustness_atlas",
-        category="rf_brain",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.robustness",
-        description_en="Estimate empirical neighborhood robustness of recorded RF design points.",
-        description_zh="评估已记录射频设计点在参数邻域内的经验鲁棒性。",
-    ),
-    FeatureSpec(
-        feature_id="sparam_hygiene",
-        category="rf_brain",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.sparam_hygiene",
-        description_en="Audit S-parameter assets for passivity, reciprocity, and sweep hygiene.",
-        description_zh="检查 S 参数资产的无源性、互易性与扫频数据卫生。",
     ),
     FeatureSpec(
         feature_id="mcp_token_budget",
@@ -170,25 +89,7 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         description_en="Parse HFSS adaptive pass and openEMS FDTD energy-decay convergence telemetry.",
         description_zh="解析 HFSS 自适应网格迭代与 openEMS FDTD 能量衰减收敛遥测。",
     ),
-    FeatureSpec(
-        feature_id="datasheet_compare",
-        category="rf_brain",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.datasheet_compare",
-        description_en="Compare indexed RF component datasheet specifications side by side.",
-        description_zh="横向对比已入库射频器件数据手册的关键规格参数。",
-    ),
-    FeatureSpec(
-        feature_id="orchestrator_manifest",
-        category="automation",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.orchestrator",
-        description_en="Expose capability manifest, progressive MCP tool discovery, and design briefs.",
-        description_zh="暴露能力清单、渐进式 MCP 工具发现与仿真前设计简报。",
-    ),
-    # ---- Default OFF (5) + rational_fingerprint (Default ON) ----
+    # ---- Default OFF ----
     FeatureSpec(
         feature_id="mineru_marker_parser",
         category="parsing",
@@ -197,24 +98,6 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         module_path="design_kb.connectors.mineru_marker",
         description_en="Parse complex scientific PDFs with local MinerU or Marker CLI.",
         description_zh="调用本地 MinerU 或 Marker 命令行解析复杂科技 PDF。",
-    ),
-    FeatureSpec(
-        feature_id="plot_digitizer",
-        category="multimodal",
-        default_enabled=False,
-        requires_extras=("pillow",),
-        module_path="design_kb.plot_digitizer",
-        description_en="Digitize S-parameter and response curves from raster plot images.",
-        description_zh="从位图曲线图片中数字化提取 S 参数等响应曲线。",
-    ),
-    FeatureSpec(
-        feature_id="bench_photo_diag",
-        category="multimodal",
-        default_enabled=False,
-        requires_extras=("pillow",),
-        module_path="design_kb.bench_diag",
-        description_en="Assist inspection of bench/PCB measurement photos against notes.",
-        description_zh="辅助结合设计笔记诊断实测台架与 PCB 照片。",
     ),
     FeatureSpec(
         feature_id="file_watcher",
@@ -233,15 +116,6 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
         module_path="design_kb.federation",
         description_en="Federate read-only queries across attached local design-kb libraries.",
         description_zh="跨多个已挂载的本地 design-kb 库执行只读联邦查询。",
-    ),
-    FeatureSpec(
-        feature_id="rational_fingerprint",
-        category="rf_brain",
-        default_enabled=True,
-        requires_extras=(),
-        module_path="design_kb.rational_fingerprint",
-        description_en="Extract rational pole-residue fingerprints from recorded S-parameter sweeps.",
-        description_zh="从已记录的 S 参数扫频数据中提取有理拟合极点留数指纹。",
     ),
 )
 

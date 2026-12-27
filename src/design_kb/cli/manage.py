@@ -12,8 +12,6 @@ from ..config import LibraryConfig
 from .common import (
     JsonFlag,
     Session,
-    _configured_encoder,
-    _configured_reranker,
     _emit,
     _n,
     _read_json_file,
@@ -65,118 +63,6 @@ def _evidence(items: list[str] | None, json_source: str | None) -> list[dict[str
 def _note_summary(note: dict[str, Any]) -> str:
     scope = " · ".join(part for part in (note["scope_template"], note["scope_band"]) if part)
     return f"{note['status']:14s} {note['note_id']}  {note['claim'][:90]}" + (f"   [{scope}]" if scope else "")
-
-
-def _emit_score(scored: dict[str, Any], min_recall: float) -> None:
-    recall = scored["recall_at_k"]
-    if recall is None:
-        typer.echo("no case could be scored: every case needs an extra that is not installed")
-        return
-    answered = round(recall * scored["scored"])
-    verdict = "passed" if recall >= min_recall else "below the mark"
-    typer.echo(
-        f"\nrecall@{scored['k']} {recall:.2f} ({answered} of {scored['scored']} scored, "
-        f"{scored['skipped']} skipped)  mrr {scored['mrr']:.2f}  {verdict} (mark {min_recall})"
-    )
-
-
-def _eval_diff(baseline_path: Path, current_path: Path, *, as_json: bool) -> None:
-    """Compare two saved reports. Pure reading: the library is never opened."""
-    from ..eval import diff_reports
-
-    try:
-        baseline = _read_json_file(baseline_path)
-        current = _read_json_file(current_path)
-        if not isinstance(baseline, dict) or not isinstance(current, dict):
-            raise ValueError("both files must hold a saved --json report (a JSON object)")
-        report = diff_reports(baseline, current)
-    except (OSError, ValueError) as exc:
-        typer.secho(str(exc), err=True)
-        raise typer.Exit(code=2) from exc
-    if as_json:
-        _emit({"baseline": str(baseline_path), "current": str(current_path), **report}, True)
-    else:
-        typer.echo(
-            f"{len(report['rows'])} case(s): "
-            f"{report['moved']['up']} up, {report['moved']['down']} down, {report['moved']['same']} same, "
-            f"{report['moved']['new']} new, {report['moved']['gone']} gone"
-        )
-        for row in report["rows"]:
-            if row["change"] == "same" and row["status_before"] == row["status_after"]:
-                continue
-            rank = (
-                "new"
-                if row["change"] == "new"
-                else "gone"
-                if row["change"] == "gone"
-                else f"{row['rank_before'] or '-'} -> {row['rank_after'] or '-'} ({row['change']})"
-            )
-            status = row["status_after"] or row["status_before"] or "?"
-            if row["status_before"] != row["status_after"]:
-                status = f"{row['status_before'] or '?'} -> {row['status_after'] or '?'}"
-            typer.echo(f"{row['number']:4d}  {rank:16s}  {status:17s}  {row['query']}")
-        for metric in report["metrics"]:
-            before, after, delta = metric["before"], metric["after"], metric["delta"]
-            mark = f"  ({delta:+g})" if delta is not None else ""
-            typer.echo(f"{metric['metric']:>15s}  {before} -> {after}{mark}")
-    if report["recall_down"]:
-        if not as_json:
-            typer.secho(f"recall@k went down: {report['recall_before']} -> {report['recall_after']}", err=True)
-        raise typer.Exit(code=1)
-
-
-def _eval_tasks(
-    session: Session,
-    tasks_file: Path,
-    *,
-    encoder: str | None,
-    rerank: bool,
-    expand: bool | None,
-    json_output: bool,
-) -> None:
-    """Run a design-assist task set over the library and print one pass/fail line per task."""
-    from ..eval_tasks import load_tasks, run_tasks
-    from ..synonyms import load_library_synonyms
-
-    try:
-        tasks = load_tasks(tasks_file)
-    except (OSError, ValueError) as exc:
-        typer.secho(str(exc), err=True)
-        raise typer.Exit(code=2) from exc
-    try:
-        cfg = session.config()
-        enc = _configured_encoder(cfg, encoder)
-        rr = _configured_reranker(cfg, enabled=rerank)
-        use_expand = cfg.search.query_expansion if expand is None else expand
-        extra_synonyms = load_library_synonyms(cfg) if use_expand else ()
-        report = run_tasks(
-            session.store(),
-            tasks,
-            encoder=enc,
-            reranker=rr,
-            expand=use_expand,
-            extra_synonyms=extra_synonyms,
-        )
-    except (ValueError, RuntimeError, OSError) as exc:
-        typer.secho(str(exc), err=True)
-        raise typer.Exit(code=2) from exc
-    finally:
-        session.close()
-    if json_output:
-        _emit({"tasks_file": str(tasks_file), **report}, True)
-    else:
-        for item in report["results"]:
-            typer.echo(f"{item['number']:3d}  {item['status']:6s}  {item['id']}  ({item['tool']})")
-            for check in item["checks_failed"]:
-                typer.echo(f"       - {check}")
-        verified = report["citations_verified"]
-        typer.echo(
-            f"\ntasks {report['tasks']}  passed {report['passed']}  recall "
-            f"{report['recall'] if report['recall'] is not None else '-'}  "
-            f"citations verified {verified}/{report['citations_total']}"
-        )
-    if report["passed"] < report["tasks"]:
-        raise typer.Exit(code=1)
 
 
 def register(
@@ -421,75 +307,6 @@ def register(
         for rec in report.get("recommended_extras") or []:
             typer.echo(f"recommended [{rec['extra']}]: {rec['install']}  -- {rec['reason']}")
 
-    @app.command("manifest")
-    def manifest_cmd(
-        ctx: typer.Context,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Print the orchestrator capability manifest (features, MCP tools, connectors, library)."""
-        from ..service import get_orchestrator_manifest
-
-        session: Session = ctx.obj
-        target_home = session.home or session.config().home
-        session.close()
-        report = get_orchestrator_manifest(target_home, include_tools=True)
-        if json_output:
-            _emit(report, True)
-            return
-        feats = report.get("features") or {}
-        mcp_info = report.get("mcp") or {}
-        conns = report.get("connectors") or {}
-        lib = report.get("library")
-        typer.echo(
-            f"{report.get('name')} v{report.get('version')}  "
-            f"features={feats.get('total', 0)} ({feats.get('enabled_count', 0)} on)  "
-            f"mcp={mcp_info.get('full_tool_count', 0)} full / {mcp_info.get('compact_tool_count', 0)} compact  "
-            f"connectors={conns.get('count', 0)}"
-        )
-        if isinstance(lib, dict):
-            typer.echo(
-                f"library: assets={_n(lib.get('assets', 0))}  files={_n(lib.get('files', 0))}  "
-                f"facets={_n(lib.get('design_facets', 0))}  notes={_n(lib.get('notes', 0))}"
-            )
-        else:
-            typer.echo("library: (not initialized yet)")
-
-    @app.command("bench")
-    def bench_cmd(
-        ctx: typer.Context,
-        iterations: Annotated[int, typer.Option("--iterations", help="Timing iterations per probe.")] = 3,
-        no_manifold: Annotated[bool, typer.Option("--no-manifold", help="Skip EM manifold benchmark.")] = False,
-        no_gap: Annotated[bool, typer.Option("--no-gap", help="Skip knowledge-gap benchmark.")] = False,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Run reproducible read-only latency benchmarks on the library."""
-        from ..service import run_bench
-
-        session: Session = ctx.obj
-        target_home = session.home or session.config().home
-        session.close()
-        try:
-            report = run_bench(
-                target_home,
-                include_manifold=not no_manifold,
-                include_knowledge_gap=not no_gap,
-                iterations=iterations,
-            )
-        except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        if json_output:
-            _emit(report, True)
-            return
-        scale = report.get("scale") or {}
-        typer.echo(
-            f"bench: assets={_n(scale.get('n_assets', 0))}  facets={_n(scale.get('n_facets', 0))}  "
-            f"files={_n(scale.get('n_files', 0))}  iterations={report.get('iterations')}"
-        )
-        for key, item in (report.get("timings") or {}).items():
-            med = item.get("median_ms")
-            med_s = f"{med:.3f} ms" if isinstance(med, (int, float)) else "-"
-            typer.echo(f"  {key:18s} status={item.get('status')}  median={med_s}")
 
     @app.command()
     def review(
@@ -620,107 +437,6 @@ def register(
         )
         typer.echo(f"wrote {out}: {result['rows']:,} row(s) of {template}  {parts}")
 
-    @app.command("eval")
-    def eval_set(
-        ctx: typer.Context,
-        set_file: Annotated[
-            Path | None, typer.Option("--set", help="The evaluation set: a YAML list of cases.")
-        ] = None,
-        k: Annotated[int, typer.Option("--k", help="The expected hit must be among the first k.")] = 5,
-        min_recall: Annotated[
-            float, typer.Option("--min-recall", help="Exit with 1 when the share of answered cases is below this.")
-        ] = 0.9,
-        mode: Annotated[
-            str, typer.Option("--mode", help="Retrieval mode: auto, word, vector, or hybrid.")
-        ] = "auto",
-        encoder: Annotated[
-            str | None, typer.Option("--encoder", help='Override [models].vector_encoder (e.g. "hashing" or a folder).')
-        ] = None,
-        rerank: Annotated[
-            bool, typer.Option("--rerank/--no-rerank", help="Use configured [models].reranker when available.")
-        ] = True,
-        expand: Annotated[
-            bool | None,
-            typer.Option("--expand/--no-expand", help="Use RF bilingual synonym query expansion (default: from config)."),
-        ] = None,
-        tasks: Annotated[
-            Path | None,
-            typer.Option(
-                "--tasks",
-                help="A design-assist task set (YAML): run the service tools and check their answers instead of scoring search.",
-            ),
-        ] = None,
-        diff: Annotated[
-            tuple[Path, Path] | None,
-            typer.Option(
-                "--diff",
-                help="Compare two saved --json reports, without touching a library: --diff BASELINE.json CURRENT.json.",
-            ),
-        ] = None,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Score search against an evaluation set, or run a design-assist task set.
-
-        --set FILE.yaml: a case is a query and what must come back for it (the
-        file, the kind, a locator, a passage). `dkb demo` writes a set next to its
-        sample files. --tasks FILE.yaml runs the service tools (find by spec,
-        diagnose, priors, compare) against their expectations. --diff A.json
-        B.json compares two saved --json reports with no library open.
-        """
-        session: Session = ctx.obj
-        if diff is not None:
-            _eval_diff(*diff, as_json=json_output)
-            return
-        if tasks is not None:
-            _eval_tasks(session, tasks, encoder=encoder, rerank=rerank, expand=expand, json_output=json_output)
-            return
-        if set_file is None:
-            typer.secho("give --set FILE.yaml, --tasks FILE.yaml, or --diff BASE.json CURRENT.json", err=True)
-            raise typer.Exit(code=2)
-        from ..eval import evaluate, load_cases
-        from ..synonyms import load_library_synonyms
-
-        try:
-            cases = load_cases(set_file)
-        except (OSError, ValueError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        try:
-            cfg = session.config()
-            enc = _configured_encoder(cfg, encoder) if mode != "word" else None
-            rr = _configured_reranker(cfg, enabled=rerank) if mode not in ("word", "vector") else None
-            use_expand = cfg.search.query_expansion if expand is None else expand
-            extra_synonyms = load_library_synonyms(cfg) if use_expand else ()
-            scored = evaluate(
-                session.store(),
-                cases,
-                k=k,
-                encoder=enc,
-                reranker=rr,
-                mode=mode,
-                expand=use_expand,
-                extra_synonyms=extra_synonyms,
-            )
-        except (ValueError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit({"set": str(set_file), **scored}, True)
-        else:
-            for item in scored["results"]:
-                if item["status"] == "skipped":
-                    typer.echo(f"{item['number']:3d}  skipped  {item['query']}   ({item['reason']})")
-                    continue
-                where = item["top"][0] if item["top"] else {}
-                came = f"{where['kind']} '{where['title']}' in {where['file']}" if where else "nothing"
-                typer.echo(f"{item['number']:3d}  {item['status']:6s}  rank {item['rank'] or '-'}  {item['query']}")
-                if item["status"] == "failed":
-                    typer.echo(f"           first back: {came}")
-            _emit_score(scored, min_recall)
-        if (scored["recall_at_k"] or 0) < min_recall:
-            raise typer.Exit(code=1)
 
     @app.command()
     def demo(
@@ -763,13 +479,8 @@ def register(
                 f"scan: {scan['seen']} seen, {scan['ok']} read, {scan['empty']} empty, "
                 f"{scan['degraded']} unreadable, {scan['failed']} failed, in {scan['seconds']} s"
             )
-            scored = result["evaluation"]
-            for item in scored["results"]:
-                if item["status"] == "skipped":
-                    typer.echo(f"{item['number']:3d}  skipped  {item['query']}   ({item['reason']})")
-                else:
-                    typer.echo(f"{item['number']:3d}  {item['status']:6s}  rank {item['rank'] or '-'}  {item['query']}")
-            _emit_score(scored, min_recall)
+            smoke = result["smoke"]
+            typer.echo(f"smoke: {smoke['matched']}/{smoke['queries']} queries matched (recall={smoke['recall_at_k']:.2f})")
             typer.echo(f"\ntry it:  dkb --home '{result['library']}' search \"isolation resistor\"")
             typer.echo(f"         dkb --home '{result['library']}' context \"WD-2242 divider @2.4GHz\"")
         if not result["passed"]:
@@ -1116,43 +827,6 @@ def register(
             session.close()
         typer.echo(f"note {note_id} is superseded by {result['new']['note_id']}")
 
-    @note_app.command("conflicts")
-    def note_conflicts(
-        ctx: typer.Context,
-        template: Annotated[str | None, typer.Option("--template", help="Restrict to a template family.")] = None,
-        band: Annotated[str | None, typer.Option("--band", help="Restrict to a frequency band.")] = None,
-        include_resolved: Annotated[
-            bool,
-            typer.Option("--include-resolved", help="Include superseded/rejected notes in conflict checks."),
-        ] = False,
-        json_output: JsonFlag = False,
-    ) -> None:
-        """Detect conflicting design notes across overlapping scopes and timelines."""
-        from ..service import detect_note_conflicts_service
-
-        session: Session = ctx.obj
-        try:
-            report = detect_note_conflicts_service(
-                session.store(),
-                template=template or "",
-                band=band or "",
-                include_resolved=include_resolved,
-            )
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        conflicts = report.get("conflicts") or []
-        typer.echo(
-            f"{len(conflicts)} conflict(s) detected (scanned {report.get('n_notes_scanned', 0)} note(s))"
-        )
-        for item in conflicts:
-            reasons = ",".join(str(r) for r in (item.get("reasons") or []))
-            typer.echo(
-                f"  [{item.get('suggested_action', 'conflict')}] "
-                f"{item.get('older_note_id')} <-> {item.get('newer_note_id')}  {reasons}"
-            )
 
     # ------------------------------------------------------- feature flags
     features_app = typer.Typer(
@@ -1226,236 +900,6 @@ def register(
 
     app.add_typer(features_app, name="features")
 
-    # ------------------------------------------------------- local hot-memory daemon
-    daemon_app = typer.Typer(
-        no_args_is_help=True,
-        help="Opt-in local hot-memory query daemon (loopback only).",
-    )
-
-    @daemon_app.command("start")
-    def daemon_start(
-        ctx: typer.Context,
-        port: Annotated[int, typer.Option("--port", help="TCP port on 127.0.0.1 (0 for ephemeral).")] = 0,
-        no_preload: Annotated[bool, typer.Option("--no-preload", help="Skip preloading encoder/reranker models.")] = False,
-    ) -> None:
-        """Run the local hot-memory daemon in the foreground until interrupted."""
-        from ..daemon import serve_daemon
-
-        session: Session = ctx.obj
-        target_home = session.home or session.config().home
-        session.close()
-        typer.echo(f"starting design-kb daemon for {target_home} on 127.0.0.1:{port}", err=True)
-        serve_daemon(target_home, port=port, preload_models=not no_preload)
-
-    @daemon_app.command("status")
-    def daemon_status_cmd(ctx: typer.Context, json_output: JsonFlag = False) -> None:
-        """Show whether a local daemon is running for this library."""
-        from ..daemon import daemon_status
-
-        session: Session = ctx.obj
-        target_home = session.home or session.config().home
-        session.close()
-        report = daemon_status(target_home)
-        if json_output:
-            _emit(report, True)
-            return
-        if report.get("running"):
-            typer.echo(
-                f"running pid={report.get('pid')} http://{report.get('host')}:{report.get('port')} "
-                f"queries={report.get('queries_served', 0)}"
-            )
-        else:
-            extra = " (stale metadata)" if report.get("stale") else ""
-            typer.echo(f"not running{extra}")
-
-    @daemon_app.command("stop")
-    def daemon_stop_cmd(ctx: typer.Context, json_output: JsonFlag = False) -> None:
-        """Stop the local daemon for this library if running."""
-        from ..daemon import stop_daemon
-
-        session: Session = ctx.obj
-        target_home = session.home or session.config().home
-        session.close()
-        report = stop_daemon(target_home)
-        if json_output:
-            _emit(report, True)
-            return
-        if report.get("stopped"):
-            typer.echo(f"stopped daemon (pid={report.get('pid')})")
-        elif report.get("cleaned_stale"):
-            typer.echo("cleaned stale daemon metadata")
-        else:
-            typer.echo("daemon was not running")
-
-    app.add_typer(daemon_app, name="daemon")
-
-    # ------------------------------------------------------- redacted knowledge packs
-    pack_app = typer.Typer(
-        no_args_is_help=True,
-        help="Export, inspect, and import redacted .dkbpack knowledge packs.",
-    )
-
-    @pack_app.command("export")
-    def pack_export_cmd(
-        ctx: typer.Context,
-        out_path: Annotated[Path, typer.Argument(help="Output .dkbpack file path.")],
-        template: Annotated[
-            list[str] | None,
-            typer.Option("--template", help="Restrict export to template family. Repeatable."),
-        ] = None,
-        allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
-        sign_key_env: Annotated[
-            str | None,
-            typer.Option("--sign-key-env", help="Env var holding the HMAC-SHA256 signing key."),
-        ] = None,
-        publisher: Annotated[str, typer.Option("--publisher", help="Publisher identifier for manifest.")] = "",
-        no_nda_attestation: Annotated[
-            bool,
-            typer.Option("--no-nda-attestation", help="Omit NDA compliance attestation flag in manifest."),
-        ] = False,
-        schema: Annotated[
-            str | None,
-            typer.Option("--schema", help="Optional pack schema: dkb.pack.v1 | dkb.pack.v2 | dkb.pack.v3 (or v3)."),
-        ] = None,
-        include_projections: Annotated[
-            bool,
-            typer.Option("--include-projections", help="Include previously imported v3 projection table rows."),
-        ] = False,
-        since: Annotated[
-            str | None,
-            typer.Option("--since", help="Optional ISO UTC cursor timestamp for incremental v3 exports."),
-        ] = None,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print export manifest as JSON.")] = True,
-    ) -> None:
-        """Export an anonymized, leak-checked .dkbpack / .rfkb-pack knowledge pack."""
-        from ..service import export_knowledge_pack
-
-        session: Session = ctx.obj
-        try:
-            report = export_knowledge_pack(
-                session.store(),
-                out_path,
-                templates=template or None,
-                allow_fake=allow_fake,
-                sign_key_env=sign_key_env,
-                publisher=publisher,
-                nda_attestation=not no_nda_attestation,
-                schema=schema,
-                include_imported_projections=include_projections,
-                cursor_since=since,
-            )
-        except (ValueError, RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        counts = report.get("counts") or {}
-        typer.echo(
-            f"wrote {report['path']} ({report['bytes']} bytes)  "
-            + ", ".join(f"{k}={v}" for k, v in counts.items())
-        )
-
-    @pack_app.command("verify")
-    def pack_verify_cmd(
-        ctx: typer.Context,
-        pack_path: Annotated[Path, typer.Argument(help="Path to a .dkbpack file.")],
-        sign_key_env: Annotated[
-            str | None,
-            typer.Option("--sign-key-env", help="Env var holding the HMAC-SHA256 signing key."),
-        ] = None,
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print verification report as JSON.")] = True,
-    ) -> None:
-        """Verify .dkbpack checksums and HMAC-SHA256 signature."""
-        from ..pack import verify_pack_signature
-
-        session: Session = ctx.obj
-        session.close()
-        report = verify_pack_signature(pack_path, sign_key_env=sign_key_env)
-        if json_output:
-            _emit(report, True)
-        else:
-            status = "valid" if report.get("valid") else "invalid"
-            typer.echo(f"{pack_path}: {status} ({report.get('reason', '')})")
-        if not report.get("valid"):
-            raise typer.Exit(code=1)
-
-    @pack_app.command("inspect")
-    def pack_inspect_cmd(
-        ctx: typer.Context,
-        pack_path: Annotated[Path, typer.Argument(help="Path to a .dkbpack file.")],
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print inspection report as JSON.")] = True,
-    ) -> None:
-        """Validate structure, schema, safety, and SHA-256 checksums of a .dkbpack."""
-        from ..service import inspect_knowledge_pack
-
-        session: Session = ctx.obj
-        session.close()
-        report = inspect_knowledge_pack(pack_path)
-        if json_output:
-            _emit(report, True)
-        else:
-            status = "valid" if report.get("valid") else "invalid"
-            typer.echo(f"{pack_path}: {status} (schema={report.get('schema')})")
-            for err in report.get("errors") or []:
-                typer.echo(f"  error: {err}", err=True)
-        if not report.get("valid"):
-            raise typer.Exit(code=1)
-
-    @pack_app.command("import")
-    def pack_import_cmd(
-        ctx: typer.Context,
-        pack_path: Annotated[Path, typer.Argument(help="Path to a .dkbpack file.")],
-        dry_run: Annotated[bool, typer.Option("--dry-run", help="Validate and count without writing.")] = False,
-        merge_policy: Annotated[
-            str,
-            typer.Option(
-                "--merge-policy",
-                help="Conflict policy: skip_existing | prefer_higher_fidelity | keep_both.",
-            ),
-        ] = "skip_existing",
-        json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print import report as JSON.")] = True,
-    ) -> None:
-        """Idempotently import redacted rules and design notes from a .dkbpack."""
-        from ..pack import MERGE_POLICIES
-        from ..service import import_knowledge_pack
-
-        session: Session = ctx.obj
-        try:
-            if merge_policy not in MERGE_POLICIES:
-                raise ValueError(
-                    f"invalid --merge-policy: {merge_policy!r} (expected one of {', '.join(MERGE_POLICIES)})"
-                )
-            report = import_knowledge_pack(
-                session.store(),
-                pack_path,
-                dry_run=dry_run,
-                merge_policy=merge_policy,
-            )
-        except ValueError as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=2) from exc
-        except (RuntimeError, OSError) as exc:
-            typer.secho(str(exc), err=True)
-            raise typer.Exit(code=1) from exc
-        finally:
-            session.close()
-        if json_output:
-            _emit(report, True)
-            return
-        prefix = "[dry-run] " if report.get("dry_run") else ""
-        typer.echo(
-            f"{prefix}rules imported={report['rules_imported']} skipped={report['rules_skipped']}  "
-            f"notes imported={report['notes_imported']} skipped={report['notes_skipped']}  "
-            f"priors={report.get('priors_imported', 0)}  "
-            f"wf={report.get('waveform_features_imported', 0)}  "
-            f"hg={report.get('hypergraph_imported', 0)}"
-        )
-
-    app.add_typer(pack_app, name="pack")
-
     # ------------------------------------------------------- derived index rebuilds
     @app.command("rebuild-context")
     def rebuild_context_cmd(
@@ -1484,7 +928,7 @@ def register(
         ctx: typer.Context,
         backend: Annotated[
             str,
-            typer.Option("--backend", help="flat | int8-mmap | binary-int8 | usearch | sqlite-vec (empty for auto)."),
+            typer.Option("--backend", help="flat | usearch | sqlite-vec (empty for auto)."),
         ] = "",
         encoder: Annotated[
             str | None,
@@ -1522,4 +966,132 @@ def register(
         typer.echo(
             f"backend={report.get('backend')}  encoder={report.get('encoder')}  "
             f"count={_n(report.get('count', 0))}  dim={report.get('dim', 0)}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# dedup subcommands (merged from cli_dedup.py)
+# ---------------------------------------------------------------------------
+dedup_app = typer.Typer(
+    no_args_is_help=True,
+    help="Copies of one text across folders: look at them, or mark the asset that stands for them.",
+)
+
+
+def _dedup_settings(
+    session: Session, similarity: float | None, min_chars: int | None
+) -> tuple[float, int]:
+    config = session.config().dedup
+    agree = float(config.similarity if similarity is None else similarity)
+    short = int(config.min_chars if min_chars is None else min_chars)
+    return agree, short
+
+
+@dedup_app.command("report")
+def dedup_report_cmd(
+    ctx: typer.Context,
+    json_output: JsonFlag = False,
+    similarity: Annotated[
+        float | None,
+        typer.Option(
+            "--similarity",
+            help="Share of distinct words two texts must hold in common to count as copies. "
+            "Default: [dedup] similarity.",
+            min=0.5,
+            max=1.0,
+        ),
+    ] = None,
+    min_chars: Annotated[
+        int | None,
+        typer.Option(
+            "--min-chars",
+            help="Compare for nearness only texts at least this long; shorter ones group only as exact "
+            "copies. Default: [dedup] min_chars.",
+            min=0,
+        ),
+    ] = None,
+    kind: Annotated[
+        list[str] | None,
+        typer.Option("--kind", help="Only this asset kind. Repeatable. Default: every kind."),
+    ] = None,
+    limit: Annotated[
+        int,
+        typer.Option("--limit", help="How many of the largest clusters to show.", min=0),
+    ] = 20,
+) -> None:
+    """Find the copies among the library's texts and show the largest clusters.
+
+    Reads the library; never writes.
+    """
+    from ..dedup import find_duplicates, report_text, report_to_dict
+
+    session: Session = ctx.obj
+    agree, short = _dedup_settings(session, similarity, min_chars)
+    store = session.store()
+    found = find_duplicates(store, similarity=agree, min_chars=short, kinds=kind or None)
+    if json_output:
+        _emit(report_to_dict(found), True)
+    else:
+        typer.echo(report_text(found, store, limit=limit))
+
+
+@dedup_app.command("mark")
+def dedup_mark_cmd(
+    ctx: typer.Context,
+    json_output: JsonFlag = False,
+    similarity: Annotated[
+        float | None,
+        typer.Option(
+            "--similarity",
+            help="Share of distinct words two texts must hold in common to count as copies. "
+            "Default: [dedup] similarity.",
+            min=0.5,
+            max=1.0,
+        ),
+    ] = None,
+    min_chars: Annotated[
+        int | None,
+        typer.Option(
+            "--min-chars",
+            help="Compare for nearness only texts at least this long; shorter ones group only as exact "
+            "copies. Default: [dedup] min_chars.",
+            min=0,
+        ),
+    ] = None,
+    kind: Annotated[
+        list[str] | None,
+        typer.Option("--kind", help="Only this asset kind. Repeatable. Default: every kind."),
+    ] = None,
+) -> None:
+    """Find the copies and write which asset stands for each, replacing the marks of the kinds covered.
+
+    The ``near_duplicate_of`` relations are made again from what was written.
+    """
+    from ..dedup import find_duplicates, mark_duplicates
+    from ..graph import index_duplicates
+
+    session: Session = ctx.obj
+    agree, short = _dedup_settings(session, similarity, min_chars)
+    store = session.store()
+    found = find_duplicates(store, similarity=agree, min_chars=short, kinds=kind or None)
+    written = mark_duplicates(store, found)
+    written["relations"] = index_duplicates(store)
+    if json_output:
+        _emit(
+            {
+                "similarity": agree,
+                "min_chars": short,
+                "kinds": found.kinds,
+                "described": found.described,
+                "skipped_short": found.skipped_short,
+                "short_groups": found.short_groups,
+                "seconds": found.seconds,
+                **written,
+            },
+            True,
+        )
+    else:
+        typer.echo(
+            f"marked {written['copies']:,} copies of {written['clusters']:,} assets "
+            f"in {found.seconds:.1f} s"
         )

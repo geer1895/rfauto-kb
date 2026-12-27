@@ -26,7 +26,6 @@ from .connectors.rfauto_helm import (
     _parse_rfpack_archive,
     is_safe_rfpack_path,
 )
-from .failure_radar import build_failure_radar
 from .store import Store
 
 SCHEMA_VERSION = "1.0"
@@ -419,9 +418,7 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
 
     sig: dict[str, Any] | None = None
     feats: dict[str, Any] | None = None
-    rfp: dict[str, Any] | None = None
     if ts_parsed is not None:
-        from .rational_fingerprint import extract_rational_fingerprint
         from .waveform_features import extract_waveform_features
         from .waveforms import extract_waveform_signature
 
@@ -437,13 +434,6 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
             ts_parsed["s_params_complex"],
             n_ports=ts_parsed["n_ports"],
         )
-        s_comp = ts_parsed["s_params_complex"]
-        if "s21" in s_comp and len(s_comp["s21"]) >= 5:
-            rfp = extract_rational_fingerprint(ts_parsed["freqs_hz"], s_comp["s21"], mode="s21")
-        elif "s11" in s_comp and len(s_comp["s11"]) >= 5:
-            rfp = extract_rational_fingerprint(ts_parsed["freqs_hz"], s_comp["s11"], mode="s11")
-        if rfp is not None and feats is not None:
-            feats["rational_fingerprint"] = rfp
         if drafts:
             df = drafts[0].fields
             df["n_ports"] = ts_parsed["n_ports"]
@@ -461,8 +451,6 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
                 fin11 = [v for v in ts_parsed["s11_db"] if math.isfinite(v)]
                 if fin11:
                     df.setdefault("s11_max_db", round(max(fin11), 4))
-            if rfp is not None:
-                df["rational_fingerprint"] = rfp
 
     file_key = f"rfpack:{sha[:16]}"
     now = datetime.now(UTC).isoformat()
@@ -544,7 +532,6 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         "waveform_materialized": waveform_materialized,
         "features_materialized": features_materialized,
         "design_facet_populated": design_facet_populated,
-        "rational_fingerprint_summary": rfp.get("fingerprint_summary") if isinstance(rfp, Mapping) else None,
         "touchstone_parse_error": touchstone_parse_error,
         "warnings": warnings,
     }
@@ -660,212 +647,6 @@ def export_rfpack(
         "touchstone_sha256": ts_sha,
         "files": files_map,
         "schema_version": SCHEMA_VERSION,
-    }
-
-
-def diagnose_symptom(
-    store: Store,
-    *,
-    sparam_path: str | Path | None = None,
-    symptom: str | None = None,
-    root_cause: str | None = None,
-    template: str | None = None,
-    adjoint_gradients: Mapping[str, Any] | None = None,
-    target_features: Mapping[str, float] | None = None,
-    limit: int = 10,
-) -> dict[str, Any]:
-    """Match symptoms via PPR + EM manifold + Causal Remediation Graph (Wilson LCB) + adjoint sign.
-
-    Replaces the legacy ``LIMIT 300`` substring scan with NDA-safe full-table
-    indexed retrieval, graph Personalized PageRank expansion, dimensionless
-    manifold similarity, exact 95% Wilson LCB causal ranking, and optional
-    adjoint-calibrated Jacobian direction alignment. Preserves all legacy keys
-    for backward compatibility.
-    """
-    from .causal_graph import rank_remediations_for_symptom
-    from .graph import ppr_expand
-    from .nda import nda_asset_ids
-
-    cap = max(1, min(int(limit), 50))
-    radar = build_failure_radar(store, max_clusters=cap)
-    blocked_ids = nda_asset_ids(store)
-    terms: list[str] = []
-    for raw in (symptom, root_cause):
-        if isinstance(raw, str) and raw.strip():
-            terms.extend(t.strip().lower() for t in raw.replace(",", " ").split() if t.strip())
-
-    sparam_cues: dict[str, Any] | None = None
-    if sparam_path is not None:
-        target = Path(sparam_path)
-        if not target.is_file():
-            raise FileNotFoundError(f"S-parameter file not found: {target}")
-        from .sparam_hygiene import inspect_sparam_file
-
-        hygiene = inspect_sparam_file(target)
-        raw_flags = hygiene.get("flags")
-        flag_list: list[str] = []
-        if isinstance(raw_flags, Mapping):
-            flag_list = [str(k) for k, v in raw_flags.items() if v]
-        elif isinstance(raw_flags, (list, tuple)):
-            flag_list = [str(x) for x in raw_flags if x]
-        sparam_cues = {
-            "file": target.name,
-            "n_ports": hygiene.get("n_ports"),
-            "n_points": hygiene.get("n_points"),
-            "flags": flag_list,
-            "is_health_verdict": False,
-        }
-        for flag in flag_list:
-            if flag.strip():
-                terms.append(flag.strip().lower())
-
-    uniq_terms = list(dict.fromkeys(terms))
-    tpl_clean = str(template or "").strip()
-    tpl_norm = tpl_clean.lower()
-
-    matched_archetypes: list[dict[str, Any]] = []
-    for arch in radar.get("archetypes") or ():
-        blob = json.dumps(arch, ensure_ascii=False).lower()
-        if not uniq_terms or any(term in blob for term in uniq_terms):
-            matched_archetypes.append(arch)
-
-    refuted_edges: list[dict[str, Any]] = []
-    try:
-        edge_rows = store.conn.execute(
-            "SELECT src_id, dst_id, rel, weight, source_method FROM asset_edges WHERE rel = 'refuted_by' LIMIT ?",
-            (cap * 3,),
-        ).fetchall()
-        for row in edge_rows:
-            if str(row["src_id"]) in blocked_ids or str(row["dst_id"]) in blocked_ids:
-                continue
-            refuted_edges.append(
-                {
-                    "src_id": row["src_id"],
-                    "dst_id": row["dst_id"],
-                    "rel": row["rel"],
-                    "weight": row["weight"],
-                    "method": row["source_method"],
-                }
-            )
-            if len(refuted_edges) >= cap:
-                break
-    except Exception:
-        refuted_edges = []
-
-    # Full NDA-safe scan (no artificial LIMIT 300 truncation!).
-    matching_assets: list[dict[str, Any]] = []
-    seed_ids: list[str] = []
-    inferred_tpl = tpl_clean
-    auto_adjoint: Mapping[str, Any] | None = adjoint_gradients
-    rows = store.conn.execute(
-        "SELECT asset_id, kind, title, text, fields_json FROM assets ORDER BY created_at DESC"
-    )
-    for row in rows:
-        aid = str(row["asset_id"])
-        if aid in blocked_ids:
-            continue
-        try:
-            fields = json.loads(row["fields_json"] or "{}")
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(fields, Mapping):
-            continue
-        if tpl_norm and not _matches_template(fields, tpl_norm):
-            continue
-        audit = fields.get("contract_audit") if isinstance(fields.get("contract_audit"), Mapping) else {}
-        rc_list = audit.get("root_causes") if isinstance(audit.get("root_causes"), list) else []
-        failed_checks = audit.get("failed_checks") if isinstance(audit.get("failed_checks"), list) else []
-        cr_raw = fields.get("causal_receipt")
-        has_cr = isinstance(cr_raw, (Mapping, list)) and bool(cr_raw)
-        if not rc_list and not failed_checks and audit.get("physics_verified") is not False and not has_cr:
-            continue
-        cr_blob = json.dumps(cr_raw, ensure_ascii=False) if has_cr else ""
-        blob = " ".join(
-            [str(row["title"]), str(row["text"]), " ".join(map(str, rc_list)), " ".join(map(str, failed_checks)), cr_blob]
-        ).lower()
-        if not uniq_terms or any(term in blob for term in uniq_terms):
-            seed_ids.append(aid)
-            if not inferred_tpl:
-                cand_tpl = str(fields.get("template_family") or fields.get("template") or "").strip()
-                if cand_tpl:
-                    inferred_tpl = cand_tpl
-            if auto_adjoint is None and isinstance(fields.get("gradients"), Mapping):
-                auto_adjoint = fields["gradients"]
-            if len(matching_assets) < cap:
-                matching_assets.append(
-                    {
-                        "asset_id": aid,
-                        "kind": row["kind"],
-                        "title": row["title"],
-                        "root_causes": rc_list,
-                        "failed_checks": failed_checks,
-                    }
-                )
-
-    # 1) PPR expansion from matched failure seeds (excluding NDA nodes).
-    ppr_scores: dict[str, float] = {}
-    if seed_ids:
-        try:
-            for hit in ppr_expand(store, seed_ids[:32], alpha=0.5, steps=10, top_k=max(20, cap * 4)):
-                nid = str(hit.get("id") or hit.get("asset_id") or "")
-                if nid and nid not in blocked_ids:
-                    ppr_scores[nid] = float(hit.get("score") or 0.0)
-        except Exception:
-            ppr_scores = {}
-
-    # 2) Optional EM manifold similarity for cross-topology analogs.
-    manifold_scores: dict[str, float] = {}
-    if target_features:
-        try:
-            from .em_manifold import search_em_manifold
-
-            mf = search_em_manifold(store, target_features=target_features, top_k=max(20, cap * 3))
-            for item in mf.get("analogs") or ():
-                aid = str(item.get("asset_id") or "")
-                sim = _finite_float(item.get("similarity"))
-                if aid and aid not in blocked_ids and sim is not None:
-                    manifold_scores[aid] = max(0.0, min(1.0, sim))
-        except Exception:
-            manifold_scores = {}
-
-    # 3) Optional adjoint-calibrated Jacobian direction alignment.
-    calibrated_jac: Mapping[str, Any] | None = None
-    if auto_adjoint is not None and inferred_tpl:
-        try:
-            from .jacobian import build_empirical_jacobian, calibrate_jacobian_with_adjoint
-
-            emp_jac = build_empirical_jacobian(store, inferred_tpl)
-            calibrated_jac = calibrate_jacobian_with_adjoint(emp_jac, auto_adjoint)
-        except Exception:
-            calibrated_jac = None
-
-    # 4) Causal Remediation Graph ranked by exact 95% Wilson LCB + PPR + manifold + adjoint sign.
-    recommended_remediations = rank_remediations_for_symptom(
-        store,
-        symptoms=uniq_terms,
-        template=tpl_clean or None,
-        ppr_scores=ppr_scores,
-        manifold_scores=manifold_scores,
-        calibrated_jacobian=calibrated_jac,
-        limit=cap,
-    )
-
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "derived": True,
-        "not_a_solver_result": True,
-        "is_health_verdict": False,
-        "terms": uniq_terms,
-        "template": inferred_tpl or None,
-        "sparam_cues": sparam_cues,
-        "matched_archetypes": matched_archetypes[:cap],
-        "matching_assets": matching_assets,
-        "refuted_edges": refuted_edges,
-        "recommended_remediations": recommended_remediations,
-        "n_ppr_expanded": len(ppr_scores),
-        "n_manifold_scored": len(manifold_scores),
-        "adjoint_calibrated": calibrated_jac is not None,
-        "n_failures_scanned": radar.get("n_failures_scanned", 0),
     }
 
 
@@ -1040,7 +821,6 @@ __all__ = [
     "SCHEMA_VERSION",
     "build_solver_hints",
     "build_spec_targets",
-    "diagnose_symptom",
     "export_rfpack",
     "import_rfpack",
     "inspect_rfpack",

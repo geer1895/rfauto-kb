@@ -27,7 +27,7 @@ from .contracts import AssetDraft, FileRecord
 from .ids import short_id
 from .textutil import token_string
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 FACET_KINDS = frozenset({
     "design_run", "eval_point", "design_point", "s_param", "template",
@@ -288,25 +288,6 @@ CREATE TABLE IF NOT EXISTS waveform_features (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_wf_feat_ports_fres ON waveform_features (n_ports, f_res_ghz, s11_min_db);
--- Co-occurrence hyperedges summarizing template/substrate/band/solver/tier outcomes.
-CREATE TABLE IF NOT EXISTS hyperedges (
-    edge_id TEXT PRIMARY KEY,
-    template TEXT NOT NULL DEFAULT '',
-    substrate TEXT NOT NULL DEFAULT '',
-    band_bucket TEXT NOT NULL DEFAULT '',
-    solver TEXT NOT NULL DEFAULT '',
-    fidelity_tier TEXT NOT NULL DEFAULT '',
-    verdict TEXT NOT NULL DEFAULT '',
-    failure_cluster TEXT NOT NULL DEFAULT '',
-    rules_json TEXT NOT NULL DEFAULT '[]',
-    notes_json TEXT NOT NULL DEFAULT '[]',
-    asset_ids_json TEXT NOT NULL DEFAULT '[]',
-    metrics_json TEXT NOT NULL DEFAULT '{}',
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_hyperedges_tpl_sub ON hyperedges (template, substrate);
-CREATE INDEX IF NOT EXISTS idx_hyperedges_tpl_band ON hyperedges (template, band_bucket);
-CREATE INDEX IF NOT EXISTS idx_hyperedges_tpl_tier ON hyperedges (template, fidelity_tier);
 -- Persistent cache for model/reranker/embedding inference outputs.
 CREATE TABLE IF NOT EXISTS inference_cache (
     cache_key TEXT PRIMARY KEY,
@@ -316,210 +297,6 @@ CREATE TABLE IF NOT EXISTS inference_cache (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inference_cache_kind_model ON inference_cache (kind, model_id);
--- Sparse lexical weights per asset and encoder (e.g., BGE-M3 multi-head).
-CREATE TABLE IF NOT EXISTS asset_sparse_vectors (
-    asset_id TEXT NOT NULL,
-    encoder TEXT NOT NULL,
-    weights_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (asset_id, encoder)
-);
--- Multi-patch visual embeddings per document page (e.g., ColPali/ColQwen style).
-CREATE TABLE IF NOT EXISTS visual_page_index (
-    page_id TEXT PRIMARY KEY,
-    file_id TEXT NOT NULL,
-    page_no INTEGER NOT NULL,
-    encoder TEXT NOT NULL,
-    width INTEGER,
-    height INTEGER,
-    n_patches INTEGER NOT NULL DEFAULT 0,
-    patch_dim INTEGER NOT NULL DEFAULT 0,
-    patches_blob BLOB NOT NULL,
-    meta_json TEXT NOT NULL DEFAULT '{}',
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_visual_page_file ON visual_page_index (file_id, page_no);
--- Hierarchical tree summary nodes over ingested files (deterministic or RAPTOR-style).
-CREATE TABLE IF NOT EXISTS tree_summaries (
-    node_id TEXT PRIMARY KEY,
-    file_id TEXT NOT NULL,
-    parent_node_id TEXT NOT NULL DEFAULT '',
-    level INTEGER NOT NULL DEFAULT 0,
-    title TEXT NOT NULL DEFAULT '',
-    summary TEXT NOT NULL DEFAULT '',
-    child_asset_ids_json TEXT NOT NULL DEFAULT '[]',
-    metrics_json TEXT NOT NULL DEFAULT '{}',
-    model TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_tree_summaries_file ON tree_summaries (file_id, level);
--- Isolated projection tables for imported .dkbpack / .rfkb-pack v3 sections.
--- Never write synthetic rows into files, design_facets, waveform_features, or hyperedges.
-CREATE TABLE IF NOT EXISTS pack_priors (
-    content_sha256 TEXT PRIMARY KEY,
-    pack_sha256 TEXT NOT NULL DEFAULT '',
-    template TEXT NOT NULL DEFAULT '',
-    sample_count INTEGER NOT NULL DEFAULT 0,
-    payload_json TEXT NOT NULL,
-    imported_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_pack_priors_tpl ON pack_priors (template);
-CREATE TABLE IF NOT EXISTS pack_waveform_features (
-    content_sha256 TEXT PRIMARY KEY,
-    pack_sha256 TEXT NOT NULL DEFAULT '',
-    template TEXT NOT NULL DEFAULT '',
-    f_res_ghz REAL,
-    s11_min_db REAL,
-    fbw_10db_pct REAL,
-    q_loaded REAL,
-    n_ports INTEGER,
-    payload_json TEXT NOT NULL,
-    imported_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_pack_wf_feat_tpl ON pack_waveform_features (template);
-CREATE TABLE IF NOT EXISTS pack_hypergraph (
-    content_sha256 TEXT PRIMARY KEY,
-    pack_sha256 TEXT NOT NULL DEFAULT '',
-    template TEXT NOT NULL DEFAULT '',
-    substrate TEXT NOT NULL DEFAULT '',
-    band_bucket TEXT NOT NULL DEFAULT '',
-    solver TEXT NOT NULL DEFAULT '',
-    verdict TEXT NOT NULL DEFAULT '',
-    failure_cluster TEXT NOT NULL DEFAULT '',
-    count INTEGER NOT NULL DEFAULT 0,
-    payload_json TEXT NOT NULL,
-    imported_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_pack_hypergraph_tpl ON pack_hypergraph (template);
--- Schema v13: materialized 9-D EM manifold index for fast bucket-pruned search.
-CREATE TABLE IF NOT EXISTS em_manifold_index (
-    asset_id TEXT PRIMARY KEY,
-    template_norm TEXT NOT NULL DEFAULT '',
-    template_raw TEXT NOT NULL DEFAULT '',
-    n_ports INTEGER,
-    fidelity_tier TEXT NOT NULL DEFAULT '',
-    bucket_key TEXT NOT NULL DEFAULT '',
-    theta_elec_rad REAL,
-    fbw_10db_pct REAL,
-    q_loaded REAL,
-    h_over_lambda_g REAL,
-    er REAL,
-    gd_ripple_norm REAL,
-    s11_min_db REAL,
-    s21_pass_db REAL,
-    band TEXT NOT NULL DEFAULT '',
-    substrate TEXT NOT NULL DEFAULT '',
-    solver TEXT NOT NULL DEFAULT '',
-    feature_hash TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_em_manifold_idx_lookup
-    ON em_manifold_index (template_norm, n_ports, bucket_key);
-CREATE INDEX IF NOT EXISTS idx_em_manifold_idx_bucket
-    ON em_manifold_index (bucket_key, n_ports);
--- Schema v13: persistent federation / .rfkb-pack v3 incremental sync watermarks.
-CREATE TABLE IF NOT EXISTS pack_sync_cursors (
-    peer_id TEXT PRIMARY KEY,
-    last_exported_cursor TEXT NOT NULL DEFAULT '',
-    last_imported_cursor TEXT NOT NULL DEFAULT '',
-    last_sync_at TEXT NOT NULL DEFAULT '',
-    policy TEXT NOT NULL DEFAULT 'skip_existing',
-    stats_json TEXT NOT NULL DEFAULT '{}'
-);
--- Schema v14: materialized Causal Remediation Graph edges (eliminates LIMIT 20000 truncation).
-CREATE TABLE IF NOT EXISTS causal_remediation_edges (
-    edge_id TEXT PRIMARY KEY,
-    symptom_code TEXT NOT NULL,
-    template_family TEXT NOT NULL DEFAULT '',
-    action_key TEXT NOT NULL,
-    delta_params_json TEXT NOT NULL DEFAULT '{}',
-    n_validated INTEGER NOT NULL DEFAULT 0,
-    n_refuted INTEGER NOT NULL DEFAULT 0,
-    n_total INTEGER NOT NULL DEFAULT 0,
-    wilson_lcb REAL NOT NULL DEFAULT 0.0,
-    median_margin_gain_db REAL,
-    source_asset_ids_json TEXT NOT NULL DEFAULT '[]',
-    receipt_ids_json TEXT NOT NULL DEFAULT '[]',
-    edge_sources_json TEXT NOT NULL DEFAULT '[]',
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_causal_rem_edges_lookup
-    ON causal_remediation_edges (symptom_code, template_family, wilson_lcb DESC);
-CREATE INDEX IF NOT EXISTS idx_causal_rem_edges_tpl
-    ON causal_remediation_edges (template_family, wilson_lcb DESC);
--- Schema v14: 4 standardized public/synthetic engineering asset tables (zero private/NDA data).
-CREATE TABLE IF NOT EXISTS substrates_dispersion (
-    substrate_id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    vendor TEXT NOT NULL DEFAULT '',
-    er_nominal REAL,
-    tan_delta_nominal REAL,
-    ref_freq_ghz REAL,
-    dispersion_model TEXT NOT NULL DEFAULT 'constant',
-    roughness_rq_um REAL,
-    thickness_min_mm REAL,
-    thickness_max_mm REAL,
-    notes TEXT NOT NULL DEFAULT '',
-    source_ref TEXT NOT NULL DEFAULT '',
-    license_or_origin TEXT NOT NULL DEFAULT '',
-    is_synthetic INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_substrates_disp_model
-    ON substrates_dispersion (dispersion_model, er_nominal);
-CREATE TABLE IF NOT EXISTS stackups (
-    stackup_id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    layer_count INTEGER NOT NULL DEFAULT 0,
-    total_thickness_mm REAL,
-    layers_json TEXT NOT NULL DEFAULT '[]',
-    freq_min_ghz REAL,
-    freq_max_ghz REAL,
-    notes TEXT NOT NULL DEFAULT '',
-    source_ref TEXT NOT NULL DEFAULT '',
-    license_or_origin TEXT NOT NULL DEFAULT '',
-    is_synthetic INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_stackups_layers
-    ON stackups (layer_count, freq_max_ghz);
-CREATE TABLE IF NOT EXISTS vendor_components (
-    component_id TEXT PRIMARY KEY,
-    part_number TEXT NOT NULL,
-    vendor TEXT NOT NULL DEFAULT '',
-    category TEXT NOT NULL DEFAULT '',
-    package TEXT NOT NULL DEFAULT '',
-    nominal_value REAL,
-    nominal_unit TEXT NOT NULL DEFAULT '',
-    srf_ghz REAL,
-    parasitics_json TEXT NOT NULL DEFAULT '{}',
-    sparam_summary_json TEXT NOT NULL DEFAULT '{}',
-    notes TEXT NOT NULL DEFAULT '',
-    source_ref TEXT NOT NULL DEFAULT '',
-    license_or_origin TEXT NOT NULL DEFAULT '',
-    is_synthetic INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_vendor_components_cat
-    ON vendor_components (category, vendor);
-CREATE TABLE IF NOT EXISTS pdk_tech_nodes (
-    node_id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    foundry TEXT NOT NULL DEFAULT '',
-    process_family TEXT NOT NULL DEFAULT '',
-    top_metal_thickness_um REAL,
-    top_metal_sigma_s_m REAL,
-    min_line_width_um REAL,
-    min_spacing_um REAL,
-    beol_stack_json TEXT NOT NULL DEFAULT '[]',
-    notes TEXT NOT NULL DEFAULT '',
-    source_ref TEXT NOT NULL DEFAULT '',
-    license_or_origin TEXT NOT NULL DEFAULT '',
-    is_synthetic INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_pdk_tech_nodes_foundry
-    ON pdk_tech_nodes (foundry, process_family);
 """
 
 
@@ -966,24 +743,28 @@ class Store:
                 ") "
                 "WHERE n_ports IS NULL"
             )
-        if version < 13:
-            try:
-                from .em_manifold import rebuild_em_manifold_index
-
-                rebuild_em_manifold_index(self)
-            except Exception:
-                pass
-        if version < 14:
-            try:
-                from .causal_graph import rebuild_causal_remediation_edges
-
-                rebuild_causal_remediation_edges(self)
-            except Exception:
-                pass
         if version < 16:
             # Drop unused legacy ghost tables (child first for FK safety).
             self.conn.execute("DROP TABLE IF EXISTS episode_steps")
             self.conn.execute("DROP TABLE IF EXISTS agent_episodes")
+        if version < 17:
+            for ghost_table in (
+                "hyperedges",
+                "asset_sparse_vectors",
+                "visual_page_index",
+                "tree_summaries",
+                "pack_hypergraph",
+                "substrates_dispersion",
+                "stackups",
+                "vendor_components",
+                "pdk_tech_nodes",
+                "em_manifold_index",
+                "causal_remediation_edges",
+                "pack_priors",
+                "pack_waveform_features",
+                "pack_sync_cursors",
+            ):
+                self.conn.execute(f"DROP TABLE IF EXISTS {ghost_table}")
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 
@@ -1219,8 +1000,6 @@ class Store:
             )
         ]
         self.conn.execute("DELETE FROM file_assets WHERE file_id = ?", (file_id,))
-        for ftbl in ("visual_page_index", "tree_summaries"):
-            self.conn.execute(f"DELETE FROM {ftbl} WHERE file_id = ?", (file_id,))
         if not old:
             return []
         still_used: set[str] = set()
@@ -1269,12 +1048,10 @@ class Store:
             # So are design notes: whether their evidence is still there is checked when they are read.
             for table in (
                 "asset_vectors",
-                "asset_sparse_vectors",
                 "promotions",
                 "design_facets",
                 "waveform_signatures",
                 "waveform_features",
-                "em_manifold_index",
             ):
                 self.conn.execute(f"DELETE FROM {table} WHERE asset_id IN ({marks})", chunk)
             # Relations are derived from the assets, so they go with the asset, both ways. So does
@@ -2036,265 +1813,6 @@ class Store:
             "value_blob = excluded.value_blob, updated_at = excluded.updated_at",
             (str(cache_key), str(kind), str(model_id), bytes(value_blob), utcnow()),
         )
-
-    # --------------------------------------------------------- sparse vectors
-    def upsert_sparse_vector(
-        self, asset_id: str, encoder: str, weights: dict[str, float]
-    ) -> None:
-        """Insert or update sparse lexical weights for ``(asset_id, encoder)``."""
-        cleaned = {str(k): float(v) for k, v in weights.items()}
-        self.conn.execute(
-            "INSERT INTO asset_sparse_vectors (asset_id, encoder, weights_json, updated_at) "
-            "VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(asset_id, encoder) DO UPDATE SET "
-            "weights_json = excluded.weights_json, updated_at = excluded.updated_at",
-            (str(asset_id), str(encoder), json.dumps(cleaned, ensure_ascii=False, sort_keys=True), utcnow()),
-        )
-
-    def sparse_vectors(
-        self, encoder: str, asset_ids: Sequence[str] | None = None
-    ) -> list[tuple[str, dict[str, float]]]:
-        """Return ``(asset_id, weights)`` pairs stored for ``encoder``."""
-        if asset_ids is None:
-            rows = self.conn.execute(
-                "SELECT asset_id, weights_json FROM asset_sparse_vectors "
-                "WHERE encoder = ? ORDER BY asset_id",
-                (str(encoder),),
-            ).fetchall()
-            return [(str(r["asset_id"]), _decode_json(r["weights_json"], {})) for r in rows]
-        if not asset_ids:
-            return []
-        out: list[tuple[str, dict[str, float]]] = []
-        for chunk in _chunks(asset_ids):
-            marks = ",".join("?" * len(chunk))
-            rows = self.conn.execute(
-                f"SELECT asset_id, weights_json FROM asset_sparse_vectors "
-                f"WHERE encoder = ? AND asset_id IN ({marks}) ORDER BY asset_id",
-                (str(encoder), *chunk),
-            ).fetchall()
-            out.extend((str(r["asset_id"]), _decode_json(r["weights_json"], {})) for r in rows)
-        return out
-
-    # ------------------------------------------------------ visual page index
-    def upsert_visual_page(
-        self,
-        page_id: str,
-        file_id: str,
-        page_no: int,
-        encoder: str,
-        patches_blob: bytes,
-        *,
-        width: int | None = None,
-        height: int | None = None,
-        n_patches: int = 0,
-        patch_dim: int = 0,
-        meta: dict[str, Any] | None = None,
-    ) -> None:
-        """Insert or update a multi-patch visual page embedding record."""
-        self.conn.execute(
-            "INSERT INTO visual_page_index ("
-            "page_id, file_id, page_no, encoder, width, height, "
-            "n_patches, patch_dim, patches_blob, meta_json, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(page_id) DO UPDATE SET "
-            "file_id = excluded.file_id, page_no = excluded.page_no, "
-            "encoder = excluded.encoder, width = excluded.width, height = excluded.height, "
-            "n_patches = excluded.n_patches, patch_dim = excluded.patch_dim, "
-            "patches_blob = excluded.patches_blob, meta_json = excluded.meta_json, "
-            "updated_at = excluded.updated_at",
-            (
-                str(page_id),
-                str(file_id),
-                int(page_no),
-                str(encoder),
-                int(width) if width is not None else None,
-                int(height) if height is not None else None,
-                int(n_patches),
-                int(patch_dim),
-                bytes(patches_blob),
-                json.dumps(meta or {}, ensure_ascii=False, sort_keys=True),
-                utcnow(),
-            ),
-        )
-
-    def visual_pages(
-        self, encoder: str | None = None, file_id: str | None = None
-    ) -> list[dict[str, Any]]:
-        """Query stored visual page embedding records filtered by ``encoder`` and/or ``file_id``."""
-        clauses: list[str] = []
-        params: list[Any] = []
-        if encoder is not None:
-            clauses.append("encoder = ?")
-            params.append(str(encoder))
-        if file_id is not None:
-            clauses.append("file_id = ?")
-            params.append(str(file_id))
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        rows = self.conn.execute(
-            f"SELECT page_id, file_id, page_no, encoder, width, height, "
-            f"n_patches, patch_dim, patches_blob, meta_json, updated_at "
-            f"FROM visual_page_index{where} ORDER BY file_id, page_no, page_id",
-            params,
-        ).fetchall()
-        out: list[dict[str, Any]] = []
-        for row in rows:
-            item = dict(row)
-            item["patches_blob"] = bytes(item["patches_blob"])
-            item["meta"] = _decode_json(item.pop("meta_json", "{}"), {})
-            out.append(item)
-        return out
-
-    # --------------------------------------------------------- tree summaries
-    def upsert_tree_summary(
-        self,
-        node_id: str,
-        file_id: str,
-        *,
-        parent_node_id: str = "",
-        level: int = 0,
-        title: str = "",
-        summary: str = "",
-        child_asset_ids: Sequence[str] = (),
-        metrics: dict[str, Any] | None = None,
-        model: str = "",
-    ) -> None:
-        """Insert or update a hierarchical summary tree node for a file."""
-        self.conn.execute(
-            "INSERT INTO tree_summaries ("
-            "node_id, file_id, parent_node_id, level, title, summary, "
-            "child_asset_ids_json, metrics_json, model, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(node_id) DO UPDATE SET "
-            "file_id = excluded.file_id, parent_node_id = excluded.parent_node_id, "
-            "level = excluded.level, title = excluded.title, summary = excluded.summary, "
-            "child_asset_ids_json = excluded.child_asset_ids_json, "
-            "metrics_json = excluded.metrics_json, model = excluded.model, "
-            "updated_at = excluded.updated_at",
-            (
-                str(node_id),
-                str(file_id),
-                str(parent_node_id),
-                int(level),
-                str(title),
-                str(summary),
-                json.dumps([str(aid) for aid in child_asset_ids], ensure_ascii=False),
-                json.dumps(metrics or {}, ensure_ascii=False, sort_keys=True),
-                str(model),
-                utcnow(),
-            ),
-        )
-
-    def tree_summaries_for_file(self, file_id: str) -> list[dict[str, Any]]:
-        """Return all tree summary nodes for ``file_id``, ordered by level and node id."""
-        rows = self.conn.execute(
-            "SELECT node_id, file_id, parent_node_id, level, title, summary, "
-            "child_asset_ids_json, metrics_json, model, updated_at "
-            "FROM tree_summaries WHERE file_id = ? ORDER BY level ASC, node_id ASC",
-            (str(file_id),),
-        ).fetchall()
-        out: list[dict[str, Any]] = []
-        for row in rows:
-            item = dict(row)
-            item["child_asset_ids"] = _decode_json(item.pop("child_asset_ids_json", "[]"), [])
-            item["metrics"] = _decode_json(item.pop("metrics_json", "{}"), {})
-            out.append(item)
-        return out
-
-    # ------------------------------------------------------------- hyperedges
-    def upsert_hyperedge(self, row: dict[str, Any]) -> None:
-        """Insert or update a co-occurrence hyperedge record."""
-        edge_id = _clean_text(row.get("edge_id"))
-        if not edge_id:
-            raise ValueError("hyperedge requires non-empty edge_id")
-
-        def _encode_json(json_key: str, raw_key: str, default: Any) -> str:
-            if json_key in row and row[json_key] is not None:
-                val = row[json_key]
-                return val if isinstance(val, str) else json.dumps(
-                    val, ensure_ascii=False, sort_keys=isinstance(val, dict)
-                )
-            val = row.get(raw_key, default)
-            return val if isinstance(val, str) else json.dumps(
-                val, ensure_ascii=False, sort_keys=isinstance(val, dict)
-            )
-
-        self.conn.execute(
-            "INSERT INTO hyperedges ("
-            "edge_id, template, substrate, band_bucket, solver, fidelity_tier, "
-            "verdict, failure_cluster, rules_json, notes_json, asset_ids_json, "
-            "metrics_json, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(edge_id) DO UPDATE SET "
-            "template = excluded.template, substrate = excluded.substrate, "
-            "band_bucket = excluded.band_bucket, solver = excluded.solver, "
-            "fidelity_tier = excluded.fidelity_tier, verdict = excluded.verdict, "
-            "failure_cluster = excluded.failure_cluster, rules_json = excluded.rules_json, "
-            "notes_json = excluded.notes_json, asset_ids_json = excluded.asset_ids_json, "
-            "metrics_json = excluded.metrics_json, updated_at = excluded.updated_at",
-            (
-                edge_id,
-                _clean_text(row.get("template")),
-                _clean_text(row.get("substrate")),
-                _clean_text(row.get("band_bucket")),
-                _clean_text(row.get("solver")),
-                _clean_text(row.get("fidelity_tier")),
-                _clean_text(row.get("verdict")),
-                _clean_text(row.get("failure_cluster")),
-                _encode_json("rules_json", "rules", []),
-                _encode_json("notes_json", "notes", []),
-                _encode_json("asset_ids_json", "asset_ids", []),
-                _encode_json("metrics_json", "metrics", {}),
-                _clean_text(row.get("updated_at")) or utcnow(),
-            ),
-        )
-
-    def clear_hyperedges(self) -> int:
-        """Delete all hyperedge rows and return how many were removed."""
-        return int(self.conn.execute("DELETE FROM hyperedges").rowcount)
-
-    def query_hyperedges(
-        self,
-        *,
-        template: str | None = None,
-        substrate: str | None = None,
-        band_bucket: str | None = None,
-        solver: str | None = None,
-        fidelity_tier: str | None = None,
-        verdict: str | None = None,
-        exclude_fake: bool = True,
-        limit: int = 200,
-    ) -> list[dict[str, Any]]:
-        """Filter hyperedges by structured facet columns."""
-        clauses: list[str] = []
-        params: list[Any] = []
-        for col, val in (
-            ("template", template),
-            ("substrate", substrate),
-            ("band_bucket", band_bucket),
-            ("solver", solver),
-            ("fidelity_tier", fidelity_tier),
-            ("verdict", verdict),
-        ):
-            if val:
-                clauses.append(f"{col} = ?")
-                params.append(str(val))
-        if exclude_fake:
-            clauses.append("LOWER(fidelity_tier) != 'fake' AND LOWER(solver) != 'fake'")
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        sql = (
-            f"SELECT * FROM hyperedges{where} "
-            "ORDER BY updated_at DESC, edge_id ASC LIMIT ?"
-        )
-        params.append(int(limit))
-        out: list[dict[str, Any]] = []
-        for row in self.conn.execute(sql, params):
-            item = dict(row)
-            item["rules"] = _decode_json(item.pop("rules_json", "[]"), [])
-            item["notes"] = _decode_json(item.pop("notes_json", "[]"), [])
-            item["asset_ids"] = _decode_json(item.pop("asset_ids_json", "[]"), [])
-            item["metrics"] = _decode_json(item.pop("metrics_json", "{}"), {})
-            out.append(item)
-        return out
 
     # ------------------------------------------------------- fts vocabulary
     def fts_term_df(self, terms: Sequence[str]) -> dict[str, int]:

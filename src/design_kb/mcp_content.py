@@ -117,68 +117,12 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "l2_hint": (_STR_NULL, str, False),
         "error": (_STR_NULL, str, False),
     },
-    "dkb_case": {
-        "ok": (_BOOL, bool, True),
-        "schema": (_STR_NULL, str, False),
-        "spec": (_OBJ_NULL, dict, False),
-        "best_examples": (_ARR_NULL, list, False),
-        "anti_patterns": (_ARR_NULL, list, False),
-        "rules": (_ARR_NULL, list, False),
-        "sensitivities": (_ARR_NULL, list, False),
-        "tuning_trajectories": (_ARR_NULL, list, False),
-        "citations": (_ARR_NULL, list, False),
-        "notes": (_ARR_NULL, list, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_accelerate": {
-        "ok": (_BOOL, bool, True),
-        "schema": (_STR_NULL, str, False),
-        "template": (_STR_NULL, str, False),
-        "n_total_facets": (_INT_NULL, int, False),
-        "n_good_facets": (_INT_NULL, int, False),
-        "n_bad_facets": (_INT_NULL, int, False),
-        "parameter_ranges": (_OBJ_NULL, dict, False),
-        "basins": (_ARR_NULL, list, False),
-        "dimension_hints": (_ARR_NULL, list, False),
-        "caution_zones": (_ARR_NULL, list, False),
-        "multifidelity_map": (_OBJ_NULL, dict, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_nearest_eval": {
-        "ok": (_BOOL, bool, True),
-        "schema": (_STR_NULL, str, False),
-        "template": (_STR_NULL, str, False),
-        "query": (_OBJ_NULL, dict, False),
-        "shared_dims": (_ARR_NULL, list, False),
-        "n_candidates": (_INT_NULL, int, False),
-        "neighbors": (_ARR_NULL, list, False),
-        "estimate": (_OBJ_NULL, dict, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "error": (_STR_NULL, str, False),
-    },
     "dkb_wave_search": {
         "ok": (_BOOL, bool, True),
         "mode": (_STR_NULL, str, False),
         "kind": (_STR_NULL, str, False),
         "total": (_INT, int, True),
         "hits": (_ARR_OBJ, list, True),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_jacobian": {
-        "ok": (_BOOL, bool, True),
-        "schema": (_STR_NULL, str, False),
-        "template": (_STR_NULL, str, False),
-        "n_eval_points": (_INT_NULL, int, False),
-        "n_groups": (_INT_NULL, int, False),
-        "entries": (_ARR_NULL, list, False),
-        "by_metric": (_OBJ_NULL, dict, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
         "error": (_STR_NULL, str, False),
     },
     "dkb_waveform_features": {
@@ -200,37 +144,6 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "not_a_solver_result": (_BOOL_NULL, bool, False),
         "error": (_STR_NULL, str, False),
     },
-    "dkb_dimensionless_analogs": {
-        "ok": (_BOOL, bool, True),
-        "schema": (_STR_NULL, str, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "derived_method": (_STR_NULL, str, False),
-        "solver_check_required": (_BOOL_NULL, bool, False),
-        "warning": (_STR_NULL, str, False),
-        "query": (_OBJ_NULL, dict, False),
-        "analogs": (_ARR_NULL, list, False),
-        "projected_starting_ranges": (_OBJ_NULL, dict, False),
-        "citations": (_ARR_NULL, list, False),
-        "candidate_count": (_INT_NULL, int, False),
-        "returned_count": (_INT_NULL, int, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_fidelity_bias": {
-        "ok": (_BOOL, bool, True),
-        "schema": (_STR_NULL, str, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "derived_method": (_STR_NULL, str, False),
-        "template": (_STR_NULL, str, False),
-        "allow_fake": (_BOOL_NULL, bool, False),
-        "include_unverified": (_BOOL_NULL, bool, False),
-        "facets_considered": (_INT_NULL, int, False),
-        "excluded_fake": (_INT_NULL, int, False),
-        "tier_summaries": (_OBJ_NULL, dict, False),
-        "pairs": (_ARR_NULL, list, False),
-        "error": (_STR_NULL, str, False),
-    },
     "dkb_antenna_patterns": {
         "ok": (_BOOL, bool, True),
         "total": (_INT_NULL, int, False),
@@ -239,74 +152,6 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "asset_id": (_STR_NULL, str, False),
         "fields": (_OBJ_NULL, dict, False),
         "patterns": (_ARR_NULL, list, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_robustness": {
-        "ok": (_BOOL, bool, True),
-        "template": (_STR_NULL, str, False),
-        "metric": (_STR_NULL, str, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_sparam_hygiene": {
-        "ok": (_BOOL, bool, True),
-        "asset_id": (_STR_NULL, str, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_compat": {
-        "ok": (_BOOL, bool, True),
-        "folder": (_STR_NULL, str, False),
-        "total_files": (_INT_NULL, int, False),
-        "total_bytes": (_INT_NULL, int, False),
-        "truncated": (_BOOL_NULL, bool, False),
-        "by_connector": (_OBJ_NULL, dict, False),
-        "by_extension": (_OBJ_NULL, dict, False),
-        "catalog_only_exts": (_ARR_NULL, list, False),
-        "recommended_extras": (_ARR_NULL, list, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_manifest": {
-        "ok": (_BOOL, bool, True),
-        "schema_version": (_STR_NULL, str, False),
-        "name": (_STR_NULL, str, False),
-        "package": (_STR_NULL, str, False),
-        "version": (_STR_NULL, str, False),
-        "local_first": (_BOOL_NULL, bool, False),
-        "zero_external_rfauto_import": (_BOOL_NULL, bool, False),
-        "entry_points": (_OBJ_NULL, dict, False),
-        "features": (_OBJ_NULL, dict, False),
-        "mcp": (_OBJ_NULL, dict, False),
-        "connectors": (_OBJ_NULL, dict, False),
-        "library": (_OBJ_NULL, dict, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_discover_tools": {
-        "ok": (_BOOL, bool, True),
-        "query": (_STR_NULL, str, False),
-        "category": (_STR_NULL, str, False),
-        "total_available": (_INT_NULL, int, False),
-        "matched": (_INT_NULL, int, False),
-        "tools": (_ARR_NULL, list, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_design_brief": {
-        "ok": (_BOOL, bool, True),
-        "template": (_STR_NULL, str, False),
-        "band": (_STR_NULL, str, False),
-        "substrate": (_STR_NULL, str, False),
-        "sections": (_OBJ_NULL, dict, False),
-        "warnings": (_ARR_NULL, list, False),
-        "citations": (_ARR_NULL, list, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "is_health_verdict": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
         "error": (_STR_NULL, str, False),
     },
     "dkb_convergence": {
@@ -321,17 +166,6 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "flag_counts": (_OBJ_NULL, dict, False),
         "records": (_ARR_NULL, list, False),
         "is_health_verdict": (_BOOL_NULL, bool, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_compare_parts": {
-        "ok": (_BOOL, bool, True),
-        "parts": (_ARR_NULL, list, False),
-        "metrics": (_ARR_NULL, list, False),
-        "matrix": (_OBJ_NULL, dict, False),
-        "coverage": (_OBJ_NULL, dict, False),
-        "conflicts": (_ARR_NULL, list, False),
         "derived": (_BOOL_NULL, bool, False),
         "not_a_solver_result": (_BOOL_NULL, bool, False),
         "error": (_STR_NULL, str, False),
@@ -357,30 +191,6 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "prior_points": (_ARR_NULL, list, False),
         "error": (_STR_NULL, str, False),
     },
-    "dkb_diagnose_symptom": {
-        "ok": (_BOOL, bool, True),
-        "schema_version": (_STR_NULL, str, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "is_health_verdict": (_BOOL_NULL, bool, False),
-        "matched_archetypes": (_ARR_NULL, list, False),
-        "matching_assets": (_ARR_NULL, list, False),
-        "refuted_edges": (_ARR_NULL, list, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_hygiene_audit": {
-        "ok": (_BOOL, bool, True),
-        "schema_version": (_STR_NULL, str, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "physics_audit_status": (_STR_NULL, str, False),
-        "missing_or_corrupt": (_ARR_NULL, list, False),
-        "convergence_failures": (_ARR_NULL, list, False),
-        "coverage_gaps": (_ARR_NULL, list, False),
-        "poison_samples": (_ARR_NULL, list, False),
-        "quarantined_asset_ids": (_ARR_NULL, list, False),
-        "error": (_STR_NULL, str, False),
-    },
     "dkb_inspect_rfpack": {
         "ok": (_BOOL, bool, True),
         "schema_version": (_STR_NULL, str, False),
@@ -389,18 +199,6 @@ _OUTPUT_SHAPES: dict[str, dict[str, tuple[dict[str, Any], Any, bool]]] = {
         "touchstone": (_STR_NULL, str, False),
         "touchstone_sha256": (_STR_NULL, str, False),
         "present_files": (_ARR_NULL, list, False),
-        "error": (_STR_NULL, str, False),
-    },
-    "dkb_wave_fingerprint": {
-        "ok": (_BOOL, bool, True),
-        "has_features": (_BOOL_NULL, bool, False),
-        "detected_mode": (_STR_NULL, str, False),
-        "poles": (_ARR_NULL, list, False),
-        "zeros": (_ARR_NULL, list, False),
-        "fingerprint_summary": (_OBJ_NULL, dict, False),
-        "derived": (_BOOL_NULL, bool, False),
-        "not_a_solver_result": (_BOOL_NULL, bool, False),
-        "is_health_verdict": (_BOOL_NULL, bool, False),
         "error": (_STR_NULL, str, False),
     },
 }
@@ -422,7 +220,7 @@ def output_schema_for(tool_name: str) -> dict[str, Any] | None:
     }
 
 
-_WRITERS = ("dkb_scan", "dkb_record_note", "dkb_read_file", "dkb_hygiene_audit")
+_WRITERS = ("dkb_scan", "dkb_record_note", "dkb_read_file")
 # A scan or single-file read repeated changes nothing; a note recorded twice is two notes.
 TOOL_META: dict[str, dict[str, Any]] = {
     name: {
@@ -430,25 +228,15 @@ TOOL_META: dict[str, dict[str, Any]] = {
         "output_schema": output_schema_for(name),
     }
     for name in (
-        "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
-        "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_find_design",
-        "dkb_context", "dkb_graph", "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations",
-        "dkb_pareto_front", "dkb_transfer_prior", "dkb_record_note",
-        "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
-        "dkb_jacobian", "dkb_waveform_features", "dkb_compare_curves",
-        "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_antenna_patterns",
-        "dkb_features", "dkb_search_explain", "dkb_note_conflicts",
-        "dkb_failure_radar", "dkb_em_manifold", "dkb_knowledge_gap", "dkb_design_lineage",
-        "dkb_auto_dossier", "dkb_bench_diagnose",
-        "dkb_robustness", "dkb_sparam_hygiene", "dkb_compat",
-        "dkb_manifest", "dkb_discover_tools", "dkb_design_brief",
-        "dkb_convergence", "dkb_compare_parts",
-        "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
-        "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_wave_fingerprint",
+        "dkb_search", "dkb_get", "dkb_context", "dkb_find_design", "dkb_compare",
+        "dkb_verify_citations", "dkb_status", "dkb_stats", "dkb_scan", "dkb_read_file",
+        "dkb_wave_search", "dkb_waveform_features", "dkb_compare_curves",
+        "dkb_antenna_patterns", "dkb_prior_pack", "dkb_pareto_front", "dkb_diagnose",
+        "dkb_record_note", "dkb_graph", "dkb_convergence", "dkb_inspect_rfpack",
+        "dkb_solver_hints", "dkb_export_targets",
     )
 }
 TOOL_META["dkb_record_note"]["annotations"] = {**_WRITE, "idempotent_hint": False}
-
 
 def _output_model(tool_name: str) -> Any:
     """A pydantic model for the same shape: what the SDK validates tool results against."""
@@ -536,12 +324,15 @@ def resource_links(store: Store, hits: list[dict[str, Any]], limit: int = 5) -> 
     unstructured content, or carry the dicts inside a structured result.
     Reading the link fetches ``dkb://asset/{asset_id}``.
     """
+    from .nda import nda_asset_ids
+
+    blocked = nda_asset_ids(store)
     links: list[dict[str, Any]] = []
     for hit in hits:
         if len(links) >= max(1, int(limit)):
             break
         asset_id = str(hit.get("asset_id") or "").strip()
-        if not asset_id or store.get_asset(asset_id) is None:
+        if not asset_id or asset_id in blocked or store.get_asset(asset_id) is None:
             continue
         snippet = " ".join(str(hit.get("snippet") or "").split())
         links.append({
@@ -557,6 +348,12 @@ def resource_links(store: Store, hits: list[dict[str, Any]], limit: int = 5) -> 
 # ------------------------------------------------------------------ resources
 def asset_resource(store: Store, asset_id: str) -> str:
     """``dkb://asset/{asset_id}``: the asset in full, with the files it came from."""
+    from .nda import nda_asset_ids
+
+    if asset_id in nda_asset_ids(store):
+        return json.dumps(
+            {"error": f"no such asset: {asset_id}", "asset_id": asset_id}, ensure_ascii=False
+        )
     asset = store.get_asset(asset_id)
     if asset is None:
         return json.dumps(
@@ -808,9 +605,8 @@ def register(
 1. Read the capability card first: the resource dkb://template/{template}/summary. It holds the
    recorded topology, the sensitivity ranking, the recorded bounds, the rules that apply, and the
    approved design notes. Read any asset it names with dkb://asset/{{asset_id}}.
-2. Build a budgeted Worked-Case Card with dkb_case (template: "{template}") and an acceleration plan
-   with dkb_accelerate (template: "{template}") to inspect best examples, anti-patterns, basins,
-   parameter ranges, and dimension hints.
+2. Gather family context with dkb_context (query: "{template} {band} {substrate}") and filter
+   recorded designs with dkb_find_design (template_family: "{template}").
 3. Page through dkb_search with kinds and where filters for any supporting runs, rules, or passages
    not covered by the case card, and read full records with dkb_get.
 4. For S-parameter spec matching or curve similarity, run dkb_wave_search. If a specific unindexed
@@ -831,8 +627,6 @@ Current library state: {known}
 3. Ask dkb_prior_pack for the historical design points of this family. Read the pack's notes: which
    points were excluded (stand-in channel, other fidelity), which substrate the points were recorded
    on, and whether a cost is comparable across objectives. Points are records, not recommendations.
-4. If an optimizer will run, ask dkb_prior_spec for the ready-to-use prior distributions, the drift
-   guard, and diverse seeds; check its drift_guard before tightening anything.
 5. Ask dkb_find_design for recorded designs that already meet the target specs, and dkb_compare for
    the closest two.
 6. Every number or claim you state must come from an asset: before presenting, verify your quotes
@@ -859,8 +653,8 @@ Current library state: {known}
         if not full_profile:
             return f"""You are debugging an S-parameter anomaly{family}: {symptom}.
 
-1. Search recorded rules, sensitivity reports, and similar runs with dkb_search (and call dkb_case
-   for the template family if known, plus dkb_accelerate for empirical parameter ranges and caution zones).
+1. Search recorded rules, sensitivity reports, and similar runs with dkb_search (and call dkb_context
+   for the template family if known, plus dkb_find_design for recorded spec matches).
 2. Read the rules that apply from dkb://rules/{template or symptom}; read any cited asset in full
    with dkb://asset/{{asset_id}} or dkb_get before you rely on it. A rule is a recorded hint, not a proof.
 3. Compare the anomalous curve against indexed signatures with dkb_wave_search (mode "diagnose" or
@@ -902,8 +696,7 @@ Current library state: {known}
 1. Read the run in full: dkb_get with the asset id (or dkb_search by run id first if you only have
    the folder name). Note the recorded params, the cost, the outcome metrics, and the recorded
    checks -- all as the run wrote them, with the file they came from.
-2. Compare with what was known: build the family's Worked-Case Card with dkb_case and check
-   optimization basins/ranges with dkb_accelerate (plus dkb://template/{{template}}/summary for
+2. Compare with what was known: gather family evidence with dkb_context and filter recorded designs with dkb_find_design (plus dkb://template/{{template}}/summary for
    approved design notes and recorded sensitivity).
 3. If the run produced a new S-parameter file not yet indexed, read it with dkb_read_file and check
    closest historical curves with dkb_wave_search.
@@ -936,15 +729,20 @@ def _normalize_tpl(name: str) -> str:
 
 
 def _known_templates(store: Store) -> set[str]:
+    from .nda import nda_asset_ids
+
+    blocked = nda_asset_ids(store)
     names: set[str] = set()
     for key in ("$.template_family", "$.template"):
         for row in store.conn.execute(
-            "SELECT DISTINCT json_extract(fields_json, ?) FROM assets "
+            "SELECT asset_id, json_extract(fields_json, ?) FROM assets "
             "WHERE json_extract(fields_json, ?) IS NOT NULL",
             (key, key),
         ):
-            if row[0]:
-                names.add(str(row[0]))
+            if str(row[0]) in blocked:
+                continue
+            if row[1]:
+                names.add(str(row[1]))
     return names
 
 
@@ -970,17 +768,23 @@ def _resolve_template(store: Store, name: str) -> str | None:
 
 
 def _rows_by_kind(store: Store, kind: str) -> list[dict[str, Any]]:
+    from .nda import nda_asset_ids
+
+    blocked = nda_asset_ids(store)
     out: list[dict[str, Any]] = []
     for row in store.conn.execute(
         "SELECT asset_id, title, text, fields_json FROM assets WHERE kind = ? ORDER BY created_at, rowid",
         (kind,),
     ):
+        aid = str(row["asset_id"])
+        if aid in blocked:
+            continue
         out.append({
-            "asset_id": row["asset_id"],
+            "asset_id": aid,
             "title": row["title"],
             "text": row["text"] or "",
             "fields": json.loads(row["fields_json"] or "{}"),
-            "files": store.asset_files([row["asset_id"]]).get(row["asset_id"], []),
+            "files": store.asset_files([aid]).get(aid, []),
         })
     return out
 
@@ -1056,12 +860,18 @@ def _file_lines(item: dict[str, Any]) -> str:
 
 
 def _count_runs(store: Store, template: str) -> int:
+    from .nda import nda_asset_ids
+
     resolved = _resolve_template(store, template)
     if resolved is None:
         return 0
-    row = store.conn.execute(
-        "SELECT COUNT(*) FROM assets WHERE kind = 'design_run' "
+    blocked = nda_asset_ids(store)
+    count = 0
+    for row in store.conn.execute(
+        "SELECT asset_id FROM assets WHERE kind = 'design_run' "
         "AND json_extract(fields_json, '$.template_family') = ?",
         (resolved,),
-    ).fetchone()
-    return int(row[0])
+    ):
+        if str(row[0]) not in blocked:
+            count += 1
+    return count

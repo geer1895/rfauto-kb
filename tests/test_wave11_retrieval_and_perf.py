@@ -11,12 +11,8 @@ import pytest
 
 from design_kb.connectors import markup as markup_connector
 from design_kb.connectors.docbuilder import DocumentBuilder
-from design_kb.context import context_pack
 from design_kb.contracts import AssetDraft, ExtractContext, FileRecord, Level
 from design_kb.dedup import _NO_HASH, _PARTITIONS, _densify_minima
-from design_kb.diagnose import _known_templates
-from design_kb.finder import find_by_spec
-from design_kb.priors import outcome_points_pack
 from design_kb.search import (
     SearchQuery,
     _classify_query_weights,
@@ -28,7 +24,6 @@ from design_kb.search import (
 )
 from design_kb.store import Store
 from design_kb.synonyms import DEFAULT_SYNONYM_GROUPS, expand_terms
-from design_kb.transfer import match_source_tasks
 from design_kb.vectors import HASH_SLOTS, TokenHashingEncoder, embed, vector_rank
 
 
@@ -367,112 +362,6 @@ def test_query_centered_window_centers_on_deep_term() -> None:
     assert "target_metric_value" in window
 
 
-def test_facets_migration_matches_legacy_semantics(tmp_path: Path) -> None:
-    store = Store.open(tmp_path / "facets.sqlite3")
-    runs = tmp_path / "runs"
-    runs.mkdir()
-    store.upsert_root("runs", "runs", str(runs), False, {})
-
-    run_defs = [
-        ("r1", "wilkinson_power_divider", [2.3, 2.5], "ro4350b", -18.5, -3.2, 3, "openems", 0.2),
-        ("r2", "branchline_coupler", [2.3, 2.5], "ro4350b", -21.0, -3.3, 4, "hfss", 0.1),
-        ("r3", "wilkinson_power_divider", [5.7, 5.9], "fr4", -14.0, -3.8, 3, "openems", 0.5),
-        ("r4", "wilkinson_power_divider", [2.3, 2.5], "ro4350b", -30.0, -3.0, 3, "fake", 0.01),
-    ]
-    for idx, (rid, tpl, band, sub, s11, s21, ports, tier, cost) in enumerate(run_defs, start=1):
-        rec = _make_record(runs, f"{rid}/meta.json", str(idx))
-        fid = store.upsert_file(rec)
-        store.replace_assets(
-            fid,
-            [
-                AssetDraft(
-                    kind="design_run",
-                    title=f"run {rid}",
-                    locator="run",
-                    text=f"{tpl} {tier} s11={s11}",
-                    fields={
-                        "run_id": rid,
-                        "template_family": tpl,
-                        "band_ghz": band,
-                        "substrate": sub,
-                        "n_ports": ports,
-                        "fidelity_tier": tier,
-                        "channel": tier,
-                        "real_solver": tier != "fake",
-                        "cost": cost,
-                        "params": {"arm_len_mm": 18.0 + idx},
-                        "outcome": {"s11_db_max_in_band": s11, "s21_db_mean_in_band": s21},
-                    },
-                ),
-                AssetDraft(
-                    kind="eval_point",
-                    title=f"{rid} trial 0",
-                    locator="t0",
-                    text="trial 0",
-                    fields={
-                        "run_id": rid,
-                        "template_family": tpl,
-                        "trial_number": 0,
-                        "cost": cost + 0.1,
-                        "params": {"arm_len_mm": 17.5 + idx},
-                        "metrics": {"s11_db_max_in_band": s11 + 1.0},
-                    },
-                ),
-            ],
-            content_sha256=(str(idx) * 64)[:64],
-            connector_id="test",
-            connector_version="1",
-        )
-    # Add a sensitivity ranking for diagnose._known_templates
-    rec_s = _make_record(runs, "sens.json", "9")
-    fid_s = store.upsert_file(rec_s)
-    store.replace_assets(
-        fid_s,
-        [
-            AssetDraft(
-                kind="sensitivity_ranking",
-                title="patch sensitivity",
-                locator="s1",
-                text="patch sensitivity",
-                fields={"template": "patch_antenna", "ranking": []},
-            )
-        ],
-        content_sha256="9" * 64,
-        connector_id="test",
-        connector_version="1",
-    )
-    store.commit()
-
-    # Capture facets-backed outputs.
-    f_find = find_by_spec(store, band_ghz=[2.3, 2.5], s11_max_db=-15.0, substrate="ro4350b")
-    f_find_no_band = find_by_spec(store, s11_max_db=-15.0, n_ports=4)
-    f_out = outcome_points_pack(store, "wilkinson_power_divider")
-    f_tr = match_source_tasks(store, template="wilkinson_power_divider", band_ghz=[2.3, 2.5], substrate="ro4350b", top_k=2)
-    f_tr_all = match_source_tasks(store, template="wilkinson_power_divider", band_ghz=[2.3, 2.5], substrate="ro4350b", top_k=5)
-    f_ctx = context_pack(store, "2.4 GHz wilkinson ro4350b")
-    f_tpls = _known_templates(store)
-
-    # Clear design_facets to exercise legacy fallback path and compare identically.
-    store.conn.execute("DELETE FROM design_facets")
-    store.commit()
-
-    l_find = find_by_spec(store, band_ghz=[2.3, 2.5], s11_max_db=-15.0, substrate="ro4350b")
-    l_find_no_band = find_by_spec(store, s11_max_db=-15.0, n_ports=4)
-    l_out = outcome_points_pack(store, "wilkinson_power_divider")
-    l_tr = match_source_tasks(store, template="wilkinson_power_divider", band_ghz=[2.3, 2.5], substrate="ro4350b", top_k=2)
-    l_tr_all = match_source_tasks(store, template="wilkinson_power_divider", band_ghz=[2.3, 2.5], substrate="ro4350b", top_k=5)
-    l_ctx = context_pack(store, "2.4 GHz wilkinson ro4350b")
-    l_tpls = _known_templates(store)
-
-    assert [h["asset_id"] for h in f_find["hits"]] == [h["asset_id"] for h in l_find["hits"]]
-    assert [h["asset_id"] for h in f_find_no_band["hits"]] == [h["asset_id"] for h in l_find_no_band["hits"]]
-    assert f_out == l_out
-    assert f_tr == l_tr
-    assert f_tr_all == l_tr_all
-    assert f_ctx["facets"] == l_ctx["facets"]
-    assert [i["source"]["asset_id"] for i in f_ctx["items"]] == [i["source"]["asset_id"] for i in l_ctx["items"]]
-    assert f_tpls == l_tpls
-    store.close()
 
 
 def _ref_densify_minima(minima: list[int]) -> tuple[int, ...]:

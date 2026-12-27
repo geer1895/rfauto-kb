@@ -1063,24 +1063,6 @@ def _coerce_complex_series(values: Sequence[Any]) -> list[complex]:
     return out
 
 
-def _attach_rational_fingerprint(feats: dict[str, Any], mp: dict[str, Any]) -> None:
-    """Attach pure-stdlib pole/Q/zero fingerprint to extracted waveform features."""
-    try:
-        from .rational_fingerprint import extract_rational_fingerprint
-
-        s_comp = mp.get("s_params_complex") or {}
-        if "s21" in s_comp and len(s_comp["s21"]) >= 5:
-            feats["rational_fingerprint"] = extract_rational_fingerprint(
-                mp["freqs_hz"], _coerce_complex_series(s_comp["s21"]), mode="s21"
-            )
-        elif "s11" in s_comp and len(s_comp["s11"]) >= 5:
-            feats["rational_fingerprint"] = extract_rational_fingerprint(
-                mp["freqs_hz"], _coerce_complex_series(s_comp["s11"]), mode="s11"
-            )
-    except Exception:
-        return
-
-
 def _index_features_best_effort(store: Store, asset_id: str, path: str | Path) -> None:
     """Extract and upsert physics-aware waveform features without aborting signature indexing."""
     try:
@@ -1097,7 +1079,6 @@ def _index_features_best_effort(store: Store, asset_id: str, path: str | Path) -
             s_params_db=mp.get("s_params_db"),
             n_ports=mp["n_ports"],
         )
-        _attach_rational_fingerprint(feats, mp)
         upsert_waveform_features(store, asset_id, feats)
     except Exception:
         return
@@ -1227,11 +1208,41 @@ def _extract_waveform_bundle(
     n_bins: int = DEFAULT_BINS,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Pure file I/O + signature/physics-feature extraction (no SQLite access)."""
+    ext_low = ext.lstrip(".").lower()
+    mp: dict[str, Any] | None = None
     try:
-        if is_touchstone_ext(ext):
+        if is_touchstone_ext(ext_low):
             curves = load_touchstone_curves(target)
-        elif ext == "csv":
+        elif ext_low == "csv":
             curves = load_csv_sparams_curves(target)
+        elif ext_low in ("cti", "cit", "cta", "cft", "mdf"):
+            from .waveform_features import load_multiport_curves
+
+            mp = load_multiport_curves(target)
+            s_comp = mp.get("s_params_complex") or {}
+            s11_c = s_comp.get("s11")
+            s21_c = s_comp.get("s21")
+
+            def _to_db(vals: list[complex | None] | None) -> list[float] | None:
+                if not vals:
+                    return None
+                return [
+                    20.0 * math.log10(max(abs(v), 1e-12))
+                    if (v is not None and math.isfinite(v.real) and math.isfinite(v.imag))
+                    else math.nan
+                    for v in vals
+                ]
+
+            curves = {
+                "freqs_hz": mp["freqs_hz"],
+                "s11_db": _to_db(s11_c),
+                "s21_db": _to_db(s21_c),
+                "s11_phase_rad": [
+                    math.atan2(v.imag, v.real) if (v is not None and math.isfinite(v.real) and math.isfinite(v.imag)) else math.nan
+                    for v in s11_c
+                ] if s11_c else None,
+                "n_ports": mp["n_ports"],
+            }
         else:
             return None, None
     except (ValueError, OSError):
@@ -1252,14 +1263,14 @@ def _extract_waveform_bundle(
     try:
         from .waveform_features import extract_waveform_features, load_multiport_curves
 
-        mp = load_multiport_curves(target)
+        if mp is None:
+            mp = load_multiport_curves(target)
         feats = extract_waveform_features(
             mp["freqs_hz"],
             mp["s_params_complex"],
             s_params_db=mp.get("s_params_db"),
             n_ports=mp["n_ports"],
         )
-        _attach_rational_fingerprint(feats, mp)
     except Exception:
         feats = None
     return sig, feats

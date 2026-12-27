@@ -92,6 +92,28 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
     materials: list[str] = []
     materials_seen: set[str] = set()
     designs: list[dict[str, Any]] = []
+    material_properties: dict[str, dict[str, float]] = {}
+    current_material: str | None = None
+    mat_prop_re = re.compile(
+        r"^\s*(permittivity|dielectric_loss_tangent|conductivity)\s*=\s*['\"]?([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)['\"]?",
+        re.IGNORECASE,
+    )
+    freq_str_re = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(GHz|MHz|kHz|Hz)?\s*$", re.IGNORECASE)
+
+    def _freq_to_ghz(raw_f: str) -> float | None:
+        m = freq_str_re.match(raw_f or "")
+        if not m:
+            return None
+        val = float(m.group(1))
+        unit = (m.group(2) or "GHz").lower()
+        if unit == "hz":
+            return val / 1e9
+        if unit == "khz":
+            return val / 1e6
+        if unit == "mhz":
+            return val / 1e3
+        return val
+
     all_sweeps: list[dict[str, Any]] = []
     stackup_hints: list[dict[str, Any]] = []
     project_max_delta_s: float | str | None = None
@@ -170,6 +192,7 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
             elif block == "Materials" and in_materials_depth < 0:
                 in_materials_depth = depth
             elif in_materials_depth > 0 and depth == in_materials_depth + 1:
+                current_material = block
                 if block not in materials_seen and len(materials) < STATIC_MAX_ITEMS:
                     materials_seen.add(block)
                     materials.append(block)
@@ -257,8 +280,11 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
                 in_design_vars_depth = -1
             if depth == in_proj_vars_depth:
                 in_proj_vars_depth = -1
+            if in_materials_depth > 0 and depth == in_materials_depth + 1:
+                current_material = None
             if depth == in_materials_depth:
                 in_materials_depth = -1
+                current_material = None
             if depth == design_depth and current_design is not None:
                 if not current_design["name"]:
                     current_design["name"] = f"{current_design['type']}_{len(designs) + 1}"
@@ -296,6 +322,17 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
                     current_layer[key] = _parse_num(val) if key == "permittivity" else val
             continue
 
+        if current_material is not None and in_materials_depth > 0:
+            mm = mat_prop_re.match(line)
+            if mm:
+                pkey = mm.group(1).lower()
+                try:
+                    pval = float(mm.group(2))
+                    material_properties.setdefault(current_material, {})[pkey] = pval
+                except ValueError:
+                    pass
+                continue
+
         if current_sweep_detail is not None:
             rm = _RANGE_KV_RE.match(line)
             if rm:
@@ -303,8 +340,14 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
                 if val:
                     if key == "RangeStart":
                         current_sweep_detail["start"] = val
+                        f_ghz = _freq_to_ghz(val)
+                        if f_ghz is not None:
+                            current_sweep_detail["f_min_ghz"] = f_ghz
                     elif key == "RangeEnd":
                         current_sweep_detail["stop"] = val
+                        f_ghz = _freq_to_ghz(val)
+                        if f_ghz is not None:
+                            current_sweep_detail["f_max_ghz"] = f_ghz
                     elif key == "RangeCount":
                         current_sweep_detail["count"] = _parse_num(val)
                     elif key == "RangeStep":
@@ -365,7 +408,7 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
 
     if not saw_project:
         return None
-    return {
+    result_dict: dict[str, Any] = {
         "project": project_name or fallback_project,
         "aedt_version": aedt_version,
         "project_variables": project_vars,
@@ -375,6 +418,9 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
         "stackup_hints": stackup_hints,
         "designs": designs,
     }
+    if material_properties:
+        result_dict["material_properties"] = material_properties
+    return result_dict
 
 
 def parse_aedt_static(path: Path, *, max_mb: int = STATIC_MAX_MB) -> dict[str, Any] | None:

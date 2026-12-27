@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from design_kb import search as search_mod
-from design_kb.context_backfill import backfill_short_asset_context
 from design_kb.contracts import AssetDraft, FileRecord
+from design_kb.pipeline import backfill_short_asset_context
 from design_kb.search import (
     SearchQuery,
     _batch_parent_context,

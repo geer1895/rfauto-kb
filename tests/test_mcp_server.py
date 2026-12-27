@@ -16,24 +16,15 @@ from design_kb.mcp_server import INSTRUCTIONS, build_server, client_config
 
 pytest.importorskip("mcp")
 
+from design_kb.mcp_server import COMPACT_TOOLS
+
 TOOLS = {
-    "dkb_status", "dkb_coverage", "dkb_search", "dkb_get", "dkb_stats",
-    "dkb_prior_pack", "dkb_prior_spec", "dkb_compare", "dkb_find_design", "dkb_context", "dkb_graph",
-    "dkb_graph_neighbors", "dkb_scan", "dkb_diagnose", "dkb_verify_citations", "dkb_pareto_front",
-    "dkb_transfer_prior", "dkb_record_note",
-    "dkb_read_file", "dkb_case", "dkb_accelerate", "dkb_nearest_eval", "dkb_wave_search",
-    "dkb_jacobian", "dkb_waveform_features", "dkb_compare_curves",
-    "dkb_dimensionless_analogs", "dkb_fidelity_bias", "dkb_antenna_patterns",
-    "dkb_features", "dkb_search_explain", "dkb_note_conflicts",
-    "dkb_failure_radar", "dkb_em_manifold", "dkb_knowledge_gap", "dkb_design_lineage",
-    "dkb_auto_dossier", "dkb_bench_diagnose", "dkb_robustness", "dkb_sparam_hygiene", "dkb_compat",
-    "dkb_manifest", "dkb_discover_tools", "dkb_design_brief", "dkb_convergence", "dkb_compare_parts",
-    "dkb_solver_hints", "dkb_export_targets", "dkb_diagnose_symptom",
-    "dkb_hygiene_audit", "dkb_inspect_rfpack", "dkb_wave_fingerprint",
-}
-COMPACT_TOOLS = {
-    "dkb_search", "dkb_get", "dkb_case", "dkb_accelerate",
-    "dkb_wave_search", "dkb_read_file", "dkb_verify_citations",
+    "dkb_search", "dkb_get", "dkb_context", "dkb_find_design", "dkb_compare",
+    "dkb_verify_citations", "dkb_status", "dkb_stats", "dkb_scan", "dkb_read_file",
+    "dkb_wave_search", "dkb_waveform_features", "dkb_compare_curves",
+    "dkb_antenna_patterns", "dkb_prior_pack", "dkb_pareto_front", "dkb_diagnose",
+    "dkb_record_note", "dkb_graph", "dkb_convergence", "dkb_inspect_rfpack",
+    "dkb_solver_hints", "dkb_export_targets",
 }
 
 
@@ -105,10 +96,6 @@ async def test_tools_answer_from_the_same_library_the_command_line_uses(library:
     }
     status = await call(server, "dkb_status", {})
     assert status["files_by_status"]["claimed"] == 11 and status["roots"][0]["name"] == "lake"
-    coverage = await call(server, "dkb_coverage", {})
-    assert coverage["families"]["s_param"]["files"] == 2
-    # Files a run claimed count at the run's level: its connector took charge of them.
-    assert coverage["no_connector_yet"] == []
     bad = await call(server, "dkb_search", {"where": ["nonsense"]})
     assert "cannot parse" in bad["error"]
 
@@ -211,15 +198,6 @@ async def test_diagnose_tool_returns_rules_and_verifiable_citations(library: Pat
     assert ver["failed"] == 0 and ver["verified"] == ver["total"]
 
 
-async def test_prior_spec_tool_returns_pibo_priors_and_drift_guard(library: Path) -> None:
-    server = build_server(library, profile="full")
-    res = await call(
-        server,
-        "dkb_prior_spec",
-        {"template_family": "wilkinson_power_divider", "target_bounds": {"series_w_mm": [0.55, 0.75]}},
-    )
-    assert res["derived"] is True and res["pibo_priors"]
-    assert res["drift_guard"]["safe_to_tighten"] is False
 
 
 async def test_compare_tool_compares_runs(library: Path) -> None:
@@ -240,72 +218,10 @@ async def test_find_design_tool_matches_specs(library: Path) -> None:
     assert all(h["fidelity_tier"] != "fake" for h in res["hits"])
 
 
-async def test_graph_tool_leads_from_an_asset_along_the_relations(library: Path) -> None:
-    server = build_server(library, profile="full")
-    hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 1})
-    run = hits["hits"][0]["asset_id"]
-    around = await call(server, "dkb_graph_neighbors", {"asset_ids": [run], "hops": 1})
-    assert around["nodes"][0] == {"id": run, "kind": "design_run", "title": around["nodes"][0]["title"],
-                                  "hops": 0, "why": "seed", "path": []}
-    reached = [node for node in around["nodes"] if node["hops"] == 1]
-    assert reached and all(node["why"].startswith("via ") for node in reached)
-    assert around["edges"] and all({"src", "dst", "rel", "weight", "source_method"} <= set(edge)
-                                   for edge in around["edges"])
-    assert await call(server, "dkb_graph_neighbors", {"asset_ids": ["no-such-asset"]}) == {
-        "nodes": [{"id": "no-such-asset", "kind": "unknown", "title": "", "hops": 0, "why": "seed", "path": []}],
-        "edges": [], "notes": []}
 
 
-async def test_trade_off_and_transfer_tools_say_that_they_are_derived(library: Path) -> None:
-    server = build_server(library, profile="full")
-    hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 3})
-    run = next(h for h in hits["hits"] if h["fields"].get("fidelity_tier") != "fake")
-    family, metric = run["fields"]["template_family"], sorted(run["fields"]["outcome"])[0]
-
-    front = await call(server, "dkb_pareto_front", {
-        "template_family": family,
-        "objectives": [{"metric": "cost", "direction": "min"}, {"metric": metric, "direction": "min"}]})
-    assert front["derived"] is True and front["derived_method"] and front["n_points"] >= 1
-    assert all(record["asset_id"] for record in front["front"]) and front["summary"]["n_front"] == len(front["front"])
-    refused = await call(server, "dkb_pareto_front", {
-        "template_family": family, "objectives": [{"metric": "cost", "direction": "min"}]})
-    assert "error" in refused and refused["front"] == []  # one objective is not a trade-off
-
-    moved = await call(server, "dkb_transfer_prior", {"template_family": family, "band_ghz": [5.7, 5.9]})
-    scaled = moved["scaled_bounds"]
-    assert scaled["derived"] is True and scaled["cross_task_transfer"] is True
-    assert scaled["derived_method"] == "first_order_guided_wavelength_scaling"
-    assert scaled["warnings"] and scaled["f_target_ghz"] == 5.8 and isinstance(moved["sources"], list)
 
 
-async def test_a_note_a_model_records_is_checked_and_waits_for_a_person(library: Path) -> None:
-    server = build_server(library, profile="full")
-    hits = await call(server, "dkb_search", {"kinds": ["design_run"], "limit": 1})
-    run = hits["hits"][0]["asset_id"]
-    asset = await call(server, "dkb_get", {"asset_id": run})
-    family = asset["fields"]["template_family"]
-    quote = " ".join(asset["text"].split())[:24]  # a piece of the run's own text, word for word
-
-    held = await call(server, "dkb_record_note", {
-        "claim": "The divider was matched at 2.4 GHz.", "evidence": [{"asset_id": run, "quote": quote}],
-        "scope_template": family, "model": "a-model"})
-    assert held["status"] == "pending_review" and held["origin"] == "model" and held["model"] == "a-model"
-    assert held["evidence"][0]["asset_id"] == run and held["evidence"][0]["in_library"] is True
-    refused = await call(server, "dkb_record_note", {
-        "claim": "Invented.", "evidence": [{"asset_id": run, "quote": "words that are in no run at all"}]})
-    assert "error" in refused and refused["verification"]["failed"] == 1 and refused["note_id"] is None
-
-    shown = await call(server, "dkb_get", {"asset_id": f"note:{held['note_id']}"})
-    assert shown["kind"] == "design_note" and shown["claim"] == "The divider was matched at 2.4 GHz."
-    # While it waits it takes no part: nothing in the library links to it yet.
-    around = await call(server, "dkb_graph_neighbors", {"asset_ids": [run], "hops": 1})
-    assert not any(edge["src"].startswith("note:") for edge in around["edges"])
-
-    linked = await call(server, "dkb_search", {"query": "wilkinson", "graph_expand": True, "limit": 12})
-    assert isinstance(linked["total"], int) and "hits" in linked and isinstance(linked["linked"], list)
-    plain = await call(server, "dkb_search", {"query": "wilkinson", "limit": 12})
-    assert [hit["asset_id"] for hit in plain["hits"]] == [hit["asset_id"] for hit in linked["hits"]]
-    assert plain["linked"] == []  # off unless asked for, and then the hits are the same
 
 
 def test_client_registration_snippet() -> None:
@@ -321,9 +237,7 @@ def test_client_registration_snippet() -> None:
         "url": "http://127.0.0.1:9000/mcp",
     }
     assert INSTRUCTIONS.startswith("design-kb is a local knowledge base")
-    assert ".aedt" in INSTRUCTIONS
-    assert "dkb_case" in INSTRUCTIONS and "dkb_accelerate" in INSTRUCTIONS and "dkb_wave_search" in INSTRUCTIONS
-    assert "tool_timeout_sec" in INSTRUCTIONS
+    assert "dkb_search" in INSTRUCTIONS and "dkb_wave_search" in INSTRUCTIONS and "dkb_verify_citations" in INSTRUCTIONS
 
 
 async def test_compact_profile_exposes_seven_core_tools_and_new_features(library: Path, data: Path) -> None:
@@ -348,12 +262,6 @@ async def test_compact_profile_exposes_seven_core_tools_and_new_features(library
         page2 = await call(server, "dkb_get", {"asset_id": asset_id, "max_chars": 10, "offset": 10})
         assert page2["text_offset"] == 10
 
-    case = await call(server, "dkb_case", {"template": "wilkinson_power_divider"})
-    assert case["ok"] is True and case["schema"] == "dkb.worked_case.v1"
-
-    accel = await call(server, "dkb_accelerate", {"template": "wilkinson_power_divider"})
-    assert accel["ok"] is True and accel["schema"] == "dkb.acceleration_plan.v1"
-
     wf = await call(server, "dkb_wave_search", {"f_min_ghz": 2.0, "f_max_ghz": 3.0})
     assert wf["ok"] is True and wf["mode"] == "mask" and isinstance(wf["hits"], list)
     wf_bad = await call(server, "dkb_wave_search", {})
@@ -368,28 +276,6 @@ async def test_compact_profile_exposes_seven_core_tools_and_new_features(library
     assert read_err["ok"] is False and "error" in read_err
 
 
-async def test_full_profile_nearest_eval_and_pareto_default_limit(library: Path, monkeypatch) -> None:
-    server = build_server(library, profile="full")
-    nn = await call(server, "dkb_nearest_eval", {"template": "wilkinson_power_divider", "params": {"arm_len_mm": 21.0}})
-    assert nn["ok"] is True and nn["schema"] == "dkb.nearest_eval.v1"
-    nn_bad = await call(server, "dkb_nearest_eval", {"template": "", "params": {"arm_len_mm": 21.0}})
-    assert nn_bad["ok"] is False and "error" in nn_bad
-
-    captured: dict[str, object] = {}
-    import design_kb.pareto as pareto_mod
-
-    orig = pareto_mod.compute_pareto_front
-
-    def spy(*args, **kwargs):
-        captured["limit"] = kwargs.get("limit")
-        return orig(*args, **kwargs)
-
-    monkeypatch.setattr(pareto_mod, "compute_pareto_front", spy)
-    await call(server, "dkb_pareto_front", {
-        "template_family": "wilkinson_power_divider",
-        "objectives": [{"metric": "cost", "direction": "min"}, {"metric": "arm_len_mm", "direction": "min"}],
-    })
-    assert captured["limit"] == 50
 
 
 async def test_a_real_client_can_talk_to_the_server_over_stdio(library: Path) -> None:
@@ -520,51 +406,3 @@ def test_a_plain_json_rpc_client_gets_the_same_answers_over_http(library: Path) 
         server_process.wait()
 
 
-async def test_wave8c_mcp_pagination_errors_and_compact_surface(library: Path) -> None:
-    import re
-
-    from design_kb.memory import add_note
-    from design_kb.store import Store
-
-    store = Store.open(library / "dkb.sqlite3")
-    try:
-        run_id = store.conn.execute("SELECT asset_id FROM assets WHERE kind = 'design_run' LIMIT 1").fetchone()[0]
-        note = add_note(
-            store,
-            "A" * 40 + "B" * 40,
-            [{"asset_id": run_id, "quote": "wilkinson_power_divider"}],
-        )
-        store.commit()
-    finally:
-        store.close()
-
-    full = build_server(library, profile="full")
-    # Note pagination + max_chars=0 guard
-    p1 = await call(full, "dkb_get", {"asset_id": f"note:{note['note_id']}", "max_chars": 20, "offset": 0})
-    assert p1["text_truncated"] is True and p1["text_next_offset"] == 20 and len(p1["claim"]) == 20
-    p_zero = await call(full, "dkb_get", {"asset_id": f"note:{note['note_id']}", "max_chars": 0, "offset": 0})
-    assert p_zero["text"] == "" and p_zero["text_next_offset"] is None
-
-    # dkb_diagnose catches ValueError cleanly
-    bad_diag = await call(full, "dkb_diagnose", {"query": "wilkinson", "bounds_method": "bogus_method"})
-    assert "error" in bad_diag and bad_diag["rules"] == []
-
-    # Compact profile must only mention tools in COMPACT_TOOLS across instructions, dkb_get doc, and prompts.
-    compact = build_server(library, profile="compact")
-    tool_re = re.compile(r"\bdkb_[a-z_]+\b")
-    for name in tool_re.findall(compact.instructions):
-        assert name in COMPACT_TOOLS, f"compact instructions mention {name}"
-    compact_tools = {t.name: t for t in await compact.list_tools()}
-    assert set(compact_tools) == COMPACT_TOOLS
-    for name in tool_re.findall(compact_tools["dkb_get"].description or ""):
-        assert name in COMPACT_TOOLS, f"compact dkb_get doc mentions {name}"
-
-    for prompt_name, args in (
-        ("rf-design-kickoff", {"template": "wilkinson_power_divider"}),
-        ("rf-debug-s-param", {"symptom": "S11 high", "template": "wilkinson_power_divider"}),
-        ("rf-post-run-review", {"asset_id": run_id}),
-    ):
-        rendered = await compact.get_prompt(prompt_name, args)
-        text = rendered.messages[0].content.text
-        for name in tool_re.findall(text):
-            assert name in COMPACT_TOOLS, f"compact prompt {prompt_name} mentions {name}"

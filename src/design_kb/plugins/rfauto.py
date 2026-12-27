@@ -431,7 +431,7 @@ class RfAutoKbPrior:
         if _is_finite_number(data.get("h_mm")):
             kwargs["h_mm"] = float(data["h_mm"])
 
-        from ..prior_export import build_prior_spec
+        from ..priors import build_prior_spec
 
         store = _open_readonly_store(home / "dkb.sqlite3")
         try:

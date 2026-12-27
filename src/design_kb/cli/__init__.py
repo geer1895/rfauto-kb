@@ -10,7 +10,6 @@ import typer
 from typer.core import TyperGroup
 
 from .. import __version__
-from ..cli_dedup import app as dedup_app
 from . import design, ingest, manage, search
 from .common import (
     EMBED_KINDS,
@@ -22,6 +21,7 @@ from .common import (
     _n,
     _print,
 )
+from .manage import dedup_app
 
 
 def _hoist_global_home(args: list[str]) -> list[str]:

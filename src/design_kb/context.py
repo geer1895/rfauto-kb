@@ -295,7 +295,7 @@ def context_pack(
     items.extend(_linked_items(store, items, template=facets.template))
 
     # Surface negative priors (failed design_runs with root_causes, strictly NDA-filtered first).
-    from .prior_export import collect_negative_priors
+    from .priors import collect_negative_priors
 
     negative_priors, n_neg_nda = collect_negative_priors(
         store,

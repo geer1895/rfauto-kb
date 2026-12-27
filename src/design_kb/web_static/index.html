@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>design-kb · Loop Bench v6.2</title>
+  <title>design-kb · Loop Bench 0.12.0</title>
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -17,7 +17,7 @@
         </svg>
       </div>
       <div class="brand-text">
-        <h1 class="brand-title">design-kb <span class="brand-ver">v6.2</span></h1>
+        <h1 class="brand-title">design-kb <span class="brand-ver">0.12.0</span></h1>
         <span class="pill status-pill" id="stats" data-i18n="status.loading">加载中...</span>
       </div>
       <span class="pill demo-badge hidden" id="demoBadge" data-i18n="demo.badge">示例演示模式</span>
@@ -44,7 +44,7 @@
 
   <div class="demo-banner hidden" id="demoBanner" role="status">
     <strong data-i18n="demo.bannerTitle">示例演示模式 (Demo Fallback)</strong>
-    <span data-i18n="demo.bannerBody">当前资产库为空，已自动载入只读合成 Wilkinson 功分器示例数据。登记目录并扫描后将自动切换为真实库数据。</span>
+    <span data-i18n="demo.bannerBody">当前资产库为空，未载入外部工程数据；登记目录并执行 dkb scan 后将展示真实库记录。</span>
   </div>
 
   <nav class="main-nav" aria-label="Workbench Views">
@@ -502,8 +502,8 @@
       <div class="concept-bar">
         <span class="c-badge accent">L</span>
         <div class="c-text">
-          <strong data-i18n="lab.conceptTitle">射频分析工具集 (RF Analysis · v6.2)：</strong>
-          <span data-i18n="lab.conceptBody">整合检索打分拆解、手绘草图搜设计、常见失败模式汇总、历史数据盲区分析、版本演进与假设对比、带引文设计摘要、历史记录冲突核对、器件参数对比、求解器收敛汇总、模型自检、编排器清单与 31 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
+          <strong data-i18n="lab.conceptTitle">射频分析工具集 (RF Analysis · 0.12.0)：</strong>
+          <span data-i18n="lab.conceptBody">整合检索打分拆解、手绘草图搜设计、求解器收敛汇总、模型自检与 9 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
         </div>
       </div>
 
@@ -622,7 +622,7 @@
 
       <div class="rf-card cockpit-grid">
         <div class="bar wf-head">
-          <h4 class="grow" data-i18n="lab.secFeatures">模块化插件与功能开关矩阵 (31 Features)</h4>
+          <h4 class="grow" data-i18n="lab.secFeatures">模块化插件与功能开关矩阵 (9 Features)</h4>
           <button type="button" class="btn-sec" id="btnLabFeatures" data-i18n="lab.btnFeatures">刷新开关状态</button>
         </div>
         <div id="labFeaturesBody"></div>

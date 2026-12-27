@@ -34,9 +34,6 @@ export const api = {
     return requestJson('/api/pareto-metrics?' + qs.toString());
   },
   pareto: (qs) => requestJson('/api/pareto?' + qs.toString()),
-  workedCase: (params) => requestJson('/api/case?' + new URLSearchParams(params).toString()),
-  accelerate: (params) => requestJson('/api/accelerate?' + new URLSearchParams(params).toString()),
-  nearestEval: (params) => requestJson('/api/nearest-eval?' + new URLSearchParams(params).toString()),
   waveSearch: (params) => requestJson('/api/wave-search?' + new URLSearchParams(params).toString()),
   waveformFeatures: (assetId, band) => {
     const qs = new URLSearchParams({ asset_id: assetId });
@@ -48,37 +45,14 @@ export const api = {
     if (band) qs.set('band', band);
     return requestJson('/api/compare-curves?' + qs.toString());
   },
-  jacobian: (params) => requestJson('/api/jacobian?' + new URLSearchParams(params).toString()),
-  consolidate: (template) => {
-    const qs = template ? '?' + new URLSearchParams({ template }).toString() : '';
-    return requestJson('/api/consolidate' + qs);
-  },
   graph: (assetId, hops = 2, limit = 80) =>
     requestJson('/api/graph/' + encodeURIComponent(assetId) + '?' + new URLSearchParams({ hops: String(hops), limit: String(limit) }).toString()),
-  dimensionless: (params) => requestJson('/api/dimensionless?' + new URLSearchParams(params).toString()),
-  fidelityBias: (params) => requestJson('/api/fidelity-bias?' + new URLSearchParams(params).toString()),
-  hypergraphImpact: (params) => requestJson('/api/hypergraph/impact?' + new URLSearchParams(params).toString()),
   antennaPatterns: (assetId) => {
     const qs = assetId ? '?' + new URLSearchParams({ asset_id: assetId }).toString() : '';
     return requestJson('/api/antenna-patterns' + qs);
   },
   perfStats: () => requestJson('/api/perf-stats'),
-  robustness: (params) => requestJson('/api/robustness?' + new URLSearchParams(params).toString()),
-  sparamHygiene: (assetId, portMap) => {
-    const qs = new URLSearchParams({ asset_id: assetId });
-    if (portMap) qs.set('port_map', portMap);
-    return requestJson('/api/sparam-hygiene?' + qs.toString());
-  },
   modelsDoctor: () => requestJson('/api/models-doctor'),
-  manifest: (includeTools = true) => {
-    const qs = includeTools ? '' : '?include_tools=0';
-    return requestJson('/api/manifest' + qs);
-  },
-  compareParts: (names, metrics) => {
-    const qs = new URLSearchParams({ names });
-    if (metrics) qs.set('metrics', metrics);
-    return requestJson('/api/compare-parts?' + qs.toString());
-  },
   convergence: (solver = 'auto', limit = 100) => {
     const qs = new URLSearchParams({ solver, limit: String(limit) });
     return requestJson('/api/convergence?' + qs.toString());
@@ -89,8 +63,4 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ citations }),
     }),
-  trajectoriesPreview: (params) =>
-    requestJson('/api/trajectories/preview?' + new URLSearchParams(params).toString()),
-  causalGraph: (params) =>
-    requestJson('/api/causal/graph?' + new URLSearchParams(params || {}).toString()),
 };
