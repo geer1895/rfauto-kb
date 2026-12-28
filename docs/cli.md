@@ -346,18 +346,12 @@ PyAEDT L2 requires `[ingest] ansys_read = true` and either
 single-instance lock (`tmp/ansys-read.lock`). Exits `2` on invalid/excluded
 paths, policy refusal, or lock contention.
 
-### `dkb case TEMPLATE [--band LO-HI] [--substrate NAME] [--real-only] [--max-chars N] [--json]`
-Build a token-budgeted Worked-Case Card combining best precedents, sensitivity
-rankings, tuning trajectories, anti-patterns, rules, approved notes, and
-deduplicated `asset_id` citations.
-
-### `dkb accelerate TEMPLATE [--band LO-HI] [--substrate NAME] [--real-only] [--json]`
-Build an empirical optimization acceleration plan: parameter quantiles,
-multi-modal basin clustering, dimension-freezing hints, caution zones, and
-multi-fidelity delta maps (`derived=true`, `not_a_solver_result=true`).
-
-### `dkb nearest-eval TEMPLATE PARAM=VAL ... [--band LO-HI] [--substrate NAME] [-k N] [--json]`
-Normalized Euclidean k-NN lookup over historical evaluations (`not_a_solver_result=true`).
+### Removed in `v0.11.0`+ (`dkb case`, `dkb accelerate`, `dkb nearest-eval`)
+These legacy `v0.2.0` subcommands were removed during the `v0.11.0`–`v0.13.0` streamlining.
+Use `dkb analyze run worked_case --template TEMPLATE --json` for worked-case cards,
+`dkb prior TEMPLATE --json` for historical design points and priors, and
+`dkb analyze run dimensionless --template TEMPLATE ... --json` for cross-band /
+cross-substrate analog lookup (`dkb analyze list --json` lists all 6 built-in analyzers).
 
 ### `dkb wave-search [--f-min F1] [--f-max F2] [--s11-max DB] [--s21-min DB] [--s21-max DB] [--curve-file PATH] [--kind similar|diagnose] [--ports N] [--limit N] [--json]`
 Search indexed S-parameter waveform signatures by specification mask or curve

@@ -5,7 +5,7 @@
 ## Agent Entry Points
 - [AGENTS.md](AGENTS.md): Task-to-command table, exit codes (`0/1/2`), MCP profiles, family hooks, and repo rules.
 - [skills/rfauto-kb/SKILL.md](skills/rfauto-kb/SKILL.md): Concise agent skill card (mirrored at `.agents/skills/rfauto-kb/SKILL.md`).
-- [README.md](README.md): 30-second overview, 23 feature flags, and quickstart (Chinese: [README_zh.md](README_zh.md)).
+- [README.md](README.md): 30-second overview, 9 feature flags, and quickstart (Chinese: [README_zh.md](README_zh.md)).
 
 ## Technical Documentation
 - [docs/TECHNICAL_OVERVIEW.md](docs/TECHNICAL_OVERVIEW.md): Illustrated high-level architecture (Chinese: [docs/TECHNICAL_OVERVIEW_zh.md](docs/TECHNICAL_OVERVIEW_zh.md)).
@@ -19,7 +19,7 @@
 - `dkb demo --folder dkb-demo`
 - `dkb --home <lib> doctor`
 - `dkb --home <lib> scan [--fast] [--ocr|--no-ocr] [--workers N]`
-- `dkb --home <lib> manifest --json`
+- `dkb --home <lib> status --json`
 - `dkb --home <lib> search "isolation resistor" [--include-nda] --json`
 - `dkb --home <lib> prior wilkinson_power_divider --format schematic-seed --json`
 - `dkb --home <lib> transfer-prior wilkinson_power_divider --band 5.7 5.9 --json`

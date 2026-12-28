@@ -115,25 +115,27 @@ pip install -e ".[all]"                # 全部宽松协议可选依赖（不需
 dkb doctor
 dkb demo
 dkb --home dkb-demo-library search "isolation resistor"
-dkb --home dkb-demo-library case wilkinson_power_divider --json
-dkb --home dkb-demo-library accelerate wilkinson_power_divider --json
+dkb --home dkb-demo-library prior wilkinson_power_divider --json
+dkb --home dkb-demo-library analyze list --json
+dkb --home dkb-demo-library analyze run worked_case --template wilkinson_power_divider --json
 dkb --home dkb-demo-library wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --json
 dkb --home dkb-demo-library serve --port 8780
 ```
 
 > 记得始终把 `--home <library_dir>` 写在子命令**前面**。
 
-## `v0.10.0` 重点更新
+## `v0.15.1` 重点更新
 
-- **真实杂乱目录扫得更快更干净**：自动跳过 `*.aedtresults`、`*.hfssresults`、`*.maxwellresults`、`*.q3dresults` 以及 `.zcode`、`.cursor`、`.vscode`、`.idea` 等缓存和编辑器目录；静态 `.aedt` 读取上限提到 `128 MB`；能正确区分 TypeScript `.ts` 和 Touchstone 2.0 `.ts`。
-- **新增 `dkb scan --fast`**：跳过耗时 OCR 加速冷扫描（默认配置不变），同时通过命令行懒加载缩短启动时间。
-- **PDF 表格与保密隔离加固**：补充细横线和图题锚定表格提取；把保密（NDA）默认排除贯穿到全部波形检索入口，只在本机命令行提供 `--include-nda`（禁止与 `--attach-lib` 联用）并在零命中时给出提示；自动折叠压缩包里的完全重复副本。
-- **PCB/CAM 制造文件解析更准**：`IPC-2581` 合并为单遍解析并提取受控阻抗规则；修好 Gerber 圆弧外包框、补齐孔径毫米宽度和填充区统计；补充 Excellon 孔径、槽孔和盲埋/背钻层跨；免解压读取 ODB++ `matrix` 文件列表；不同时间记录的数值冲突按（指标名、单位）分桶避免误报。
-- **参考种子与打包**：支持导出带出处的 `dkb prior --format schematic-seed`；sdist 补齐 `llms.txt`，并将双语 README 和技术指南重写为通俗易懂的工程语言，补充流程示意图与界面截图。
+- **保密（NDA）路径隔离加固（`design_kb.nda`）**：抽取统一的路径规范化函数（`reject_file_uri`、`resolve_clean_path`、`normalize_fs_path`、`is_path_under`），封堵 Windows 扩展路径（`\\?\`、`//?/`、`\\?\UNC\`、`\\.\`）及 `file://` 对 `plot_digitizer` 与 MCP 根路径校验的绕过，并跳过空根目录。
+- **有界 SVG 解析与严格有限数值校验**：将 SVG 递归遍历替换为带上限的显式栈（`depth<=128`、`nodes<=100k`、`bytes<=16 MiB`），检测内联 SVG 前剥离前导 UTF-8 BOM；在 6 个分析插件、Touchstone 导出与 `cli/analyze.py`（`allow_nan=False`）中统一执行 `math.isfinite` 与禁 `bool` 校验。
+- **一致性与边界修复**：统一 `datasheet_compare` 的 `tradeoff_matrix` 与去重后的 `matrix` 主值；钳制 `worked_case` 负切片（`max_examples < 0`）；修复 `dimensionless` 极端输入溢出与非法 `target_h_mm`/`target_w_mm` 静默忽略；在 `allow_fake=False` 下排除 `solver == 'fake'`。
+- **`design_kb.analyzers` 插件槽（`v0.15.0`）**：内置 6 个 NDA 隔离、零表结构变更的射频工程记忆分析插件（`datasheet_compare`、`dimensionless`、`failure_radar`、`fidelity_bias`、`plot_digitizer`、`worked_case`），支持 `dkb analyze` 与 MCP `dkb_analyze`。
+- **精简架构演进（`v0.11.0` – `v0.14.1`）**：SQLite Schema 升级至 `v17`（清理 14 张历史幽灵表），收敛至 `49` 个顶层非下划线核心模块与 `compact 7 / full 29` MCP 工具；新增多端口功分器/耦合器端口角色识别（`detect_port_roles` / `align_port_channels`）、GB18030 Touchstone 回退与 `.cti`/`.mdf` 抽取。
 
 <details>
-<summary><b>展开查看历史版本摘要（`v0.2.0` – `v0.9.0`）</b></summary>
+<summary><b>展开查看历史版本摘要（`v0.2.0` – `v0.10.4`）</b></summary>
 
+- **`v0.10.0` – `v0.10.4`**：杂乱目录扫描加速（跳过 `*.aedtresults`/`.vscode`/`.idea`，`STATIC_MAX_MB=128`，区分 TypeScript 与 Touchstone `.ts`）、新增 `dkb scan --fast`、单遍 `IPC-2581`/Gerber 圆弧/Excellon/ODB++ 解析、线性功率域波形自查询一致性、主极点优先排序、`dkb --version` 及 Windows 非 ASCII 路径加固（`v0.11`–`v0.13` 瘦身前为 Schema `v15` / `full 56` MCP 工具）。
 - **`v0.9.0`**：支持 `.rfpack.zip` 里的 Load-Pull 回执、端口列表和梯度排行；提取 PCB 板材数值（`er`/`tan_delta`/`h_mm`）与 `IPC-2581` 基础信息；支持带单位数值约束筛选、跨频段极零点归一化比较、微带恒定 `Z0` 线宽缩放以及留一频段评测。
 - **`v0.8.0`**：新增频率/波长缩放波形匹配、Smith 圆图区域查询、失败历史参考（先排除 NDA）、器件对比矩阵、器件到板级关联查找与两次运行结果差异汇总，以及 BEIR 对齐的 `nDCG@10` 评测指标。
 - **`v0.7.0`**：默认过滤零重叠带外波形结果；加固双栏 IEEE PDF 抽取（补齐 `pypdfium2>=4`、上下标合并、罗马数字三线表、基板/S 参数抽取）；补齐多格式目录评测基准。
@@ -145,42 +147,28 @@ dkb --home dkb-demo-library serve --port 8780
 
 </details>
 
-## 可选模块与功能开关（30 项：20 默认开启，10 默认关闭）
+## 可选模块与功能开关（9 项：6 默认开启，3 默认关闭）
 
-全部 23 项内置功能都在 `design_kb.features` 中登记（不会隐式导入可选依赖），第三方也可以通过 `design_kb.plugins` entry point 挂载自定义模块。
+全部 9 项内置功能开关都在 `design_kb.features` 中登记（不会隐式导入可选依赖），第三方也可以通过 `design_kb.plugins` entry point 挂载自定义模块。6 个射频工程记忆分析插件（`datasheet_compare`、`dimensionless`、`failure_radar`、`fidelity_bias`、`plot_digitizer`、`worked_case`）独立挂载于 `design_kb.analyzers` 插件槽（`dkb analyze list`）。
 
 | Feature ID | 类别 | 默认状态 | 可选依赖 / CLI | 一句话用途 |
 | :--- | :--- | :--- | :--- | :--- |
-| `retrieval_xray` | retrieval | **开启** | — | 说明每条搜索结果的得分来源和过滤原因。 |
-| `bitemporal_conflicts` | memory | **开启** | — | 对比不同时间记录的参数，标出前后矛盾的地方。 |
-| `failure_radar` | rf_brain | **开启** | — | 归类以前失败的案例，跑相似仿真前提前提醒。 |
-| `em_manifold` | rf_brain | **开启** | — | 按无量纲电磁参数范围查找相近设计。 |
-| `knowledge_gap` | memory | **开启** | — | 看看哪些频段、板材或拓扑的资料还太少。 |
-| `design_lineage` | memory | **开启** | — | 顺着模板、仿真运行、S 参数和笔记查来龙去脉。 |
-| `auto_dossier` | automation | **开启** | — | 把参数、曲线和笔记汇总成带出处的整理稿。 |
-| `pack_signing` | federation | **开启** | — | 给导出的 `.dkbpack` v2 资料包加完整性校验。 |
-| `sketch_search` | retrieval | **开启** | — | 按手画或指定的目标掩膜找相似 S 参数曲线。 |
-| `formula_normalizer` | retrieval | **开启** | — | 搜索前把公式、单位和常见写法统一起来。 |
-| `robustness_atlas` | rf_brain | **开启** | — | 按历史记录看某个设计点附近参数稳不稳。 |
-| `sparam_hygiene` | rf_brain | **开启** | — | 检查 S 参数文件的基础扫频和混模数据情况（不替代物理裁判）。 |
-| `mcp_token_budget` | automation | **开启** | — | 当 MCP 返回内容太大时自动精简，避免撑爆上下文。 |
-| `sibling_drilldown` | retrieval | **开启** | — | 从命中的摘要继续展开同目录里的关键原始文件。 |
-| `solver_convergence` | rf_brain | **开启** | — | 读取 HFSS 网格迭代和 openEMS 能量衰减收敛记录。 |
-| `datasheet_compare` | rf_brain | **开启** | — | 把已入库的器件数据手册规格并排对比。 |
-| `orchestrator_manifest` | automation | **开启** | — | 提供工具清单、MCP 按需展开和仿真前简报。 |
-| `mineru_marker_parser` | parsing | 关闭 | `mineru\|marker` | 调用本地 MinerU 或 Marker 解析复杂论文 PDF。 |
-| `plot_digitizer` | multimodal | 关闭 | `pillow` | 从截图曲线里重新读出 S 参数数据点。 |
-| `bench_photo_diag` | multimodal | 关闭 | `pillow` | 结合设计笔记辅助查看实测台架和 PCB 照片。 |
-| `file_watcher` | automation | 关闭 | `watchdog` | 监听目录变化并自动增量更新资料库。 |
-| `multi_lib_federation` | federation | 关闭 | — | 同时只读查询多个挂载的本地资料库。 |
-| `rational_fingerprint` | rf_brain | **开启** | — | 从历史 S 参数里提取主极点、Q 值和零点特征。 |
+| `retrieval_xray` | retrieval | **开启** | — | 解释每条检索候选的得分拆解、融合排序与过滤原因。 |
+| `sketch_search` | retrieval | **开启** | — | 支持基于目标掩膜草图检索相似的 S 参数曲线。 |
+| `formula_normalizer` | retrieval | **开启** | — | 在词法索引前归一化射频公式、单位与符号表达。 |
+| `mcp_token_budget` | automation | **开启** | — | 按调用方令牌预算自动压缩过大的 MCP 工具响应。 |
+| `sibling_drilldown` | retrieval | **开启** | — | 从命中的摘要资产向下钻取同源高价值兄弟证据。 |
+| `solver_convergence` | rf_brain | **开启** | — | 解析 HFSS 自适应网格迭代与 openEMS FDTD 能量衰减收敛遥测。 |
+| `mineru_marker_parser` | parsing | 关闭 | `mineru\|marker` | 调用本地 MinerU 或 Marker 命令行解析复杂科技 PDF。 |
+| `file_watcher` | automation | 关闭 | `watchdog` | 使用 watchdog 监听设计根目录以触发增量入库。 |
+| `multi_lib_federation` | federation | 关闭 | — | 跨多个已挂载的本地 `design-kb` 库执行只读联邦查询。 |
 
 管理开关的命令：
 
 ```bash
 dkb --home <lib> features list
 dkb --home <lib> features enable multi_lib_federation
-dkb --home <lib> features disable failure_radar
+dkb --home <lib> features disable retrieval_xray
 ```
 
 也可以写进 `dkb.toml`（环境变量 `DKB_FEATURE_<ID>=1/0` 优先级更高）：
@@ -188,7 +176,7 @@ dkb --home <lib> features disable failure_radar
 ```toml
 [features]
 multi_lib_federation = true
-auto_dossier = false
+retrieval_xray = false
 ```
 
 ## 五级文件解析
@@ -218,4 +206,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.15.1`（加固 6 个 `design_kb.analyzers` 插件的 NDA 隔离、XML 安全与数值边界）：在 `design_kb.nda` 抽取共享路径规范化函数，封堵 Windows `\\?\`、`//?/`、`\\?\UNC\` 及 `file://` 对 `_reject_nda_path` 与 MCP 根路径校验的读写绕过并跳过空根目录；将 SVG 遍历改为带深度/节点/字节上限的显式栈以消除 `RecursionError`，兼容 UTF-8 BOM 前缀并校验有限数值与畸形路径；统一 `datasheet_compare` 的 `tradeoff_matrix` 与去重后的 `matrix` 主值；全量补齐 `math.isfinite`、禁 `bool`、`worked_case` 负切片钳制、Touchstone 导出校验、`dimensionless` 极端溢出与 `target_h_mm`/`target_w_mm` 报错、`allow_fake=False` 下 `solver != 'fake'` 过滤以及 `cli/analyze.py` 严格 JSON（`allow_nan=False`）。保持 Apache-2.0、仅 2 个核心依赖（`typer`、`pyyaml`）、Schema `v17` 与 `compact 7 / full 29` MCP 工具。目前版本 v0.15.1。
+更新日志：本次更新了 `design_kb.nda` 共享路径规范化函数与 6 个分析插件的严格数值/导出校验（封堵 Windows `\\?\`、`//?/`、`\\?\UNC\`、`\\.\` 与 `file://` NDA 读写绕过并跳过空根目录），优化了 SVG 解析器（改用带深度/节点/字节上限的显式栈以消除 `RecursionError`，剥离 UTF-8 BOM 并校验有限数值与畸形路径），以及对于 `datasheet_compare` 的 `tradeoff_matrix` 主值一致性、`worked_case` 负切片、`dimensionless` 极端值域/溢出与 `target_h_mm`/`target_w_mm` 报错、`allow_fake=False` 下 `solver != 'fake'` 过滤和 `cli/analyze.py` 严格 JSON（`allow_nan=False`）实现了更改，同时同步了 `README` Quickstart 命令、9 项内置开关清单与 `v0.15.1` 架构图。目前版本 v0.15.1。

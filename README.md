@@ -115,25 +115,27 @@ Python 3.11+. No model weights are downloaded at runtime. When co-installed with
 dkb doctor
 dkb demo
 dkb --home dkb-demo-library search "isolation resistor"
-dkb --home dkb-demo-library case wilkinson_power_divider --json
-dkb --home dkb-demo-library accelerate wilkinson_power_divider --json
+dkb --home dkb-demo-library prior wilkinson_power_divider --json
+dkb --home dkb-demo-library analyze list --json
+dkb --home dkb-demo-library analyze run worked_case --template wilkinson_power_divider --json
 dkb --home dkb-demo-library wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --json
 dkb --home dkb-demo-library serve --port 8780
 ```
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
-## Highlights in `v0.10.0`
+## Highlights in `v0.15.1`
 
-- **Faster, cleaner scanning on messy drives**: skips `*.aedtresults`, `*.hfssresults`, `*.maxwellresults`, `*.q3dresults`, plus `.zcode`, `.cursor`, `.vscode`, `.idea`, `.rf_kb`, and `.design-kb`; raises static `.aedt` limit to `128 MB`; tells TypeScript `.ts` apart from Touchstone 2.0 `.ts`.
-- **New `dkb scan --fast`**: skips slow OCR when you want quick cold indexing (default setting unchanged), paired with lazy CLI imports for faster startup.
-- **Stronger PDF & NDA handling**: adds thin-line and caption-anchored PDF table fallback; blocks NDA roots across every curve search path by default with local-CLI-only `--include-nda` (refused with `--attach-lib`) plus zero-hit hints; folds exact duplicate archive copies automatically.
-- **Better PCB/CAM parsing**: single-pass `IPC-2581` XML parsing with controlled-impedance rules; fixed Gerber `G02/G03` arc boxes, aperture widths in mm, and fill-region counts; Excellon drill diameters, routed slots, and blind/backdrill spans; in-memory ODB++ `matrix` reading; and `(metric_tag, unit)` bucketing so unrelated metrics never trigger false conflict warnings.
-- **Packaging & docs**: adds cited `dkb prior --format schematic-seed`, bundles `llms.txt` in sdist, and rewrites both READMEs and technical guides in plain engineering language with flowcharts and real screenshots.
+- **Fail-closed NDA path hardening (`design_kb.nda`)**: unified canonicalizers (`reject_file_uri`, `resolve_clean_path`, `normalize_fs_path`, `is_path_under`) close Windows extended-length (`\\?\`, `//?/`, `\\?\UNC\`, `\\.\`) and `file://` bypasses across `plot_digitizer` and MCP root checks (skipping empty root paths).
+- **Bounded SVG parsing & strict finite math**: replaces recursive SVG traversal with bounded iterative stacks (`depth<=128`, `nodes<=100k`, `bytes<=16 MiB`), strips leading UTF-8 BOMs before inline SVG detection, validates `math.isfinite` and rejects `bool` numeric kwargs across all 6 analyzers, Touchstone exports, and `cli/analyze.py` (`allow_nan=False`).
+- **Consistency & overflow fixes**: aligns `datasheet_compare` `tradeoff_matrix` with deduplicated `matrix` values, clamps negative `worked_case` slices (`max_examples < 0`), guards extreme-input overflow and invalid `target_h_mm`/`target_w_mm` in `dimensionless`, and excludes `solver == 'fake'` when `allow_fake=False`.
+- **`design_kb.analyzers` plugin slot (`v0.15.0`)**: ships 6 built-in, NDA-isolated, zero-schema-bump RF memory analyzers (`datasheet_compare`, `dimensionless`, `failure_radar`, `fidelity_bias`, `plot_digitizer`, `worked_case`) accessible via `dkb analyze` and MCP `dkb_analyze`.
+- **Streamlined architecture (`v0.11.0` – `v0.14.1`)**: SQLite Schema `v17` (14 legacy ghost tables dropped), `49` non-dunder top-level modules, `compact 7 / full 29` MCP tools, multi-port divider/coupler port-role detection (`detect_port_roles` / `align_port_channels`), GB18030 Touchstone fallback, and `.cti`/`.mdf` extraction.
 
 <details>
-<summary><b>Expand earlier release highlights (`v0.2.0` – `v0.9.0`)</b></summary>
+<summary><b>Expand earlier release highlights (`v0.2.0` – `v0.10.4`)</b></summary>
 
+- **`v0.10.0` – `v0.10.4`**: faster scanning on messy drives (`*.aedtresults`, `.vscode`, `.idea` skipped; `STATIC_MAX_MB=128`; TypeScript vs Touchstone `.ts`), `dkb scan --fast`, single-pass `IPC-2581` / Gerber arc / Excellon / ODB++ parsing, linear-power waveform self-query consistency, level-first pole ranking, `dkb --version`, and Windows non-ASCII I/O hardening (used Schema `v15` and `full 56` MCP tools prior to `v0.11`–`v0.13` streamlining).
 - **`v0.9.0`**: reads Load-Pull receipts, port maps, and gradient rankings inside `.rfpack.zip`; extracts numeric PCB substrate data and `IPC-2581` rules; adds unit-aware numeric filtering, band-normalized pole-zero comparison, Hammerstad-Jensen microstrip scaling, and leave-one-band-out eval.
 - **`v0.8.0`**: adds frequency-scaled curve search, Smith-chart region queries, NDA-safe failure priors, part comparison matrices, component-to-board lineage, run-to-run diffs, and BEIR-aligned `nDCG@10` metrics.
 - **`v0.7.0`**: drops zero-overlap out-of-band curve hits by default; hardens two-column IEEE PDF extraction (`pypdfium2>=4`, subscript merge, Roman-numeral booktabs tables, substrate/S-parameter extraction); adds multi-format agent directory benchmark.
@@ -145,42 +147,28 @@ See [CHANGELOG.md](CHANGELOG.md) for the full item-by-item history.
 
 </details>
 
-## Optional Modules & Feature Flags (30 Total: 20 Default ON, 10 Default OFF)
+## Optional Modules & Feature Flags (9 Total: 6 Default ON, 3 Default OFF)
 
-All 9 built-in capabilities are registered in `design_kb.features` without hidden optional imports. Third-party extensions can hook into `design_kb.plugins`.
+All 9 built-in capabilities are registered in `design_kb.features` without hidden optional imports. Third-party extensions can hook into `design_kb.plugins`. The 6 RF memory analyzers (`datasheet_compare`, `dimensionless`, `failure_radar`, `fidelity_bias`, `plot_digitizer`, `worked_case`) are registered separately under `design_kb.analyzers` (`dkb analyze list`).
 
 | Feature ID | Category | Default | Optional Extra / CLI | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| `retrieval_xray` | retrieval | **ON** | — | Explain why each search hit ranked where it did or got filtered out. |
-| `bitemporal_conflicts` | memory | **ON** | — | Spot design notes recorded at different times that contradict each other. |
-| `failure_radar` | rf_brain | **ON** | — | Group past failures and warn before similar runs. |
-| `em_manifold` | rf_brain | **ON** | — | Look up nearby designs by dimensionless EM parameters. |
-| `knowledge_gap` | memory | **ON** | — | Show which bands, substrates, or topologies lack coverage. |
-| `design_lineage` | memory | **ON** | — | Follow links across templates, runs, S-parameters, and notes. |
-| `auto_dossier` | automation | **ON** | — | Gather facets, curves, and notes into a cited summary sheet. |
-| `pack_signing` | federation | **ON** | — | Sign and verify exported `.dkbpack` v2 bundles. |
-| `sketch_search` | retrieval | **ON** | — | Find S-parameter curves matching a sketched target mask. |
-| `formula_normalizer` | retrieval | **ON** | — | Normalize RF formulas, units, and symbols before indexing. |
-| `robustness_atlas` | rf_brain | **ON** | — | Check how steady a past design point looks in neighboring runs. |
-| `sparam_hygiene` | rf_brain | **ON** | — | Inspect basic sweep and mixed-mode metadata (not a physics judge). |
-| `mcp_token_budget` | automation | **ON** | — | Trim oversized MCP replies so agent context stays manageable. |
-| `sibling_drilldown` | retrieval | **ON** | — | Jump from a matched summary down to key raw files in the same run. |
-| `solver_convergence` | rf_brain | **ON** | — | Read HFSS adaptive-pass and openEMS energy-decay convergence logs. |
-| `datasheet_compare` | rf_brain | **ON** | — | Compare indexed RF part datasheet specs side by side. |
-| `orchestrator_manifest` | automation | **ON** | — | Expose the tool manifest, progressive MCP discovery, and briefs. |
-| `mineru_marker_parser` | parsing | OFF | `mineru\|marker` | Run local MinerU or Marker on complex scientific PDFs. |
-| `plot_digitizer` | multimodal | OFF | `pillow` | Digitize S-parameter curves from raster plot screenshots. |
-| `bench_photo_diag` | multimodal | OFF | `pillow` | Review bench or PCB photos alongside design notes. |
-| `file_watcher` | automation | OFF | `watchdog` | Watch source folders for incremental re-indexing. |
-| `multi_lib_federation` | federation | OFF | — | Query multiple attached local libraries read-only. |
-| `rational_fingerprint` | rf_brain | **ON** | — | Extract dominant poles, Q, and zeros from recorded S-parameters. |
+| `retrieval_xray` | retrieval | **ON** | — | Explain per-candidate retrieval scores, fusion ranks, and filter drops. |
+| `sketch_search` | retrieval | **ON** | — | Search S-parameter curves using user-sketched target masks. |
+| `formula_normalizer` | retrieval | **ON** | — | Normalize RF formulas, units, and symbolic terms before lexical indexing. |
+| `mcp_token_budget` | automation | **ON** | — | Compact oversized MCP tool payloads to stay within caller token budgets. |
+| `sibling_drilldown` | retrieval | **ON** | — | Drill down from matched summary assets to high-value sibling evidence. |
+| `solver_convergence` | rf_brain | **ON** | — | Parse HFSS adaptive pass and openEMS FDTD energy-decay convergence telemetry. |
+| `mineru_marker_parser` | parsing | OFF | `mineru\|marker` | Parse complex scientific PDFs with local MinerU or Marker CLI. |
+| `file_watcher` | automation | OFF | `watchdog` | Watch configured roots with watchdog for incremental re-ingestion. |
+| `multi_lib_federation` | federation | OFF | — | Federate read-only queries across attached local `design-kb` libraries. |
 
 Manage flags from the CLI:
 
 ```bash
 dkb --home <lib> features list
 dkb --home <lib> features enable multi_lib_federation
-dkb --home <lib> features disable failure_radar
+dkb --home <lib> features disable retrieval_xray
 ```
 
 Or persist them in `dkb.toml` (`DKB_FEATURE_<ID>=1/0` overrides temporarily):
@@ -188,7 +176,7 @@ Or persist them in `dkb.toml` (`DKB_FEATURE_<ID>=1/0` overrides temporarily):
 ```toml
 [features]
 multi_lib_federation = true
-auto_dossier = false
+retrieval_xray = false
 ```
 
 ## Five Parsing Levels
@@ -218,4 +206,4 @@ See [docs/connectors.md](docs/connectors.md) for the generated table of built-in
 
 ## Release Notes
 
-Release Notes: `v0.15.1` fixes Windows extended-length (`\\?\`, `//?/`, `\\?\UNC\`) and `file://` NDA path-isolation bypasses via shared `design_kb.nda` canonicalizers, replaces recursive SVG traversal with bounded iterative stacks (plus UTF-8 BOM handling, finite-number checks, and malformed-path guards), reconciles `datasheet_compare` `tradeoff_matrix` with deduplicated `matrix` values, enforces strict `math.isfinite` and non-`bool` validation across all 6 analyzers/Touchstone exports/`cli/analyze.py` (`allow_nan=False`), fixes `worked_case` negative slicing (`max_examples < 0`), guards `dimensionless` extreme-input overflow and invalid `target_h_mm`/`target_w_mm`, and aligns `solver != 'fake'` filtering. Invariants unchanged: Apache-2.0, strictly 2 core deps (`typer`, `pyyaml`), Schema `v17`, `compact 7 / full 29` MCP tools. Current version: `v0.15.1`.
+Release Notes: `v0.15.1` fixes Windows extended-length (`\\?\`, `//?/`, `\\?\UNC\`, `\\.\`) and `file://` NDA path-isolation bypasses via shared `design_kb.nda` canonicalizers (skipping empty root paths), replaces recursive SVG traversal with bounded iterative stacks (plus UTF-8 BOM handling, finite-number checks, and malformed-path guards), reconciles `datasheet_compare` `tradeoff_matrix` with deduplicated `matrix` values, enforces strict `math.isfinite` and non-`bool` validation across all 6 analyzers/Touchstone exports/`cli/analyze.py` (`allow_nan=False`), fixes `worked_case` negative slicing (`max_examples < 0`), guards `dimensionless` extreme-input overflow and invalid `target_h_mm`/`target_w_mm`, aligns `solver != 'fake'` filtering, and syncs README Quickstart commands, the 9 built-in feature flags, and `v0.15.1` architecture SVGs. Invariants unchanged: Apache-2.0, strictly 2 core deps (`typer`, `pyyaml`), Schema `v17`, `compact 7 / full 29` MCP tools. Current version: `v0.15.1`.
