@@ -338,8 +338,8 @@ def test_parquet_hdf5_and_mat_files_are_read_by_their_reader_where_it_is_install
         h5py = pytest.importorskip("h5py")
         with h5py.File(source, "w") as handle:
             handle.attrs["solver"] = "demo"
-            handle.create_dataset("e_field", shape=(3, 4))
-            handle.create_group("mesh").create_dataset("nodes", shape=(2, 2))
+            handle.create_dataset("e_field", shape=(3, 4), dtype="f4")
+            handle.create_group("mesh").create_dataset("nodes", shape=(2, 2), dtype="f4")
     (asset,) = read(tables.ArrayConnector(), source, tmp_path)
     if h5py is None:
         assert asset.level == Level.CATALOG and "h5py" in asset.fields["note"]

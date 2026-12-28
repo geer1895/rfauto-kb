@@ -67,7 +67,7 @@ class TouchstoneInfo:
     issues: list[str] = field(default_factory=list)
 
     def to_fields(self) -> dict[str, Any]:
-        data = {
+        data: dict[str, Any] = {
             "n_ports": self.n_ports,
             "n_ports_from_name": self.n_ports_from_name,
             "freq_unit": self.freq_unit,

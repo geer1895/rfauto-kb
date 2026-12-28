@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.14.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.14.1
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -50,7 +50,7 @@ dkb --home /path/to/lib features enable multi_lib_federation
 # Interfaces
 dkb --home /path/to/lib mcp                         # default compact 7-tool surface
 dkb --home /path/to/lib mcp --profile full          # full 28-tool surface (exact TOOL_META parity)
-dkb --home /path/to/lib serve --port 8766           # Loop Bench 0.14.0 local web UI (WAL + RWLock)
+dkb --home /path/to/lib serve --port 8766           # Loop Bench 0.14.1 local web UI (WAL + RWLock)
 ```
 
 Note: always pass `--home` **before** the subcommand.
@@ -84,10 +84,10 @@ finally:
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Architecture (`v0.14.0`, Schema `v17`, `51` top-level `*.py` / `49` non-dunder modules / `101` total `.py` files)
+## Architecture (`v0.14.1`, Schema `v17`, `51` top-level `*.py` / `49` non-dunder modules / `101` total `.py` files)
 
 - `nda.py`: standalone fail-closed NDA isolation helpers enforced across all 28 MCP tools, all MCP resources, `resource_links`, `citations.verify_citations`, `verify_answer_citations`, `library_coverage`, `dkb_scan`, `/api/antenna-patterns`, `/api/perf-stats`, `RfAutoKbHook._handle_pre_solve`, `ppr_expand`, `explain_path`, `search.related_hits`, `solver_convergence`, `diagnose`, `pareto`, and `priors`.
-- `mcp_server.py` / `mcp_content.py`: lazy SQLite opening on `build_server()` (never creates `dkb.sqlite3` eagerly), exact parity (`28` full tools == `TOOL_META`, `7` compact tools).
+- `mcp_server.py` / `mcp_content.py`: lazy SQLite opening on `build_server()` (never creates `dkb.sqlite3` eagerly), exact parity (`28` full tools == `TOOL_META`, `7` compact tools); `dkb_compare_curves` accepts `port_map` (e.g. `"5:1,2,3,4"`, `"1:2,3:4"`) and uses `! Port[k]` / multi-port role detection (`detect_port_roles` + `align_port_channels`).
 - `store.py`: Schema `v17` with idempotent migration dropping 14 legacy ghost tables.
 - `priors.py`: consolidated prior derivation, negative priors, PiBO/Optuna prior spec export, and NDA-safe first-order guided-wavelength scaling (`suggest_scaled_bounds`).
 - `citations.py`: slim verbatim citation verifier (`verify_citations`).

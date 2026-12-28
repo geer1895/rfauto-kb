@@ -214,6 +214,7 @@ class _Endpoint(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
+        self.wfile.flush()
 
     def log_message(self, *args: object) -> None:
         pass

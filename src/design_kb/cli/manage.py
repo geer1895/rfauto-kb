@@ -395,7 +395,7 @@ def register(
         split_by: Annotated[str, typer.Option("--split-by", help="Group the split by run or by study.")] = "run",
         allow_fake: Annotated[bool, typer.Option("--allow-fake", help="Include stand-in channel points.")] = False,
         fractions: Annotated[
-            tuple[float, float, float] | None, typer.Option("--fractions", help="train val test, e.g. 0.7 0.15 0.15.")
+            tuple[float, float, float], typer.Option("--fractions", help="train val test, e.g. 0.7 0.15 0.15.")
         ] = (0.7, 0.15, 0.15),
         seed: Annotated[int, typer.Option("--seed", help="Makes the split the same every time.")] = 0,
         points: Annotated[

@@ -564,11 +564,13 @@ def _stop(process: subprocess.Popen) -> None:
     """End the probe and whatever it started: AEDT runs as a child of it."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
-    else:
+    elif sys.platform != "win32":
         try:
             os.killpg(os.getpgid(process.pid), signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):
             process.kill()
+    else:
+        process.kill()
 
 
 class AnsysConnector:

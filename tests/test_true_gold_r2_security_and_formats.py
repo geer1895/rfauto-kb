@@ -24,7 +24,6 @@ from design_kb.connectors.sparam_file import (
 from design_kb.contracts import AssetDraft, FileRecord
 from design_kb.diagnose import diagnose_design
 from design_kb.graph import explain_path, ppr_expand
-from design_kb.memory import add_note
 from design_kb.pareto import compute_pareto_front
 from design_kb.priors import _template_substrate_map, suggest_scaled_bounds
 from design_kb.readers.touchstone import info_from_parsed, iter_points_2x, parse_touchstone_stream

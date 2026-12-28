@@ -3,7 +3,7 @@ name: rfauto-kb
 description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, search S-parameter waveforms, inspect convergence/Pareto/priors, and verify citations over CLI or MCP.
 ---
 
-# `rfauto-kb` (`design-kb`) Agent Skill (v0.14.0)
+# `rfauto-kb` (`design-kb`) Agent Skill (v0.14.1)
 
 ## Core Rules
 
@@ -31,7 +31,7 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 
 ### Debugging a bad S-parameter curve
 1. `dkb_wave_search` (`kind="diagnose"`) to match similar historical Touchstone/CSV/CITIfile/MDIF curves.
-2. `dkb_waveform_features` / `dkb_compare_curves` to compare sweeps inside registered roots.
+2. `dkb_waveform_features` / `dkb_compare_curves` (supports `port_map`, unbounded Touchstone `! Port[k]` declarations, and automatic multi-port divider/coupler role detection via `detect_port_roles` / `align_port_channels`) to compare sweeps inside registered roots.
 3. `dkb_diagnose` for troubleshooting rules, sensitivity rankings, and bounded priors.
 4. `dkb_convergence` for HFSS adaptive-pass and openEMS energy-decay telemetry.
 5. `dkb_verify_citations` before stating recommendations.
@@ -66,4 +66,4 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> eval --set eval.yaml [--diff BASE.json CURR.json] --json`
 - `dkb --home <lib> features list` (9 built-in flags)
 - `dkb --home <lib> mcp` (compact 7-tool surface; `--profile full` for all 28 tools)
-- `dkb --home <lib> serve --port 8766` (Loop Bench 0.14.0 web UI; Schema v17; WAL + RWLock)
+- `dkb --home <lib> serve --port 8766` (Loop Bench 0.14.1 web UI; Schema v17; WAL + RWLock)

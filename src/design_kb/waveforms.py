@@ -1676,8 +1676,8 @@ def _query_candidates(
 def search_by_mask(
     store: Store,
     *,
-    f_min_ghz: float,
-    f_max_ghz: float,
+    f_min_ghz: float | None = None,
+    f_max_ghz: float | None = None,
     s11_max_db: float | None = None,
     s21_min_db: float | None = None,
     s21_max_db: float | None = None,

@@ -87,7 +87,7 @@ def _sha(path: Path) -> str:
 
 def _base_meta(name: str, **overrides) -> dict:
     meta = {
-        "run_id": name, "git_sha": "abc1234", "package_version": "0.14.0",
+        "run_id": name, "git_sha": "abc1234", "package_version": "0.14.1",
         "plugin_version": "schema1", "schema_version": 1, "aedt_version": "fake",
         "ads_version": "n/a", "user": SECRET_USER, "hostname": SECRET_HOST, "seed": None,
         "timestamp": "2026-11-20T03:00:00+00:00", "model": "wilkinson_power_divider",

@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="状态: 功能完备封板 v0.14.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.14.0)-0D9488?style=flat-square" />
+  <img alt="状态: 功能完备封板 v0.14.1" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.14.1)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-> **项目状态 — 功能完备封板（`v0.14.0`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite WAL + FTS5 索引（Schema `v17`）、中英同义词混合搜索、按 S 参数曲线找相似设计、故障闭环保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `28` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
+> **项目状态 — 功能完备封板（`v0.14.1`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite WAL + FTS5 索引（Schema `v17`）、中英同义词混合搜索、按 S 参数曲线找相似设计、故障闭环保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `28` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
 
 ## 30 秒看懂：它是干什么的？
 
@@ -93,7 +93,7 @@
 
 ```bash
 # 方式 A：直接安装从 GitHub Release 下载的 wheel 包（离线开箱即用）
-pip install design_kb-0.14.0-py3-none-any.whl
+pip install design_kb-0.14.1-py3-none-any.whl
 
 # 方式 B：解压 GitHub 源码压缩包（ZIP/tar.gz）后直接安装
 pip install .                          # 或：pip install ".[mcp]" / ".[docs,ocr]"
@@ -102,7 +102,7 @@ pip install .                          # 或：pip install ".[mcp]" / ".[docs,oc
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # 核心功能：目录索引、全文与参数筛选、波形匹配、参考范围
-pip install -e ".[mcp]"                # + MCP 服务（默认 7 个常用工具，可展开到 52 个）
+pip install -e ".[mcp]"                # + MCP 服务（默认 7 个常用工具，完整 28 个）
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB 与本地 OCR
 pip install -e ".[all]"                # 全部宽松协议可选依赖（不需要 AEDT 许可）
 ```
@@ -218,4 +218,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.14.0`（多端口功分器/耦合器波形解析与检索修复，零 Schema 升级，保持 `compact 7 / full 28` MCP 工具计数不变）：补齐 Touchstone `utf-8 -> gb18030 -> latin-1` 解码链，完整提取 `! Port[k]`（不受 30 行注释截断）与 `!Data is not renormalized`；新增纯 stdlib `detect_port_roles` 与 `align_port_channels`，自动识别非 P1 输入端（如 5 端口 Port 5 输入）并修复功分器两两输出臂最差隔离度 `max_{i<j}|S_{ij}|`、`rli`/`rlo`、`ideal_split_db`、`excess_il_db` 与全输出臂幅相不平衡；修复 `upsert_waveform_features` 漏写 `n_ports`（激活 `idx_wf_feat_ports_fres`）、扩展可变长 `--port-map`、修复 `cli/search.py` `fbw_10db_pct`/`q_loaded` 键名；在 `dkb wave-search` 及既有 `dkb_wave_search`/`dkb_compare_curves` MCP 工具上暴露特征过滤参数与 `port_map`；并接通 `.cti`/`.mdf` 波形自动提取分支。保持 Apache-2.0、仅 2 个核心依赖（`typer`、`pyyaml`）、Schema `v17`、`9` 项功能开关。目前版本 v0.14.0。
+更新日志：本次更新了 `v0.14.1`（清零 `v0.14.0` 遗留的 lint、警告、类型签名、Windows 守卫与文档漂移，零 Schema 升级，保持 `compact 7 / full 28` MCP 工具计数不变）：删除测试未使用导入（`ruff check src tests` 归零），为 h5py 测试数据集显式指定 `dtype="f4"`（测试警告归零），在 HTTP 测试处理器补齐 `self.wfile.flush()` 增强 Windows 套接字稳健性；修复 4 处类型与平台守卫（`waveforms.search_by_mask` 可空频段参数、`cli/manage.export_dataset` 非 `None` `fractions` 元组、`readers/touchstone.to_fields` `dict[str, Any]` 注解、`connectors/ansys._stop` `sys.platform != "win32"` 守卫）；并统一同步双语 README、技术指南、`AGENTS.md`、`llms.txt` 与双镜像 `SKILL.md` 中的 `0.14.1`、`compact 7 / full 28`、`51` 个顶层 `*.py`（`49` 个非 dunder 模块，共 `101` 个 `.py`）及 `dkb_compare_curves`/`! Port[k]` 说明。保持 Apache-2.0、仅 2 个核心依赖（`typer`、`pyyaml`）、Schema `v17`、`9` 项功能开关。目前版本 v0.14.1。

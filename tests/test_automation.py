@@ -30,6 +30,7 @@ def test_provider_check_and_cli_models_check_with_mock_http(tmp_path: Path, monk
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                self.wfile.flush()
                 return
             self.send_response(404)
             self.end_headers()

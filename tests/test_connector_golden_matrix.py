@@ -359,7 +359,7 @@ def _make_rfauto_run(root: Path, tok: str) -> Path:
                 "run_id": tok,
                 "schema_version": 1,
                 "plugin_version": "schema1",
-                "package_version": "0.14.0",
+                "package_version": "0.14.1",
                 "git_sha": "abc1234",
                 "aedt_version": "fake",
                 "ads_version": "n/a",

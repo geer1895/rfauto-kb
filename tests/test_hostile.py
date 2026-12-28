@@ -422,6 +422,7 @@ class TestHostileArchives:
         assert sevenz["status"] == "ok" and sevenz["level"] == 0
         assert_untouched(tmp_path, data, before)
 
+    @pytest.mark.filterwarnings("ignore:Duplicate name:UserWarning")
     def test_two_members_with_one_name_do_not_overwrite_each_other(self, tmp_path, home, data):
         data.mkdir()
         with zipfile.ZipFile(data / "dup.zip", "w") as archive:
@@ -633,6 +634,7 @@ class TestHostileImages:
 
         assert elapsed < 20 and draft.kind == "vector"
 
+    @pytest.mark.filterwarnings("ignore:Image size \\(121000000 pixels\\) exceeds limit")
     def test_a_decompression_bomb_is_recorded_not_decoded(self, tmp_path):
         path = tmp_path / "bomb.png"
         path.write_bytes(png_header(11_000, 11_000))  # 121 megapixels claimed by 70 bytes
