@@ -133,10 +133,6 @@ def index_dir(home: str | os.PathLike[str]) -> Path:
     return Path(home) / INDEX_DIR_NAME
 
 
-def sidecar_path(home: str | os.PathLike[str], encoder_name: str) -> Path:
-    return index_dir(home) / f"{safe_encoder_name(encoder_name)}.json"
-
-
 def db_home(store: Store) -> Path | None:
     """The library folder: the parent of the store's main database file.
 

@@ -252,8 +252,7 @@ def register(
         rr = report["reranker"]
         typer.echo(
             f"vector_encoder: spec={vec.get('spec') or 'hashing'} exists={vec.get('exists')} "
-            f"sparse={vec.get('supports_sparse')} colbert={vec.get('supports_colbert')} "
-            f"space={vec.get('token_embedding_space') or '-'} providers={vec.get('active_providers') or []}"
+            f"providers={vec.get('active_providers') or []}"
         )
         if vec.get("error"):
             typer.echo(f"  note: {vec['error']}")

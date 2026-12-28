@@ -235,19 +235,7 @@ export function initChartsView({ openAsset }) {
     cHygiene.appendChild(card);
   }
 
-  async function loadSParamHygiene(assetId, portMap) {
-    if (!cHygiene || !assetId) return;
-    const effMap = portMap || state.lastHygienePortMap || '12_34';
-    state.lastHygieneAssetId = assetId;
-    state.lastHygienePortMap = effMap;
-    const { ok, data } = await api.sparamHygiene(assetId, effMap);
-    if (!ok || !data) {
-      state.lastHygieneData = { error: (data && data.error) || 'failed' };
-    } else {
-      state.lastHygieneData = data;
-    }
-    renderSParamHygiene(state.lastHygieneData);
-  }
+  async function loadSParamHygiene() {}
 
   function renderCompareResult(data) {
     clearEl(cCompare);
@@ -576,18 +564,8 @@ export function initChartsView({ openAsset }) {
   }
 
   async function loadRobustness() {
-    if (!paRobustness) return;
-    const tpl = paTpl.value.trim();
-    if (!tpl) {
-      clearEl(paRobustness);
-      state.lastRobustnessData = null;
-      return;
-    }
-    const params = { template: tpl, top_k: '5' };
-    if (paFake && paFake.checked) params.allow_fake = '1';
-    const { ok, data } = await api.robustness(params);
-    state.lastRobustnessData = ok && data ? data : { error: (data && data.error) || 'failed' };
-    renderRobustnessStrip(state.lastRobustnessData);
+    if (paRobustness) clearEl(paRobustness);
+    state.lastRobustnessData = null;
   }
 
   function clearPaMetrics() {

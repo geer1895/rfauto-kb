@@ -653,71 +653,8 @@ export function initAntennaView({ openAsset }) {
     renderAntennaDetail(data);
   }
 
-  async function runDimensionless() {
-    const f0 = String(dimF0.value || '').trim();
-    const er = String(dimEr.value || '').trim();
-    if (!f0 || !er) {
-      renderEmpty(dimBody, t('dim.needInputs'));
-      return;
-    }
-    const params = { f0_ghz: f0, er };
-    if (dimTpl.value) params.template = dimTpl.value;
-    if (String(dimH.value || '').trim()) params.h_mm = String(dimH.value).trim();
-    if (dimFake && dimFake.checked) params.allow_fake = '1';
-    const { ok, status, data } = await api.dimensionless(params);
-    if (!ok || !data || data.error) {
-      renderEmpty(dimBody, (data && data.error) || `HTTP ${status}`);
-      return;
-    }
-    state.lastDimensionless = data;
-    renderDimensionless(data);
-  }
-
-  async function runFidelityBias() {
-    const tpl = String(biasTpl.value || '').trim();
-    if (!tpl) {
-      renderEmpty(biasBody, t('common.selectTemplate'));
-      return;
-    }
-    const params = { template: tpl };
-    if (biasFake && biasFake.checked) params.allow_fake = '1';
-    const { ok, status, data } = await api.fidelityBias(params);
-    if (!ok || !data || data.error) {
-      renderEmpty(biasBody, (data && data.error) || `HTTP ${status}`);
-      return;
-    }
-    state.lastFidelityBias = data;
-    renderFidelityBias(data);
-  }
-
-  async function runHypergraphImpact() {
-    const tpl = String(hgTpl.value || '').trim();
-    if (!tpl) {
-      renderEmpty(hgBody, t('common.selectTemplate'));
-      return;
-    }
-    const params = { template: tpl };
-    if (hgFromSub.value.trim()) params.from_substrate = hgFromSub.value.trim();
-    if (hgToSub.value.trim()) params.to_substrate = hgToSub.value.trim();
-    if (hgFromBand.value.trim()) params.from_band = hgFromBand.value.trim();
-    if (hgToBand.value.trim()) params.to_band = hgToBand.value.trim();
-    if (hgFromSolver.value.trim()) params.from_solver = hgFromSolver.value.trim();
-    if (hgToSolver.value.trim()) params.to_solver = hgToSolver.value.trim();
-    if (hgFake && hgFake.checked) params.allow_fake = '1';
-    const { ok, status, data } = await api.hypergraphImpact(params);
-    if (!ok || !data || data.error) {
-      renderEmpty(hgBody, (data && data.error) || `HTTP ${status}`);
-      return;
-    }
-    state.lastHypergraphImpact = data;
-    renderHypergraphImpact(data);
-  }
-
   if (btnAntRefresh) btnAntRefresh.addEventListener('click', loadAntennaList);
   if (antSel) antSel.addEventListener('change', () => loadAntennaDetail(antSel.value));
-  if (btnDim) btnDim.addEventListener('click', runDimensionless);
-  if (btnBias) btnBias.addEventListener('click', runFidelityBias);
-  if (btnHg) btnHg.addEventListener('click', runHypergraphImpact);
 
   return {
     loadInitial: () => {
@@ -728,9 +665,6 @@ export function initAntennaView({ openAsset }) {
     rerender: () => {
       if (state.lastPerfStats) renderPerf(state.lastPerfStats);
       if (state.lastAntennaDetail) renderAntennaDetail(state.lastAntennaDetail);
-      if (state.lastDimensionless) renderDimensionless(state.lastDimensionless);
-      if (state.lastFidelityBias) renderFidelityBias(state.lastFidelityBias);
-      if (state.lastHypergraphImpact) renderHypergraphImpact(state.lastHypergraphImpact);
     },
   };
 }

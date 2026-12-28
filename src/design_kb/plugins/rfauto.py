@@ -221,10 +221,13 @@ class RfAutoKbHook:
                 exclude_unverified=True,
                 limit=max(1, min(limit, 50)),
             )
-            notes = store.list_notes(
-                status="approved",
-                scope_template=template or None,
+            from ..memory import notes_for
+
+            notes = notes_for(
+                store,
+                template=template or None,
                 limit=max(1, min(limit, 20)),
+                include_nda=False,
             )
             return {
                 "event": event,

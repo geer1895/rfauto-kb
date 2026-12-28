@@ -749,6 +749,8 @@ class Store:
             self.conn.execute("DROP TABLE IF EXISTS agent_episodes")
         if version < 17:
             for ghost_table in (
+                "episode_steps",
+                "agent_episodes",
                 "hyperedges",
                 "asset_sparse_vectors",
                 "visual_page_index",
@@ -2322,15 +2324,6 @@ def _edges(conn: sqlite3.Connection, column: str, ids: Iterable[str], rel: str |
             (*chunk, rel) if rel else chunk,
         ).fetchall())
     return out
-
-
-def _decode_json(raw: Any, default: Any) -> Any:
-    if not raw:
-        return default
-    try:
-        return json.loads(raw)
-    except (TypeError, ValueError):
-        return default
 
 
 def _review(row: sqlite3.Row) -> dict[str, Any]:

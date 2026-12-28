@@ -370,7 +370,7 @@ def test_wave_search_filters_out_of_band_by_default_across_all_surfaces(tmp_path
 
 def test_enh05_ieee_two_col_pdf_booktabs_facets_and_vector_plot(tmp_path: Path) -> None:
     pdf_path = _build_ieee_two_col_pdf(tmp_path / "ieee_wilkinson.pdf")
-    kinds = _extract_pdf(pdf_path, tmp_path, ocr=False, digitize_pdf_figures=True)
+    kinds = _extract_pdf(pdf_path, tmp_path, ocr=False)
 
     doc = kinds["document"][0]
     assert doc.fields["substrate_name"].upper().replace(" ", "") in ("ROGERSRO4350B", "RO4350B")
@@ -412,7 +412,6 @@ def test_enh05_ieee_two_col_pdf_booktabs_facets_and_vector_plot(tmp_path: Path) 
     assert "Fig. I." in (figures[0].fields["caption"] or "")
     assert "return loss" in (figures[0].fields["caption"] or "").lower()
     assert figures[0].fields["rf_figure_hints"]["frequencies"]
-    assert "curve_extraction" in figures[0].fields
 
     # Structured design facet emitted (searchable by find_designs_by_spec & context_pack).
     designs = kinds.get("design") or []
@@ -609,66 +608,6 @@ def test_e2e_agent_directory_ingestion_retrieval_and_ab_benchmark(tmp_path: Path
     assert recall_k is not None and recall_k >= 0.95, ev_json
     assert mrr_k is not None and mrr_k >= 0.88, ev_json
 
-    task_set = tmp_path / "eval_tasks.yaml"
-    task_set.write_text(
-        yaml.safe_dump({
-            "tasks": [
-                {
-                    "id": "t-search-assets",
-                    "tool": "search_assets",
-                    "inputs": {"text": "isolation resistor arm_len_mm", "limit": 5},
-                    "expect": {"min_matches": 1},
-                },
-                {
-                    "id": "t-context-pack",
-                    "tool": "context_pack",
-                    "inputs": {"query": "RO4350B 2.4 GHz wilkinson"},
-                    "expect": {"min_matches": 1, "template_family": "wilkinson_power_divider"},
-                },
-                {
-                    "id": "t-compare-parts",
-                    "tool": "compare_parts",
-                    "inputs": {"names": ["RO4350B", "FR4"]},
-                    "expect": {
-                        "fields_present": ["parts", "matrix", "metrics", "coverage", "derived"],
-                    },
-                },
-                {
-                    "id": "t-wave-fingerprint",
-                    "tool": "wave_fingerprint",
-                    "inputs": {"target": str(proj / "sparam" / "wilkinson_2g4_good.s2p")},
-                    "expect": {
-                        "fields_present": [
-                            "fingerprint_summary", "derived", "port_pair", "source_file",
-                        ],
-                        "numeric_bounds": {
-                            "n_points": [5, 5],
-                        },
-                    },
-                },
-                {
-                    "id": "t-wave-search-mask",
-                    "tool": "waveform_search",
-                    "inputs": {"f_min_ghz": 2.2, "f_max_ghz": 2.6, "s11_max_db": -15.0},
-                    "expect": {"min_matches": 1},
-                },
-                {
-                    "id": "t-find-spec-pdf",
-                    "tool": "find_designs_by_spec",
-                    "inputs": {"band_ghz": [2.2, 2.6], "substrate": "RO4350B"},
-                    "expect": {"min_matches": 1},
-                },
-            ]
-        }),
-        encoding="utf-8",
-    )
-    tk_res = runner.invoke(app, ["--home", str(lib_home), "eval", "--tasks", str(task_set), "--json"])
-    assert tk_res.exit_code == 0, tk_res.output
-    tk_json = json.loads(tk_res.output)
-    assert tk_json["passed"] == tk_json["tasks"], tk_json
-    if tk_json["citations_total"] > 0:
-        assert tk_json["citations_verified"] == tk_json["citations_total"]
-
     # Check wave-search: 0 out-of-band leakage & 0 NDA leaks
     ws_res = runner.invoke(
         app,
@@ -686,7 +625,7 @@ def test_e2e_agent_directory_ingestion_retrieval_and_ab_benchmark(tmp_path: Path
     # Verify PDF substrate/table extraction in design_facets + SCHEMA_VERSION == 15 + 0 NDA leaks
     store = Store.open(lib_home / "dkb.sqlite3")
     try:
-        assert SCHEMA_VERSION == 16
+        assert SCHEMA_VERSION == 17
         pdf_facets = store.conn.execute(
             "SELECT substrate, er, h_mm, f_min_ghz, f_max_ghz FROM design_facets WHERE kind = 'design'"
         ).fetchall()
@@ -735,60 +674,14 @@ def test_e2e_agent_directory_ingestion_retrieval_and_ab_benchmark(tmp_path: Path
         store.close()
 
 
-def test_digitize_pdf_figures_config_wires_through_dkb_scan(tmp_path: Path) -> None:
-    """Enabling [ingest] digitize_pdf_figures = true via dkb.toml invalidates cache and runs during scan."""
-    from design_kb.config import LibraryConfig
-
-    docs_dir = tmp_path / "docs"
-    lib_home = tmp_path / "cfg_lib"
-    _build_ieee_two_col_pdf(docs_dir / "ieee_wilkinson.pdf")
-
-    runner = CliRunner()
-    assert runner.invoke(app, ["--home", str(lib_home), "init"]).exit_code == 0
-    assert runner.invoke(app, ["--home", str(lib_home), "root", "add", "docs", str(docs_dir)]).exit_code == 0
-    assert runner.invoke(app, ["--home", str(lib_home), "scan"]).exit_code == 0
-
-    store = Store.open(lib_home / "dkb.sqlite3")
-    try:
-        figs_off = store.conn.execute("SELECT fields_json FROM assets WHERE kind = 'figure'").fetchall()
-        assert len(figs_off) >= 1
-        assert all("curve_extraction" not in json.loads(r["fields_json"]) for r in figs_off)
-    finally:
-        store.close()
-
-    # Toggle via real dkb.toml [ingest] config (no ctx.settings bypass).
-    cfg_path = lib_home / "dkb.toml"
-    existing = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
-    if "digitize_pdf_figures" in existing:
-        updated = existing.replace("digitize_pdf_figures = false", "digitize_pdf_figures = true")
-    elif "[ingest]" in existing:
-        updated = existing.replace("[ingest]", "[ingest]\ndigitize_pdf_figures = true", 1)
-    else:
-        updated = existing.rstrip() + "\n\n[ingest]\ndigitize_pdf_figures = true\n"
-    cfg_path.write_text(updated, encoding="utf-8")
-    assert LibraryConfig.load(lib_home).ingest.digitize_pdf_figures is True
-
-    scan_on = runner.invoke(app, ["--home", str(lib_home), "scan"])
-    assert scan_on.exit_code == 0, scan_on.output
-
-    store = Store.open(lib_home / "dkb.sqlite3")
-    try:
-        figs_on = store.conn.execute("SELECT fields_json FROM assets WHERE kind = 'figure'").fetchall()
-        assert len(figs_on) >= 1
-        assert all("curve_extraction" in json.loads(r["fields_json"]) for r in figs_on)
-    finally:
-        store.close()
-
-
 def test_v070_version_and_no_new_top_level_modules(tmp_path: Path) -> None:
-    assert __version__ == "0.11.0"
-    assert SCHEMA_VERSION == 16
+    assert __version__ == "0.13.0"
+    assert SCHEMA_VERSION == 17
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.11.0"
+    assert parsed["project"]["version"] == "0.13.0"
     assert len(parsed["project"]["dependencies"]) == 2
-    # Assert no new top-level src/design_kb/*.py modules were added relative to baseline v0.6.0 (7ccf0ef).
     current_top = {p.name for p in (REPO_ROOT / "src" / "design_kb").glob("*.py")}
-    assert len(current_top) == 78, f"Expected 78 top-level src/design_kb/*.py modules, got {len(current_top)}"
+    assert len(current_top) == 51, f"Expected 51 top-level src/design_kb/*.py modules, got {len(current_top)}"
     # Quick sanity check that python -m design_kb works cleanly
     proc = subprocess.run(
         [sys.executable, "-m", "design_kb", "--help"],

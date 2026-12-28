@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "design-kb"
-version = "0.12.0"
+version = "0.13.0"
 description = "Local-first, plugin-based knowledge base for engineering design files."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -125,7 +125,7 @@ include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 addopts = "-q --basetemp=.test-tmp"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

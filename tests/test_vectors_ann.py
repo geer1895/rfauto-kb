@@ -12,7 +12,13 @@ import pytest
 import design_kb.vector_index as vi
 from design_kb.contracts import AssetDraft, FileRecord
 from design_kb.store import Store
-from design_kb.vector_index import NumpyFlatBackend, ids_xor, open_backend, sidecar_path
+from design_kb.vector_index import (
+    NumpyFlatBackend,
+    ids_xor,
+    index_dir,
+    open_backend,
+    safe_encoder_name,
+)
 from design_kb.vectors import TokenHashingEncoder, embed, vector_rank
 
 DIM = 16
@@ -313,7 +319,7 @@ def test_wrong_dimension_sidecar_is_rebuilt(tmp_path: Path) -> None:
     pytest.importorskip("usearch")
     store, _ids, vecs = _library(tmp_path, 30)
     open_backend("usearch", encoder_name=ENCODER_NAME, dim=DIM, home=tmp_path, store=store).close()
-    sidecar = sidecar_path(tmp_path, ENCODER_NAME)
+    sidecar = index_dir(tmp_path) / f"{safe_encoder_name(ENCODER_NAME)}.json"
     payload = json.loads(sidecar.read_text(encoding="utf-8"))
     payload["dim"] = 999
     sidecar.write_text(json.dumps(payload), encoding="utf-8")
@@ -494,14 +500,14 @@ def test_embed_invalidates_the_sidecar(tmp_path: Path) -> None:
     enc = TokenHashingEncoder()
     assert embed(store, enc, ["section"]) == 6
     assert vector_rank(store, enc, "wilkinson divider", k=3)  # builds the index
-    assert sidecar_path(tmp_path, enc.name).is_file()
+    assert (index_dir(tmp_path) / f"{safe_encoder_name(enc.name)}.json").is_file()
     more = [AssetDraft(kind="section", title=f"w new {i}", text=f"wilkinson divider extra {i}", locator=f"q{i}")
             for i in range(3)]
     for draft in more:
         store.add_asset(file_id, draft, connector_id="test", connector_version="1", content_sha256="doc2")
     store.commit()
     assert embed(store, enc, ["section"]) == 3
-    assert not sidecar_path(tmp_path, enc.name).exists()  # lazily invalidated
+    assert not (index_dir(tmp_path) / f"{safe_encoder_name(enc.name)}.json").exists()  # lazily invalidated
     ranked = vector_rank(store, enc, "wilkinson divider extra", k=10)
     assert any((store.get_asset(asset_id) or {}).get("title", "").startswith("w new")
                for asset_id, _sim in ranked)

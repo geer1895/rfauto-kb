@@ -318,14 +318,14 @@ def test_explain_search_matches_hybrid_and_reports_sib_gated(tmp_path: Path) -> 
 
     xray = explained["xray"]
     assert xray["query"] == q.text
-    assert {"word", "vec", "alias_word", "alias_vec", "sparse"} <= set(xray["weights"])
+    assert {"word", "vec", "alias_word", "alias_vec"} <= set(xray["weights"])
     assert "word_ms" in xray["stages_ms"] and "total_ms" in xray["stages_ms"]
     assert "expanded_aliases" in xray and "pruned_aliases" in xray
 
     required_keys = {
         "asset_id", "title", "kind", "rank", "word_rank", "word_cov",
         "vec_rank", "vec_sim", "alias_word_rank", "alias_vec_rank",
-        "sparse_score", "colbert_score", "rrf_score", "rerank_raw",
+        "rrf_score", "rerank_raw",
         "word_bonus", "alias_bonus", "sib_bonus", "sib_gated",
         "weak_penalty", "final_score",
     }

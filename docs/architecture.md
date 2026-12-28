@@ -198,13 +198,13 @@ guard.py                   the write guard (audit hook)
 benchmarks/                the warm-start benchmark (see docs/benchmarks.md)
 ```
 
-## Converged Runtime Architecture (`v0.12.0`, Schema `v17`)
+## Converged Runtime Architecture (`v0.13.0`, Schema `v17`)
 
 `rfauto-kb` keeps SQLite **`SCHEMA_VERSION = 17`**, mandatory core dependencies strictly at **2**
 (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, and full 3-way MCP parity
 exact (**`52 == 52 == 52`**):
 
-- **Loop Bench 0.12.0 (`design_kb.web.server`, `design_kb.web_static/*`)**: pure-stdlib
+- **Loop Bench 0.13.0 (`design_kb.web.server`, `design_kb.web_static/*`)**: pure-stdlib
   `BoundedConcurrentHTTPServer` with thread-local read-only WAL pooling (`_ReaderStorePool`,
   zero leaked handles on shutdown), zero-CDN inline W3C `SVG_NS` visualizations, `ZH`/`EN`
   i18n, `Bench Dark`/`Lab Paper` themes, `?` glossary tooltips, and honest empty-library notices

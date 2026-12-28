@@ -16,11 +16,12 @@ pytest.importorskip("mcp")
 
 TOOLS = {
     "dkb_search", "dkb_get", "dkb_context", "dkb_find_design", "dkb_compare",
-    "dkb_verify_citations", "dkb_status", "dkb_stats", "dkb_scan", "dkb_read_file",
-    "dkb_wave_search", "dkb_waveform_features", "dkb_compare_curves",
-    "dkb_antenna_patterns", "dkb_prior_pack", "dkb_pareto_front", "dkb_diagnose",
-    "dkb_record_note", "dkb_graph", "dkb_convergence", "dkb_inspect_rfpack",
-    "dkb_solver_hints", "dkb_export_targets",
+    "dkb_verify_citations", "dkb_status", "dkb_stats", "dkb_coverage", "dkb_scan",
+    "dkb_read_file", "dkb_wave_search", "dkb_waveform_features", "dkb_compare_curves",
+    "dkb_antenna_patterns", "dkb_prior_pack", "dkb_prior_spec", "dkb_transfer_prior",
+    "dkb_pareto_front", "dkb_diagnose", "dkb_record_note", "dkb_graph",
+    "dkb_graph_neighbors", "dkb_hygiene_audit", "dkb_convergence",
+    "dkb_inspect_rfpack", "dkb_solver_hints", "dkb_export_targets",
 }
 SCHEMAD_TOOLS = {
     "dkb_search", "dkb_get", "dkb_context", "dkb_prior_pack",

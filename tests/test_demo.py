@@ -18,7 +18,8 @@ def test_demo_runs_and_passes_smoke_checks(tmp_path: Path) -> None:
     result = run_demo(cfg, folder, k=5, min_recall=0.9)
     assert result["passed"] is True
     assert result["files_written"] > 0
-    assert result["smoke"]["matched"] == result["smoke"]["queries"]
+    assert result["evaluation"]["recall_at_k"] is not None
+    assert result["evaluation"]["recall_at_k"] >= 0.9
 
 
 def test_demo_cli_json(tmp_path: Path) -> None:

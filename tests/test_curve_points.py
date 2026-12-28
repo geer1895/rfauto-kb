@@ -148,7 +148,7 @@ def test_the_sparams_csv_layout_is_read_as_ri(tmp_path: Path) -> None:
     mixed = "freq_hz,re_S11,im_S11,re_S21,im_S21\n1e9,0.1,0,0.9,0\nrow of words\n2e9,0.2,0,0.8,0\n"
     partial = read_curve(written(tmp_path / "sparams.csv", mixed))
     assert partial["n_points_file"] == 2 and partial["freq_hz"] == [1e9, 2e9]
-    with pytest.raises(ValueError, match="no re_Sij/im_Sij pair"):
+    with pytest.raises(ValueError, match="no re/im, dB/angle, or mag/angle S-parameter pair"):
         read_curve(written(tmp_path / "mag.csv", "freq_hz,mag_S11\n2.4e9,0.15\n"))
     with pytest.raises(ValueError, match="does not read as an S-parameter CSV"):
         read_curve(written(tmp_path / "db.csv", "freq_hz,s11_db\n2.4,-18.5\n"))

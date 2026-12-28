@@ -564,11 +564,6 @@ function renderModelsDoctor(container, data) {
   const ortLabel = ortOk && ort.version ? `onnxruntime ${ort.version}` : `onnxruntime: ${ortOk ? t('lab.doctorReady') : t('lab.doctorMissing')}`;
   badges.push([ortOk ? 'lab-pill-ok' : '', ortLabel]);
   if (ort.configured_provider) badges.push(['', `EP: ${ort.configured_provider}`]);
-  const duckOk = Boolean(data.duckdb_available);
-  const duckBadge = duckOk
-    ? (data.duckdb_version ? `duckdb ${data.duckdb_version}` : `duckdb: ${t('lab.doctorReady')}`)
-    : `duckdb: ${t('lab.doctorMissing')}`;
-  badges.push([duckOk ? 'lab-pill-ok' : '', duckBadge]);
   renderBadgeRow(container, badges);
 
   const grid = makeEl('div', 'doc-grid');
@@ -616,16 +611,6 @@ function renderModelsDoctor(container, data) {
   }
   pCard.appendChild(pRow);
   grid.appendChild(pCard);
-
-  const dCard = makeEl('div', 'lab-subcard');
-  dCard.appendChild(makeEl('strong', '', t('lab.doctorDuckdb')));
-  const dStatus = duckOk
-    ? t('lab.doctorDuckdbReady', { ver: data.duckdb_version || '?' })
-    : t('lab.doctorDuckdbMissing');
-  const dRow = makeEl('div', 'chips lab-cite-row');
-  dRow.appendChild(makeEl('span', duckOk ? 'pill mono lab-pill-ok' : 'pill mono', dStatus));
-  dCard.appendChild(dRow);
-  grid.appendChild(dCard);
 
   container.appendChild(grid);
 }
@@ -998,60 +983,15 @@ export function initLabView({ openAsset }) {
     if (sketchBody) renderSketchResults(sketchBody, data, mask, openAsset);
   }
 
-  async function loadRadarAndGap() {
-    const tpl = getTemplate();
-    const [rRes, gRes] = await Promise.all([
-      fetchJson(`/api/failure-radar?${new URLSearchParams({ template: tpl }).toString()}`),
-      fetchJson(`/api/knowledge-gap?${new URLSearchParams({ template: tpl }).toString()}`),
-    ]);
-    lastRadar = rRes.data;
-    lastGap = gRes.data;
-    if (radarBody) renderFailureRadar(radarBody, lastRadar, openAsset);
-    if (gapBody) renderKnowledgeGap(gapBody, lastGap, openAsset);
-  }
+  async function loadRadarAndGap() {}
 
-  async function loadLineage() {
-    const tpl = getTemplate();
-    const qs = new URLSearchParams({ template: tpl });
-    const dk = (deltaKeyEl?.value || '').trim();
-    const dv = (deltaValEl?.value || '').trim();
-    if (dk && dv !== '') {
-      qs.set('delta_key', dk);
-      qs.set('delta_val', dv);
-    }
-    const { data } = await fetchJson(`/api/lineage?${qs.toString()}`);
-    lineageData = data;
-    lineageIdx = Math.max(0, ((data && data.milestones) || []).length - 1);
-    rerenderLineage();
-  }
+  async function loadLineage() {}
 
-  function rerenderLineage() {
-    if (!lineageBody || !lineageData) return;
-    renderLineage(lineageBody, lineageData, lineageIdx, (nextIdx) => {
-      lineageIdx = nextIdx;
-      rerenderLineage();
-    }, openAsset);
-  }
+  function rerenderLineage() {}
 
-  async function loadDossierAndConflicts() {
-    const tpl = getTemplate();
-    const [dRes, cRes] = await Promise.all([
-      fetchJson(`/api/dossier?${new URLSearchParams({ template: tpl }).toString()}`),
-      fetchJson(`/api/note-conflicts?${new URLSearchParams({ template: tpl }).toString()}`),
-    ]);
-    dossierData = dRes.data;
-    lastConflicts = cRes.data;
-    rerenderDossier();
-    if (conflictsBody) renderConflicts(conflictsBody, lastConflicts);
-  }
+  async function loadDossierAndConflicts() {}
 
-  function rerenderDossier() {
-    if (!dossierBody || !dossierData) return;
-    renderDossier(dossierBody, dossierData, dossierMode, (nextMode) => {
-      dossierMode = nextMode;
-      rerenderDossier();
-    });
-  }
+  function rerenderDossier() {}
 
   async function loadFeatures() {
     const { data } = await fetchJson('/api/features');
@@ -1065,22 +1005,7 @@ export function initLabView({ openAsset }) {
     if (modelsDoctorBody) renderModelsDoctor(modelsDoctorBody, lastModelsDoctor);
   }
 
-  async function runCompareParts() {
-    if (!comparePartsBody) return;
-    const names = (partNamesInput?.value || '').trim();
-    if (!names) {
-      lastPartCompare = null;
-      clearEl(comparePartsBody);
-      comparePartsBody.appendChild(makeEl('div', 'meta', t('lab.partCompareNeedNames')));
-      return;
-    }
-    const qs = new URLSearchParams({ names });
-    const metrics = (partMetricsInput?.value || '').trim();
-    if (metrics) qs.set('metrics', metrics);
-    const { data } = await fetchJson(`/api/compare-parts?${qs.toString()}`);
-    lastPartCompare = data;
-    renderPartCompare(comparePartsBody, lastPartCompare, openAsset);
-  }
+  async function runCompareParts() {}
 
   async function loadConvergence() {
     if (!convBody) return;
@@ -1091,19 +1016,11 @@ export function initLabView({ openAsset }) {
     renderConvergence(convBody, lastConvergence, openAsset);
   }
 
-  async function loadManifest() {
-    if (!manifestBody) return;
-    const { data } = await fetchJson('/api/manifest');
-    lastManifest = data;
-    renderManifest(manifestBody, lastManifest);
-  }
+  async function loadManifest() {}
 
   async function loadAll() {
     await Promise.all([
       runXray(),
-      loadRadarAndGap(),
-      loadLineage(),
-      loadDossierAndConflicts(),
       loadConvergence(),
       loadModelsDoctor(),
       loadFeatures(),

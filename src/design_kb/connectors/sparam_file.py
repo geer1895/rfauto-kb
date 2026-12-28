@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 from ..contracts import AssetDraft, ExtractContext, Level
-from ..readers.sparams_csv import parse_port_column, read_sparams_csv
 from ..readers.touchstone import (
     _FREQ_MULTIPLIER,
     TouchstoneInfo,
@@ -1451,11 +1450,13 @@ def _touchstone(ctx: ExtractContext, text: str, np: Any) -> AssetDraft:
     hint = ports_from_name(ctx.file.name)
     parsed = parse_touchstone_stream(text, n_ports_hint=hint)
     info = info_from_parsed(parsed, name=ctx.file.name)
-    if info.n_ports is None:
-        two = _touchstone_two(text, np) if info.version_2 else None
+    if info.version_2:
+        two = _touchstone_two(text, np)
         if two is None:
-            raise ValueError(f"Touchstone file could not be read: {'; '.join(info.issues) or 'no data'}")
+            raise ValueError(f"Touchstone 2.0 file could not be read: {'; '.join(info.issues) or 'no data'}")
         return _asset(ctx, two)
+    if info.n_ports is None:
+        raise ValueError(f"Touchstone file could not be read: {'; '.join(info.issues) or 'no data'}")
     return _asset(ctx, {**info.to_fields(), "file_format": "touchstone", **_second_pass_stream(parsed, info, np)})
 
 
@@ -1556,7 +1557,7 @@ def read_curve(path: Path, *, max_points: int = 500) -> dict[str, Any]:
 
         text = decode_touchstone_bytes(path.read_bytes())
         return _curve_touchstone_two(text, max_points)
-    if suffix in ("cit", "cta", "cft"):
+    if suffix in ("cti", "cit", "cta", "cft"):
         return _curve_citi(path, max_points)
     if suffix == "mdf":
         return _curve_mdif(path, max_points)
@@ -1572,9 +1573,9 @@ def _curve_touchstone(path: Path, max_points: int) -> dict[str, Any]:
     hint = ports_from_name(path.name)
     parsed = parse_touchstone_stream(text, n_ports_hint=hint)
     info = info_from_parsed(parsed, name=path.name)
+    if info.version_2:
+        return _curve_touchstone_two(text, max_points)
     if info.n_ports is None:
-        if info.version_2:
-            return _curve_touchstone_two(text, max_points)
         raise ValueError(f"the sweep could not be laid out: {'; '.join(info.issues) or 'no data rows'}")
     if info.data_format not in _DB_FROM:
         raise ValueError("the option line records no data format (DB, MA or RI)")
@@ -1631,40 +1632,137 @@ def _curve_mdif(path: Path, max_points: int) -> dict[str, Any]:
 
 
 def _curve_csv(path: Path, max_points: int) -> dict[str, Any]:
-    """The run-folder CSV layout (``freq_hz,re_S11,im_S11,...``) through its own reader."""
-    info = read_sparams_csv(path)
-    if info is None:
-        raise ValueError("the header does not read as an S-parameter CSV (freq_hz,re_S11,im_S11,...)")
-    re_cols: dict[str, int] = {}
-    im_cols: dict[str, int] = {}
-    for index, name in enumerate(info.columns):
-        parsed = parse_port_column(name, n_ports_hint=info.n_ports)
-        if parsed is None:
-            continue
-        prefix, i, j = parsed
-        key = param_name(i - 1, j - 1, info.n_ports)
-        if prefix == "re":
-            re_cols[key] = index
-        elif prefix == "im":
-            im_cols[key] = index
-    names = sorted(set(re_cols) & set(im_cols))
-    if not names:
-        raise ValueError("the columns hold no re_Sij/im_Sij pair: only dB or magnitude columns are recorded")
-    span = max(max(re_cols[name] for name in names), max(im_cols[name] for name in names))
-    sink = _CurveSink(max_points)
-    from ..readers.sparams_csv import _open_vna_text
+    """Read openEMS/rfauto and Keysight/R&S VNA CSV curves via ``readers/sparams_csv.py``."""
+    from ..readers.sparams_csv import (
+        _infer_port_hint,
+        _infer_single_col,
+        _open_vna_text,
+        _parse_vna_float,
+        detect_vna_csv_dialect_from_stream,
+        is_sparams_header,
+        is_vna_end_marker,
+        parse_freq_column,
+        parse_vna_column,
+        split_vna_row,
+    )
 
     with _open_vna_text(path) as handle:
-        handle.readline()
+        dialect = detect_vna_csv_dialect_from_stream(handle)
+        if dialect is None or not is_sparams_header(dialect.headers):
+            raise ValueError("the header does not read as an S-parameter CSV (freq_hz,re_S11,im_S11,...)")
+        names = dialect.headers
+        freq_idx = -1
+        freq_scale = 1.0
+        for idx, name in enumerate(names):
+            parsed_f = parse_freq_column(name)
+            if parsed_f is not None:
+                freq_idx = idx
+                _, freq_scale = parsed_f
+                break
+        if freq_idx < 0:
+            raise ValueError("the header has no recognized frequency column")
+        non_freq = [name for idx, name in enumerate(names) if idx != freq_idx]
+        single_col = _infer_single_col(non_freq)
+        hint = _infer_port_hint(non_freq)
+        cols: dict[str, dict[tuple[int, int], int]] = {
+            "re": {},
+            "im": {},
+            "db": {},
+            "mag": {},
+            "ang_deg": {},
+            "ang_rad": {},
+        }
+        for idx, name in enumerate(names):
+            if idx == freq_idx:
+                continue
+            parsed = parse_vna_column(name, n_ports_hint=hint, single_col=single_col)
+            if parsed is None:
+                continue
+            kind, i, j = parsed
+            if kind in cols:
+                cols[kind][(i, j)] = idx
+
+        all_ij = sorted(
+            set(cols["re"])
+            | set(cols["im"])
+            | set(cols["db"])
+            | set(cols["mag"])
+            | set(cols["ang_deg"])
+            | set(cols["ang_rad"])
+        )
+        n_ports = max((max(i, j) for i, j in all_ij), default=0)
+        if not n_ports:
+            raise ValueError("the columns hold no recognized S-parameter series")
+
+        # Choose the richest complete representation per parameter pair.
+        specs: dict[str, tuple[str, int, int | None]] = {}
+        fmt_seen: set[str] = set()
+        for ij in all_ij:
+            key = param_name(ij[0] - 1, ij[1] - 1, n_ports)
+            if ij in cols["re"] and ij in cols["im"]:
+                specs[key] = ("RI", cols["re"][ij], cols["im"][ij])
+                fmt_seen.add("RI")
+            elif ij in cols["db"] and ij in cols["ang_deg"]:
+                specs[key] = ("DB", cols["db"][ij], cols["ang_deg"][ij])
+                fmt_seen.add("DB")
+            elif ij in cols["db"] and ij in cols["ang_rad"]:
+                specs[key] = ("DB_RAD", cols["db"][ij], cols["ang_rad"][ij])
+                fmt_seen.add("DB")
+            elif ij in cols["mag"] and ij in cols["ang_deg"]:
+                specs[key] = ("MA", cols["mag"][ij], cols["ang_deg"][ij])
+                fmt_seen.add("MA")
+            elif ij in cols["mag"] and ij in cols["ang_rad"]:
+                specs[key] = ("MA_RAD", cols["mag"][ij], cols["ang_rad"][ij])
+                fmt_seen.add("MA")
+        if not specs:
+            raise ValueError("the columns hold no re/im, dB/angle, or mag/angle S-parameter pair")
+
+        span = max(
+            [freq_idx, *(c for _fmt, c1, c2 in specs.values() for c in (c1, c2) if c is not None)]
+        )
+        delim = dialect.delimiter
+        sink = _CurveSink(max_points)
+        rows_read = 0
         for raw in handle:
-            cells = raw.split(",")
+            if rows_read >= _CURVE_MAX_ROWS:
+                break
+            if is_vna_end_marker(raw):
+                break
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("!"):
+                continue
+            cells = split_vna_row(raw, delim)
             if len(cells) <= span:
                 continue
             try:
-                frequency = float(cells[0])
-                values = {name: (float(cells[re_cols[name]]), float(cells[im_cols[name]])) for name in names}
+                frequency = _parse_vna_float(cells[freq_idx], delim) * freq_scale
+                if not math.isfinite(frequency):
+                    continue
+                values: dict[str, tuple[float, float]] = {}
+                for key, (mode, c1, c2) in specs.items():
+                    v1 = _parse_vna_float(cells[c1], delim)
+                    v2 = _parse_vna_float(cells[c2], delim) if c2 is not None else 0.0
+                    if mode == "RI":
+                        values[key] = (v1, v2)
+                    elif mode == "DB":
+                        z = _complex(v1, v2, "DB")
+                        values[key] = (z.real, z.imag) if z is not None else (math.nan, math.nan)
+                    elif mode == "DB_RAD":
+                        z = _complex(v1, math.degrees(v2), "DB")
+                        values[key] = (z.real, z.imag) if z is not None else (math.nan, math.nan)
+                    elif mode == "MA":
+                        z = _complex(v1, v2, "MA")
+                        values[key] = (z.real, z.imag) if z is not None else (math.nan, math.nan)
+                    elif mode == "MA_RAD":
+                        z = _complex(v1, math.degrees(v2), "MA")
+                        values[key] = (z.real, z.imag) if z is not None else (math.nan, math.nan)
             except ValueError:
                 continue
+            rows_read += 1
             sink.add((frequency, values))
     points, read = sink.result()
-    return _curve_result(points, "RI", read)
+    out_fmt = next(iter(fmt_seen)) if len(fmt_seen) == 1 else "RI"
+    # Pair values are already converted to complex (re, im).
+    res = _curve_result(points, "RI", read)
+    res["format"] = out_fmt
+    return res

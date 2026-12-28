@@ -65,6 +65,8 @@ _VAR_PROP_RE = re.compile(
 _VAR_SIMPLE_RE = re.compile(r"^\s*([A-Za-z_$][\w$]*)\s*=\s*'([^']*)'\s*$")
 _VERSION_RE = re.compile(r"^\s*(?:FileVersion|ProductVersion|Version)\s*=\s*'([^']*)'\s*$")
 _MAX_DELTA_S_RE = re.compile(r"^\s*MaxDeltaS\s*=\s*'?([0-9eE.+\-]+)'?\s*$")
+_ADAPTIVE_FREQ_RE = re.compile(r"^\s*(?:AdaptiveFreq|Frequency)\s*=\s*'?([^']*?)'?\s*$", re.IGNORECASE)
+_MAX_PASSES_RE = re.compile(r"^\s*MaximumPasses\s*=\s*'?(\d+)'?\s*$", re.IGNORECASE)
 _RANGE_KV_RE = re.compile(r"^\s*(RangeStart|RangeEnd|RangeCount|RangeStep|Type)\s*=\s*'?([^']*?)'?\s*$")
 _LAYER_KV_RE = re.compile(
     r"^\s*(Name|Material|Thickness|LayerType|Type|Permittivity|permittivity)\s*=\s*'?([^']*?)'?\s*$"
@@ -117,6 +119,8 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
     all_sweeps: list[dict[str, Any]] = []
     stackup_hints: list[dict[str, Any]] = []
     project_max_delta_s: float | str | None = None
+    project_adaptive_freq_ghz: float | None = None
+    project_max_passes: int | None = None
 
     current_design: dict[str, Any] | None = None
     design_depth = -1
@@ -214,6 +218,9 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
                     "setups": {},
                     "sweep_details": [],
                     "max_delta_s": None,
+                    "adaptive_freq_ghz": None,
+                    "maximum_passes": None,
+                    "setup_details": {},
                     "stackup_hints": [],
                 }
                 design_depth = depth
@@ -368,13 +375,36 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
 
         if current_design is not None:
             if current_setup is not None:
+                sdetail = current_design["setup_details"].setdefault(current_setup, {})
                 mds = _MAX_DELTA_S_RE.match(line)
                 if mds:
                     val = _parse_num(mds.group(1))
+                    sdetail.setdefault("max_delta_s", val)
                     if current_design["max_delta_s"] is None:
                         current_design["max_delta_s"] = val
                     if project_max_delta_s is None:
                         project_max_delta_s = val
+                    continue
+                afm = _ADAPTIVE_FREQ_RE.match(line)
+                if afm and current_sweep_detail is None:
+                    raw_af = afm.group(1).strip()
+                    f_ghz = _freq_to_ghz(raw_af)
+                    if f_ghz is not None:
+                        sdetail.setdefault("adaptive_freq", raw_af)
+                        sdetail.setdefault("adaptive_freq_ghz", f_ghz)
+                        if current_design["adaptive_freq_ghz"] is None:
+                            current_design["adaptive_freq_ghz"] = f_ghz
+                        if project_adaptive_freq_ghz is None:
+                            project_adaptive_freq_ghz = f_ghz
+                        continue
+                mpm = _MAX_PASSES_RE.match(line)
+                if mpm:
+                    passes = int(mpm.group(1))
+                    sdetail.setdefault("maximum_passes", passes)
+                    if current_design["maximum_passes"] is None:
+                        current_design["maximum_passes"] = passes
+                    if project_max_passes is None:
+                        project_max_passes = passes
                     continue
             nm = _NAME_RE.match(line)
             if nm and len(stack) == design_depth and not current_design["name"]:
@@ -415,6 +445,8 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
         "materials": materials,
         "sweeps": all_sweeps,
         "max_delta_s": project_max_delta_s,
+        "adaptive_freq_ghz": project_adaptive_freq_ghz,
+        "maximum_passes": project_max_passes,
         "stackup_hints": stackup_hints,
         "designs": designs,
     }

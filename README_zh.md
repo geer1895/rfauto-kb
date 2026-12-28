@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="状态: 功能完备封板 v0.12.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.12.0)-0D9488?style=flat-square" />
+  <img alt="状态: 功能完备封板 v0.13.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.13.0)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-> **项目状态 — 功能完备封板（`v0.12.0`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite WAL + FTS5 索引（Schema `v17`）、中英同义词混合搜索、按 S 参数曲线找相似设计、故障闭环保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `52` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
+> **项目状态 — 功能完备封板（`v0.13.0`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite WAL + FTS5 索引（Schema `v17`）、中英同义词混合搜索、按 S 参数曲线找相似设计、故障闭环保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `28` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
 
 ## 30 秒看懂：它是干什么的？
 
@@ -93,7 +93,7 @@
 
 ```bash
 # 方式 A：直接安装从 GitHub Release 下载的 wheel 包（离线开箱即用）
-pip install design_kb-0.12.0-py3-none-any.whl
+pip install design_kb-0.13.0-py3-none-any.whl
 
 # 方式 B：解压 GitHub 源码压缩包（ZIP/tar.gz）后直接安装
 pip install .                          # 或：pip install ".[mcp]" / ".[docs,ocr]"
@@ -218,4 +218,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.12.0`（"Operation True Gold" 去伪存真精简版）：移除了 10 个冗余/夸大模块（`muvera`、`late_chunking`、`visual_index`、`hypergraph`、`trajectory_export`、`multi_head`、`tree_index`、`consolidate`、`watch`、`engineering_assets`），并将 2,861 行硬编码假数据 `web/demo_fallback.py` 替换为 26 行诚实的空库提示助手（同时清理 `web/server.py` 中 34 处假空库分支与内联 `demo_edges`）；优化了架构解耦与数据模式——删除空置幽灵表 `agent_episodes` 与 `episode_steps`（Schema `v15` -> `v17`），将故障闭环 NDA 过滤函数（`nda_asset_ids`、`nda_file_ids`、`nda_note_ids`、`nda_root_names`）从 `causal_graph.py` 抽离为独立的 `design_kb.nda` 模块；以及对于 `compat.py` 连接器解析深度标签实现了诚实修正（`odb` -> `MANIFEST_ONLY`、`cad` -> `HEADER_STATS`、`eagle`/`cst` -> `CATALOG_ONLY`、`ads` -> `ASCII_SNIFF`）。保持 Apache-2.0、仅 2 个核心依赖（`typer`、`pyyaml`）、MCP 默认 `7` 个 / 完整 `52` 个工具三向完全一致、`23` 项功能开关（`18` 开 / `5` 关）、`76` 个顶层模块（共 `128` 个 `.py` 文件），并通过全部 52 个 MCP 工具零 NDA 泄漏验证。目前版本 v0.12.0。
+更新日志：本次更新了 `v0.13.0`（第三轮精准加固与收口）：恢复精简确定性评测模块 `eval.py`（接通 `dkb eval --set / --diff` 与真实 `dkb demo` 评测打分），恢复 5 个对应后端存活的 MCP 工具（`dkb_prior_spec`、`dkb_transfer_prior`、`dkb_graph_neighbors`、`dkb_hygiene_audit`、`dkb_coverage`，共 `28` 个完整 / `7` 个精简工具且与 `TOOL_META` 一致）；优化了隐私隔离与格式解析——彻底封堵全部 7 处剩余故障闭环 NDA 泄漏点（`verify_citations` 引文预言机、`verify_answer_citations` 存在性标记、`/api/antenna-patterns`、`library_coverage`、`dkb_scan`、`/api/perf-stats` 与 `RfAutoKbHook._handle_pre_solve`），修复 Touchstone 2.0 `.sNp` 解析顺序、CITIfile `.cti` 曲线读取、Keysight ADS `.subst` XML 单位与材料查找、VNA dB/相位 CSV 曲线、Ansys `AdaptiveFreq`/`MaximumPasses` 提取，并强制要求 `dkb transfer-prior --band`；以及对于前端与冗余接口实现了清理（移除失效的 `view_case.js` 与 404 面板，补齐静态 JS 契约测试，移除 `--sparse`/`--colbert` 与 `digitize_pdf_figures`/死多头代码）。保持 Apache-2.0、仅 2 个核心依赖（`typer`、`pyyaml`）、Schema `v17`、`9` 项功能开关、`51` 个顶层 `src/design_kb/*.py` 文件（`49` 个非 dunder 模块 / 共 `101` 个 `.py` 文件）。目前版本 v0.13.0。

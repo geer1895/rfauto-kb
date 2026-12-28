@@ -30,15 +30,17 @@ INSTRUCTIONS_FULL = (
     "vector ranking when local vectors exist) or structured filters, dkb_get to read one asset "
     "in full (supports max_chars/offset pagination), dkb_context to gather runs/points/passages "
     "for one question, dkb_find_design to filter by RF specs, dkb_compare to compare assets side "
-    "by side, dkb_verify_citations to verify verbatim quotes before citing them, dkb_status and "
-    "dkb_stats to inspect library counts, dkb_scan to index folders, dkb_read_file to ingest a "
-    "single file on demand, dkb_wave_search for S-parameter mask/curve search, "
-    "dkb_waveform_features for derived RF features, dkb_compare_curves for curve diffs inside "
-    "registered roots, dkb_antenna_patterns for radiation patterns, dkb_prior_pack for historical "
-    "design points, dkb_pareto_front for recorded trade-offs, dkb_diagnose for rules/sensitivities/"
-    "bounds, dkb_record_note for evidence-checked pending notes, dkb_graph for asset relations, "
-    "dkb_convergence for solver convergence telemetry, dkb_inspect_rfpack for read-only "
-    ".rfpack.zip validation, and dkb_solver_hints / dkb_export_targets for neutral JSON exports. "
+    "by side, dkb_verify_citations to verify verbatim quotes before citing them, dkb_status, dkb_stats, "
+    "and dkb_coverage to inspect library counts and connector coverage, dkb_scan to index folders, "
+    "dkb_read_file to ingest a single file on demand, dkb_wave_search for S-parameter mask/curve "
+    "search, dkb_waveform_features for derived RF features, dkb_compare_curves for curve diffs inside "
+    "registered roots, dkb_antenna_patterns for radiation patterns, dkb_prior_pack and dkb_prior_spec "
+    "for historical design points and optimizer priors, dkb_transfer_prior for guided-wavelength "
+    "scaling, dkb_pareto_front for recorded trade-offs, dkb_diagnose for rules/sensitivities/"
+    "bounds, dkb_record_note for evidence-checked pending notes, dkb_graph and dkb_graph_neighbors "
+    "for asset relations, dkb_hygiene_audit for library health checks, dkb_convergence for solver "
+    "convergence telemetry, dkb_inspect_rfpack for read-only .rfpack.zip validation, and "
+    "dkb_solver_hints / dkb_export_targets for neutral JSON exports. "
     "Every result names the file it came from; quote that path when you cite it. "
     "The library reports what files record and never computes physics."
 )
@@ -139,6 +141,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         compare_curves,
         compare_design_assets,
         diagnose_design_issue,
+        export_prior_spec,
         find_designs_by_spec,
         group_stats,
         library_coverage,
@@ -606,18 +609,32 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
 
         @server.tool()
         def dkb_scan(root: str | None = None, dry_run: bool = True) -> dict[str, Any]:
-            """Bring the library up to date with the folders on disk.
+            """Bring the library up to date with non-NDA folders on disk.
 
             Safe to repeat: unchanged files are skipped. While a folder is scanned
-            this process cannot write into it.
+            this process cannot write into it. Roots marked ``nda=true`` are
+            excluded from MCP scanning (use the local CLI for NDA roots).
 
             Args:
-                root: One root by name; omit for every root.
+                root: One root by name; omit for every non-NDA root.
                 dry_run: true reports what would change and writes nothing (the
                     default). Pass false to actually update."""
-            if root is not None and config.root(root) is None:
-                return {"error": f"unknown root: {root}", "roots": [r.name for r in config.roots]}
-            targets = [config.root(root)] if root else config.roots
+            from .nda import nda_root_names
+
+            with lock:
+                db_nda = nda_root_names(store)
+            public_roots = [
+                r for r in config.roots
+                if not getattr(r, "nda", False) and r.name not in db_nda
+            ]
+            public_names = [r.name for r in public_roots]
+            if root is not None:
+                target_cfg = config.root(root)
+                if target_cfg is None or getattr(target_cfg, "nda", False) or root in db_nda:
+                    return {"error": f"unknown root: {root}", "roots": public_names}
+                targets = [target_cfg]
+            else:
+                targets = public_roots
             # Use a dedicated SQLite connection so disk scanning does not hold the server lock.
             scan_store = Store.open(db_path, threaded=False)
             try:
@@ -631,6 +648,111 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 scan_store.close()
             # Structured output has to be an object, so never return a bare list.
             return scans[0] if root else {"scans": scans}
+
+        @server.tool()
+        def dkb_coverage(root: str | None = None) -> dict[str, Any]:
+            """Report connector parsing depth by file family (NDA roots excluded)."""
+            with lock:
+                try:
+                    return library_coverage(store, root=root, include_nda=False)
+                except ValueError as exc:
+                    return {"error": str(exc)}
+
+        @server.tool()
+        def dkb_prior_spec(
+            template_family: str,
+            target_bounds: dict[str, Any] | None = None,
+            band_ghz: list[float] | None = None,
+            f0_ghz: float | None = None,
+            substrate: str | None = None,
+            fidelity: str | None = None,
+            allow_fake: bool = False,
+            include_outcomes: bool = True,
+            method: str = "iqr",
+            n_diverse_seeds: int = 3,
+        ) -> dict[str, Any]:
+            """Export optimizer-ready PiBO/Optuna prior search space, drift guard, and diverse seeds (NDA-filtered)."""
+            with lock:
+                try:
+                    return export_prior_spec(
+                        store,
+                        template_family,
+                        target_bounds=target_bounds,
+                        band_ghz=band_ghz,
+                        f0_ghz=f0_ghz,
+                        substrate=substrate,
+                        fidelity=fidelity,
+                        allow_fake=allow_fake,
+                        include_outcomes=include_outcomes,
+                        method=method,
+                        n_diverse_seeds=n_diverse_seeds,
+                    )
+                except ValueError as exc:
+                    return {"error": str(exc), "template_family": template_family}
+
+        @server.tool()
+        def dkb_transfer_prior(
+            template_family: str,
+            band_ghz: list[float],
+            substrate: str | dict[str, Any] | None = None,
+            allow_fake: bool = False,
+        ) -> dict[str, Any]:
+            """First-order guided-wavelength scaling of a family's recorded lengths (NDA-filtered, derived)."""
+            from .priors import suggest_scaled_bounds
+
+            with lock:
+                try:
+                    return suggest_scaled_bounds(
+                        store,
+                        template_family,
+                        target_band_ghz=band_ghz,
+                        target_substrate=substrate,
+                        real_only=not allow_fake,
+                        substrates=config.substrates,
+                    )
+                except (ValueError, RuntimeError) as exc:
+                    return {"error": str(exc), "template_family": template_family}
+
+        @server.tool()
+        def dkb_graph_neighbors(
+            asset_ids: list[str], hops: int = 1, limit: int = 200,
+        ) -> dict[str, Any]:
+            """Traverse the evidence graph around ``asset_ids`` (NDA-filtered)."""
+            from .graph import neighbors
+
+            with lock:
+                return neighbors(
+                    store,
+                    asset_ids,
+                    hops=max(1, min(hops, 3)),
+                    limit=max(1, limit),
+                    include_nda=False,
+                )
+
+        @server.tool()
+        def dkb_hygiene_audit(
+            check_physics: bool = False,
+            quarantine: bool = False,
+            contract_exe: str | None = None,
+            limit: int = 200,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """Audit missing/corrupt files, convergence failures, coverage gaps, and optional physics checks (NDA-filtered)."""
+            from .family_exchange import run_hygiene_audit
+
+            with lock:
+                try:
+                    res = run_hygiene_audit(
+                        store,
+                        check_physics=check_physics,
+                        quarantine=quarantine,
+                        contract_exe=contract_exe,
+                        limit=limit,
+                        include_nda=False,
+                    )
+                    return _apply_budget({"ok": True, **res}, max_tokens)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
 
         @server.tool()
         def dkb_diagnose(
@@ -1043,7 +1165,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
     @server.resource("dkb://coverage")
     def coverage_resource() -> str:
         with lock:
-            return json.dumps(library_coverage(store)["families"], ensure_ascii=False, indent=2)
+            return json.dumps(library_coverage(store, include_nda=False)["families"], ensure_ascii=False, indent=2)
 
     return server
 

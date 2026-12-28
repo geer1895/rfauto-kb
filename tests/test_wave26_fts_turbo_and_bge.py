@@ -13,14 +13,13 @@ from design_kb.config import LibraryConfig
 from design_kb.contracts import AssetDraft, FileRecord
 from design_kb.search import (
     SearchQuery,
-    _high_idf_narrow_terms,
+    _high_idf_plan,
     _run_search,
     explain_search,
 )
 from design_kb.store import Store
 from design_kb.textutil import match_terms
 from design_kb.vectors import (
-    OnnxEncoder,
     encoder_cached,
     encoder_from,
     reranker_cached,
@@ -101,8 +100,9 @@ def test_high_idf_narrow_terms_prefers_low_df_and_skips_zero_df(tmp_path: Path) 
     full_terms = match_terms(query_text)
     assert len(full_terms) > 6
 
-    narrow = _high_idf_narrow_terms(store, full_terms, keep_k=4, min_total_assets=10)
-    assert narrow is not None
+    plan = _high_idf_plan(store, full_terms, keep_k=4, min_total_assets=10)
+    assert plan is not None
+    narrow = plan[0]
     assert len(narrow) == 4
     assert narrow == ['"rarealpha"', '"rarebeta"', '"raregamma"', '"raredelta"']
     assert '"absentzzz"*' not in narrow
@@ -110,13 +110,14 @@ def test_high_idf_narrow_terms_prefers_low_df_and_skips_zero_df(tmp_path: Path) 
 
     # Broad single-CJK char (>2% DF) is demoted to tier 1 behind specific terms.
     cjk_terms = ['"功"', '"commonword"', '"system"', '"rarealpha"', '"rarebeta"', '"raregamma"', '"raredelta"']
-    narrow_cjk = _high_idf_narrow_terms(store, cjk_terms, keep_k=4, min_total_assets=10)
-    assert narrow_cjk == ['"rarealpha"', '"rarebeta"', '"raregamma"', '"raredelta"']
-    assert '"功"' not in narrow_cjk
+    plan_cjk = _high_idf_plan(store, cjk_terms, keep_k=4, min_total_assets=10)
+    assert plan_cjk is not None
+    assert plan_cjk[0] == ['"rarealpha"', '"rarebeta"', '"raregamma"', '"raredelta"']
+    assert '"功"' not in plan_cjk[0]
 
     # Does not trigger below min_total_assets or when len(terms) <= keep_k.
-    assert _high_idf_narrow_terms(store, full_terms, keep_k=4, min_total_assets=100) is None
-    assert _high_idf_narrow_terms(store, full_terms[:4], keep_k=4, min_total_assets=10) is None
+    assert _high_idf_plan(store, full_terms, keep_k=4, min_total_assets=100) is None
+    assert _high_idf_plan(store, full_terms[:4], keep_k=4, min_total_assets=10) is None
     store.close()
 
 
@@ -254,109 +255,3 @@ def test_config_onnx_provider_roundtrip(tmp_path: Path) -> None:
     assert encoder_cached("hashing", provider="cpu").name.startswith("token-hashing-")
     assert reranker_from("", provider="cpu") is None
     assert reranker_cached("", provider="cpu") is None
-
-
-# ----------------------------- 3. P-114 strict dense vs ColBERT separation
-class _FakeColbertSpaceEncoder:
-    name = "fake-colbert-m3"
-    dim = 4
-    supports_colbert = True
-    token_embedding_space = "colbert"
-
-    def __init__(self) -> None:
-        self.token_calls: list[str] = []
-        self.passage_calls: int = 0
-
-    def encode_passages(self, texts: list[str]) -> list[list[float]]:
-        self.passage_calls += len(texts)
-        return [[0.5, 0.5, 0.5, 0.5] for _ in texts]
-
-    def encode(self, texts: list[str]) -> list[list[float]]:
-        return self.encode_passages(texts)
-
-    def encode_token_embeddings(
-        self, text: str, *, max_length: int = 4096, prefer_space: str = "auto"
-    ) -> tuple[list[tuple[int, int]], list[list[float]]]:
-        self.token_calls.append(prefer_space)
-        offsets: list[tuple[int, int]] = []
-        vecs: list[list[float]] = []
-        cursor = 0
-        for tok in text.split():
-            pos = text.find(tok, cursor)
-            end = pos + len(tok)
-            cursor = end
-            offsets.append((pos, end))
-            # Deliberately unnormalized ColBERT-space vector with unmistakable signature.
-            vecs.append([9.0, 0.0, 0.0, 0.0])
-        return offsets, vecs
-
-
-class _ColbertStoreProxy:
-    """Thin wrapper exposing ``set_colbert_vectors`` to verify late_chunk_file(space='colbert')."""
-
-    def __init__(self, inner: Store) -> None:
-        self._inner = inner
-        self.saved: list[tuple[str, str, list[list[float]]]] = []
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
-
-    def set_colbert_vectors(self, asset_id: str, encoder_key: str, vectors: list[list[float]]) -> None:
-        self.saved.append((asset_id, encoder_key, vectors))
-
-
-def test_onnx_encoder_token_embedding_space_and_prefer_space_strictness() -> None:
-    import numpy as np
-
-    class _Tok:
-        def token_to_id(self, tok: str) -> int | None:
-            return {"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3}.get(tok)
-
-        def enable_truncation(self, *, max_length: int) -> None:
-            pass
-
-        def encode_batch(self, texts: list[str]) -> list[Any]:
-            return [
-                SimpleNamespace(ids=[0, 4, 2], attention_mask=[1, 1, 1], type_ids=[0, 0, 0], offsets=[(0, 0), (0, 4), (0, 0)])
-                for _ in texts
-            ]
-
-    class _Sess:
-        def __init__(self) -> None:
-            self.calls: list[list[str]] = []
-
-        def run(self, requested: list[str], feeds: dict[str, Any]) -> list[Any]:
-            self.calls.append(list(requested))
-            if requested == ["dense_vecs"]:
-                return [np.ones((1, 4), dtype=np.float32)]
-            return [np.ones((1, 3, 4), dtype=np.float32)]
-
-    enc = OnnxEncoder.__new__(OnnxEncoder)
-    enc._np = np
-    enc.name = "fake-bge"
-    enc.dim = 4
-    enc.max_length = 256
-    enc.pooling = "mean"
-    enc.query_prefix = ""
-    enc.passage_prefix = ""
-    enc.tokenizer = _Tok()
-    enc.session = _Sess()
-    enc._pad_id = 1
-    enc._special_ids = frozenset({0, 1, 2, 3})
-    enc._output_names = ["dense_vecs", "colbert_vecs"]
-    enc._out_name = "dense_vecs"
-    enc._input_names = {"input_ids", "attention_mask"}
-
-    assert enc.token_embedding_space == "colbert"
-    with pytest.raises(RuntimeError, match="3D tensor"):
-        enc.encode_token_embeddings("test", max_length=64, prefer_space="dense")
-    assert enc.session.calls[-1] == ["dense_vecs"]
-
-    offsets, vecs = enc.encode_token_embeddings("test", max_length=64, prefer_space="colbert")
-    assert offsets == [(0, 4)] and len(vecs) == 1
-    assert enc.session.calls[-1] == ["colbert_vecs"]
-
-    enc._output_names = ["dense_vecs"]
-    assert enc.token_embedding_space == "dense"
-    with pytest.raises(RuntimeError, match="colbert_vecs"):
-        enc.encode_token_embeddings("test", max_length=64, prefer_space="colbert")

@@ -286,17 +286,6 @@ before → after (`up` / `down` / `same` / `new` / `gone`), then the delta of
 every summary metric. Never opens a library — the two files are all it
 reads. Exit 1 when recall@k went down, 0 otherwise.
 
-### `dkb eval --tasks FILE.yaml [--json]`
-Run a design-assist task set: tasks that call the service tools
-(`find_designs_by_spec`, `diagnose_design_issue`, `export_prior_spec`,
-`prior_bounds`, `compare_design_assets`) with given inputs and check what a
-good answer must contain. Prints one pass/fail line per task and the summary
-(`tasks`, `passed`, `recall`, `citations_verified`, `citations_total`);
-exit 1 when any task failed, 2 on an unreadable task file. Answer citations
-are all verified against the library and must all verify. An example set
-over a made-up library sits in `examples/eval_design_tasks.yaml`; the same
-format is what a private task set written against a real library uses.
-
 ### `dkb demo [--folder DIR] [--library DIR] [--k N] [--min-recall F] [--json]`
 Write synthetic samples into a new folder, index them into a library of their
 own, score the evaluation set. Exit 1 below the recall mark, 2 when the

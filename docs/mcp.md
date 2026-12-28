@@ -130,7 +130,7 @@ anything.
   local 7B–32B models: `dkb_search`, `dkb_get` (with optional `max_chars` /
   `offset` pagination), `dkb_case`, `dkb_accelerate`, `dkb_wave_search`,
   `dkb_read_file`, and `dkb_verify_citations`.
-- `dkb mcp --profile full` (the default) exposes all **23** tools including
+- `dkb mcp --profile full` exposes all **28** tools (exact `TOOL_META` parity) including
   prior packs, diagnosis, spec finding, comparison, Pareto, transfer, graph
   walking, `dkb_nearest_eval`, `dkb_scan`, and `dkb_record_note`.
 - `dkb_search` attaches lightweight `resource_links` pointing to

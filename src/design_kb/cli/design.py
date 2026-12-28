@@ -383,8 +383,8 @@ def register(app: typer.Typer) -> None:
         ctx: typer.Context,
         template: Annotated[str, typer.Argument(help="Template family of the target.")],
         band: Annotated[
-            tuple[float, float] | None, typer.Option("--band", help="Target band in GHz, e.g. --band 5.7 5.9.")
-        ] = None,
+            tuple[float, float], typer.Option("--band", help="Target band in GHz, e.g. --band 5.7 5.9.")
+        ],
         substrate: Annotated[
             str | None, typer.Option("--substrate", help='Substrate as recorded, or "er=3.66,h=0.508".')
         ] = None,
@@ -417,7 +417,7 @@ def register(app: typer.Typer) -> None:
             scaled = suggest_scaled_bounds(
                 store,
                 template,
-                target_band_ghz=list(band) if band else 2.4,
+                target_band_ghz=list(band),
                 target_substrate=wanted,
                 substrates=cfg.substrates,
             )

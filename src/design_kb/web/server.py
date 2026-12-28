@@ -29,6 +29,7 @@ from ..pareto import _drop_unrecorded_cost, _gather_points, compute_pareto_front
 from ..priors import parse_bound_flag
 from ..search import SearchQuery, explain_search
 from ..service import (
+    antenna_patterns,
     compare_design_assets,
     diagnose_design_issue,
     export_prior_spec,
@@ -622,34 +623,6 @@ def _compare_curves_payload(
     return HTTPStatus.OK, res
 
 
-def _parse_nearest_params(qs: dict[str, list[str]]) -> dict[str, float]:
-    params: dict[str, float] = {}
-    raw_json = (qs.get("params") or [""])[0].strip()
-    if raw_json:
-        parsed = json.loads(raw_json)
-        if not isinstance(parsed, dict):
-            raise ValueError("params JSON must be an object mapping parameter names to numbers")
-        for k, v in parsed.items():
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
-                raise ValueError(f"parameter {k!r} must be a finite number")
-            params[str(k)] = float(v)
-    reserved = {"template", "band", "substrate", "k", "params", "limit"}
-    for key, vals in qs.items():
-        if key in reserved or not vals:
-            continue
-        if key.startswith("param."):
-            pname = key[len("param.") :].strip()
-            if pname:
-                val = _parse_float(vals[0])
-                if val is not None:
-                    params[pname] = val
-        elif key.strip():
-            val = _parse_float(vals[0])
-            if val is not None:
-                params[key.strip()] = val
-    return params
-
-
 def _table_count(store: Store, table: str) -> int:
     exists = store.conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
@@ -696,52 +669,6 @@ def _antenna_detail(asset: dict[str, Any]) -> dict[str, Any]:
         "not_a_solver_result": True,
         "derived_method": fields.get("derived_method") or metrics.get("derived_method"),
     }
-
-
-def _antenna_patterns_payload(
-    store: Store,
-    lock: threading.RLock,
-    asset_id: str | None = None,
-) -> tuple[int, dict[str, Any]]:
-    with lock:
-        if asset_id:
-            asset = store.get_asset(asset_id)
-            if asset is None or asset.get("kind") != "antenna_pattern":
-                return HTTPStatus.NOT_FOUND, {"error": f"no such antenna pattern asset: {asset_id}"}
-            return HTTPStatus.OK, _antenna_detail(asset)
-        rows = store.conn.execute(
-            "SELECT asset_id FROM assets WHERE kind = 'antenna_pattern' ORDER BY created_at DESC, asset_id"
-        ).fetchall()
-        patterns: list[dict[str, Any]] = []
-        for row in rows:
-            asset = store.get_asset(str(row[0]))
-            if asset is None:
-                continue
-            detail = _antenna_detail(asset)
-            patterns.append({k: v for k, v in detail.items() if k not in ("e_plane_cut", "h_plane_cut")})
-    return HTTPStatus.OK, {
-        "patterns": patterns,
-        "count": len(patterns),
-        "derived": True,
-        "not_a_solver_result": True,
-    }
-
-
-def _probe_duckdb() -> tuple[bool, str | None]:
-    """Lazily probe DuckDB availability and version without failing when absent."""
-    try:
-        spec = importlib.util.find_spec("duckdb")
-    except (ImportError, ValueError):
-        return False, None
-    if spec is None:
-        return False, None
-    try:
-        import duckdb as _duckdb
-
-        ver = getattr(_duckdb, "__version__", None)
-        return True, str(ver) if ver is not None else None
-    except Exception:
-        return True, None
 
 
 class _ReaderWriterLock:
@@ -1040,11 +967,72 @@ def _perf_stats_payload(
         "asset_duplicates",
     )
     with lock:
-        counts = {tbl: _table_count(store, tbl) for tbl in tables}
-        ant_row = store.conn.execute(
-            "SELECT COUNT(*) FROM assets WHERE kind = 'antenna_pattern'"
-        ).fetchone()
-        counts["antenna_patterns"] = int(ant_row[0]) if ant_row else 0
+        from ..nda import nda_asset_ids, nda_file_ids
+
+        blocked_assets = nda_asset_ids(store)
+        blocked_files = nda_file_ids(store)
+
+        def _non_nda_asset_count(tbl: str, col: str = "asset_id") -> int:
+            raw = _table_count(store, tbl)
+            if not raw or not blocked_assets:
+                return raw
+            sub = 0
+            ids = sorted(blocked_assets)
+            for start in range(0, len(ids), 400):
+                chunk = ids[start : start + 400]
+                marks = ",".join("?" * len(chunk))
+                row = store.conn.execute(
+                    f"SELECT COUNT(*) FROM {tbl} WHERE {col} IN ({marks})", chunk
+                ).fetchone()
+                sub += int(row[0]) if row else 0
+            return max(0, raw - sub)
+
+        counts = {}
+        for tbl in tables:
+            if tbl == "files":
+                counts[tbl] = max(0, _table_count(store, tbl) - len(blocked_files))
+            elif tbl in ("assets", "asset_vectors", "design_facets", "waveform_signatures", "waveform_features"):
+                counts[tbl] = _non_nda_asset_count(tbl, "asset_id")
+            elif tbl == "asset_edges":
+                raw = _table_count(store, tbl)
+                if raw and blocked_assets:
+                    sub = 0
+                    ids = sorted(blocked_assets)
+                    for start in range(0, len(ids), 400):
+                        chunk = ids[start : start + 400]
+                        marks = ",".join("?" * len(chunk))
+                        row = store.conn.execute(
+                            f"SELECT COUNT(*) FROM asset_edges WHERE src_id IN ({marks}) OR dst_id IN ({marks})",
+                            (*chunk, *chunk),
+                        ).fetchone()
+                        sub += int(row[0]) if row else 0
+                    counts[tbl] = max(0, raw - sub)
+                else:
+                    counts[tbl] = raw
+            elif tbl == "asset_duplicates":
+                raw = _table_count(store, tbl)
+                if raw and blocked_assets:
+                    sub = 0
+                    ids = sorted(blocked_assets)
+                    for start in range(0, len(ids), 400):
+                        chunk = ids[start : start + 400]
+                        marks = ",".join("?" * len(chunk))
+                        row = store.conn.execute(
+                            f"SELECT COUNT(*) FROM asset_duplicates WHERE asset_id IN ({marks}) OR canonical_id IN ({marks})",
+                            (*chunk, *chunk),
+                        ).fetchone()
+                        sub += int(row[0]) if row else 0
+                    counts[tbl] = max(0, raw - sub)
+                else:
+                    counts[tbl] = raw
+            else:
+                counts[tbl] = _table_count(store, tbl)
+        ant_rows = store.conn.execute(
+            "SELECT asset_id FROM assets WHERE kind = 'antenna_pattern'"
+        ).fetchall()
+        counts["antenna_patterns"] = sum(
+            1 for r in ant_rows if str(r[0]) not in blocked_assets
+        )
         meta_row = store.conn.execute("PRAGMA user_version").fetchone()
         schema_version = int(meta_row[0]) if meta_row and meta_row[0] is not None else 0
         jmode_row = store.conn.execute("PRAGMA journal_mode").fetchone()
@@ -1765,8 +1753,35 @@ def build_app(
 
             if path == "/api/antenna-patterns":
                 asset_id = (qs.get("asset_id") or [""])[0].strip() or None
-                status, payload = _antenna_patterns_payload(store, lock, asset_id)
-                self._send_json(status, payload)
+                with lock:
+                    res = antenna_patterns(store, asset_id=asset_id, limit=500, include_nda=False)
+                if asset_id:
+                    if not res.get("found"):
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"no such antenna pattern asset: {asset_id}"})
+                        return
+                    self._send_json(HTTPStatus.OK, _antenna_detail(res))
+                    return
+                patterns = [
+                    {
+                        **item,
+                        "files": [
+                            {"root": f.get("root"), "path": f.get("rel_path") or f.get("path")}
+                            for f in (item.get("files") or [])
+                        ],
+                        "derived": True,
+                        "not_a_solver_result": True,
+                    }
+                    for item in (res.get("patterns") or [])
+                ]
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "patterns": patterns,
+                        "count": len(patterns),
+                        "derived": True,
+                        "not_a_solver_result": True,
+                    },
+                )
                 return
 
             if path == "/api/perf-stats":
@@ -1961,7 +1976,6 @@ def build_app(
 
 
             if path == "/api/models-doctor":
-                duck_avail, duck_ver = _probe_duckdb()
                 try:
                     from ..compat import models_doctor
 
@@ -1978,7 +1992,7 @@ def build_app(
                             providers = []
                     parsers = {
                         mod: {"available": importlib.util.find_spec(mod) is not None, "kind": "python"}
-                        for mod in ("pypdf", "pdfplumber", "pypdfium2", "rapidocr_onnxruntime", "docling", "PIL", "duckdb", "watchdog")
+                        for mod in ("pypdf", "pdfplumber", "pypdfium2", "rapidocr_onnxruntime", "docling", "PIL", "watchdog")
                     }
                     parsers["mineru"] = {"available": bool(shutil.which("mineru") or shutil.which("magic-pdf")), "kind": "cli"}
                     parsers["marker_single"] = {"available": bool(shutil.which("marker_single")), "kind": "cli"}
@@ -2001,8 +2015,6 @@ def build_app(
                 except Exception as exc:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                     return
-                payload["duckdb_available"] = duck_avail
-                payload["duckdb_version"] = duck_ver
                 self._send_json(HTTPStatus.OK, payload)
                 return
 

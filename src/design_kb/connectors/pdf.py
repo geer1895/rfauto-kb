@@ -908,7 +908,7 @@ class PdfConnector:
     # the backend (or pointing it at a folder that now exists) has the PDFs read again.
     settings = (
         "ocr", "ocr_max_pages", "ocr_max_pixels", "pdf_backend",
-        "docling_artifacts_dir", "doc_budget_s", "digitize_pdf_figures",
+        "docling_artifacts_dir", "doc_budget_s",
     )
 
     def accepts(self, path: Path) -> bool:

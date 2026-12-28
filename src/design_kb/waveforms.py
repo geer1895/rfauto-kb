@@ -167,44 +167,6 @@ def unwrap_phase(phases_rad: Sequence[float]) -> list[float]:
     return out
 
 
-def _clean_series(
-    freqs_hz: Sequence[float],
-    values: Sequence[float],
-) -> tuple[list[float], list[float]] | None:
-    """Pair, validate finite values, sort by frequency, and average duplicates."""
-    if len(freqs_hz) != len(values):
-        return None
-    pairs: list[tuple[float, float]] = []
-    for f_raw, v_raw in zip(freqs_hz, values, strict=True):
-        f = _to_finite_float(f_raw)
-        v = _to_finite_float(v_raw)
-        if f is not None and v is not None:
-            pairs.append((f, v))
-    if len(pairs) < 2:
-        return None
-    pairs.sort(key=lambda item: item[0])
-
-    xs: list[float] = []
-    ys: list[float] = []
-    idx = 0
-    total = len(pairs)
-    while idx < total:
-        freq = pairs[idx][0]
-        acc = pairs[idx][1]
-        count = 1
-        idx += 1
-        while idx < total and pairs[idx][0] == freq:
-            acc += pairs[idx][1]
-            count += 1
-            idx += 1
-        xs.append(freq)
-        ys.append(acc / count)
-
-    if len(xs) < 2 or xs[-1] <= xs[0]:
-        return None
-    return xs, ys
-
-
 def _clean_power_series(
     freqs_hz: Sequence[float],
     db_values: Sequence[float],
@@ -1048,21 +1010,6 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
     return out_csv
 
 
-def _coerce_complex_series(values: Sequence[Any]) -> list[complex]:
-    """Normalize ``(re, im)`` 2-tuples (from ``load_multiport_curves``) or complex values."""
-    out: list[complex] = []
-    for v in values:
-        if isinstance(v, complex):
-            out.append(v)
-        elif isinstance(v, (tuple, list)) and len(v) == 2:
-            out.append(complex(float(v[0]), float(v[1])))
-        elif v is None:
-            out.append(complex(math.nan, math.nan))
-        else:
-            out.append(complex(v))
-    return out
-
-
 def _index_features_best_effort(store: Store, asset_id: str, path: str | Path) -> None:
     """Extract and upsert physics-aware waveform features without aborting signature indexing."""
     try:
@@ -1374,19 +1321,6 @@ def _load_meta(raw: Any) -> dict[str, Any]:
         return parsed if isinstance(parsed, dict) else {}
     except (TypeError, ValueError):
         return {}
-
-
-def _channel_finite_span(
-    f_lo: float,
-    f_hi: float,
-    vals: list[float],
-) -> tuple[float, float] | None:
-    """Return ``(first_finite_f, last_finite_f)`` for a uniformly spaced signature array."""
-    xs = _linspace(f_lo, f_hi, len(vals))
-    finite_xs = [x for x, v in zip(xs, vals, strict=True) if math.isfinite(v)]
-    if not finite_xs:
-        return None
-    return finite_xs[0], finite_xs[-1]
 
 
 def _uniform_sample_window(

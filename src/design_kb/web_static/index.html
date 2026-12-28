@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>design-kb · Loop Bench 0.12.0</title>
+  <title>design-kb · Loop Bench 0.13.0</title>
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -17,7 +17,7 @@
         </svg>
       </div>
       <div class="brand-text">
-        <h1 class="brand-title">design-kb <span class="brand-ver">0.12.0</span></h1>
+        <h1 class="brand-title">design-kb <span class="brand-ver">0.13.0</span></h1>
         <span class="pill status-pill" id="stats" data-i18n="status.loading">加载中...</span>
       </div>
       <span class="pill demo-badge hidden" id="demoBadge" data-i18n="demo.badge">示例演示模式</span>
@@ -52,32 +52,28 @@
       <span class="tab-key">0</span>
       <span data-i18n="tab.search">检索与上下文</span>
     </button>
-    <button type="button" class="nav-tab" data-tab="case">
-      <span class="tab-key">1</span>
-      <span data-i18n="tab.case">案例与加速</span>
-    </button>
     <button type="button" class="nav-tab" data-tab="design">
-      <span class="tab-key">2</span>
+      <span class="tab-key">1</span>
       <span data-i18n="tab.design">设计工作台</span>
     </button>
     <button type="button" class="nav-tab" data-tab="charts">
-      <span class="tab-key">3</span>
+      <span class="tab-key">2</span>
       <span data-i18n="tab.charts">曲线与权衡</span>
     </button>
     <button type="button" class="nav-tab" data-tab="verify">
-      <span class="tab-key">4</span>
+      <span class="tab-key">3</span>
       <span data-i18n="tab.verify">引文核验</span>
     </button>
     <button type="button" class="nav-tab" data-tab="graph">
-      <span class="tab-key">5</span>
+      <span class="tab-key">4</span>
       <span data-i18n="tab.graph">来源与关联</span>
     </button>
     <button type="button" class="nav-tab" data-tab="antenna">
-      <span class="tab-key">6</span>
-      <span data-i18n="tab.antenna">天线与缩放</span>
+      <span class="tab-key">5</span>
+      <span data-i18n="tab.antenna">天线方向图</span>
     </button>
     <button type="button" class="nav-tab" data-tab="lab">
-      <span class="tab-key">7</span>
+      <span class="tab-key">6</span>
       <span data-i18n="tab.lab">高级分析</span>
     </button>
   </nav>
@@ -102,9 +98,9 @@
             <button type="button" class="btn-sec qs-btn" id="qsTrySearch" data-i18n="qs.s1Btn">试一试检索</button>
           </div>
           <div class="qs-step">
-            <strong data-i18n="qs.s2Title">2. 打开完整案例卡</strong>
-            <span class="qs-desc" data-i18n="qs.s2Desc">汇总 Wilkinson 功分器的最佳先例、灵敏度与历史先验。</span>
-            <button type="button" class="btn-sec qs-btn" id="qsTryCase" data-i18n="qs.s2Btn">试一试案例卡</button>
+            <strong data-i18n="qs.s2Title">2. 打开设计工作台</strong>
+            <span class="qs-desc" data-i18n="qs.s2Desc">查看历史先验范围、调参诊断与按指标找设计。</span>
+            <button type="button" class="btn-sec qs-btn" id="qsTryDesign" data-i18n="qs.s2Btn">试一试工作台</button>
           </div>
           <div class="qs-step">
             <strong data-i18n="qs.s3Title">3. 查看曲线与关联图谱</strong>
@@ -161,38 +157,7 @@
       <div id="results"></div>
     </section>
 
-    <!-- 1: Case Summary & Acceleration Plan -->
-    <section class="pane" id="pane-case">
-      <div class="concept-bar">
-        <span class="c-badge accent">★</span>
-        <div class="c-text">
-          <strong data-i18n="case.conceptTitle">完整案例卡与加速计划：</strong><span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.caseSummary" title="完整案例卡：针对同一模板族汇总最佳先例、灵敏度排序、调参轨迹与引文出处。">?</span>
-          <span data-i18n="case.conceptBody">汇总同模板族的最佳先例、灵敏度排行、调参轨迹、反面模式、可行参数区间组、维度冻结建议与历史 k-NN 检索。所有派生数值均标注出处，不代表求解器结果。</span>
-          <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.derived" title="派生指标（非求解器结果）：由历史记录统计或插值得到的参考值，不替代电磁求解器仿真。">?</span>
-        </div>
-      </div>
-
-      <div class="rf-card toolbar-card">
-        <div class="bar">
-          <select id="caseTpl" class="w-lg" aria-label="Template family">
-            <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
-          </select>
-          <input id="caseBand" class="w-sm" type="text" data-i18n-placeholder="case.bandPlaceholder" placeholder="频段 (可选)">
-          <input id="caseSub" class="w-sm" type="text" data-i18n-placeholder="case.subPlaceholder" placeholder="基板 (可选)">
-          <label class="chk-pill">
-            <input type="checkbox" id="caseRealOnly">
-            <span data-i18n="case.realOnly">仅真实求解器</span>
-          </label>
-          <button type="button" class="btn-primary" id="btnLoadCase" data-i18n="case.btnLoad">生成案例卡与加速计划</button>
-          <button type="button" class="btn-sec hidden" id="btnCaseVerify" data-i18n="case.btnVerify">核验案例引文</button>
-        </div>
-      </div>
-
-      <div class="meta" id="caseMeta" data-i18n="case.metaIdle">选择模板族以加载完整案例卡与优化加速计划。</div>
-      <div id="caseBody"></div>
-    </section>
-
-    <!-- 2: Design Workbench (Prior / Diagnose / Find & Compare) -->
+    <!-- Design Workbench (Prior / Diagnose / Find & Compare) -->
     <section class="pane" id="pane-design">
       <div class="sub-tabs" role="tablist">
         <button type="button" class="sub-tab active" data-subtab="prior"><span data-i18n="tab.prior">历史先验范围</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.priorBounds" title="历史先验范围：根据已记录的达标运行统计参数推荐区间（IQR 或极值），并非求解器最优解。">?</span></button>
@@ -335,7 +300,6 @@
           </div>
         </div>
         <div class="meta" id="paMeta" data-i18n="pareto.metaIdle">选择模板与至少两个目标，可选第 3 目标进行渐变色映射。</div>
-        <div id="paRobustness"></div>
         <div id="paBody"></div>
       </div>
     </section>
@@ -361,35 +325,6 @@
       </div>
       <div class="meta" id="vMeta" data-i18n="verify.metaIdle">粘贴引用列表 JSON，点击批量校验以核对真实出处。</div>
       <div id="vBody"></div>
-
-      <div class="rf-card cockpit-grid">
-        <div class="bar wf-head">
-          <h4 class="grow"><span data-i18n="verify.trajTitle">离线验真轨迹预览 (SFT / DPO)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.trajectories" title="SFT/DPO 验真轨迹：仅从非 NDA、已通过物理核验或人工批准的记录生成脱敏 JSONL 预览，不代表求解器结果。">?</span></h4>
-          <select id="vTrajFormat" class="w-sm" aria-label="Trajectory format">
-            <option value="sft">SFT</option>
-            <option value="dpo">DPO</option>
-          </select>
-          <input id="vTrajTpl" class="w-md" type="text" data-i18n-placeholder="verify.trajTplPlaceholder" placeholder="template (可选)">
-          <label class="chk-pill">
-            <input type="checkbox" id="vTrajVerified" checked>
-            <span data-i18n="verify.trajVerifiedOnly">仅已验真</span>
-          </label>
-          <button type="button" class="btn-sec" id="btnTrajPreview" data-i18n="verify.trajBtnPreview">预览轨迹</button>
-        </div>
-        <div class="meta" id="vTrajMeta" data-i18n="verify.trajMetaIdle">只读预览符合脱敏与 NDA 隔离要求的轨迹条目；曲线数字化草案也会显式标注占位相位与来源哈希。</div>
-        <div id="vTrajBody"></div>
-      </div>
-
-      <div class="rf-card cockpit-grid">
-        <div class="bar wf-head">
-          <h4 class="grow"><span data-i18n="verify.causalTitle">因果修复图 (Wilson 95% LCB)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.wilsonLcb" title="95% Wilson 置信下界 (LCB)：用于小样本验证率稳健排序，使 5/5 稳定高于 1/1 并惩罚证伪记录。">?</span></h4>
-          <input id="vCausalSym" class="w-lg" type="text" data-i18n-placeholder="verify.causalSymPlaceholder" placeholder="症状关键词 (可选)">
-          <input id="vCausalTpl" class="w-sm" type="text" data-i18n-placeholder="verify.causalTplPlaceholder" placeholder="template (可选)">
-          <button type="button" class="btn-sec" id="btnCausalLoad" data-i18n="verify.causalBtnLoad">刷新因果图</button>
-        </div>
-        <div class="meta" id="vCausalMeta" data-i18n="verify.causalMetaIdle">按 95% Wilson 置信下界排序（硬排除 NDA 根）；派生统计，非求解器结论。</div>
-        <div id="vCausalChart"></div>
-      </div>
     </section>
 
     <!-- 5: Interactive Provenance Graph Explorer -->
@@ -439,70 +374,14 @@
         <div class="kpi-strip wf-kpi-strip" id="antKpis"></div>
         <div id="antChart"></div>
       </div>
-
-      <div class="grid-2 cockpit-grid">
-        <div class="rf-card">
-          <h4><span data-i18n="dim.title">无量纲跨频段相似缩放 (Dimensionless Analogs)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.dimensionless" title="无量纲跨频段缩放：按电尺寸和介电常数比例推算起始几何尺寸，结果必须经 EM 求解器复核。">?</span></h4>
-          <div class="bar compact-bar">
-            <select id="antDimTpl" class="w-md" aria-label="Dimensionless template">
-              <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
-            </select>
-            <input id="antDimF0" class="w-sm" type="text" value="5.8" data-i18n-placeholder="dim.f0Placeholder" placeholder="目标 f0 GHz">
-            <input id="antDimEr" class="w-sm" type="text" value="3.55" data-i18n-placeholder="dim.erPlaceholder" placeholder="目标 εr">
-            <input id="antDimH" class="w-sm" type="text" value="0.508" data-i18n-placeholder="dim.hPlaceholder" placeholder="目标 h mm (可选)">
-            <label class="chk-pill">
-              <input type="checkbox" id="antDimFake">
-              <span>allow_fake</span>
-            </label>
-            <button type="button" class="btn-primary" id="btnAntDim" data-i18n="dim.btnRun">查询缩放建议</button>
-          </div>
-          <div id="antDimBody"></div>
-        </div>
-
-        <div class="rf-card">
-          <h4 data-i18n="bias.title">多保真系统偏差分布 (Multi-Fidelity Bias)</h4>
-          <div class="bar compact-bar">
-            <select id="antBiasTpl" class="w-lg" aria-label="Fidelity bias template">
-              <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
-            </select>
-            <label class="chk-pill">
-              <input type="checkbox" id="antBiasFake">
-              <span>allow_fake</span>
-            </label>
-            <button type="button" class="btn-primary" id="btnAntBias" data-i18n="bias.btnRun">生成偏差表</button>
-          </div>
-          <div id="antBiasBody"></div>
-        </div>
-      </div>
-
-      <div class="rf-card">
-        <h4><span data-i18n="hg.title">参数联动影响分析 (Parameter Impact)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.paramImpact" title="参数联动影响分析：对比不同基板、频段或求解器分组间的指标中位变化与新触发规则。">?</span></h4>
-        <div class="bar compact-bar">
-          <select id="antHgTpl" class="w-md" aria-label="Hypergraph template">
-            <option value="" data-i18n="common.selectTemplate">选择模板 (template_family)...</option>
-          </select>
-          <input id="antHgFromSub" class="w-sm" type="text" value="ro4350b" data-i18n-placeholder="hg.fromSubPlaceholder" placeholder="源基板 (如 ro4350b)">
-          <input id="antHgToSub" class="w-sm" type="text" value="fr4" data-i18n-placeholder="hg.toSubPlaceholder" placeholder="目标基板 (如 fr4)">
-          <input id="antHgFromBand" class="w-sm" type="text" data-i18n-placeholder="hg.fromBandPlaceholder" placeholder="源频段 (可选)">
-          <input id="antHgToBand" class="w-sm" type="text" data-i18n-placeholder="hg.toBandPlaceholder" placeholder="目标频段 (可选)">
-          <input id="antHgFromSolver" class="w-sm" type="text" data-i18n-placeholder="hg.fromSolverPlaceholder" placeholder="源求解器 (可选)">
-          <input id="antHgToSolver" class="w-sm" type="text" data-i18n-placeholder="hg.toSolverPlaceholder" placeholder="目标求解器 (可选)">
-          <label class="chk-pill">
-            <input type="checkbox" id="antHgFake">
-            <span>allow_fake</span>
-          </label>
-          <button type="button" class="btn-primary" id="btnAntHg" data-i18n="hg.btnRun">评估影响</button>
-        </div>
-        <div id="antHgBody"></div>
-      </div>
     </section>
 
-    <!-- 7: RF Analysis Suite (Loop Bench v6.2) -->
+    <!-- 6: RF Analysis Suite -->
     <section class="pane" id="pane-lab">
       <div class="concept-bar">
         <span class="c-badge accent">L</span>
         <div class="c-text">
-          <strong data-i18n="lab.conceptTitle">射频分析工具集 (RF Analysis · 0.12.0)：</strong>
+          <strong data-i18n="lab.conceptTitle">射频分析工具集 (RF Analysis · 0.13.0)：</strong>
           <span data-i18n="lab.conceptBody">整合检索打分拆解、手绘草图搜设计、求解器收敛汇总、模型自检与 9 项模块开关矩阵。所有派生分析均标注出处，不代表求解器仿真结果。</span>
         </div>
       </div>
@@ -538,53 +417,6 @@
         </div>
       </div>
 
-      <div class="grid-2 cockpit-grid">
-        <div class="rf-card">
-          <h4><span data-i18n="lab.secRadar">常见失败模式汇总 (Failure Patterns)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.failurePatterns" title="常见失败模式汇总：把历史失败运行按症状归类（如回波差、不收敛），提示高频风险。">?</span></h4>
-          <div id="labRadarBody"></div>
-        </div>
-
-        <div class="rf-card">
-          <h4 data-i18n="lab.secGap">历史数据盲区分析 (Coverage Gaps)</h4>
-          <div id="labGapBody"></div>
-        </div>
-      </div>
-
-      <div class="rf-card cockpit-grid">
-        <div class="bar wf-head">
-          <h4 class="grow"><span data-i18n="lab.secLineage">版本演进与假设对比 (Version History &amp; What-If)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.versionHistory" title="版本演进与假设对比：按时间线查看历史版本变化，并用经验雅可比斜率估算小幅改参趋势。">?</span></h4>
-          <input id="labDeltaKey" class="w-md" type="text" value="arm_len_mm" data-i18n-placeholder="lab.deltaKeyPlaceholder" placeholder="参数名 (如 arm_len_mm)">
-          <input id="labDeltaVal" class="w-sm" type="text" value="0.2" data-i18n-placeholder="lab.deltaValPlaceholder" placeholder="Δ 值">
-          <button type="button" class="btn-primary" id="btnLabLineage" data-i18n="lab.btnLineage">刷新时间线</button>
-        </div>
-        <div id="labLineageBody"></div>
-      </div>
-
-      <div class="grid-2 cockpit-grid">
-        <div class="rf-card">
-          <div class="bar wf-head">
-            <h4 class="grow" data-i18n="lab.secDossier">带引文设计摘要 (Cited Dossier)</h4>
-            <button type="button" class="btn-sec" id="btnLabDossier" data-i18n="lab.btnDossier">生成摘要</button>
-          </div>
-          <div id="labDossierBody"></div>
-        </div>
-
-        <div class="rf-card">
-          <h4><span data-i18n="lab.secConflicts">历史记录冲突核对 (Record Conflict Check)</span> <span class="term-tip" tabindex="0" role="note" data-i18n-title="tip.conflictCheck" title="历史记录冲突核对：识别不同时间或不同工况下结论相互矛盾的设计笔记候选。">?</span></h4>
-          <div id="labConflictsBody"></div>
-        </div>
-      </div>
-
-      <div class="rf-card cockpit-grid">
-        <div class="bar wf-head">
-          <h4 class="grow" data-i18n="lab.secPartCompare">器件/板材参数对比 (Part Compare)</h4>
-          <input id="labPartNames" class="w-lg" type="text" data-i18n-placeholder="lab.partNamesPlaceholder" placeholder="逗号分隔名称，如 RO4350B, FR4">
-          <input id="labPartMetrics" class="w-md" type="text" data-i18n-placeholder="lab.partMetricsPlaceholder" placeholder="指标 (可选，如 dk,df)">
-          <button type="button" class="btn-primary" id="btnLabCompareParts" data-i18n="lab.btnPartCompare">对比</button>
-        </div>
-        <div id="labComparePartsBody"></div>
-      </div>
-
       <div class="rf-card cockpit-grid">
         <div class="bar wf-head">
           <h4 class="grow" data-i18n="lab.secConvergence">求解器收敛遥测 (Solver Convergence)</h4>
@@ -604,20 +436,6 @@
           <button type="button" class="btn-sec" id="btnLabModelsDoctor" data-i18n="lab.btnModelsDoctor">刷新自检</button>
         </div>
         <div id="labModelsDoctorBody"></div>
-      </div>
-
-      <div class="rf-card cockpit-grid">
-        <details id="labManifestDetails" class="lab-manifest-details">
-          <summary class="lab-manifest-summary">
-            <span data-i18n="lab.secManifest">编排器能力清单 (Orchestrator Manifest)</span>
-          </summary>
-          <div class="bar compact-bar lab-manifest-bar">
-            <span class="meta grow" data-i18n="lab.manifestHint">按需读取 /api/manifest（包含版本、特性计数与 MCP 工具清单）。</span>
-            <button type="button" class="btn-sec" id="btnLabManifest" data-i18n="lab.btnManifestLoad">加载 / 刷新</button>
-            <button type="button" class="btn-sec" id="btnLabManifestCopy" data-i18n="lab.btnManifestCopy">复制 JSON</button>
-          </div>
-          <div id="labManifestBody"></div>
-        </details>
       </div>
 
       <div class="rf-card cockpit-grid">

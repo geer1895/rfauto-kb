@@ -12,21 +12,150 @@ import math
 import random
 import re
 import statistics
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import design_kb
-from design_kb.acceleration import (
-    _ellipsoid_volume_vs_box,
-    _invert_spd,
-    _mahalanobis_distance,
-    _quantile,
-    _regularized_covariance,
-)
 from design_kb.connectors.rfauto_common import redact
 from design_kb.priors import _metric_value_for_leakage, derive_prior_bounds, outcome_points_pack
 from design_kb.store import Store
+
+
+def _quantile(sorted_vals: list[float], q: float) -> float:
+    if not sorted_vals:
+        raise ValueError("empty sequence")
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = max(0.0, min(1.0, q)) * (len(sorted_vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def _cholesky_lower(cov: Sequence[Sequence[float]], *, max_tries: int = 6) -> list[list[float]]:
+    d = len(cov)
+    jitter = 0.0
+    for attempt in range(max_tries):
+        low = [[0.0] * d for _ in range(d)]
+        ok = True
+        for i in range(d):
+            for j in range(i + 1):
+                acc = float(cov[i][j]) + (jitter if i == j else 0.0)
+                for k in range(j):
+                    acc -= low[i][k] * low[j][k]
+                if i == j:
+                    if acc <= 0.0 or not math.isfinite(acc):
+                        ok = False
+                        break
+                    low[i][j] = math.sqrt(acc)
+                else:
+                    low[i][j] = acc / low[j][j]
+            if not ok:
+                break
+        if ok:
+            return low
+        jitter = 1e-8 if jitter == 0.0 else jitter * 10.0 * (attempt + 1)
+    raise ValueError("covariance matrix is not positive definite")
+
+
+def _regularized_covariance(
+    rows: Sequence[Sequence[float]],
+    *,
+    shrinkage: float = 0.15,
+    ridge: float = 1e-6,
+) -> tuple[list[float], list[float], list[list[float]]]:
+    n = len(rows)
+    if n == 0:
+        raise ValueError("cannot compute covariance of empty data")
+    d = len(rows[0])
+    mu = [sum(float(r[j]) for r in rows) / n for j in range(d)]
+    denom = float(max(n - 1, 1))
+    sample = [[0.0] * d for _ in range(d)]
+    for r in rows:
+        centered = [float(r[j]) - mu[j] for j in range(d)]
+        for i in range(d):
+            ci = centered[i]
+            for j in range(i, d):
+                sample[i][j] += ci * centered[j]
+    cov = [[0.0] * d for _ in range(d)]
+    keep = 1.0 - shrinkage
+    for i in range(d):
+        for j in range(i, d):
+            s_ij = sample[i][j] / denom
+            if i == j:
+                cov[i][i] = max(shrinkage * s_ij + keep * s_ij + ridge, ridge)
+            else:
+                val = keep * s_ij
+                cov[i][j] = val
+                cov[j][i] = val
+    stds = [math.sqrt(max(cov[i][i], 0.0)) for i in range(d)]
+    return mu, stds, cov
+
+
+def _invert_spd(cov: Sequence[Sequence[float]]) -> list[list[float]]:
+    d = len(cov)
+    low = _cholesky_lower(cov)
+    inv = [[0.0] * d for _ in range(d)]
+    for col in range(d):
+        y = [0.0] * d
+        for i in range(d):
+            acc = 1.0 if i == col else 0.0
+            for k in range(i):
+                acc -= low[i][k] * y[k]
+            y[i] = acc / low[i][i]
+        x = [0.0] * d
+        for i in range(d - 1, -1, -1):
+            acc = y[i]
+            for k in range(i + 1, d):
+                acc -= low[k][i] * x[k]
+            x[i] = acc / low[i][i]
+        for i in range(d):
+            inv[i][col] = x[i]
+    for i in range(d):
+        for j in range(i + 1, d):
+            avg = 0.5 * (inv[i][j] + inv[j][i])
+            inv[i][j] = avg
+            inv[j][i] = avg
+    return inv
+
+
+def _mahalanobis_distance(
+    x: Sequence[float],
+    mu: Sequence[float],
+    cov_inv: Sequence[Sequence[float]],
+) -> float:
+    d = len(mu)
+    diff = [float(x[i]) - float(mu[i]) for i in range(d)]
+    quad = 0.0
+    for i in range(d):
+        row = cov_inv[i]
+        quad += diff[i] * sum(float(row[j]) * diff[j] for j in range(d))
+    return math.sqrt(max(0.0, quad))
+
+
+def _ellipsoid_volume_vs_box(
+    cov: Sequence[Sequence[float]],
+    radius: float,
+    box_spans: Sequence[float],
+) -> float | None:
+    d = len(cov)
+    if d == 0 or len(box_spans) != d:
+        return None
+    box_vol = 1.0
+    for sp in box_spans:
+        if sp <= 0.0:
+            return None
+        box_vol *= sp
+    low = _cholesky_lower(cov)
+    det = 1.0
+    for i in range(d):
+        det *= low[i][i]
+    ball_vol = (math.pi ** (d / 2.0)) / math.gamma(d / 2.0 + 1.0)
+    ell_vol = abs(det) * ball_vol * (max(radius, 0.0) ** d)
+    return min(ell_vol / box_vol, 1.0)
 
 _LOCAL_PATH = re.compile(r"[A-Za-z]:[\\/]")
 

@@ -5,7 +5,6 @@ import { initGuide, isGuideOpen, renderGlossary, renderGuide } from './guide.js'
 import { applyDomTranslations, getLang, setLang, t } from './i18n.js';
 import { clearEl, loadPref, makeEl, savePref, state } from './state.js';
 import { initAntennaView } from './view_antenna.js';
-import { initCaseView } from './view_case.js';
 import { initChartsView } from './view_charts.js';
 import { initDesignView } from './view_design.js';
 import { initGraphView } from './view_graph.js';
@@ -13,11 +12,10 @@ import { initLabView } from './view_lab.js';
 import { initSearchView } from './view_search.js';
 import { initVerifyView } from './view_verify.js';
 
-const TAB_ORDER = ['search', 'case', 'design', 'charts', 'verify', 'graph', 'antenna', 'lab'];
+const TAB_ORDER = ['search', 'design', 'charts', 'verify', 'graph', 'antenna', 'lab'];
 
 let chartsCtrl = null;
 let searchCtrl = null;
-let caseCtrl = null;
 let verifyCtrl = null;
 let graphCtrl = null;
 let antennaCtrl = null;
@@ -74,7 +72,6 @@ function applyLanguage(lang) {
   updateStatusText();
   renderGlossary();
   if (isGuideOpen()) renderGuide();
-  if (caseCtrl) caseCtrl.rerender();
   if (chartsCtrl) chartsCtrl.redrawChartsForTheme();
   if (graphCtrl) graphCtrl.rerender();
   if (antennaCtrl) antennaCtrl.rerender();
@@ -146,8 +143,9 @@ function initCommandPalette() {
         label: tpl,
         sub: t('cmd.tplGroup'),
         action: () => {
-          switchTab('case');
-          if (caseCtrl) caseCtrl.loadCase(tpl);
+          switchTab('design');
+          const el = document.getElementById('pTpl');
+          if (el) el.value = tpl;
         },
       }));
 
@@ -204,7 +202,7 @@ function initCommandPalette() {
 }
 
 function populateTemplateSelects(templates) {
-  for (const id of ['caseTpl', 'pTpl', 'paTpl', 'antDimTpl', 'antBiasTpl', 'antHgTpl', 'labTpl']) {
+  for (const id of ['pTpl', 'paTpl', 'labTpl']) {
     const sel = document.getElementById(id);
     if (!sel) continue;
     while (sel.options.length > 1) sel.remove(1);
@@ -230,7 +228,7 @@ async function loadInitialStatus() {
   updateStatusText();
 
   if (state.templates.length) {
-    for (const id of ['caseTpl', 'pTpl', 'paTpl', 'antDimTpl', 'antBiasTpl', 'antHgTpl', 'labTpl']) {
+    for (const id of ['pTpl', 'paTpl', 'labTpl']) {
       const el = document.getElementById(id);
       if (el) el.value = state.templates[0];
     }
@@ -245,7 +243,6 @@ function bootstrap() {
   const savedLang = loadPref('dkb-lang', getLang());
 
   searchCtrl = initSearchView({ openAsset });
-  caseCtrl = initCaseView({ openAsset, verifyCitations });
   initDesignView({ openAsset, verifyCitations });
   chartsCtrl = initChartsView({ openAsset });
   verifyCtrl = initVerifyView({ openAsset });
@@ -259,10 +256,11 @@ function bootstrap() {
     if (qEl) qEl.value = 'isolation resistor';
     if (searchCtrl) searchCtrl.doSearch();
   }
-  function runSampleCase() {
-    switchTab('case');
-    const tpl = state.templates[0] || 'wilkinson_power_divider';
-    if (caseCtrl) caseCtrl.loadCase(tpl);
+  function runSampleDesign() {
+    switchTab('design');
+    const tpl = state.templates[0] || '';
+    const el = document.getElementById('pTpl');
+    if (el && tpl) el.value = tpl;
   }
   function runSampleCurves() {
     switchTab('charts');
@@ -311,14 +309,14 @@ function bootstrap() {
   }
 
   document.getElementById('qsTrySearch')?.addEventListener('click', runSampleSearch);
-  document.getElementById('qsTryCase')?.addEventListener('click', runSampleCase);
+  document.getElementById('qsTryDesign')?.addEventListener('click', runSampleDesign);
   document.getElementById('qsTryCurves')?.addEventListener('click', runSampleCurves);
   document.getElementById('qsTryGraph')?.addEventListener('click', () => switchTab('graph'));
 
   initGuide({
     switchTab,
     trySearch: runSampleSearch,
-    tryCase: runSampleCase,
+    tryDesign: runSampleDesign,
     tryCurves: runSampleCurves,
     tryGraph: () => switchTab('graph'),
     tryLab: () => switchTab('lab'),

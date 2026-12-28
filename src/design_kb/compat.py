@@ -355,18 +355,10 @@ def _probe_local_model_dir(spec: str, *, kind: str, onnx_available: bool, provid
         "active_providers": [],
         "error": None,
     }
-    if kind == "vector_encoder":
-        info["supports_sparse"] = None
-        info["supports_colbert"] = None
-        info["token_embedding_space"] = None
-
     if not cleaned:
         return info
     if kind == "vector_encoder" and info["is_hashing"]:
         info["exists"] = True
-        info["supports_sparse"] = False
-        info["supports_colbert"] = False
-        info["token_embedding_space"] = None
         return info
 
     folder = Path(cleaned).expanduser()
@@ -395,9 +387,6 @@ def _probe_local_model_dir(spec: str, *, kind: str, onnx_available: bool, provid
             from .vectors import OnnxEncoder
 
             enc = OnnxEncoder(folder, provider=provider)
-            info["supports_sparse"] = bool(enc.supports_sparse)
-            info["supports_colbert"] = bool(enc.supports_colbert)
-            info["token_embedding_space"] = enc.token_embedding_space
             info["active_providers"] = list(enc.active_providers)
         else:
             from .vectors import OnnxReranker

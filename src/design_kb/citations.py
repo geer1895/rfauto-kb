@@ -86,7 +86,12 @@ def _flatten_fields(value: Any, prefix: str = "") -> list[str]:
     return parts
 
 
-def verify_citations(store: Store, claims: list[dict[str, Any]]) -> dict[str, Any]:
+def verify_citations(
+    store: Store,
+    claims: list[dict[str, Any]],
+    *,
+    include_nda: bool = False,
+) -> dict[str, Any]:
     """Verify answer claims and verbatim quotes against recorded assets in ``store``.
 
     Each item in ``claims`` supports:
@@ -94,7 +99,18 @@ def verify_citations(store: Store, claims: list[dict[str, Any]]) -> dict[str, An
       - ``quote`` (required): verbatim excerpt or field value expected in the asset
       - ``claim`` (optional): human-readable statement supported by the quote
       - ``expected_path`` (optional): expected substring of a linked source file path
+
+    When ``include_nda`` is false (the default), NDA-scoped assets and notes are
+    treated identically to missing assets so no existence or verbatim-quote oracle
+    is exposed.
     """
+    nda_blocked: set[str] = set()
+    blocked_notes: set[str] = set()
+    if not include_nda:
+        from .nda import nda_asset_ids, nda_note_ids
+
+        nda_blocked = nda_asset_ids(store)
+        blocked_notes = nda_note_ids(store, nda_blocked)
     items: list[dict[str, Any]] = []
     verified = 0
     for index, entry in enumerate(claims, start=1):
@@ -128,7 +144,12 @@ def verify_citations(store: Store, claims: list[dict[str, Any]]) -> dict[str, An
             })
             continue
 
-        asset = store.get_asset(asset_id)
+        is_nda = not include_nda and (
+            asset_id[len("note:"):] in blocked_notes
+            if asset_id.startswith("note:")
+            else asset_id in nda_blocked
+        )
+        asset = None if is_nda else store.get_asset(asset_id)
         if asset is None:
             items.append({
                 "index": index,

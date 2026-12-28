@@ -1480,18 +1480,6 @@ def _high_idf_plan(
     return narrow_terms, df_by_term, total_assets
 
 
-def _high_idf_narrow_terms(
-    store: Store,
-    terms: list[str],
-    *,
-    keep_k: int = 6,
-    min_total_assets: int = 2000,
-) -> list[str] | None:
-    """Return high-IDF Stage-1 subset of FTS5 terms when tightening saves substantial scan work."""
-    plan = _high_idf_plan(store, terms, keep_k=keep_k, min_total_assets=min_total_assets)
-    return plan[0] if plan is not None else None
-
-
 def _doc_token_sets(row: Any) -> tuple[set[str], set[str]]:
     """Build ``(tokens, porter_stems)`` across title, body (+ context_preamble), and tags."""
     title_toks = tokenize(row["title"] or "")
@@ -1907,16 +1895,6 @@ def _fold_keys(
     if prefix_key is not None:
         keys.append(prefix_key)
     return tuple(keys)
-
-
-def _fold_key(
-    asset_id: str,
-    texts_map: dict[str, tuple[str, str, str, str]],
-    clusters: dict[str, str],
-) -> tuple[str, str] | None:
-    """Primary dedupe key for ``asset_id`` (copy cluster first, else long-passage head)."""
-    keys = _fold_keys(asset_id, texts_map, clusters)
-    return keys[0] if keys else None
 
 
 def _mark_copies(store: Store, hits: list[dict[str, Any]], clusters: dict[str, str]) -> list[dict[str, Any]]:
@@ -2514,8 +2492,6 @@ def _hybrid_search_impl(
     mode: str = "auto",
     expand: bool = True,
     extra_synonyms: tuple[SynonymGroup, ...] = (),
-    use_sparse: bool = False,
-    use_colbert: bool = False,
     sibling_drilldown: bool = True,
     _xray: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -2737,9 +2713,8 @@ def _hybrid_search_impl(
             })
         return hits, len(ranked)
 
-    # Hybrid: deduplicate cloned passages, combine word + vector (+ optional alias / sparse recall)
+    # Hybrid: deduplicate cloned passages, combine word + vector (+ optional alias)
     # by coverage-squared RRF, then optionally rescore an adaptive candidate pool.
-    using_colbert = False
     effective_reranker: Reranker | None = reranker
 
     pool = max(need * 2, 60)
@@ -2785,8 +2760,6 @@ def _hybrid_search_impl(
         if _xray is not None:
             stages_ms["alias_ms"] = round((time.perf_counter() - t_a) * 1000.0, 3)
 
-    sparse_ranked: list[tuple[str, float]] = []
-
     struct_ranked: list[tuple[str, float]] = []
     if rf_constraints:
         struct_ranked = _structured_rf_rank(
@@ -2797,7 +2770,7 @@ def _hybrid_search_impl(
             exclude_nda=query.exclude_nda,
         )
 
-    if not vec_ranked and not alias_vec and not sparse_ranked and not struct_ranked and effective_reranker is None:
+    if not vec_ranked and not alias_vec and not struct_ranked and effective_reranker is None:
         hits = fold_copies(store, word_hits)[query.offset : query.offset + query.limit]
         if _xray is not None:
             stages_ms["total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 3)
@@ -2843,7 +2816,6 @@ def _hybrid_search_impl(
         + [aid for aid, _sim in vec_ranked]
         + [hit["asset_id"] for hit in alias_hits]
         + [aid for aid, _sim in alias_vec]
-        + ([aid for aid, _sc in sparse_ranked] if sparse_ranked else [])
         + ([aid for aid, _sc in struct_ranked] if struct_ranked else [])
     )
     texts_map = _asset_texts(store, all_ids)
@@ -2853,7 +2825,6 @@ def _hybrid_search_impl(
     vec_dedup = _dedupe_items(vec_ranked, lambda item: item[0], texts_map, clusters)
     awh_dedup = _dedupe_items(alias_hits, lambda h: h["asset_id"], texts_map, clusters)
     avec_dedup = _dedupe_items(alias_vec, lambda item: item[0], texts_map, clusters)
-    sp_dedup = _dedupe_items(sparse_ranked, lambda item: item[0], texts_map, clusters) if sparse_ranked else []
     st_dedup = _dedupe_items(struct_ranked, lambda item: item[0], texts_map, clusters) if struct_ranked else []
 
     word_by_id = {hit["asset_id"]: hit for hit in wh_dedup}
@@ -2881,9 +2852,6 @@ def _hybrid_search_impl(
         votes[aid] = votes.get(aid, 0.0) + (w_alias_word * (acov ** 2)) / (60 + pos + 1)
     for pos, (aid, _sim) in enumerate(avec_dedup):
         votes[aid] = votes.get(aid, 0.0) + w_alias_vec / (60 + pos + 1)
-    if sp_dedup:
-        for pos, (aid, _sc) in enumerate(sp_dedup):
-            votes[aid] = votes.get(aid, 0.0) + 0.6 / (60 + pos + 1)
     if st_dedup:
         for pos, (aid, sc) in enumerate(st_dedup):
             votes[aid] = votes.get(aid, 0.0) + (1.1 * float(sc)) / (60 + pos + 1)
@@ -3228,7 +3196,6 @@ def _hybrid_search_impl(
         alias_word_rank_map = {h["asset_id"]: idx for idx, h in enumerate(awh_dedup, start=1)}
         alias_vec_rank_map = {aid: idx for idx, (aid, _s) in enumerate(avec_dedup, start=1)}
         struct_rank_map = {aid: idx for idx, (aid, _s) in enumerate(st_dedup, start=1)}
-        sparse_score_map = dict(sp_dedup)
         rrf_map = dict(fused)
         candidates: list[dict[str, Any]] = []
         for rank_idx, (aid, final_s, rr_val) in enumerate(final_order, start=1):
@@ -3246,8 +3213,6 @@ def _hybrid_search_impl(
                 "alias_word_rank": alias_word_rank_map.get(aid),
                 "alias_vec_rank": alias_vec_rank_map.get(aid),
                 "struct_rank": struct_rank_map.get(aid),
-                "sparse_score": sparse_score_map.get(aid),
-                "colbert_score": round(rr_val, 4) if (using_colbert and rr_val is not None) else None,
                 "rrf_score": round(rrf_map.get(aid, 0.0), 6),
                 "rerank_raw": round(rr_val, 6) if rr_val is not None else None,
                 "word_bonus": float(bd.get("word_bonus", 0.0)),
@@ -3268,7 +3233,6 @@ def _hybrid_search_impl(
                 "vec": w_vec,
                 "alias_word": w_alias_word,
                 "alias_vec": w_alias_vec,
-                "sparse": 0.6 if use_sparse else 0.0,
                 "struct": 1.1 if st_dedup else 0.0,
             },
             "expanded_aliases": expanded_terms,
@@ -3290,8 +3254,6 @@ def hybrid_search(
     mode: str = "auto",
     expand: bool = True,
     extra_synonyms: tuple[SynonymGroup, ...] = (),
-    use_sparse: bool = False,
-    use_colbert: bool = False,
     sibling_drilldown: bool = True,
 ) -> tuple[list[dict[str, Any]], int]:
     """Run word, vector, or RRF hybrid search (with optional local reranker) depending on ``mode``."""
@@ -3303,8 +3265,6 @@ def hybrid_search(
         mode=mode,
         expand=expand,
         extra_synonyms=extra_synonyms,
-        use_sparse=use_sparse,
-        use_colbert=use_colbert,
         sibling_drilldown=sibling_drilldown,
     )
 
@@ -3318,8 +3278,6 @@ def explain_search(
     mode: str = "hybrid",
     extra_synonyms: tuple[SynonymGroup, ...] = (),
     expand: bool = True,
-    use_sparse: bool = False,
-    use_colbert: bool = False,
     sibling_drilldown: bool = True,
 ) -> dict[str, Any]:
     """Run search and return ``{"hits", "total", "xray"}`` with stage timings and score breakdown."""
@@ -3332,8 +3290,6 @@ def explain_search(
         mode=mode,
         expand=expand,
         extra_synonyms=extra_synonyms,
-        use_sparse=use_sparse,
-        use_colbert=use_colbert,
         sibling_drilldown=sibling_drilldown,
         _xray=xray,
     )

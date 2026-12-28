@@ -13,8 +13,9 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from design_kb.context import context_pack
+from design_kb.priors import build_prior_spec
 from design_kb.search import SearchQuery, hybrid_search
-from design_kb.service import acceleration_plan, worked_case
 from design_kb.store import Store
 
 ArmName = Literal["bare", "raw_docs", "compact_kb"]
@@ -105,64 +106,78 @@ def _build_raw_context(task: ABTask, store: Store | None, budget: int) -> tuple[
     }
 
 
-def _compact_case_payload(card: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+def _compact_case_payload(pack: dict[str, Any], spec: dict[str, Any], template: str) -> dict[str, Any]:
     """Keep the highest-signal compact fields with explicit source asset ids."""
-    examples = [
-        {
-            "asset_id": item.get("asset_id"),
-            "cost": item.get("cost"),
-            "s11_max_db": item.get("s11_max_db"),
-            "s21_min_db": item.get("s21_min_db"),
-            "params": item.get("params"),
-            "fidelity": item.get("fidelity_tier"),
-        }
-        for item in (card.get("best_examples") or [])[:3]
-    ]
-    rules = [
-        {
-            "asset_id": r.get("asset_id"),
-            "rule_id": r.get("rule_id"),
-            "description": r.get("description"),
-            "formula": r.get("formula"),
-        }
-        for r in (card.get("rules") or [])[:3]
-    ]
-    sensitivities = [
-        {
-            "asset_id": s.get("asset_id"),
-            "param": s.get("param"),
-            "score": s.get("score"),
-        }
-        for s in (card.get("sensitivities") or [])[:5]
-    ]
-    ranges = {
-        name: {
-            "p10": round(float(st["p10"]), 4),
-            "median": round(float(st["median"]), 4),
-            "p90": round(float(st["p90"]), 4),
-        }
-        for name, st in (plan.get("parameter_ranges") or {}).items()
-    }
-    hints = [
-        {"param": h.get("param"), "role": h.get("role"), "relative_importance": h.get("relative_importance")}
-        for h in (plan.get("dimension_hints") or [])[:6]
-    ]
-    citations = [
-        {"asset_id": c.get("asset_id"), "role": c.get("role")}
-        for c in (card.get("citations") or [])[:12]
-        if c.get("asset_id")
-    ]
+    examples: list[dict[str, Any]] = []
+    citations: list[dict[str, Any]] = []
+    seen_cites: set[str] = set()
+
+    def _add_cite(asset_id: Any, role: str) -> None:
+        aid = str(asset_id or "").strip()
+        if aid and aid not in seen_cites:
+            seen_cites.add(aid)
+            citations.append({"asset_id": aid, "role": role})
+
+    for item in (pack.get("points") or pack.get("runs") or [])[:3]:
+        aid = item.get("asset_id")
+        fields = item.get("fields") if isinstance(item.get("fields"), dict) else item
+        examples.append({
+            "asset_id": aid,
+            "cost": fields.get("cost"),
+            "s11_max_db": fields.get("s11_max_db"),
+            "s21_min_db": fields.get("s21_min_db"),
+            "params": fields.get("params"),
+            "fidelity": fields.get("fidelity_tier"),
+        })
+        _add_cite(aid, "example")
+    rules: list[dict[str, Any]] = []
+    for r in (pack.get("rules") or [])[:3]:
+        aid = r.get("asset_id")
+        fields = r.get("fields") if isinstance(r.get("fields"), dict) else r
+        rules.append({
+            "asset_id": aid,
+            "rule_id": fields.get("rule_id"),
+            "description": fields.get("description") or r.get("title"),
+            "formula": fields.get("formula"),
+        })
+        _add_cite(aid, "rule")
+    sensitivities: list[dict[str, Any]] = []
+    for s in (pack.get("sensitivities") or [])[:5]:
+        aid = s.get("asset_id")
+        fields = s.get("fields") if isinstance(s.get("fields"), dict) else s
+        sensitivities.append({
+            "asset_id": aid,
+            "param": fields.get("param") or s.get("title"),
+            "score": fields.get("score"),
+        })
+        _add_cite(aid, "sensitivity")
+    for c in (spec.get("citations") or pack.get("citations") or [])[:12]:
+        if isinstance(c, dict):
+            _add_cite(c.get("asset_id"), str(c.get("role") or "prior_spec"))
+    ranges: dict[str, dict[str, float]] = {}
+    for name, info in (spec.get("pibo_priors") or spec.get("recommended_bounds") or {}).items():
+        if not isinstance(info, dict):
+            continue
+        low = info.get("low")
+        high = info.get("high")
+        mean = info.get("mean") if info.get("mean") is not None else info.get("median")
+        if low is not None and high is not None:
+            ranges[str(name)] = {
+                "p10": round(float(low), 4),
+                "median": round(float(mean if mean is not None else 0.5 * (float(low) + float(high))), 4),
+                "p90": round(float(high), 4),
+            }
     return {
-        "template": plan.get("template") or (card.get("spec") or {}).get("template"),
+        "template": spec.get("template_family") or template,
         "derived": True,
         "not_a_solver_result": True,
         "best_examples": examples,
         "parameter_ranges": ranges,
-        "dimension_hints": hints,
+        "dimension_hints": [],
         "rules": rules,
         "sensitivities": sensitivities,
-        "caution_zones": (plan.get("caution_zones") or [])[:2],
-        "citations": citations,
+        "caution_zones": list((spec.get("warnings") or [])[:2]),
+        "citations": citations[:12],
     }
 
 
@@ -174,20 +189,20 @@ def _build_compact_context(task: ABTask, store: Store | None, budget: int) -> tu
             "truncated": False,
             "context_chars": 0,
         }
-    card = worked_case(
+    query_parts = [task.template.replace("_", " ")]
+    if task.band:
+        query_parts.append(task.band)
+    if task.substrate:
+        query_parts.append(task.substrate)
+    if task.question:
+        query_parts.append(task.question)
+    pack = context_pack(store, " ".join(query_parts))
+    spec = build_prior_spec(
         store,
         task.template,
-        band=task.band or None,
-        substrate=task.substrate or None,
-        max_chars=max(budget, 12_000),
-    )
-    plan = acceleration_plan(
-        store,
-        task.template,
-        band=task.band or None,
         substrate=task.substrate or None,
     )
-    compact = _compact_case_payload(card, plan)
+    compact = _compact_case_payload(pack, spec, task.template)
     text = json.dumps(compact, ensure_ascii=False, indent=1)
     # Trim body fields progressively before ever truncating citations.
     trimmed_body = False
@@ -212,7 +227,7 @@ def _build_compact_context(task: ABTask, store: Store | None, budget: int) -> tu
         if c.get("asset_id") and str(c["asset_id"]) in clipped
     })
     return clipped, {
-        "context_sources": [f"worked_case:{task.template}", f"acceleration_plan:{task.template}"],
+        "context_sources": [f"context_pack:{task.template}", f"prior_spec:{task.template}"],
         "cited_asset_ids": cited_ids,
         "truncated": truncated,
         "context_chars": len(clipped),

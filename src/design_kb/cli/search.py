@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import time
-from collections import defaultdict
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
-from ..formats import FAMILY_ORDER, family_of
+from ..formats import FAMILY_ORDER
 from ..search import SearchQuery, parse_where, rebuild_fts, run_stats
 from .common import (
     EMBED_KINDS,
@@ -105,85 +105,26 @@ def register(app: typer.Typer) -> None:
     @app.command()
     def coverage(
         ctx: typer.Context,
-        root: Annotated[str | None, typer.Argument(help="Root name; default: every root.")] = None,
+        root: Annotated[str | None, typer.Argument(help="Root name; default: every non-NDA root.")] = None,
         json_output: JsonFlag = False,
     ) -> None:
         """How far each kind of file was understood, and which kinds still have no connector."""
+        from ..service import library_coverage
+
         session: Session = ctx.obj
         try:
             store = session.store()
-            if root is None:
-                per_ext: dict[str, dict[str, Any]] = {}
-                for row in store.list_roots():
-                    for ext, stat in store.coverage(row["id"])["per_ext"].items():
-                        merged = per_ext.setdefault(
-                            ext,
-                            {"ext": ext, "count": 0, "max_level": 0, "by_status": {}, "by_level": {}},
-                        )
-                        merged["count"] += stat["count"]
-                        merged["max_level"] = max(merged["max_level"], stat["max_level"])
-                        for key in ("by_status", "by_level"):
-                            for name, count in stat[key].items():
-                                merged[key][name] = merged[key].get(name, 0) + count
-            else:
-                record = store.get_root(root)
-                if record is None:
-                    typer.secho(f"unknown root: {root}", err=True)
-                    known_rows = store.list_roots()
-                    if Path(root).is_dir():
-                        resolved_input = Path(root).resolve()
-                        matched = next(
-                            (r for r in known_rows if r["path"] and Path(r["path"]).resolve() == resolved_input),
-                            None,
-                        )
-                        if matched is not None:
-                            typer.secho(
-                                f"hint: '{root}' is a folder path matching registered root '{matched['name']}'; run: dkb coverage {matched['name']}",
-                                err=True,
-                            )
-                        else:
-                            typer.secho(
-                                f'hint: \'{root}\' is a folder path, not a registered root name; run: dkb root add <name> "{root}" then dkb scan <name>',
-                                err=True,
-                            )
-                    elif known_rows:
-                        names = ", ".join(r["name"] for r in known_rows)
-                        typer.secho(f"hint: registered roots: {names}", err=True)
-                    else:
-                        typer.secho(
-                            "hint: no roots registered yet; run: dkb root add <name> <path>",
-                            err=True,
-                        )
-                    raise typer.Exit(code=1)
-                per_ext = store.coverage(record["id"])["per_ext"]
+            try:
+                cov = library_coverage(store, root=root, include_nda=False)
+            except ValueError as exc:
+                typer.secho(str(exc), err=True)
+                raise typer.Exit(code=1) from exc
         finally:
             session.close()
-        families: dict[str, dict[str, Any]] = {}
-        for ext, stat in per_ext.items():
-            family = family_of(ext)
-            bucket = families.setdefault(
-                family,
-                {"files": 0, "by_level": defaultdict(int), "by_status": defaultdict(int)},
-            )
-            bucket["files"] += stat["count"]
-            for key in ("by_level", "by_status"):
-                for name, count in stat[key].items():
-                    bucket[key][name] += count
+        families = cov["families"]
+        per_ext = cov["per_extension"]
         if json_output:
-            _emit(
-                {
-                    "families": {
-                        name: {
-                            "files": bucket["files"],
-                            "by_level": dict(bucket["by_level"]),
-                            "by_status": dict(bucket["by_status"]),
-                        }
-                        for name, bucket in families.items()
-                    },
-                    "per_extension": per_ext,
-                },
-                True,
-            )
+            _emit({"families": families, "per_extension": per_ext}, True)
             return
         typer.echo(f"{'family':12s} {'files':>8s}  levels (ok files)            status")
         for name in (*FAMILY_ORDER, *(f for f in families if f not in FAMILY_ORDER)):
@@ -272,14 +213,6 @@ def register(app: typer.Typer) -> None:
         explain: Annotated[
             bool,
             typer.Option("--explain", help="Include Retrieval X-Ray stage timings and score breakdown."),
-        ] = False,
-        sparse: Annotated[
-            bool,
-            typer.Option("--sparse", help="Include sparse lexical multi-head retrieval when indexed."),
-        ] = False,
-        colbert: Annotated[
-            bool,
-            typer.Option("--colbert", help="Apply ColBERT MaxSim reranking when supported by the encoder."),
         ] = False,
         attach_lib: Annotated[
             list[Path] | None,
@@ -373,8 +306,6 @@ def register(app: typer.Typer) -> None:
                         mode=mode,
                         expand=use_expand,
                         extra_synonyms=extra_synonyms,
-                        use_sparse=sparse,
-                        use_colbert=colbert,
                     )
                     hits = list(explained.get("hits") or [])
                     total = int(explained.get("total") or 0)
@@ -388,8 +319,6 @@ def register(app: typer.Typer) -> None:
                         mode=mode,
                         expand=use_expand,
                         extra_synonyms=extra_synonyms,
-                        use_sparse=sparse,
-                        use_colbert=colbert,
                     )
                 linked = []
                 if graph and hits:
@@ -857,5 +786,106 @@ def register(app: typer.Typer) -> None:
                     f"{idx:2d}. {hit.get('asset_id')}  violation_db={hit.get('violation_db')}  "
                     f"margin_db={hit.get('margin_db')}  ports={hit.get('n_ports')}"
                 )
+
+    @app.command("eval")
+    def eval_set(
+        ctx: typer.Context,
+        set_file: Annotated[
+            Path | None, typer.Option("--set", help="The evaluation set: a YAML list of cases.")
+        ] = None,
+        k: Annotated[int, typer.Option("--k", help="The expected hit must be among the first k.")] = 5,
+        min_recall: Annotated[
+            float, typer.Option("--min-recall", help="Exit with 1 when recall@k is below this.")
+        ] = 0.9,
+        mode: Annotated[
+            str, typer.Option("--mode", help="Retrieval mode: auto, word, vector, or hybrid.")
+        ] = "auto",
+        encoder: Annotated[
+            str | None, typer.Option("--encoder", help='Override [models].vector_encoder (e.g. "hashing" or a folder).')
+        ] = None,
+        rerank: Annotated[
+            bool, typer.Option("--rerank/--no-rerank", help="Use configured [models].reranker when available.")
+        ] = True,
+        expand: Annotated[
+            bool | None,
+            typer.Option("--expand/--no-expand", help="Use RF bilingual synonym query expansion (default: from config)."),
+        ] = None,
+        diff: Annotated[
+            tuple[Path, Path] | None,
+            typer.Option("--diff", help="Compare two saved --json reports: --diff BASELINE.json CURRENT.json."),
+        ] = None,
+        json_output: JsonFlag = False,
+    ) -> None:
+        """Score a YAML retrieval evaluation set, or diff two saved JSON reports."""
+        if diff is not None:
+            from ..eval import diff_reports
+            from ..textutil import read_text_auto
+
+            try:
+                base_data = json.loads(read_text_auto(diff[0]))
+                curr_data = json.loads(read_text_auto(diff[1]))
+            except (OSError, ValueError) as exc:
+                typer.secho(str(exc), err=True)
+                raise typer.Exit(code=2) from exc
+            compared = diff_reports(base_data, curr_data)
+            if json_output:
+                _emit(compared, True)
+            else:
+                for m in compared["metrics"]:
+                    typer.echo(f"  {m['metric']:30s} {m['before']} -> {m['after']} (delta={m['delta']})")
+                typer.echo(f"  moved={compared['moved']}")
+            if compared["recall_down"]:
+                raise typer.Exit(code=1)
+            return
+
+        if set_file is None:
+            typer.secho("give --set FILE.yaml or --diff BASE.json CURRENT.json", err=True)
+            raise typer.Exit(code=2)
+
+        from ..eval import evaluate, load_cases
+        from ..synonyms import load_library_synonyms
+
+        session: Session = ctx.obj
+        try:
+            cases = load_cases(set_file)
+        except (OSError, ValueError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        try:
+            cfg = session.config()
+            enc = _configured_encoder(cfg, encoder) if mode != "word" else None
+            rr = _configured_reranker(cfg) if (rerank and mode not in ("word", "vector")) else None
+            use_expand = cfg.search.query_expansion if expand is None else expand
+            extra_synonyms = load_library_synonyms(cfg) if use_expand else ()
+            scored = evaluate(
+                session.store(),
+                cases,
+                k=k,
+                encoder=enc,
+                reranker=rr,
+                mode=mode,
+                expand=use_expand,
+                extra_synonyms=extra_synonyms,
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
+        if json_output:
+            _emit({"set": str(set_file), **scored}, True)
+        else:
+            for item in scored["results"]:
+                if item["status"] == "skipped":
+                    typer.echo(f"{item['number']:3d}  skipped  {item['query']}   ({item['reason']})")
+                    continue
+                typer.echo(f"{item['number']:3d}  {item['status']:6s}  rank {item['rank'] or '-'}  {item['query']}")
+            typer.echo(
+                f"recall@{k}={scored['recall_at_k']}  mrr={scored['mrr']}  "
+                f"ndcg@{k}={scored['ndcg_at_k']}  scored={scored['scored']}  skipped={scored['skipped']}"
+            )
+        recall = scored["recall_at_k"]
+        if recall is not None and recall < min_recall:
+            raise typer.Exit(code=1)
 
 

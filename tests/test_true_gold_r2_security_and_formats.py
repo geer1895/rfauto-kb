@@ -189,15 +189,14 @@ def _seed_nda_and_public(tmp_path: Path) -> tuple[Store, dict[str, str]]:
         (pub_ids[0], nda_ids[0], "derived_from", 1.0, "test"),
         (nda_ids[0], pub2_ids[0], "derived_from", 1.0, "test"),
     ])
-    nda_note = add_note(
-        store,
+    nda_note_id = store.add_note(
         "NDA_SECRET_TOKEN note claim",
-        [{"asset_id": nda_ids[0], "quote": "NDA_SECRET_TOKEN HFSS"}],
+        [(nda_ids[0], "NDA_SECRET_TOKEN HFSS")],
         scope_template="nda_secret_tpl",
         origin="person",
     )
     # Link public node to NDA note to verify related_hits excludes NDA notes.
-    store.set_edges([(pub_ids[0], f"note:{nda_note['note_id']}", "supported_by", 1.0, "test")])
+    store.set_edges([(pub_ids[0], f"note:{nda_note_id}", "supported_by", 1.0, "test")])
     store.commit()
     return store, {
         "pub_run": pub_ids[0],
@@ -207,7 +206,7 @@ def _seed_nda_and_public(tmp_path: Path) -> tuple[Store, dict[str, str]]:
         "nda_tpl": nda_ids[1],
         "nda_sens": nda_ids[2],
         "nda_rule": nda_ids[3],
-        "nda_note": nda_note["note_id"],
+        "nda_note": nda_note_id,
     }
 
 
@@ -305,7 +304,7 @@ def test_mcp_lazy_db_and_exact_parity(tmp_path: Path) -> None:
     assert not db_path.exists()
     f_names = {t.name for t in srv_f._tool_manager.list_tools()}
     assert f_names == set(mc.TOOL_META.keys())
-    assert len(f_names) == 23
+    assert len(f_names) == 28
 
 
 def test_schema_v17_migration_drops_all_ghost_tables(tmp_path: Path) -> None:

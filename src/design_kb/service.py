@@ -125,11 +125,27 @@ def group_stats(store: Store, by: str, query: SearchQuery) -> list[dict[str, Any
     return run_stats(store, query, by)
 
 
-def library_coverage(store: Store, root: str | None = None) -> dict[str, Any]:
+def library_coverage(
+    store: Store,
+    root: str | None = None,
+    *,
+    include_nda: bool = False,
+) -> dict[str, Any]:
     """How far each family of files was understood, and what still has no connector."""
+    from .nda import nda_root_names
+
+    def _row_is_nda(row: Any) -> bool:
+        try:
+            return bool(row["nda"])
+        except (KeyError, IndexError, TypeError):
+            return False
+
+    blocked_roots = set() if include_nda else nda_root_names(store)
     per_ext: dict[str, dict[str, Any]] = {}
     if root is None:
         for row in store.list_roots():
+            if str(row["name"]) in blocked_roots or (not include_nda and _row_is_nda(row)):
+                continue
             for ext, stat in store.coverage(row["id"])["per_ext"].items():
                 merged = per_ext.setdefault(
                     ext, {"ext": ext, "count": 0, "max_level": 0, "by_status": {}, "by_level": {}},
@@ -140,9 +156,15 @@ def library_coverage(store: Store, root: str | None = None) -> dict[str, Any]:
                     for name, count in stat[key].items():
                         merged[key][name] = merged[key].get(name, 0) + count
     else:
-        record = store.get_root(root)
+        record = None if root in blocked_roots else store.get_root(root)
+        if record is not None and not include_nda and _row_is_nda(record):
+            record = None
         if record is None:
-            known = [r["name"] for r in store.list_roots()]
+            known = [
+                r["name"]
+                for r in store.list_roots()
+                if str(r["name"]) not in blocked_roots and (include_nda or not _row_is_nda(r))
+            ]
             hint = (
                 f" (registered roots: {', '.join(known)})"
                 if known
@@ -638,28 +660,7 @@ def verify_answer_citations(
     """Verify answer citations and quotes against stored assets and structured fields."""
     from .citations import verify_citations
 
-    if not include_nda and claims:
-        from .nda import nda_asset_ids, nda_note_ids
-
-        nda_blocked = nda_asset_ids(store)
-        blocked_notes = nda_note_ids(store, nda_blocked)
-        sanitized: list[dict[str, Any]] = []
-        for c in claims:
-            if not isinstance(c, dict):
-                sanitized.append(c)
-                continue
-            aid = str(c.get("asset_id") or "")
-            is_nda = (
-                aid[len("note:"):] in blocked_notes
-                if aid.startswith("note:")
-                else aid in nda_blocked
-            )
-            if is_nda:
-                sanitized.append({**c, "asset_id": "__nda_blocked__"})
-            else:
-                sanitized.append(c)
-        claims = sanitized
-    return verify_citations(store, claims)
+    return verify_citations(store, claims, include_nda=include_nda)
 
 
 def prior_bounds(
@@ -1079,8 +1080,12 @@ _ANTENNA_SUMMARY_KEYS = (
     "format",
     "frequency_hz",
     "n_points",
+    "gain_unit",
+    "is_absolute_gain",
     "peak_gain_dbi",
     "peak_relative_db",
+    "main_lobe_theta_deg",
+    "main_lobe_phi_deg",
     "hpbw_e_deg",
     "hpbw_h_deg",
     "front_to_back_db",
@@ -1088,6 +1093,7 @@ _ANTENNA_SUMMARY_KEYS = (
     "xpd_db",
     "derived",
     "not_a_solver_result",
+    "derived_method",
 )
 
 

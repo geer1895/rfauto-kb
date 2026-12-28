@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 EMPTY_LIBRARY_NOTICE = (
-    "Library is empty. Index a real folder with `dkb add <name> <path>` and "
+    "Library is empty. Index a real folder with `dkb root add <name> <path>` and "
     "`dkb scan` (or generate synthetic fixtures explicitly via `dkb demo`)."
 )
 

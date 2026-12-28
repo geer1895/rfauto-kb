@@ -192,11 +192,12 @@ def test_local_include_nda_hints_refusal_and_mcp_fail_closed(tmp_path: Path) -> 
     assert rw_inc.exit_code == 0, rw_inc.output
     assert json.loads(rw_inc.output)["total"] >= 1
 
-    # MCP/service search remains strictly fail-closed (0 NDA leaks; no include_nda flag exposed).
+    # MCP/service search remains strictly fail-closed (0 NDA leaks; never include_nda=True or exposed param).
     mcp_src = (Path(__file__).resolve().parents[1] / "src" / "design_kb" / "mcp_server.py").read_text(
         encoding="utf-8"
     )
-    assert "include_nda" not in mcp_src
+    assert "include_nda=True" not in mcp_src
+    assert "include_nda:" not in mcp_src
     assert "exclude_nda=False" not in mcp_src
     store = Store.open(home / "dkb.sqlite3")
     try:

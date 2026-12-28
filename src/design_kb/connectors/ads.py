@@ -185,18 +185,23 @@ _MSUB_KV_RE = re.compile(r"\b(Er|TanD|H|Cond|T|Hu|Rough)\s*=\s*([+-]?\d+(?:\.\d+
 
 
 def _unit_to_mm(val: float, unit: str) -> float:
-    u = (unit or "mm").lower()
-    if u == "mil":
+    u = (unit or "mm").strip().lower()
+    if u in ("mil", "mils"):
         return val * 0.0254
-    if u == "um":
+    if u in ("inch", "in", "inches"):
+        return val * 25.4
+    if u in ("um", "micron", "microns", "micrometer", "micrometers"):
         return val * 0.001
-    if u == "m":
+    if u in ("cm", "centimeter", "centimeters"):
+        return val * 10.0
+    if u in ("m", "meter", "meters"):
         return val * 1000.0
+    # millimeter / mm
     return val
 
 
 def _parse_subst_xml(text: str) -> dict[str, Any] | None:
-    """Safely parse ADS ``.subst`` XML into normalized ``substrate`` metadata."""
+    """Safely parse Keysight ADS ``.subst`` XML into normalized ``substrate`` metadata."""
     import xml.etree.ElementTree as ET
 
     if "<" not in text:
@@ -205,6 +210,35 @@ def _parse_subst_xml(text: str) -> dict[str, Any] | None:
         root = ET.fromstring(text)
     except ET.ParseError:
         return None
+
+    # Build lookup map from <materials><material name="..." er="..." tand="..."/>
+    materials_map: dict[str, dict[str, float]] = {}
+    for elem in root.iter():
+        tag = elem.tag.split("}")[-1].lower()
+        if tag != "material":
+            continue
+        attrib = {k.lower(): v for k, v in elem.attrib.items()}
+        mat_name = str(attrib.get("name") or "").strip()
+        if not mat_name:
+            continue
+        props: dict[str, float] = {}
+        for ek in ("er", "permittivity", "er_real", "epsr"):
+            if ek in attrib:
+                try:
+                    props["er"] = float(attrib[ek])
+                    break
+                except ValueError:
+                    pass
+        for tk in ("tand", "tan_delta", "loss", "losstangent"):
+            if tk in attrib:
+                try:
+                    props["tan_delta"] = float(attrib[tk])
+                    break
+                except ValueError:
+                    pass
+        if props:
+            materials_map[mat_name.casefold()] = props
+
     er_val: float | None = None
     tan_d_val: float | None = None
     h_mm_val: float | None = None
@@ -212,30 +246,68 @@ def _parse_subst_xml(text: str) -> dict[str, Any] | None:
     for elem in root.iter():
         tag = elem.tag.split("}")[-1].lower()
         attrib = {k.lower(): v for k, v in elem.attrib.items()}
-        if tag in ("substrate", "dielectric", "material", "layer"):
+        if tag in ("substrate", "dielectric", "material", "layer", "interface"):
             layer_info: dict[str, Any] = {"tag": tag}
-            for k in ("name", "materialname", "er", "permittivity", "tand", "loss", "thickness", "thickness_unit"):
+            for k in (
+                "name",
+                "materialname",
+                "er",
+                "permittivity",
+                "tand",
+                "loss",
+                "thickness",
+                "thickness_unit",
+                "thick",
+                "thickunit",
+            ):
                 if k in attrib:
                     layer_info[k] = attrib[k]
-            for ek in ("er", "permittivity"):
-                if er_val is None and ek in attrib:
+            mat_ref = str(attrib.get("materialname") or attrib.get("name") or "").strip().casefold()
+            mat_props = materials_map.get(mat_ref, {})
+            for ek in ("er", "permittivity", "er_real", "epsr"):
+                if ek in attrib:
                     try:
-                        er_val = float(attrib[ek])
+                        val = float(attrib[ek])
+                        if er_val is None:
+                            er_val = val
+                        break
                     except ValueError:
                         pass
+            if er_val is None and "er" in mat_props:
+                er_val = mat_props["er"]
             for tk in ("tand", "tan_delta", "loss", "losstangent"):
-                if tan_d_val is None and tk in attrib:
+                if tk in attrib:
                     try:
-                        tan_d_val = float(attrib[tk])
+                        val = float(attrib[tk])
+                        if tan_d_val is None:
+                            tan_d_val = val
+                        break
                     except ValueError:
                         pass
-            if h_mm_val is None and "thickness" in attrib:
+            if tan_d_val is None and "tan_delta" in mat_props:
+                tan_d_val = mat_props["tan_delta"]
+            raw_thick = attrib.get("thick") if "thick" in attrib else attrib.get("thickness")
+            raw_unit = attrib.get("thickunit") if "thickunit" in attrib else attrib.get("thickness_unit", "mm")
+            if raw_thick is not None:
                 try:
-                    h_mm_val = _unit_to_mm(float(attrib["thickness"]), attrib.get("thickness_unit", "mm"))
+                    t_mm = _unit_to_mm(float(raw_thick), raw_unit)
+                    layer_info["h_mm"] = round(t_mm, 9)
+                    if h_mm_val is None and tag in ("substrate", "dielectric", "material"):
+                        h_mm_val = t_mm
                 except ValueError:
                     pass
+            if "er" in mat_props and "er" not in layer_info:
+                layer_info["er"] = mat_props["er"]
+            if "tan_delta" in mat_props and "tand" not in layer_info:
+                layer_info["tand"] = mat_props["tan_delta"]
             if len(layer_info) > 1 and len(layers) < MAX_ITEMS:
                 layers.append(layer_info)
+    # Fallback thickness from any layer if no substrate/dielectric tag carried thick.
+    if h_mm_val is None:
+        for lyr in layers:
+            if isinstance(lyr.get("h_mm"), (int, float)):
+                h_mm_val = float(lyr["h_mm"])
+                break
     out = _compact({
         "format": "ADS substrate (XML)",
         "parse_depth": "full_text",

@@ -352,12 +352,12 @@ test('i18n includes Loop Bench v6.2 keys and updated 31-feature copy in both zh 
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
   }
-  assert.match(DICT.zh['guide.title'], /v6\.2/);
-  assert.match(DICT.en['guide.title'], /v6\.2/);
-  assert.match(DICT.zh['lab.conceptTitle'], /v6\.2/);
-  assert.match(DICT.en['lab.conceptTitle'], /v6\.2/);
-  assert.match(DICT.zh['lab.secFeatures'], /30/);
-  assert.match(DICT.en['lab.secFeatures'], /30/);
+  assert.match(DICT.zh['guide.title'], /0\.13\.0/);
+  assert.match(DICT.en['guide.title'], /0\.13\.0/);
+  assert.match(DICT.zh['lab.conceptTitle'], /0\.13\.0/);
+  assert.match(DICT.en['lab.conceptTitle'], /0\.13\.0/);
+  assert.match(DICT.zh['lab.secFeatures'], /\b9\b/);
+  assert.match(DICT.en['lab.secFeatures'], /\b9\b/);
   assert.match(DICT.en['curves.hygieneNorm'], /σ/);
 });
 
@@ -414,4 +414,40 @@ test('modal dialogs enforce :not([open]) guard and backdrop close/stopPropagatio
   assert.equal(js.includes('getBoundingClientRect()'), true);
   assert.equal(js.includes('e.stopPropagation()'), true);
   assert.match(js, /wireModalDialog\(document\.getElementById\('gloss'\),\s*document\.getElementById\('glossClose'\)\)/);
+});
+
+test('static JS contract: zero dead api.* calls or removed /api/* routes', () => {
+  const staticDir = new URL('../../src/design_kb/web_static/', import.meta.url);
+  const serverPy = fs.readFileSync(new URL('../../src/design_kb/web/server.py', import.meta.url), 'utf8');
+  const apiJs = fs.readFileSync(new URL('./api.js', staticDir), 'utf8');
+
+  const definedMethods = new Set();
+  for (const m of apiJs.matchAll(/^\s*([A-Za-z_]\w*)\s*:\s*(?:\(|async)/gm)) {
+    definedMethods.add(m[1]);
+  }
+  const serverRoutes = new Set();
+  for (const m of serverPy.matchAll(/(?:path|parsed\.path)\s*[!=]=\s*["'](\/api\/[^"']+)["']/g)) {
+    serverRoutes.add(m[1]);
+  }
+  for (const m of serverPy.matchAll(/path\.startswith\(["'](\/api\/[^"']+)["']\)/g)) {
+    serverRoutes.add(m[1]);
+  }
+  const isRouteServed = (url) => {
+    const clean = url.split('?')[0];
+    for (const r of serverRoutes) {
+      if (clean === r || (r.endsWith('/') && clean.startsWith(r))) return true;
+    }
+    return false;
+  };
+
+  assert.equal(fs.existsSync(new URL('./view_case.js', staticDir)), false, 'dead view_case.js must stay removed');
+  for (const file of fs.readdirSync(staticDir).filter((f) => f.endsWith('.js'))) {
+    const src = fs.readFileSync(new URL(`./${file}`, staticDir), 'utf8');
+    for (const m of src.matchAll(/\bapi\.([A-Za-z_]\w*)\s*\(/g)) {
+      assert.equal(definedMethods.has(m[1]), true, `${file} calls missing api.${m[1]}()`);
+    }
+    for (const m of src.matchAll(/['"`](\/api\/[A-Za-z0-9_/-]+)/g)) {
+      assert.equal(isRouteServed(m[1]), true, `${file} calls unserved route ${m[1]}`);
+    }
+  }
 });

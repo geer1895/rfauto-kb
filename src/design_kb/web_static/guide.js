@@ -20,9 +20,9 @@ function stepSpecs() {
     {
       titleKey: 'guide.s2Title',
       bodyKey: 'guide.s2Body',
-      tab: 'case',
-      target: '#pane-case .toolbar-card',
-      tryAction: () => callbacks.tryCase?.(),
+      tab: 'design',
+      target: '#pane-design .sub-tabs',
+      tryAction: () => callbacks.tryDesign?.(),
     },
     {
       titleKey: 'guide.s3Title',
