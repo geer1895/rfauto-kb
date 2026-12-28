@@ -366,10 +366,10 @@ def _assert_no_nda_leak(payload: Any) -> None:
 
 
 def test_version_schema_deps_and_no_banned_flat_paths() -> None:
-    assert __version__ == "0.15.0"
+    assert __version__ == "0.15.1"
     assert SCHEMA_VERSION == 17
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.15.0"
+    assert parsed["project"]["version"] == "0.15.1"
     assert len(parsed["project"]["dependencies"]) == 2
     eps = parsed["project"]["entry-points"]["design_kb.analyzers"]
     expected = {
@@ -760,5 +760,237 @@ def test_sql_limit_nda_shadowing_regression(tmp_path: Path) -> None:
         wc = build_worked_case(store, "wilkinson_power_divider")
         assert any(r["asset_id"] == "zzz_pub_rule" for r in wc["rules"])
         _assert_no_nda_leak(wc)
+    finally:
+        store.close()
+
+
+def test_v0151_adversarial_security_and_math_regressions(tmp_path: Path) -> None:
+    """Cover Windows extended-length NDA paths, SVG DoS/BOM, NaN/Inf/bool, and consistency fixes."""
+    from design_kb.analyzers.datasheet_compare import compare_digitized_curve
+    from design_kb.analyzers.dimensionless import (
+        hammerstad_jensen_z0,
+        kirschning_jansen_eps_eff,
+    )
+    from design_kb.analyzers.plot_digitizer import (
+        _reject_nda_path,
+        export_mag_phase_touchstone,
+        search_by_digitized_plot,
+    )
+    from design_kb.nda import is_path_under, normalize_fs_path, reject_file_uri
+
+    home, pub_dir, nda_dir, store = _seed_mixed_library(tmp_path)
+    try:
+        nda_svg = nda_dir / _NDA_SVG_NAME
+        # 1. Windows extended-length & file:// NDA path bypasses (read + write)
+        for bad_path in (
+            f"\\\\?\\{nda_svg.resolve()}",
+            f"//?/{nda_svg.resolve().as_posix()}",
+            f"\\\\.\\{nda_svg.resolve()}",
+            f"file:///{nda_svg.resolve().as_posix()}",
+        ):
+            with pytest.raises(ValueError):
+                _reject_nda_path(store, bad_path)
+
+        drive_str = str(nda_svg.resolve())
+        if len(drive_str) >= 3 and drive_str[1] == ":":
+            drive_let = drive_str[0]
+            rel_tail = drive_str[3:]
+            rel_posix = rel_tail.replace("\\", "/")
+            unc_candidates = [
+                f"\\\\?\\UNC\\localhost\\{drive_let}$\\{rel_tail}",
+                f"\\\\localhost\\{drive_let}$\\{rel_tail}",
+                f"\\\\127.0.0.1\\{drive_let}$\\{rel_tail}",
+                f"//localhost/{drive_let}$/{rel_posix}",
+                f"//127.0.0.1/{drive_let}$/{rel_posix}",
+            ]
+            for unc_path in unc_candidates:
+                assert is_path_under(unc_path, nda_dir), f"expected UNC under nda: {unc_path}"
+                with pytest.raises(ValueError, match="NDA-isolated"):
+                    _reject_nda_path(store, unc_path)
+            import os
+
+            comp = os.environ.get("COMPUTERNAME", "").strip()
+            if comp:
+                comp_unc = f"\\\\{comp}\\{drive_let}$\\{rel_tail}"
+                assert is_path_under(comp_unc, nda_dir)
+                with pytest.raises(ValueError, match="NDA-isolated"):
+                    _reject_nda_path(store, comp_unc)
+
+        for globalroot in (
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\secret.svg",
+            r"\\.\GLOBALROOT\Device\HarddiskVolume1\secret.svg",
+            "//?/globalroot/Device/HarddiskVolume1/secret.svg",
+        ):
+            with pytest.raises(ValueError, match="GLOBALROOT"):
+                _reject_nda_path(store, globalroot)
+        assert normalize_fs_path(f"\\\\?\\{nda_dir.resolve()}") == normalize_fs_path(nda_dir)
+        with pytest.raises(ValueError, match="file://"):
+            reject_file_uri("file:///etc/passwd")
+
+        # CLI write attempt using \\?\ prefix must be rejected fail-closed
+        runner = CliRunner()
+        ext_out = f"\\\\?\\{(nda_dir / 'ext_pwn.s1p').resolve()}"
+        r_ext_out = runner.invoke(
+            app,
+            [
+                "--home", str(home), "analyze", "run", "plot_digitizer",
+                "--input", str(pub_dir / "pub_curve.svg"),
+                "--f-min", "0", "--f-max", "10", "--y-min", "-40", "--y-max", "0",
+                "--out", ext_out, "--json",
+            ],
+        )
+        assert r_ext_out.exit_code == 1
+        assert not (nda_dir / "ext_pwn.s1p").exists()
+
+        # 2. SVG deep nesting DoS -> clean ValueError (not RecursionError) + UTF-8 BOM + malformed path
+        deep_svg = "<svg xmlns='http://www.w3.org/2000/svg'>" + "<g>" * 200 + "<path d='M 0 0 L 1 1'/>" + "</g>" * 200 + "</svg>"
+        with pytest.raises(ValueError, match="nesting depth"):
+            digitize_svg_plot(deep_svg, f_min_ghz=0.0, f_max_ghz=10.0, y_min_db=-40.0, y_max_db=0.0)
+
+        bom_svg = "\ufeff" + _SYNTH_SVG
+        bom_res = digitize_svg_plot(bom_svg, f_min_ghz=0.0, f_max_ghz=10.0, y_min_db=-40.0, y_max_db=0.0, n_points=5)
+        assert bom_res["extraction_mode"] == "svg_vector_exact"
+
+        malformed_path_svg = (
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>"
+            "<path d='M 0 50 C 10 20 L 100 50'/>"
+            "<polyline points='0,50 100,25'/>"
+            "</svg>"
+        )
+        mp_res = digitize_svg_plot(malformed_path_svg, f_min_ghz=0.0, f_max_ghz=10.0, y_min_db=-40.0, y_max_db=0.0, n_points=5)
+        assert mp_res["n_points"] == 5
+
+        with pytest.raises(ValueError, match="n_points"):
+            digitize_svg_plot(_SYNTH_SVG, f_min_ghz=0.0, f_max_ghz=10.0, y_min_db=-40.0, y_max_db=0.0, n_points=True)  # type: ignore[arg-type]
+
+        # 3. datasheet_compare: tradeoff_matrix == matrix + bool/NaN guard in compare_digitized_curve
+        _insert_asset(
+            store,
+            root_id="r_pub",
+            file_id="f_pub_tm_conflict",
+            rel_path="ds/tm_conflict.md",
+            asset_id="aaa_pub_tm_text",
+            kind="datasheet",
+            title="RO4350T Laminate",
+            text="Part Number: RO4350T\nDk = 3.48",
+            fields={},
+        )
+        _insert_asset(
+            store,
+            root_id="r_pub",
+            file_id="f_pub_tm_field",
+            rel_path="ds/tm_field.md",
+            asset_id="zzz_pub_tm_field",
+            kind="datasheet",
+            title="RO4350T Field Sheet",
+            text="Part Number: RO4350T",
+            fields={"substrate": "RO4350T", "dk": 3.66},
+        )
+        store.conn.commit()
+        dc_tm = compare_parts(store, ["RO4350T"], metrics=["dk"])
+        tm_row = next(item for item in dc_tm["tradeoff_matrix"] if item["part"] == "RO4350T")
+        assert dc_tm["matrix"]["dk"]["RO4350T"]["value"] == 3.66
+        assert tm_row["dk"] == dc_tm["matrix"]["dk"]["RO4350T"]["value"]
+
+        cmp_dig = compare_digitized_curve(
+            store,
+            "RO4350B",
+            {"param": "S11", "freqs_ghz": [True, 2.0, float("nan"), 3.0], "values_db": [float("nan"), -10.0, float("inf"), -20.0]},
+        )
+        json.dumps(cmp_dig, allow_nan=False)
+        assert cmp_dig["digitized_summary"]["f_min_ghz"] == 2.0
+        assert cmp_dig["digitized_summary"]["min_db"] == -20.0
+
+        # 4. Touchstone exports & search_by_digitized_plot reject NaN/Inf/bool/partial 2-port
+        with pytest.raises(ValueError):
+            export_digitized_touchstone(
+                {"freqs_ghz": [1.0, 2.0], "values_db": [-10.0, -12.0]},
+                tmp_path / "bad_s21.s2p",
+                n_ports=2,
+                s21_curve={"freqs_ghz": [1.0, 2.0], "values_db": [float("nan"), -1.0]},
+                check_hygiene=False,
+            )
+        with pytest.raises(ValueError):
+            export_mag_phase_touchstone([1.0, 2.0], [-10.0, -12.0], [0.0, -90.0], tmp_path / "half.s2p", s21_mag_db=[-1.0, -1.0])
+        with pytest.raises(ValueError):
+            export_mag_phase_touchstone([1.0, 2.0], [float("nan"), -12.0], [0.0, -90.0], tmp_path / "nan.s1p")
+        with pytest.raises(ValueError):
+            search_by_digitized_plot(store, {"freqs_ghz": [1.0, 2.0], "values_db": [-10.0, float("inf")]})
+
+        # 5. dimensionless extreme values + invalid target_h_mm / target_w_mm
+        z0_tiny = hammerstad_jensen_z0(1e-200, 3.66)
+        assert math.isfinite(z0_tiny) and z0_tiny > 0.0
+        eps_huge = kirschning_jansen_eps_eff(1.0, 3.66, 1e200, 1e100)
+        assert math.isfinite(eps_huge) and math.isclose(eps_huge, 3.66, rel_tol=1e-6)
+        with pytest.raises(ValueError, match="target_h_mm"):
+            search_buckingham_pi_analogs(store, target_f0_ghz=2.4, target_er=3.66, target_h_mm=-0.5)
+        with pytest.raises(ValueError, match="target_w_mm"):
+            search_buckingham_pi_analogs(store, target_f0_ghz=2.4, target_er=3.66, target_w_mm=float("nan"))
+
+        # 6. worked_case negative slicing, Inf/NaN guard, and solver='fake' filtering
+        _insert_asset(
+            store,
+            root_id="r_pub",
+            file_id="f_fake_solver",
+            rel_path="runs/fake_solver.json",
+            asset_id="pub_fake_solver_0",
+            kind="eval_point",
+            title="Fake solver row",
+            text="fake solver",
+            fields={},
+        )
+        _insert_facet(
+            store,
+            asset_id="pub_fake_solver_0",
+            template="wilkinson_power_divider",
+            run_id="run_fake_only",
+            feasible=0,
+            cost=float("inf"),
+            solver="fake",
+            fidelity_tier="other",
+            real_solver=0,
+            status="FAIL",
+        )
+        store.conn.commit()
+
+        wc_neg = build_worked_case(store, "wilkinson_power_divider", max_examples=-1, max_anti_patterns=-1)
+        assert wc_neg["best_examples"] == []
+        assert wc_neg["anti_patterns"] == []
+        json.dumps(wc_neg, allow_nan=False)
+
+        fr_clean = build_failure_radar(store, template="wilkinson_power_divider", allow_fake=False)
+        assert "pub_fake_solver_0" not in json.dumps(fr_clean)
+        dist_clean = distill_run_logs(store, template="wilkinson_power_divider", allow_fake=False)
+        assert "run_fake_only" not in json.dumps(dist_clean)
+        json.dumps(dist_clean, allow_nan=False)
+
+        # 7. CLI strict JSON & --param / --params-json rejection of NaN/Infinity
+        r_nan_kv = runner.invoke(
+            app,
+            ["--home", str(home), "analyze", "run", "failure_radar", "--mode", "check", "--template", "wilkinson_power_divider", "--param", "arm_len_mm=nan"],
+        )
+        assert r_nan_kv.exit_code == 2
+        r_nan_json = runner.invoke(
+            app,
+            ["--home", str(home), "analyze", "run", "failure_radar", "--params-json", '{"max_clusters": NaN}'],
+        )
+        assert r_nan_json.exit_code == 2
+
+        # 8. MCP dkb_analyze handles BOM inline SVG & empty root path safely
+        store.conn.execute("INSERT OR IGNORE INTO roots (id, name, path, nda, options_json) VALUES ('r_empty', 'empty_nda', '', 1, '{}')")
+        store.conn.commit()
+        store.close()
+        srv_f = build_server(home, profile="full")
+        analyze_fn = {t.name: t for t in srv_f._tool_manager.list_tools()}["dkb_analyze"].fn
+        mcp_bom = analyze_fn(
+            analyzer_id="plot_digitizer",
+            params={"svg_text": bom_svg, "f_min_ghz": 0.0, "f_max_ghz": 10.0, "y_min_db": -40.0, "y_max_db": 0.0, "n_points": 5},
+        )
+        assert mcp_bom["ok"] is True
+        mcp_bool = analyze_fn(
+            analyzer_id="dimensionless",
+            params={"target_f0_ghz": True, "target_er": 3.66},
+        )
+        assert mcp_bool["ok"] is False
     finally:
         store.close()

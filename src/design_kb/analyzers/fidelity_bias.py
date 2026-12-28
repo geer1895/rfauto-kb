@@ -546,12 +546,15 @@ class FidelityBiasAnalyzer:
         template = str(kwargs.get("template") or "").strip()
         if not template:
             raise ValueError("fidelity_bias requires 'template'")
+        raw_max = kwargs.get("max_points", kwargs.get("limit", 5000))
+        if isinstance(raw_max, bool):
+            raise ValueError("max_points must be an integer, not bool")
         return build_fidelity_bias_profile(
             store,
             template,
             allow_fake=bool(kwargs.get("allow_fake", False)),
             include_unverified=bool(kwargs.get("include_unverified", False)),
-            max_points=int(kwargs.get("max_points", kwargs.get("limit", 5000))),
+            max_points=int(raw_max),
         )
 
 

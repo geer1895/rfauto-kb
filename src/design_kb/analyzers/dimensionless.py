@@ -301,10 +301,16 @@ def hammerstad_jensen_eps_eff(u: float, er: float) -> float:
         raise ValueError(f"u=W/h and er must be finite positive numbers, got u={u!r}, er={er!r}")
     if er_val <= 1.0:
         return 1.0
+    if u_val > 1e70:
+        return er_val
+    u_sq = (u_val / 52.0) ** 2
     u4 = u_val**4
+    num = u4 + u_sq
+    if num <= 0.0:
+        return 0.5 * (er_val + 1.0)
     a_u = (
         1.0
-        + (1.0 / 49.0) * math.log((u4 + (u_val / 52.0) ** 2) / (u4 + 0.432))
+        + (1.0 / 49.0) * math.log(num / (u4 + 0.432))
         + (1.0 / 18.7) * math.log(1.0 + (u_val / 18.1) ** 3)
     )
     b_er = 0.564 * ((er_val - 0.9) / (er_val + 3.0)) ** 0.053
@@ -318,8 +324,14 @@ def hammerstad_jensen_z0(u: float, er: float) -> float:
     if u_val is None or er_val is None:
         raise ValueError(f"u=W/h and er must be finite positive numbers, got u={u!r}, er={er!r}")
     eps_eff = hammerstad_jensen_eps_eff(u_val, er_val)
-    f_u = 6.0 + (2.0 * math.pi - 6.0) * math.exp(-((30.666 / u_val) ** 0.7528))
-    z_air = (_ETA0_OHM / (2.0 * math.pi)) * math.log(f_u / u_val + math.sqrt(1.0 + (2.0 / u_val) ** 2))
+    ratio = 30.666 / u_val
+    exp_arg = -(ratio**0.7528) if ratio < 1e10 else -math.inf
+    f_u = 6.0 + (2.0 * math.pi - 6.0) * math.exp(exp_arg)
+    hypot_term = math.hypot(1.0, 2.0 / u_val)
+    log_arg = f_u / u_val + hypot_term
+    if not math.isfinite(log_arg) or log_arg <= 0.0:
+        raise ValueError(f"u={u!r} is out of numeric range for Hammerstad-Jensen Z0")
+    z_air = (_ETA0_OHM / (2.0 * math.pi)) * math.log(log_arg)
     return z_air / math.sqrt(eps_eff)
 
 
@@ -372,17 +384,29 @@ def kirschning_jansen_eps_eff(u: float, er: float, f_ghz: float, h_mm: float) ->
     if er_val <= 1.0:
         return 1.0
     fh = f_val * h_val
+    if not math.isfinite(fh):
+        return er_val
     p1 = (
         0.27488
-        + (0.6315 + 0.525 / ((1.0 + 0.0157 * fh) ** 20)) * u_val
+        + (0.6315 + 0.525 / ((1.0 + 0.0157 * fh) ** 20 if fh < 1e15 else math.inf)) * u_val
         - 0.065683 * math.exp(-max(-50.0, min(50.0, 8.7513 * u_val)))
     )
     p2 = 0.33622 * (1.0 - math.exp(-max(-50.0, min(50.0, 0.03442 * er_val))))
-    arg_inner = min(50.0, (fh / 38.7) ** 4.97)
+    fh_scaled = fh / 38.7
+    arg_inner = min(50.0, fh_scaled**4.97) if fh_scaled < 1e10 else 50.0
     p3 = 0.0363 * math.exp(-min(50.0, 4.6 * u_val)) * (1.0 - math.exp(-arg_inner))
-    arg_p4 = min(50.0, (er_val / 15.916) ** 8)
+    er_scaled = er_val / 15.916
+    arg_p4 = min(50.0, er_scaled**8) if er_scaled < 1e6 else 50.0
     p4 = 1.0 + 2.751 * (1.0 - math.exp(-arg_p4))
-    p_f = max(0.0, p1 * p2 * ((0.1844 + p3 * p4) * fh) ** 1.5763)
+    base_f = (0.1844 + p3 * p4) * fh
+    if not math.isfinite(base_f) or base_f <= 0.0:
+        return eps_0 if base_f <= 0.0 else er_val
+    try:
+        p_f = max(0.0, p1 * p2 * (base_f**1.5763))
+    except OverflowError:
+        return er_val
+    if not math.isfinite(p_f):
+        return er_val
     return er_val - (er_val - eps_0) / (1.0 + p_f)
 
 
@@ -636,13 +660,22 @@ def search_buckingham_pi_analogs(
     target_er_val = _pos_float(target_er)
     if target_f0 is None or target_er_val is None:
         raise ValueError("target_f0_ghz and target_er must be finite positive numbers")
-    target_h_val = _pos_float(target_h_mm) if target_h_mm is not None else None
+    target_h_val: float | None = None
+    if target_h_mm is not None:
+        target_h_val = _pos_float(target_h_mm)
+        if target_h_val is None:
+            raise ValueError("target_h_mm must be a finite positive number when provided")
+    target_w_val: float | None = None
+    if target_w_mm is not None:
+        target_w_val = _pos_float(target_w_mm)
+        if target_w_val is None:
+            raise ValueError("target_w_mm must be a finite positive number when provided")
     target_pi = compute_buckingham_pi_vector(
         {},
         f0_ghz=target_f0,
         er=target_er_val,
         h_mm=target_h_val,
-        w_mm=target_w_mm,
+        w_mm=target_w_val,
         t_um=target_t_um,
     )
     target_lambda_g = float(target_pi["lambda_g_mm"])
@@ -684,8 +717,8 @@ def search_buckingham_pi_analogs(
         "df.params_json != '{}'",
     ]
     if not allow_fake:
-        where_clauses.append("LOWER(COALESCE(df.fidelity_tier, '')) != 'fake'")
-        where_clauses.append("LOWER(COALESCE(df.solver, '')) != 'fake'")
+        where_clauses.append("LOWER(TRIM(COALESCE(df.fidelity_tier, ''))) != 'fake'")
+        where_clauses.append("LOWER(TRIM(COALESCE(df.solver, ''))) != 'fake'")
     sql = (
         "SELECT df.asset_id, df.kind, df.template, df.run_id, df.band, df.substrate, "
         "df.er, df.h_mm, df.f_min_ghz, df.f_max_ghz, df.feasible, df.solver, "
@@ -901,8 +934,8 @@ def search_dimensionless_analogs(
         "df.params_json != '{}'",
     ]
     if not allow_fake:
-        where_clauses.append("LOWER(COALESCE(df.fidelity_tier, '')) != 'fake'")
-        where_clauses.append("LOWER(COALESCE(df.solver, '')) != 'fake'")
+        where_clauses.append("LOWER(TRIM(COALESCE(df.fidelity_tier, ''))) != 'fake'")
+        where_clauses.append("LOWER(TRIM(COALESCE(df.solver, ''))) != 'fake'")
     sql = (
         f"SELECT df.asset_id, df.kind, df.template, df.run_id, df.band, df.substrate, "
         f"df.er, df.h_mm, df.f_min_ghz, df.f_max_ghz, df.feasible, df.solver, "
@@ -1075,6 +1108,13 @@ class DimensionlessAnalyzer:
     summary = "Buckingham-Pi cross-band / cross-substrate analog search with HJ/KJ scaling."
 
     def run(self, store: Store, **kwargs: Any) -> dict[str, Any]:
+        def _opt_float(val: Any, name: str) -> float | None:
+            if val is None:
+                return None
+            if isinstance(val, bool):
+                raise ValueError(f"{name} must be numeric, not bool")
+            return float(val)
+
         target_f0 = kwargs.get("target_f0_ghz")
         if target_f0 is None:
             target_f0 = kwargs.get("f0_ghz")
@@ -1083,6 +1123,9 @@ class DimensionlessAnalyzer:
             target_er = kwargs.get("er")
         if target_f0 is None or target_er is None:
             raise ValueError("dimensionless requires 'target_f0_ghz' and 'target_er'")
+        f0_val = _opt_float(target_f0, "target_f0_ghz")
+        er_val = _opt_float(target_er, "target_er")
+        assert f0_val is not None and er_val is not None
         mode = str(kwargs.get("mode") or "buckingham_pi").strip().lower()
         target_h = kwargs.get("target_h_mm")
         if target_h is None:
@@ -1090,16 +1133,21 @@ class DimensionlessAnalyzer:
         target_w = kwargs.get("target_w_mm")
         if target_w is None:
             target_w = kwargs.get("w_mm")
-        top_k = int(kwargs.get("top_k", kwargs.get("limit", 10)))
+        h_val = _opt_float(target_h, "target_h_mm")
+        w_val = _opt_float(target_w, "target_w_mm")
+        raw_top_k = kwargs.get("top_k", kwargs.get("limit", 10))
+        if isinstance(raw_top_k, bool):
+            raise ValueError("top_k must be an integer, not bool")
+        top_k = int(raw_top_k)
         allow_fake = bool(kwargs.get("allow_fake", False))
         template = kwargs.get("template")
         if mode == "first_order":
             return search_dimensionless_analogs(
                 store,
                 template=template,
-                target_f0_ghz=float(target_f0),
-                target_er=float(target_er),
-                target_h_mm=float(target_h) if target_h is not None else None,
+                target_f0_ghz=f0_val,
+                target_er=er_val,
+                target_h_mm=h_val,
                 top_k=top_k,
                 allow_fake=allow_fake,
             )
@@ -1110,10 +1158,10 @@ class DimensionlessAnalyzer:
         return search_buckingham_pi_analogs(
             store,
             template=template,
-            target_f0_ghz=float(target_f0),
-            target_er=float(target_er),
-            target_h_mm=float(target_h) if target_h is not None else None,
-            target_w_mm=float(target_w) if target_w is not None else None,
+            target_f0_ghz=f0_val,
+            target_er=er_val,
+            target_h_mm=h_val,
+            target_w_mm=w_val,
             top_k=top_k,
             allow_fake=allow_fake,
         )

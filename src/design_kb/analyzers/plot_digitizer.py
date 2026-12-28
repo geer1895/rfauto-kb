@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import colorsys
 import math
-import os
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
@@ -27,8 +26,14 @@ from pathlib import Path
 from typing import Any
 
 from ..contract_bridge import audit_touchstone
+from ..nda import is_path_under, reject_file_uri, resolve_clean_path
 from ..registry import has_library
 from ..store import Store
+
+_MAX_SVG_BYTES = 16 * 1024 * 1024
+_MAX_SVG_DEPTH = 128
+_MAX_SVG_NODES = 100_000
+_MAX_N_POINTS = 100_000
 
 _PATH_TOKEN_RE = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _NUMBER_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -49,22 +54,25 @@ _SUPPORTED_TRACE_COLORS = frozenset({"auto", *_CHROMATIC_COLORS, "dark"})
 _BEZIER_STEPS = 8
 
 
-def _reject_nda_path(store: Store, candidate: Path) -> None:
+def _reject_nda_path(store: Store, candidate: str | Path) -> None:
     """Fail closed if ``candidate`` resolves inside any root marked ``nda = 1``."""
-    resolved = candidate.resolve(strict=False)
-    cand_norm = os.path.normcase(str(resolved))
+    resolved = resolve_clean_path(candidate)
     rows = store.conn.execute("SELECT path FROM roots WHERE nda = 1").fetchall()
     for row in rows:
         root_raw = str(row[0] or "").strip()
         if not root_raw:
             continue
-        root_norm = os.path.normcase(str(Path(root_raw).resolve(strict=False)))
-        try:
-            if os.path.commonpath([root_norm, cand_norm]) == root_norm:
-                raise ValueError("path is inside an NDA-isolated root and cannot be read")
-        except ValueError as exc:
-            if "NDA-isolated" in str(exc):
-                raise
+        if is_path_under(resolved, root_raw):
+            raise ValueError("path is inside an NDA-isolated root and cannot be read")
+
+
+def _finite_real(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite real number, got {value!r}")
+    num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return num
 
 
 def _validate_axes(
@@ -74,12 +82,16 @@ def _validate_axes(
     y_max_db: float,
     n_points: int,
 ) -> None:
-    if not (math.isfinite(f_min_ghz) and math.isfinite(f_max_ghz)) or f_max_ghz <= f_min_ghz:
-        raise ValueError(f"invalid frequency axis range: [{f_min_ghz}, {f_max_ghz}]")
-    if not (math.isfinite(y_min_db) and math.isfinite(y_max_db)) or y_max_db <= y_min_db:
-        raise ValueError(f"invalid dB axis range: [{y_min_db}, {y_max_db}]")
-    if isinstance(n_points, bool) or not isinstance(n_points, int) or n_points < 2:
-        raise ValueError(f"n_points must be >= 2, got {n_points!r}")
+    f_min = _finite_real(f_min_ghz, "f_min_ghz")
+    f_max = _finite_real(f_max_ghz, "f_max_ghz")
+    y_min = _finite_real(y_min_db, "y_min_db")
+    y_max = _finite_real(y_max_db, "y_max_db")
+    if f_max <= f_min:
+        raise ValueError(f"invalid frequency axis range: [{f_min}, {f_max}]")
+    if y_max <= y_min:
+        raise ValueError(f"invalid dB axis range: [{y_min}, {y_max}]")
+    if isinstance(n_points, bool) or not isinstance(n_points, int) or n_points < 2 or n_points > _MAX_N_POINTS:
+        raise ValueError(f"n_points must be an integer in [2, {_MAX_N_POINTS}], got {n_points!r}")
 
 
 def _linspace(lo: float, hi: float, n: int) -> list[float]:
@@ -150,7 +162,10 @@ def _parse_float(raw: str | None) -> float | None:
     m = _NUMBER_RE.search(raw)
     if not m:
         return None
-    val = float(m.group(0))
+    try:
+        val = float(m.group(0))
+    except ValueError:
+        return None
     return val if math.isfinite(val) else None
 
 
@@ -161,12 +176,16 @@ def _parse_transform(attr: str | None) -> tuple[float, float, float, float]:
         return sx, sy, tx, ty
     tm = _TRANSLATE_RE.search(attr)
     if tm:
-        tx = float(tm.group(1))
-        ty = float(tm.group(2)) if tm.group(2) is not None else 0.0
+        cand_tx = float(tm.group(1))
+        cand_ty = float(tm.group(2)) if tm.group(2) is not None else 0.0
+        if math.isfinite(cand_tx) and math.isfinite(cand_ty):
+            tx, ty = cand_tx, cand_ty
     sm = _SCALE_RE.search(attr)
     if sm:
-        sx = float(sm.group(1))
-        sy = float(sm.group(2)) if sm.group(2) is not None else sx
+        cand_sx = float(sm.group(1))
+        cand_sy = float(sm.group(2)) if sm.group(2) is not None else cand_sx
+        if math.isfinite(cand_sx) and math.isfinite(cand_sy):
+            sx, sy = cand_sx, cand_sy
     return sx, sy, tx, ty
 
 
@@ -176,7 +195,8 @@ def _compose_transform(
 ) -> tuple[float, float, float, float]:
     psx, psy, ptx, pty = parent
     csx, csy, ctx, cty = child
-    return psx * csx, psy * csy, ptx + psx * ctx, pty + psy * cty
+    out = (psx * csx, psy * csy, ptx + psx * ctx, pty + psy * cty)
+    return out if all(math.isfinite(v) for v in out) else parent
 
 
 def _apply_transform(
@@ -184,12 +204,23 @@ def _apply_transform(
     xf: tuple[float, float, float, float],
 ) -> list[tuple[float, float]]:
     sx, sy, tx, ty = xf
-    return [(x * sx + tx, y * sy + ty) for x, y in pts]
+    out: list[tuple[float, float]] = []
+    for x, y in pts:
+        nx = x * sx + tx
+        ny = y * sy + ty
+        if math.isfinite(nx) and math.isfinite(ny):
+            out.append((nx, ny))
+    return out
 
 
 def _parse_points_attr(raw: str) -> list[tuple[float, float]]:
     nums = [float(v) for v in _NUMBER_RE.findall(raw)]
-    return [(nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2)]
+    pts: list[tuple[float, float]] = []
+    for i in range(0, len(nums) - 1, 2):
+        px, py = nums[i], nums[i + 1]
+        if math.isfinite(px) and math.isfinite(py):
+            pts.append((px, py))
+    return pts
 
 
 def _sample_cubic_bezier(
@@ -239,6 +270,11 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
     def is_cmd(tok: str) -> bool:
         return len(tok) == 1 and tok.isalpha()
 
+    def has_numbers(count: int) -> bool:
+        if i + count > len(tokens):
+            return False
+        return not any(is_cmd(tokens[i + offset]) for offset in range(count))
+
     def read_num() -> float:
         nonlocal i
         val = float(tokens[i])
@@ -253,9 +289,11 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
             break
 
         if cmd in ("M", "m"):
-            if i + 1 >= len(tokens) or is_cmd(tokens[i]) or is_cmd(tokens[i + 1]):
+            if not has_numbers(2):
                 break
             nx, ny = read_num(), read_num()
+            if not (math.isfinite(nx) and math.isfinite(ny)):
+                break
             if cmd == "m":
                 nx += x
                 ny += y
@@ -267,9 +305,11 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
             prev_cmd = cmd
             cmd = "L" if cmd == "M" else "l"
         elif cmd in ("L", "l"):
-            if i + 1 >= len(tokens) or is_cmd(tokens[i]) or is_cmd(tokens[i + 1]):
+            if not has_numbers(2):
                 break
             nx, ny = read_num(), read_num()
+            if not (math.isfinite(nx) and math.isfinite(ny)):
+                break
             if cmd == "l":
                 nx += x
                 ny += y
@@ -277,27 +317,33 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
             x, y = nx, ny
             prev_cmd = cmd
         elif cmd in ("H", "h"):
-            if i >= len(tokens) or is_cmd(tokens[i]):
+            if not has_numbers(1):
                 break
             nx = read_num()
+            if not math.isfinite(nx):
+                break
             if cmd == "h":
                 nx += x
             cur.append((nx, y))
             x = nx
             prev_cmd = cmd
         elif cmd in ("V", "v"):
-            if i >= len(tokens) or is_cmd(tokens[i]):
+            if not has_numbers(1):
                 break
             ny = read_num()
+            if not math.isfinite(ny):
+                break
             if cmd == "v":
                 ny += y
             cur.append((x, ny))
             y = ny
             prev_cmd = cmd
         elif cmd in ("C", "c"):
-            if i + 5 >= len(tokens):
+            if not has_numbers(6):
                 break
             c1x, c1y, c2x, c2y, nx, ny = (read_num() for _ in range(6))
+            if not all(math.isfinite(v) for v in (c1x, c1y, c2x, c2y, nx, ny)):
+                break
             if cmd == "c":
                 c1x += x
                 c1y += y
@@ -310,9 +356,11 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
             x, y = nx, ny
             prev_cmd = cmd
         elif cmd in ("S", "s"):
-            if i + 3 >= len(tokens):
+            if not has_numbers(4):
                 break
             c2x, c2y, nx, ny = (read_num() for _ in range(4))
+            if not all(math.isfinite(v) for v in (c2x, c2y, nx, ny)):
+                break
             if cmd == "s":
                 c2x += x
                 c2y += y
@@ -328,9 +376,11 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
             x, y = nx, ny
             prev_cmd = cmd
         elif cmd in ("Q", "q"):
-            if i + 3 >= len(tokens):
+            if not has_numbers(4):
                 break
             cx, cy, nx, ny = (read_num() for _ in range(4))
+            if not all(math.isfinite(v) for v in (cx, cy, nx, ny)):
+                break
             if cmd == "q":
                 cx += x
                 cy += y
@@ -341,9 +391,11 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
             x, y = nx, ny
             prev_cmd = cmd
         elif cmd in ("T", "t"):
-            if i + 1 >= len(tokens):
+            if not has_numbers(2):
                 break
             nx, ny = read_num(), read_num()
+            if not (math.isfinite(nx) and math.isfinite(ny)):
+                break
             if cmd == "t":
                 nx += x
                 ny += y
@@ -357,9 +409,11 @@ def _parse_svg_path(d: str) -> list[list[tuple[float, float]]]:
             x, y = nx, ny
             prev_cmd = cmd
         elif cmd in ("A", "a"):
-            if i + 6 >= len(tokens):
+            if not has_numbers(7):
                 break
             _rx, _ry, _rot, _laf, _sf, nx, ny = (read_num() for _ in range(7))
+            if not (math.isfinite(nx) and math.isfinite(ny)):
+                break
             if cmd == "a":
                 nx += x
                 ny += y
@@ -402,12 +456,32 @@ def _is_frame_polygon(pts: Sequence[tuple[float, float]], box: tuple[float, floa
     return False
 
 
+def _iter_svg_elements(root: ET.Element):
+    """Iterative pre-order SVG element traversal with depth and node caps (anti-DoS)."""
+    stack: list[tuple[ET.Element, tuple[float, float, float, float], int]] = [
+        (root, (1.0, 1.0, 0.0, 0.0), 0)
+    ]
+    seen = 0
+    while stack:
+        elem, parent_xf, depth = stack.pop()
+        if depth > _MAX_SVG_DEPTH:
+            raise ValueError(f"SVG rejected: nesting depth exceeds {_MAX_SVG_DEPTH}")
+        seen += 1
+        if seen > _MAX_SVG_NODES:
+            raise ValueError(f"SVG rejected: node count exceeds {_MAX_SVG_NODES}")
+        cur_xf = _compose_transform(parent_xf, _parse_transform(elem.attrib.get("transform")))
+        yield elem, cur_xf
+        children = list(elem)
+        for child in reversed(children):
+            stack.append((child, cur_xf, depth + 1))
+
+
 def _detect_svg_plot_box(root: ET.Element) -> tuple[float, float, float, float] | None:
     vb_raw = root.attrib.get("viewBox") or root.attrib.get("viewbox")
     canvas: tuple[float, float, float, float] | None = None
     if vb_raw:
         nums = [float(v) for v in _NUMBER_RE.findall(vb_raw)]
-        if len(nums) == 4 and nums[2] > 0 and nums[3] > 0:
+        if len(nums) == 4 and all(math.isfinite(v) for v in nums) and nums[2] > 0 and nums[3] > 0:
             canvas = (nums[0], nums[1], nums[0] + nums[2], nums[1] + nums[3])
     if canvas is None:
         w = _parse_float(root.attrib.get("width"))
@@ -416,20 +490,26 @@ def _detect_svg_plot_box(root: ET.Element) -> tuple[float, float, float, float] 
             canvas = (0.0, 0.0, w, h)
 
     canvas_area = (canvas[2] - canvas[0]) * (canvas[3] - canvas[1]) if canvas else 0.0
+    if not math.isfinite(canvas_area):
+        canvas_area = 0.0
     stroked_rects: list[tuple[float, tuple[float, float, float, float]]] = []
     inner_rects: list[tuple[float, tuple[float, float, float, float]]] = []
 
-    def walk(elem: ET.Element, xf: tuple[float, float, float, float]) -> None:
-        cur_xf = _compose_transform(xf, _parse_transform(elem.attrib.get("transform")))
+    for elem, cur_xf in _iter_svg_elements(root):
         if _local_tag(elem.tag) == "rect":
             rx = _parse_float(elem.attrib.get("x")) or 0.0
             ry = _parse_float(elem.attrib.get("y")) or 0.0
             rw = _parse_float(elem.attrib.get("width"))
             rh = _parse_float(elem.attrib.get("height"))
             if rw and rh and rw > 0 and rh > 0:
-                p0, p1 = _apply_transform([(rx, ry), (rx + rw, ry + rh)], cur_xf)
+                pts = _apply_transform([(rx, ry), (rx + rw, ry + rh)], cur_xf)
+                if len(pts) != 2:
+                    continue
+                p0, p1 = pts
                 box = (min(p0[0], p1[0]), min(p0[1], p1[1]), max(p0[0], p1[0]), max(p0[1], p1[1]))
                 area = (box[2] - box[0]) * (box[3] - box[1])
+                if not math.isfinite(area) or area <= 0:
+                    continue
                 stroke = (elem.attrib.get("stroke") or "").strip().lower()
                 style = (elem.attrib.get("style") or "").lower()
                 has_stroke = (stroke not in ("", "none")) or ("stroke:" in style and "stroke:none" not in style)
@@ -438,10 +518,6 @@ def _detect_svg_plot_box(root: ET.Element) -> tuple[float, float, float, float] 
                         stroked_rects.append((area, box))
                     if canvas_area <= 0 or area <= 0.95 * canvas_area:
                         inner_rects.append((area, box))
-        for child in elem:
-            walk(child, cur_xf)
-
-    walk(root, (1.0, 1.0, 0.0, 0.0))
 
     if inner_rects:
         inner_rects.sort(key=lambda item: item[0], reverse=True)
@@ -476,43 +552,52 @@ def digitize_svg_plot(
     if isinstance(svg_path_or_text, Path):
         if not allow_path:
             raise ValueError("inline SVG XML required; filesystem paths are disabled")
-        svg_text = svg_path_or_text.read_text(encoding="utf-8")
+        reject_file_uri(svg_path_or_text)
+        svg_path = resolve_clean_path(svg_path_or_text)
+        if svg_path.stat().st_size > _MAX_SVG_BYTES:
+            raise ValueError(f"SVG rejected: file exceeds {_MAX_SVG_BYTES} bytes")
+        svg_text = svg_path.read_text(encoding="utf-8")
     else:
         raw_str = str(svg_path_or_text)
-        stripped = raw_str.lstrip()
+        stripped = raw_str.lstrip("\ufeff \t\r\n")
         if stripped.startswith("<"):
             svg_text = raw_str
         elif not allow_path:
             raise ValueError("inline SVG XML required; filesystem paths are disabled")
         else:
-            svg_text = Path(raw_str).read_text(encoding="utf-8")
+            reject_file_uri(raw_str)
+            svg_path = resolve_clean_path(raw_str)
+            if svg_path.stat().st_size > _MAX_SVG_BYTES:
+                raise ValueError(f"SVG rejected: file exceeds {_MAX_SVG_BYTES} bytes")
+            svg_text = svg_path.read_text(encoding="utf-8")
 
-    upper_svg = svg_text.upper()
+    svg_clean = svg_text.lstrip("\ufeff")
+    if len(svg_clean.encode("utf-8")) > _MAX_SVG_BYTES:
+        raise ValueError(f"SVG rejected: payload exceeds {_MAX_SVG_BYTES} bytes")
+    upper_svg = svg_clean.upper()
     if "<!ENTITY" in upper_svg or "<!DOCTYPE" in upper_svg:
         raise ValueError("SVG rejected: DTD/ENTITY declarations are not allowed")
 
     try:
-        root = ET.fromstring(svg_text)
+        root = ET.fromstring(svg_clean)
     except ET.ParseError as exc:
         raise ValueError(f"invalid SVG XML: {exc}") from exc
 
     candidates: list[list[tuple[float, float]]] = []
-
-    def walk(elem: ET.Element, xf: tuple[float, float, float, float]) -> None:
-        cur_xf = _compose_transform(xf, _parse_transform(elem.attrib.get("transform")))
+    for elem, cur_xf in _iter_svg_elements(root):
         tag = _local_tag(elem.tag)
         if tag in ("polyline", "polygon"):
             pts = _parse_points_attr(elem.attrib.get("points") or "")
             if len(pts) >= 2:
-                candidates.append(_apply_transform(pts, cur_xf))
+                transformed = _apply_transform(pts, cur_xf)
+                if len(transformed) >= 2:
+                    candidates.append(transformed)
         elif tag == "path":
             for sub in _parse_svg_path(elem.attrib.get("d") or ""):
                 if len(sub) >= 2:
-                    candidates.append(_apply_transform(sub, cur_xf))
-        for child in elem:
-            walk(child, cur_xf)
-
-    walk(root, (1.0, 1.0, 0.0, 0.0))
+                    transformed = _apply_transform(sub, cur_xf)
+                    if len(transformed) >= 2:
+                        candidates.append(transformed)
     if not candidates:
         raise ValueError("no vector curve elements (<polyline>/<polygon>/<path>) found in SVG")
 
@@ -1220,24 +1305,23 @@ def export_digitized_touchstone(
     check_hygiene: bool = True,
 ) -> dict[str, Any]:
     """Export a digitized magnitude curve to Touchstone v1.1 (``.s1p`` or ``.s2p``)."""
-    if n_ports not in (1, 2):
+    if isinstance(n_ports, bool) or n_ports not in (1, 2):
         raise ValueError(f"n_ports must be 1 or 2, got {n_ports!r}")
-    if not math.isfinite(z0_ohm) or z0_ohm <= 0:
+    z0_val = _finite_real(z0_ohm, "z0_ohm")
+    if z0_val <= 0:
         raise ValueError(f"z0_ohm must be finite and > 0, got {z0_ohm!r}")
 
-    freqs = [float(f) for f in (digitized.get("freqs_ghz") or ())]
-    s11_vals = [float(v) for v in (digitized.get("values_db") or ())]
+    freqs = [_finite_real(f, "freqs_ghz") for f in (digitized.get("freqs_ghz") or ())]
+    s11_vals = [_finite_real(v, "values_db") for v in (digitized.get("values_db") or ())]
     if len(freqs) < 2 or len(freqs) != len(s11_vals):
         raise ValueError("digitized curve must have matching freqs_ghz and values_db with >= 2 points")
-    if any(not (math.isfinite(f) and math.isfinite(v)) for f, v in zip(freqs, s11_vals, strict=True)):
-        raise ValueError("digitized curve contains non-finite values")
 
     s21_aligned: list[float] | None = None
     if n_ports == 2:
         if s21_curve is None:
             raise ValueError("s21_curve is required when n_ports=2")
-        f2 = [float(f) for f in (s21_curve.get("freqs_ghz") or ())]
-        v2 = [float(v) for v in (s21_curve.get("values_db") or ())]
+        f2 = [_finite_real(f, "s21_curve.freqs_ghz") for f in (s21_curve.get("freqs_ghz") or ())]
+        v2 = [_finite_real(v, "s21_curve.values_db") for v in (s21_curve.get("values_db") or ())]
         if len(f2) < 2 or len(f2) != len(v2):
             raise ValueError("s21_curve must have matching freqs_ghz and values_db with >= 2 points")
         xs2, ys2 = _dedupe_sorted(list(zip(f2, v2, strict=True)))
@@ -1271,7 +1355,7 @@ def export_digitized_touchstone(
         for f, s11, s21 in zip(freqs, s11_vals, s21_aligned, strict=True):
             lines.append(f"{f:.6f} {s11:.4f} 0.0 {s21:.4f} 0.0 {s21:.4f} 0.0 {s11:.4f} 0.0")
 
-    target = Path(out_path)
+    target = resolve_clean_path(out_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
@@ -1283,7 +1367,7 @@ def export_digitized_touchstone(
     return {
         "out_path": str(target),
         "n_ports": n_ports,
-        "z0_ohm": float(z0_ohm),
+        "z0_ohm": z0_val,
         "n_points": len(freqs),
         "source_asset_id": source_asset_id,
         "source_sha256": source_sha256,
@@ -1306,15 +1390,15 @@ def search_by_digitized_plot(
     """Search stored non-NDA waveform signatures using a digitized SVG/image plot curve."""
     from ..service import waveform_search
 
-    freqs_ghz = digitized.get("freqs_ghz") or []
-    values_db = digitized.get("values_db") or []
+    freqs_ghz = [_finite_real(f, "freqs_ghz") for f in (digitized.get("freqs_ghz") or ())]
+    values_db = [_finite_real(v, "values_db") for v in (digitized.get("values_db") or ())]
     if len(freqs_ghz) < 2 or len(freqs_ghz) != len(values_db):
         raise ValueError("digitized plot must have matching freqs_ghz and values_db with >= 2 points")
 
-    query_freqs_hz = [float(f) * 1e9 for f in freqs_ghz]
+    query_freqs_hz = [f * 1e9 for f in freqs_ghz]
     param = str(digitized.get("param") or "S11").strip().upper()
-    s11_db = [float(v) for v in values_db] if param not in ("S21", "S12") else None
-    s21_db = [float(v) for v in values_db] if param in ("S21", "S12") else None
+    s11_db = values_db if param not in ("S21", "S12") else None
+    s21_db = values_db if param in ("S21", "S12") else None
 
     res = waveform_search(
         store,
@@ -1568,13 +1652,26 @@ def export_mag_phase_touchstone(
     confidence: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Pair digitized magnitude (dB) and phase (deg) onto a Touchstone v1.1 ``.s1p``/``.s2p``."""
-    n = len(freqs_ghz)
-    if n < 2 or len(mag_db) != n or len(phase_deg) != n:
+    z0_val = _finite_real(z0_ohm, "z0_ohm")
+    if z0_val <= 0:
+        raise ValueError(f"z0_ohm must be finite and > 0, got {z0_ohm!r}")
+    f_list = [_finite_real(v, "freqs_ghz") for v in freqs_ghz]
+    m11_list = [_finite_real(v, "mag_db") for v in mag_db]
+    p11_list = [_finite_real(v, "phase_deg") for v in phase_deg]
+    n = len(f_list)
+    if n < 2 or len(m11_list) != n or len(p11_list) != n:
         raise ValueError("freqs_ghz, mag_db, and phase_deg must share equal length >= 2")
+    if (s21_mag_db is None) != (s21_phase_deg is None):
+        raise ValueError("s21_mag_db and s21_phase_deg must both be provided for 2-port export")
     two_port = s21_mag_db is not None and s21_phase_deg is not None
-    if two_port and (len(s21_mag_db) != n or len(s21_phase_deg) != n):  # type: ignore[arg-type]
-        raise ValueError("s21_mag_db and s21_phase_deg must match freqs_ghz length")
-    dest = Path(out_path)
+    m21_list: list[float] | None = None
+    p21_list: list[float] | None = None
+    if two_port:
+        m21_list = [_finite_real(v, "s21_mag_db") for v in s21_mag_db]  # type: ignore[union-attr]
+        p21_list = [_finite_real(v, "s21_phase_deg") for v in s21_phase_deg]  # type: ignore[union-attr]
+        if len(m21_list) != n or len(p21_list) != n:
+            raise ValueError("s21_mag_db and s21_phase_deg must match freqs_ghz length")
+    dest = resolve_clean_path(out_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "! Touchstone v1.1 paired mag+phase export from design-kb analyzers.plot_digitizer",
@@ -1588,14 +1685,14 @@ def export_mag_phase_touchstone(
         for k in ("coverage_frac", "gap_bridged_cols", "gridline_suppression_ratio", "rms_smoothness_db"):
             if k in confidence:
                 lines.append(f"! {k}={confidence[k]}")
-    lines.append(f"# GHz S DB R {float(z0_ohm):g}")
+    lines.append(f"# GHz S DB R {z0_val:g}")
     for i in range(n):
-        f = float(freqs_ghz[i])
-        m11 = float(mag_db[i])
-        p11 = float(phase_deg[i])
-        if two_port:
-            m21 = float(s21_mag_db[i])  # type: ignore[index]
-            p21 = float(s21_phase_deg[i])  # type: ignore[index]
+        f = f_list[i]
+        m11 = m11_list[i]
+        p11 = p11_list[i]
+        if two_port and m21_list is not None and p21_list is not None:
+            m21 = m21_list[i]
+            p21 = p21_list[i]
             lines.append(
                 f"{f:.6f} {m11:.4f} {p11:.4f} {m21:.4f} {p21:.4f} {m21:.4f} {p21:.4f} {m11:.4f} {p11:.4f}"
             )
@@ -1630,35 +1727,43 @@ class PlotDigitizerAnalyzer:
         y_max = kwargs.get("y_max_db")
         if f_min is None or f_max is None or y_min is None or y_max is None:
             raise ValueError("plot_digitizer requires f_min_ghz, f_max_ghz, y_min_db, and y_max_db")
+        f_min_v = _finite_real(f_min, "f_min_ghz")
+        f_max_v = _finite_real(f_max, "f_max_ghz")
+        y_min_v = _finite_real(y_min, "y_min_db")
+        y_max_v = _finite_real(y_max, "y_max_db")
+        raw_n = kwargs.get("n_points", 101)
+        if isinstance(raw_n, bool):
+            raise ValueError("n_points must be an integer, not bool")
         param = str(kwargs.get("param") or "S11")
-        n_points = int(kwargs.get("n_points", 101))
+        n_points = int(raw_n)
         trace_color = str(kwargs.get("trace_color") or "auto")
 
         if svg_text is not None:
-            if not isinstance(svg_text, str) or not svg_text.lstrip().startswith("<"):
+            if not isinstance(svg_text, str) or not svg_text.lstrip("\ufeff \t\r\n").startswith("<"):
                 raise ValueError("svg_text must be inline SVG XML starting with '<'")
             digitized = digitize_svg_plot(
                 svg_text,
-                f_min_ghz=float(f_min),
-                f_max_ghz=float(f_max),
-                y_min_db=float(y_min),
-                y_max_db=float(y_max),
+                f_min_ghz=f_min_v,
+                f_max_ghz=f_max_v,
+                y_min_db=y_min_v,
+                y_max_db=y_max_v,
                 param=param,
                 n_points=n_points,
                 allow_path=False,
             )
         elif raw_input:
-            path = Path(str(raw_input))
-            _reject_nda_path(store, path)
+            reject_file_uri(str(raw_input))
+            _reject_nda_path(store, str(raw_input))
+            path = resolve_clean_path(str(raw_input))
             if not path.is_file():
                 raise ValueError("input plot file not found")
             if path.suffix.lower() == ".svg":
                 digitized = digitize_svg_plot(
                     path,
-                    f_min_ghz=float(f_min),
-                    f_max_ghz=float(f_max),
-                    y_min_db=float(y_min),
-                    y_max_db=float(y_max),
+                    f_min_ghz=f_min_v,
+                    f_max_ghz=f_max_v,
+                    y_min_db=y_min_v,
+                    y_max_db=y_max_v,
                     param=param,
                     n_points=n_points,
                     allow_path=True,
@@ -1666,10 +1771,10 @@ class PlotDigitizerAnalyzer:
             else:
                 digitized = digitize_image_plot(
                     path,
-                    f_min_ghz=float(f_min),
-                    f_max_ghz=float(f_max),
-                    y_min_db=float(y_min),
-                    y_max_db=float(y_max),
+                    f_min_ghz=f_min_v,
+                    f_max_ghz=f_max_v,
+                    y_min_db=y_min_v,
+                    y_max_db=y_max_v,
                     param=param,
                     trace_color=trace_color,
                     n_points=n_points,
@@ -1679,18 +1784,23 @@ class PlotDigitizerAnalyzer:
 
         out_path = kwargs.get("out_path")
         if out_path:
-            _reject_nda_path(store, Path(str(out_path)))
+            reject_file_uri(str(out_path))
+            _reject_nda_path(store, str(out_path))
+            safe_out = resolve_clean_path(str(out_path))
             digitized["touchstone_export"] = export_digitized_touchstone(
                 digitized,
-                out_path,
+                safe_out,
                 n_ports=1,
                 check_hygiene=bool(kwargs.get("check_hygiene", True)),
             )
         if kwargs.get("search_after"):
+            raw_limit = kwargs.get("limit", 10)
+            if isinstance(raw_limit, bool):
+                raise ValueError("limit must be an integer, not bool")
             digitized["matches"] = search_by_digitized_plot(
                 store,
                 digitized,
-                limit=int(kwargs.get("limit", 10)),
+                limit=int(raw_limit),
             )
         return digitized
 

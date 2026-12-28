@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import threading
 from pathlib import Path
@@ -988,48 +987,43 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 return note
 
         def _allowed_roots() -> list[Path]:
-            from .nda import nda_root_names
+            from .nda import nda_root_names, normalize_fs_path, resolve_clean_path
 
             nda_names = nda_root_names(store)
             nda_paths: set[str] = set()
             for r in store.list_roots():
-                if r["name"] in nda_names:
-                    nda_paths.add(os.path.normcase(str(Path(r["path"]).resolve())))
+                raw_p = str(r["path"] or "").strip()
+                if r["name"] in nda_names and raw_p:
+                    nda_paths.add(normalize_fs_path(raw_p))
             roots: list[Path] = []
             seen: set[str] = set()
             for raw_dir in (
                 *(r.path for r in config.roots if r.name not in nda_names),
                 *(r["path"] for r in store.list_roots() if r["name"] not in nda_names),
             ):
-                resolved = Path(raw_dir).resolve()
-                key = os.path.normcase(str(resolved))
+                raw_s = str(raw_dir or "").strip()
+                if not raw_s:
+                    continue
+                resolved = resolve_clean_path(raw_s)
+                key = normalize_fs_path(resolved)
                 if key not in seen and key not in nda_paths:
                     seen.add(key)
                     roots.append(resolved)
             return roots
 
         def _assert_under_roots(candidate: Path, allowed: list[Path]) -> Path:
-            from .nda import nda_root_names
+            from .nda import is_path_under, nda_root_names, resolve_clean_path
 
-            resolved = candidate.resolve()
-            r_norm = os.path.normcase(str(resolved))
+            resolved = resolve_clean_path(candidate)
             nda_names = nda_root_names(store)
             for r in store.list_roots():
-                if r["name"] in nda_names:
-                    nda_norm = os.path.normcase(str(Path(r["path"]).resolve()))
-                    try:
-                        if os.path.commonpath([nda_norm, r_norm]) == nda_norm:
-                            raise ValueError(f"curve path is outside registered roots: {candidate}")
-                    except ValueError as exc:
-                        if "outside registered roots" in str(exc):
-                            raise
+                raw_p = str(r["path"] or "").strip()
+                if r["name"] in nda_names and raw_p:
+                    if is_path_under(resolved, raw_p):
+                        raise ValueError(f"curve path is outside registered roots: {candidate}")
             for root_dir in allowed:
-                root_norm = os.path.normcase(str(root_dir))
-                try:
-                    if os.path.commonpath([root_norm, r_norm]) == root_norm:
-                        return resolved
-                except ValueError:
-                    continue
+                if is_path_under(resolved, root_dir):
+                    return resolved
             raise ValueError(f"curve path is outside registered roots: {candidate}")
 
         def _resolve_curve_file(asset_id: str | None, raw_path: str | None, allowed: list[Path]) -> Path:
@@ -1246,7 +1240,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 }
             if "svg_text" in kwargs and kwargs["svg_text"] is not None:
                 raw_svg = kwargs["svg_text"]
-                if not isinstance(raw_svg, str) or not raw_svg.lstrip().startswith("<"):
+                if not isinstance(raw_svg, str) or not raw_svg.lstrip("\ufeff \t\r\n").startswith("<"):
                     return {
                         "ok": False,
                         "analyzer_id": aid,
@@ -1254,10 +1248,13 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                     }
             with lock:
                 try:
+                    from .nda import reject_file_uri
+
                     for key in ("input_path", "svg_path", "img_path"):
                         raw_val = kwargs.get(key)
                         if not raw_val:
                             continue
+                        reject_file_uri(str(raw_val))
                         allowed = _allowed_roots()
                         if not allowed:
                             raise ValueError("no registered non-NDA roots available")

@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="状态: 功能完备封板 v0.15.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.15.0)-0D9488?style=flat-square" />
+  <img alt="状态: 功能完备封板 v0.15.1" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.15.1)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-> **项目状态 — 功能完备封板（`v0.15.0`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite WAL + FTS5 索引（Schema `v17`）、`6` 个可扩展的 `design_kb.analyzers` 射频工程记忆分析插件、中英同义词混合搜索、按 S 参数曲线找相似设计、故障闭环保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `29` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
+> **项目状态 — 功能完备封板（`v0.15.1`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite WAL + FTS5 索引（Schema `v17`）、`6` 个可扩展的 `design_kb.analyzers` 射频工程记忆分析插件、中英同义词混合搜索、按 S 参数曲线找相似设计、故障闭环保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `29` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
 
 ## 30 秒看懂：它是干什么的？
 
@@ -93,7 +93,7 @@
 
 ```bash
 # 方式 A：直接安装从 GitHub Release 下载的 wheel 包（离线开箱即用）
-pip install design_kb-0.15.0-py3-none-any.whl
+pip install design_kb-0.15.1-py3-none-any.whl
 
 # 方式 B：解压 GitHub 源码压缩包（ZIP/tar.gz）后直接安装
 pip install .                          # 或：pip install ".[mcp]" / ".[docs,ocr]"
@@ -218,4 +218,4 @@ auto_dossier = false
 
 ## 更新日志
 
-更新日志：本次更新了 `v0.15.0`（新增 `design_kb.analyzers` entry-point 插件槽与 6 个零 Schema 变更、严格 NDA 隔离的射频工程记忆分析插件：`datasheet_compare`、`dimensionless`、`failure_radar`、`fidelity_bias`、`plot_digitizer` 与含离线日志提炼 `distill_run_logs` 的 `worked_case`）：新增 `dkb analyze list` / `dkb analyze run <id>` CLI 命令与只读 `dkb_analyze` MCP 工具（`compact 7 / full 29`）；并同步修复 `docs/architecture.md` 与 `web_static/` 中遗留的 3 处 `0.13.0` 版本标签。保持 Apache-2.0、仅 2 个核心依赖（`typer`、`pyyaml`）、Schema `v17`、`9` 项功能开关及全量故障闭环 NDA 隔离。目前版本 v0.15.0。
+更新日志：本次更新了 `v0.15.1`（加固 6 个 `design_kb.analyzers` 插件的 NDA 隔离、XML 安全与数值边界）：在 `design_kb.nda` 抽取共享路径规范化函数，封堵 Windows `\\?\`、`//?/`、`\\?\UNC\` 及 `file://` 对 `_reject_nda_path` 与 MCP 根路径校验的读写绕过并跳过空根目录；将 SVG 遍历改为带深度/节点/字节上限的显式栈以消除 `RecursionError`，兼容 UTF-8 BOM 前缀并校验有限数值与畸形路径；统一 `datasheet_compare` 的 `tradeoff_matrix` 与去重后的 `matrix` 主值；全量补齐 `math.isfinite`、禁 `bool`、`worked_case` 负切片钳制、Touchstone 导出校验、`dimensionless` 极端溢出与 `target_h_mm`/`target_w_mm` 报错、`allow_fake=False` 下 `solver != 'fake'` 过滤以及 `cli/analyze.py` 严格 JSON（`allow_nan=False`）。保持 Apache-2.0、仅 2 个核心依赖（`typer`、`pyyaml`）、Schema `v17` 与 `compact 7 / full 29` MCP 工具。目前版本 v0.15.1。

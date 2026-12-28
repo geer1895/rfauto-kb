@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
-from .common import JsonFlag, Session, _emit
+from .common import JsonFlag, Session
 
 analyze_app = typer.Typer(
     no_args_is_help=True,
     help="Run read-only RF engineering memory analyzers (entry-point slot: design_kb.analyzers).",
 )
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {token!r}")
+
+
+def _emit_strict(data: Any, as_json: bool) -> None:
+    if as_json:
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2, default=str, allow_nan=False))
+    else:
+        typer.echo(data)
 
 
 def _parse_kv_params(items: list[str]) -> dict[str, float]:
@@ -27,12 +39,18 @@ def _parse_kv_params(items: list[str]) -> dict[str, float]:
                 param_hint="--param",
             )
         try:
-            out[name] = float(raw.strip())
+            val = float(raw.strip())
         except ValueError as exc:
             raise typer.BadParameter(
                 f"parameter {name!r} must be numeric, got {raw!r}",
                 param_hint="--param",
             ) from exc
+        if not math.isfinite(val):
+            raise typer.BadParameter(
+                f"parameter {name!r} must be finite, got {raw!r}",
+                param_hint="--param",
+            )
+        out[name] = val
     return out
 
 
@@ -50,7 +68,7 @@ def list_analyzers(
 
     items = analyzer_registry.catalog()
     if json_output:
-        _emit({"analyzers": items, "count": len(items)}, True)
+        _emit_strict({"analyzers": items, "count": len(items)}, True)
         return
     for item in items:
         opts = f" (optional: {', '.join(item['optional'])})" if item["optional"] else ""
@@ -103,8 +121,8 @@ def run_analyzer(
     kwargs: dict[str, Any] = {}
     if params_json:
         try:
-            extra = json.loads(params_json)
-        except json.JSONDecodeError as exc:
+            extra = json.loads(params_json, parse_constant=_reject_json_constant)
+        except (json.JSONDecodeError, ValueError) as exc:
             typer.secho(f"invalid --params-json: {exc}", err=True)
             raise typer.Exit(code=2) from exc
         if not isinstance(extra, dict):
@@ -170,4 +188,8 @@ def run_analyzer(
         raise typer.Exit(code=1) from exc
     finally:
         session.close()
-    _emit(result, json_output)
+    try:
+        _emit_strict(result, json_output)
+    except ValueError as exc:
+        typer.secho(f"analyzer {analyzer_id!r} produced non-JSON-safe output: {exc}", err=True)
+        raise typer.Exit(code=1) from exc

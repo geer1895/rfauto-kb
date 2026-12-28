@@ -869,6 +869,7 @@ def build_failure_radar(
     ]
     if not allow_fake:
         where_clauses.append("lower(trim(coalesce(df.fidelity_tier, ''))) != 'fake'")
+        where_clauses.append("lower(trim(coalesce(df.solver, ''))) != 'fake'")
 
     select_parts = [
         "df.asset_id",
@@ -1231,10 +1232,13 @@ class FailureRadarAnalyzer:
             )
         if mode != "radar":
             raise ValueError(f"unsupported failure_radar mode {mode!r}; expected 'radar' or 'check'")
+        raw_max = kwargs.get("max_clusters", kwargs.get("limit", 10))
+        if isinstance(raw_max, bool):
+            raise ValueError("max_clusters must be an integer, not bool")
         return build_failure_radar(
             store,
             template=kwargs.get("template"),
-            max_clusters=int(kwargs.get("max_clusters", kwargs.get("limit", 10))),
+            max_clusters=int(raw_max),
             allow_fake=bool(kwargs.get("allow_fake", False)),
         )
 

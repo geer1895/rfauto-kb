@@ -1,12 +1,12 @@
 # `rfauto-kb`（`design-kb`）技术说明：把杂乱的本地射频工程整理成可搜索的离线资料库
 
-**版本：** `0.15.0` · **协议：** Apache-2.0 · **运行环境：** Python 3.11+（核心仅依赖 `typer` 和 `pyyaml`，单文件 SQLite WAL + FTS5） · **English:** [TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md)
+**版本：** `0.15.1` · **协议：** Apache-2.0 · **运行环境：** Python 3.11+（核心仅依赖 `typer` 和 `pyyaml`，单文件 SQLite WAL + FTS5） · **English:** [TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md)
 
 ## 这个工具解决什么问题
 
 `rfauto-kb`（包名 `design-kb`，命令行 `dkb`）是一个装在你本机、完全离线的射频资料库工具。它专门帮你收拾那些散落在几十个文件夹里的历史工程——S 参数曲线（`.sNp` / `.ts`）、静态 `.aedt`、KiCad / Gerber / Excellon / IPC-2581 / ODB++ 制造文件、双栏 IEEE 论文 PDF、器件数据手册和 `.rfpack.zip` 求解包——整理进一个带出处页码的本地 SQLite 数据库，搜完直接告诉你答案来自哪个文件、哪一段。
 
-它只依赖 `typer` 和 `pyyaml` 两个基础包（`51` 个顶层 `*.py` / `49` 个非 dunder 模块，共 `101` 个 `.py` 文件，不装大模型也能跑），扫描时用系统审计钩子锁住源目录只读不写，通过独立 `design_kb.nda` 模块默认挡住保密（NDA）目录防止外泄，并附带 `dkb scan --fast` 极速扫描、诚实空库提示的本地网页界面和给 AI 助手用的 MCP 工具（默认 `7` / 完整 `28`）。
+它只依赖 `typer` 和 `pyyaml` 两个基础包（`51` 个顶层 `*.py` / `49` 个非 dunder 模块，共 `101` 个 `.py` 文件，不装大模型也能跑），扫描时用系统审计钩子锁住源目录只读不写，通过独立 `design_kb.nda` 模块默认挡住保密（NDA）目录防止外泄，并附带 `dkb scan --fast` 极速扫描、诚实空库提示的本地网页界面和给 AI 助手用的 MCP 工具（默认 `7` / 完整 `29`）。
 
 <p align="center">
   <picture>
@@ -15,7 +15,7 @@
     <img alt="rfauto-kb 总体结构图" src="../assets/kb-architecture-zh-light.svg" width="100%" />
   </picture>
 </p>
-<p align="center"><em>图 1. <code>rfauto-kb</code>（v0.15.0）的整体结构：只读读取 41 类工程文件，存进单个本地 SQLite 数据库（Schema v17），挂载 6 个可扩展的 <code>design_kb.analyzers</code> 分析插件，再提供命令行检索、离线网页界面和按需展开的 MCP 工具（默认 7 个 / 完整 29 个）。</em></p>
+<p align="center"><em>图 1. <code>rfauto-kb</code>（v0.15.1）的整体结构：只读读取 41 类工程文件，存进单个本地 SQLite 数据库（Schema v17），挂载 6 个可扩展的 <code>design_kb.analyzers</code> 分析插件，再提供命令行检索、离线网页界面和按需展开的 MCP 工具（默认 7 个 / 完整 29 个）。</em></p>
 
 ---
 
@@ -150,7 +150,7 @@ flowchart TD
 
 ## 7. 当前状态、客观边界与延伸阅读
 
-- **项目状态（`v0.15.0` 功能完备封板，维护模式）**：作为本地只读的射频工程资料库，日常检索、波形对比、制造文件整理、`design_kb.analyzers` 分析插件和故障闭环保密隔离都已经去伪存真且稳定。后续基本不再加新功能，只做 Bug 修复与兼容性维护。
+- **项目状态（`v0.15.1` 功能完备封板，维护模式）**：作为本地只读的射频工程资料库，日常检索、波形对比、制造文件整理、`design_kb.analyzers` 分析插件和故障闭环保密隔离都已经去伪存真且稳定。后续基本不再加新功能，只做 Bug 修复与兼容性维护。
 - **客观边界**：纯规则 PDF 解析（`pdfplumber` + 细横线和图题锚定）适合规整的原生矢量表格，碰到扫描件、截图表格或复杂多层合并单元格会力不从心；有重度文献表格抽取需求时，直接启用仓内预留的可选 `docling` 后端即可。
 - **不代替仿真器，也不下健康判决**：`rfauto-kb` 不算电磁场，也不判 S 参数合不合格（`sparam-hygiene` 明确标 `is_health_verdict=False`）；物理无源/互易检查请交给 `rfauto-contract`。
 - **零默认外联**：不上传云端、不自动下载模型权重、不反向 `import rfauto`；作为插件被挂载时只以 `?mode=ro` 只读打开数据库。

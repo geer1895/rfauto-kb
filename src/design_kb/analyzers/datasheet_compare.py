@@ -822,6 +822,7 @@ def compare_parts(
         out_metrics = [canon for canon in _METRIC_SPECS if canon in present_canons]
 
     matrix = {}
+    primary_by_part: dict[str, dict[str, dict[str, Any]]] = {name: {} for name in cleaned_names}
     conflicts: list[dict[str, Any]] = []
 
     for out_key in out_metrics:
@@ -835,6 +836,8 @@ def compare_parts(
             deduped = _dedupe_observations(raw_obs)
             distinct = _distinct_values(deduped)
             primary = dict(deduped[0])
+            if canon is not None and canon not in primary_by_part[part_name]:
+                primary_by_part[part_name][canon] = primary
             if len(distinct) > 1:
                 primary["all_values"] = [dict(item) for item in distinct]
                 vals = [item["value"] for item in distinct]
@@ -864,10 +867,20 @@ def compare_parts(
             "missing_metrics": missing,
         }
         part_obs = observations[part_name]
+        part_prim = primary_by_part[part_name]
 
-        def _val(canon: str, _obs: dict[str, list[dict[str, Any]]] = part_obs) -> float | None:
+        def _val(
+            canon: str,
+            _prim: dict[str, dict[str, Any]] = part_prim,
+            _obs: dict[str, list[dict[str, Any]]] = part_obs,
+        ) -> float | None:
+            cell = _prim.get(canon)
+            if cell is not None:
+                return float(cell["value"])
             lst = _obs.get(canon)
-            return float(lst[0]["value"]) if lst else None
+            if lst:
+                return float(_dedupe_observations(lst)[0]["value"])
+            return None
 
         f_lo = _val("f_min_ghz")
         f_hi = _val("f_max_ghz")
@@ -921,8 +934,16 @@ def compare_digitized_curve(
     limit_per_part: int = 20,
 ) -> dict[str, Any]:
     """Compare a digitized plot curve summary against recorded datasheet metrics for ``part_name``."""
-    freqs = [float(f) for f in (digitized.get("freqs_ghz") or ()) if isinstance(f, (int, float))]
-    vals = [float(v) for v in (digitized.get("values_db") or ()) if isinstance(v, (int, float))]
+    freqs = [
+        num
+        for f in (digitized.get("freqs_ghz") or ())
+        if (num := _to_finite_float(f)) is not None and not isinstance(f, str)
+    ]
+    vals = [
+        num
+        for v in (digitized.get("values_db") or ())
+        if (num := _to_finite_float(v)) is not None and not isinstance(v, str)
+    ]
     param = str(digitized.get("param") or "S11").strip().upper()
     dig_summary: dict[str, Any] = {
         "param": param,
@@ -998,11 +1019,14 @@ class DatasheetCompareAnalyzer:
         metrics = kwargs.get("metrics")
         if isinstance(metrics, str):
             metrics = [m.strip() for m in metrics.split(",") if m.strip()]
+        raw_lim = kwargs.get("limit_per_part", kwargs.get("limit", 20))
+        if isinstance(raw_lim, bool):
+            raise ValueError("limit_per_part must be an integer, not bool")
         return compare_parts(
             store,
             list(parts),
             metrics=list(metrics) if metrics is not None else None,
-            limit_per_part=int(kwargs.get("limit_per_part", kwargs.get("limit", 20))),
+            limit_per_part=int(raw_lim),
         )
 
 

@@ -13,6 +13,7 @@ fabricates solver metrics.
 from __future__ import annotations
 
 import json
+import math
 import statistics
 from collections.abc import Sequence
 from typing import Any
@@ -20,6 +21,13 @@ from typing import Any
 from ..diagnose import _pick_quote
 from ..nda import nda_asset_ids, nda_note_ids
 from ..store import Store
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    return num if math.isfinite(num) else None
 
 
 def _parse_json(raw: str | None, default: Any) -> Any:
@@ -93,13 +101,14 @@ def _top_sensitivities(
                 score = item.get("score")
             if score is None:
                 score = item.get("value")
-            if isinstance(score, bool) or not isinstance(score, (int, float)):
+            score_num = _finite_float(score)
+            if score_num is None:
                 continue
             seen_params.add(pname)
             out.append({
                 "param": pname,
-                "score": float(score),
-                "abs_score": abs(float(score)),
+                "score": score_num,
+                "abs_score": abs(score_num),
                 "method": method,
                 "target": target,
                 "asset_id": aid,
@@ -179,7 +188,8 @@ def _tuning_trajectories(
     if real_solver_only:
         clauses.append("real_solver = 1")
     elif not allow_fake:
-        clauses.append("(fidelity_tier IS NULL OR lower(fidelity_tier) != 'fake')")
+        clauses.append("(fidelity_tier IS NULL OR lower(trim(fidelity_tier)) != 'fake')")
+        clauses.append("(solver IS NULL OR lower(trim(solver)) != 'fake')")
     where_sql = " AND ".join(clauses)
     trajectories: list[dict[str, Any]] = []
     for run_id in run_ids:
@@ -191,7 +201,11 @@ def _tuning_trajectories(
             f"ORDER BY rowid ASC LIMIT 200",
             (run_id,),
         ).fetchall()
-        rows = [r for r in raw_rows if str(r["asset_id"]) not in nda_blocked]
+        rows = [
+            r
+            for r in raw_rows
+            if str(r["asset_id"]) not in nda_blocked and _finite_float(r["cost"]) is not None
+        ]
         if len(rows) < 2:
             continue
         start = rows[0]
@@ -202,22 +216,22 @@ def _tuning_trajectories(
         p_best = _parse_json(best["params_json"], {})
         deltas: dict[str, dict[str, float]] = {}
         for key in sorted(set(p_start) & set(p_best)):
-            v0, v1 = p_start[key], p_best[key]
-            if isinstance(v0, bool) or isinstance(v1, bool):
-                continue
-            if isinstance(v0, (int, float)) and isinstance(v1, (int, float)):
-                if abs(float(v1) - float(v0)) > 1e-12:
-                    deltas[key] = {"from": float(v0), "to": float(v1), "delta": float(v1) - float(v0)}
+            v0 = _finite_float(p_start[key])
+            v1 = _finite_float(p_best[key])
+            if v0 is not None and v1 is not None and abs(v1 - v0) > 1e-12:
+                deltas[key] = {"from": v0, "to": v1, "delta": v1 - v0}
+        cost_from = float(start["cost"])
+        cost_to = float(best["cost"])
         trajectories.append({
             "run_id": run_id,
             "n_points_sampled": len(rows),
             "start_asset_id": str(start["asset_id"]),
             "best_asset_id": str(best["asset_id"]),
-            "cost_from": float(start["cost"]),
-            "cost_to": float(best["cost"]),
-            "cost_improvement": float(start["cost"]) - float(best["cost"]),
-            "s11_max_db_to": best["s11_max_db"],
-            "s21_min_db_to": best["s21_min_db"],
+            "cost_from": cost_from,
+            "cost_to": cost_to,
+            "cost_improvement": cost_from - cost_to,
+            "s11_max_db_to": _finite_float(best["s11_max_db"]),
+            "s21_min_db_to": _finite_float(best["s21_min_db"]),
             "param_deltas": deltas,
             "derived": True,
             "derived_method": "first_to_best_eval_point_delta",
@@ -269,10 +283,11 @@ def _filter_card_facets(
         if not include_unverified and row.get("contract_verified") == 0:
             continue
         tier = str(row.get("fidelity_tier") or "").strip().lower()
+        solver = str(row.get("solver") or "").strip().lower()
         if real_solver_only:
             if row.get("real_solver") != 1:
                 continue
-        elif not allow_fake and tier == "fake":
+        elif not allow_fake and (tier == "fake" or solver == "fake"):
             continue
         out.append(row)
     return out
@@ -298,6 +313,9 @@ def build_worked_case(
     if not tpl:
         raise ValueError("template must not be empty")
 
+    max_ex = max(0, int(max_examples))
+    max_ap = max(0, int(max_anti_patterns))
+
     good_facets = _filter_card_facets(
         store.query_facets(
             template=tpl,
@@ -307,7 +325,7 @@ def build_worked_case(
             exclude_unverified=not include_unverified,
             real_solver_only=real_solver_only,
             exclude_nda=True,
-            limit=max(20, max_examples * 4),
+            limit=max(20, max_ex * 4),
         ),
         allow_fake=allow_fake,
         real_solver_only=real_solver_only,
@@ -324,7 +342,7 @@ def build_worked_case(
                 exclude_unverified=not include_unverified,
                 real_solver_only=real_solver_only,
                 exclude_nda=True,
-                limit=max(20, max_examples * 4),
+                limit=max(20, max_ex * 4),
             ),
             allow_fake=allow_fake,
             real_solver_only=real_solver_only,
@@ -341,12 +359,12 @@ def build_worked_case(
             0 if f["asset_id"] in promoted else 1,
             0 if f.get("real_solver") == 1 else 1,
             0 if f.get("feasible") == 1 else 1,
-            0 if f.get("cost") is not None else 1,
-            float(f["cost"]) if f.get("cost") is not None else float("inf"),
+            0 if _finite_float(f.get("cost")) is not None else 1,
+            _finite_float(f.get("cost")) if _finite_float(f.get("cost")) is not None else float("inf"),
             f["asset_id"],
         )
     )
-    best_raw = good_facets[:max_examples]
+    best_raw = good_facets[:max_ex]
     best_examples = [
         {
             "asset_id": f["asset_id"],
@@ -358,9 +376,9 @@ def build_worked_case(
             "real_solver": bool(f["real_solver"]) if f["real_solver"] is not None else None,
             "verdict": f["status"],
             "promoted": f["asset_id"] in promoted,
-            "cost": f["cost"],
-            "s11_max_db": f["s11_max_db"],
-            "s21_min_db": f["s21_min_db"],
+            "cost": _finite_float(f.get("cost")),
+            "s11_max_db": _finite_float(f.get("s11_max_db")),
+            "s21_min_db": _finite_float(f.get("s21_min_db")),
             "params": f["params"],
         }
         for f in best_raw
@@ -375,13 +393,13 @@ def build_worked_case(
             exclude_unverified=not include_unverified,
             real_solver_only=real_solver_only,
             exclude_nda=True,
-            limit=max(20, max_anti_patterns * 4),
+            limit=max(20, max_ap * 4),
         ),
         allow_fake=allow_fake,
         real_solver_only=real_solver_only,
         include_unverified=include_unverified,
         nda_blocked=nda_blocked,
-    )[:max_anti_patterns]
+    )[:max_ap]
     anti_patterns = [
         {
             "asset_id": f["asset_id"],
@@ -390,9 +408,9 @@ def build_worked_case(
             "band": f["band"],
             "substrate": f["substrate"],
             "verdict": f["status"],
-            "cost": f["cost"],
-            "s11_max_db": f["s11_max_db"],
-            "s21_min_db": f["s21_min_db"],
+            "cost": _finite_float(f.get("cost")),
+            "s11_max_db": _finite_float(f.get("s11_max_db")),
+            "s21_min_db": _finite_float(f.get("s21_min_db")),
             "params": f["params"],
         }
         for f in bad_raw
@@ -460,7 +478,8 @@ def build_worked_case(
         if real_solver_only:
             clauses.append("real_solver = 1")
         elif not allow_fake:
-            clauses.append("(fidelity_tier IS NULL OR lower(fidelity_tier) != 'fake')")
+            clauses.append("(fidelity_tier IS NULL OR lower(trim(fidelity_tier)) != 'fake')")
+            clauses.append("(solver IS NULL OR lower(trim(solver)) != 'fake')")
         if band:
             clauses.append("band = ?")
             params.append(band)
@@ -599,7 +618,8 @@ def distill_run_logs(
     if not include_unverified:
         clauses.append("(contract_verified IS NULL OR contract_verified != 0)")
     if not allow_fake:
-        clauses.append("(fidelity_tier IS NULL OR lower(fidelity_tier) != 'fake')")
+        clauses.append("(fidelity_tier IS NULL OR lower(trim(fidelity_tier)) != 'fake')")
+        clauses.append("(solver IS NULL OR lower(trim(solver)) != 'fake')")
     where_sql = " AND ".join(clauses)
 
     raw_rows = store.conn.execute(
@@ -628,7 +648,7 @@ def distill_run_logs(
         rows = by_run[rid]
         runs_scanned += 1
         tpl = next((str(r.get("template") or "").strip() for r in rows if r.get("template")), "")
-        costed = [r for r in rows if isinstance(r.get("cost"), (int, float)) and not isinstance(r.get("cost"), bool)]
+        costed = [r for r in rows if _finite_float(r.get("cost")) is not None]
         feasible_rows = [r for r in rows if r.get("feasible") == 1]
         failed_rows = [r for r in rows if r.get("feasible") == 0]
 
@@ -652,16 +672,16 @@ def distill_run_logs(
             p0 = _parse_json(costed[0].get("params_json"), {})
             pb = _parse_json(best_row.get("params_json"), {})
             for pk in sorted(set(p0) & set(pb)):
-                v0, v1 = p0[pk], pb[pk]
-                if isinstance(v0, bool) or isinstance(v1, bool):
-                    continue
-                if isinstance(v0, (int, float)) and isinstance(v1, (int, float)) and abs(float(v1) - float(v0)) > 1e-12:
+                v0 = _finite_float(p0[pk])
+                v1 = _finite_float(pb[pk])
+                if v0 is not None and v1 is not None and abs(v1 - v0) > 1e-12:
                     param_deltas[pk] = {
-                        "from": round(float(v0), 6),
-                        "to": round(float(v1), 6),
-                        "delta": round(float(v1) - float(v0), 6),
+                        "from": round(v0, 6),
+                        "to": round(v1, 6),
+                        "delta": round(v1 - v0, 6),
                     }
 
+        best_cost_val = _finite_float(best_row.get("cost"))
         lessons.append({
             "run_id": rid,
             "template": tpl,
@@ -669,7 +689,7 @@ def distill_run_logs(
             "n_feasible": len(feasible_rows),
             "n_failed": len(failed_rows),
             "best_asset_id": str(best_row["asset_id"]),
-            "best_cost": float(best_row["cost"]) if isinstance(best_row.get("cost"), (int, float)) else None,
+            "best_cost": best_cost_val,
             "cost_median": round(float(statistics.median(cost_vals)), 6) if cost_vals else None,
             "param_deltas": param_deltas,
             "candidate_claim": "; ".join(summary_parts),
@@ -703,12 +723,18 @@ class WorkedCaseAnalyzer:
     summary = "Structured kickoff card builder and deterministic offline run-log distillation."
 
     def run(self, store: Store, **kwargs: Any) -> dict[str, Any]:
+        def _req_int(key: str, default: int) -> int:
+            raw = kwargs.get(key, default)
+            if isinstance(raw, bool):
+                raise ValueError(f"{key} must be an integer, not bool")
+            return int(raw)
+
         mode = str(kwargs.get("mode") or "card").strip().lower()
         if mode == "distill":
             return distill_run_logs(
                 store,
                 template=kwargs.get("template"),
-                limit=int(kwargs.get("limit", 50)),
+                limit=_req_int("limit", 50),
                 allow_fake=bool(kwargs.get("allow_fake", False)),
                 include_unverified=bool(kwargs.get("include_unverified", False)),
             )
@@ -725,9 +751,9 @@ class WorkedCaseAnalyzer:
             real_solver_only=bool(kwargs.get("real_solver_only", False)),
             allow_fake=bool(kwargs.get("allow_fake", False)),
             include_unverified=bool(kwargs.get("include_unverified", False)),
-            max_examples=int(kwargs.get("max_examples", 5)),
-            max_anti_patterns=int(kwargs.get("max_anti_patterns", 4)),
-            max_chars=int(kwargs.get("max_chars", 12_000)),
+            max_examples=_req_int("max_examples", 5),
+            max_anti_patterns=_req_int("max_anti_patterns", 4),
+            max_chars=_req_int("max_chars", 12_000),
         )
 
 

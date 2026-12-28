@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.15.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.15.1
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -54,7 +54,7 @@ dkb --home /path/to/lib features enable multi_lib_federation
 # Interfaces
 dkb --home /path/to/lib mcp                         # default compact 7-tool surface
 dkb --home /path/to/lib mcp --profile full          # full 29-tool surface (exact TOOL_META parity)
-dkb --home /path/to/lib serve --port 8766           # Loop Bench 0.15.0 local web UI (WAL + RWLock)
+dkb --home /path/to/lib serve --port 8766           # Loop Bench 0.15.1 local web UI (WAL + RWLock)
 ```
 
 Note: always pass `--home` **before** the subcommand.
@@ -88,7 +88,7 @@ finally:
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Architecture (`v0.15.0`, Schema `v17`, `51` top-level `*.py` / `49` non-dunder modules / `110` total `.py` files)
+## Architecture (`v0.15.1`, Schema `v17`, `51` top-level `*.py` / `49` non-dunder modules / `110` total `.py` files)
 
 - `nda.py`: standalone fail-closed NDA isolation helpers enforced across all 29 MCP tools, all 6 `design_kb.analyzers` plugins, all MCP resources, `resource_links`, `citations.verify_citations`, `verify_answer_citations`, `library_coverage`, `dkb_scan`, `/api/antenna-patterns`, `/api/perf-stats`, `RfAutoKbHook._handle_pre_solve`, `ppr_expand`, `explain_path`, `search.related_hits`, `solver_convergence`, `diagnose`, `pareto`, and `priors`.
 - `analyzers/`: `design_kb.analyzers` entry-point plugin slot (`AnalyzerPlugin` protocol + `AnalyzerRegistry`) shipping 6 built-in, NDA-isolated, zero-schema-bump RF memory analyzers (`datasheet_compare`, `dimensionless`, `failure_radar`, `fidelity_bias`, `plot_digitizer`, `worked_case` with deterministic `distill_run_logs`).
