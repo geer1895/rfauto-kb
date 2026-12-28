@@ -1,6 +1,6 @@
 # rfauto-kb (design-kb)
 
-> Local-first, read-only RF/EDA engineering knowledge base and prior store (Apache-2.0, **feature-complete `v0.13.0` maintenance mode**, 2 mandatory core deps, 41 built-in connectors, Schema `v17`, 9 feature flags, zero runtime downloads, GitHub-only distribution — no PyPI).
+> Local-first, read-only RF/EDA engineering knowledge base and prior store (Apache-2.0, **feature-complete `v0.14.0` maintenance mode**, 2 mandatory core deps, 41 built-in connectors, Schema `v17`, 9 feature flags, zero runtime downloads, GitHub-only distribution — no PyPI).
 
 ## Agent Entry Points
 - [AGENTS.md](AGENTS.md): Task-to-command table, exit codes (`0/1/2`), MCP profiles, family hooks, and repo rules.
@@ -28,7 +28,7 @@
 - `dkb --home <lib> import-rfpack bundle.rfpack.zip --json`
 - `dkb --home <lib> dimensionless wilkinson_power_divider --f0 10 --er 3.55 --dispersive --json`
 - `dkb --home <lib> wave-fingerprint filter.s2p --port-pair 2,1 --json`
-- `dkb --home <lib> wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --min-coverage 0.8 [--scale-invariant] [--reactance-sign inductive|capacitive] --json`
+- `dkb --home <lib> wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --min-coverage 0.8 [--scale-invariant] [--reactance-sign inductive|capacitive] [--phase-imb-max DEG] [--rli-max DB] [--rlo-max DB] [--excess-il-max DB] [--iso-max DB] --json`
 - `dkb --home <lib> diagnose-symptom --symptom passivity [--template tpl] [--adjoint-gradients g.json] --json`
 - `dkb --home <lib> jacobian wilkinson_power_divider [--adjoint-gradients g.json] --json`
 - `dkb --home <lib> digitize plot.png --f-min 1 --f-max 6 --y-min -40 --y-max 0 --out-snp draft.s1p --json`
@@ -36,5 +36,5 @@
 - `dkb --home <lib> serve --port 8766`
 
 ## Installation (GitHub-Only, No PyPI)
-- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.13.0
+- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.14.0
 - Source: `git clone https://github.com/geer1895/rfauto-kb.git && cd rfauto-kb && pip install -e "."`

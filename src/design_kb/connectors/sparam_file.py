@@ -523,6 +523,10 @@ def _touchstone_two(text: str, np: Any) -> dict[str, Any] | None:
         fields["mixed_mode_order"] = parsed["mixed_mode_order"][:300]
     if parsed.get("port_reference_ohms"):
         fields["port_reference_ohms"] = [round(value, 6) for value in parsed["port_reference_ohms"][:64]]
+    if parsed.get("port_names"):
+        fields["port_names"] = dict(parsed["port_names"])
+    if parsed.get("is_renormalized") is not None:
+        fields["is_renormalized"] = parsed["is_renormalized"]
 
     if meta["assembled"] and not sparse:
         multiplier = meta["multiplier"]
@@ -1392,7 +1396,12 @@ class SParamFileConnector:
                 evidence={"text_sha256": text_hash(search_text), "derived": parsed_nl["derived_method"]},
             )
             return
-        text = ctx.read_text(encoding="utf-8", errors="replace")
+        if _is_touchstone_ext(ext) or ext == "ts":
+            from ..textutil import decode_touchstone_bytes
+
+            text = decode_touchstone_bytes(ctx.read_bytes())
+        else:
+            text = ctx.read_text(encoding="utf-8", errors="replace")
         if text.startswith("\ufeff"):
             text = text[1:]
         if not text.strip():

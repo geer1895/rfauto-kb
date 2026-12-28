@@ -456,7 +456,10 @@ def register(app: typer.Typer) -> None:
         ] = None,
         port_map: Annotated[
             str | None,
-            typer.Option("--port-map", help="Optional 4-port coupler mapping in,thru,cpl,iso (e.g. 1,2,3,4)."),
+            typer.Option(
+                "--port-map",
+                help="Optional port mapping: divider '5:1,2,3,4', coupler '1:2,3:4', or legacy '1,2,3,4'.",
+            ),
         ] = None,
         suggest_rules: Annotated[
             bool, typer.Option("--suggest-rules", help="Match detected deltas to troubleshooting rules in the library.")

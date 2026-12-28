@@ -609,8 +609,13 @@ def register(app: typer.Typer) -> None:
         q_min: Annotated[float | None, typer.Option("--q-min", help="Min loaded Q factor.")] = None,
         q_max: Annotated[float | None, typer.Option("--q-max", help="Max loaded Q factor.")] = None,
         amp_imb_max: Annotated[float | None, typer.Option("--amp-imb-max", help="Max amplitude imbalance in dB.")] = None,
+        phase_imb_max: Annotated[float | None, typer.Option("--phase-imb-max", help="Max phase imbalance in degrees.")] = None,
         phase_diff: Annotated[float | None, typer.Option("--phase-diff", help="Target phase difference in degrees.")] = None,
         isolation_max: Annotated[float | None, typer.Option("--isolation-max", help="Max isolation coupling in dB.")] = None,
+        iso_max: Annotated[float | None, typer.Option("--iso-max", help="Max worst-case isolation coupling in dB.")] = None,
+        rli_max: Annotated[float | None, typer.Option("--rli-max", help="Max worst-case input return loss S_{in,in} in dB.")] = None,
+        rlo_max: Annotated[float | None, typer.Option("--rlo-max", help="Max worst-case output return loss S_{out,out} in dB.")] = None,
+        excess_il_max: Annotated[float | None, typer.Option("--excess-il-max", help="Max excess insertion loss above ideal split in dB.")] = None,
         gd_ripple_max: Annotated[float | None, typer.Option("--gd-ripple-max", help="Max group-delay ripple in ns.")] = None,
         curve_file: Annotated[
             Path | None,
@@ -682,8 +687,13 @@ def register(app: typer.Typer) -> None:
             "q_min": q_min,
             "q_max": q_max,
             "amp_imbalance_max_db": amp_imb_max,
+            "phase_imbalance_max_deg": phase_imb_max,
             "phase_diff_target_deg": phase_diff,
             "isolation_max_db": isolation_max,
+            "iso_max_db": iso_max,
+            "rli_max_db": rli_max,
+            "rlo_max_db": rlo_max,
+            "excess_il_max_db": excess_il_max,
             "gd_ripple_max_ns": gd_ripple_max,
         }
         has_feature_flags = any(value is not None for value in feature_filters.values())
@@ -779,7 +789,7 @@ def register(app: typer.Typer) -> None:
             elif result.get("mode") == "features":
                 typer.echo(
                     f"{idx:2d}. {hit.get('asset_id')}  f_res_ghz={hit.get('f_res_ghz')}  "
-                    f"fbw_pct={hit.get('fbw_pct')}  loaded_q={hit.get('loaded_q')}"
+                    f"fbw_10db_pct={hit.get('fbw_10db_pct')}  q_loaded={hit.get('q_loaded')}"
                 )
             else:
                 typer.echo(

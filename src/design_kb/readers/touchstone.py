@@ -62,6 +62,8 @@ class TouchstoneInfo:
     two_port_data_order: str | None = None
     mixed_mode_order: str | None = None
     port_reference_ohms: list[float] | None = None
+    port_names: dict[int, str] = field(default_factory=dict)
+    is_renormalized: bool | None = None
     issues: list[str] = field(default_factory=list)
 
     def to_fields(self) -> dict[str, Any]:
@@ -86,6 +88,10 @@ class TouchstoneInfo:
             data["mixed_mode_order"] = self.mixed_mode_order
         if self.port_reference_ohms:
             data["port_reference_ohms"] = self.port_reference_ohms
+        if self.port_names:
+            data["port_names"] = dict(self.port_names)
+        if self.is_renormalized is not None:
+            data["is_renormalized"] = self.is_renormalized
         if self.issues:
             data["issues"] = self.issues
         return data
@@ -212,6 +218,9 @@ _MULTILINE_STATED_BLOCKS = frozenset({
     "port order",
 })
 _APPEND_STATED_BLOCKS = frozenset({"reference", "mixed-mode order", "port order"})
+_PORT_NAME_COMMENT = re.compile(r"^\s*port\s*\[\s*(\d+)\s*\]\s*=\s*(.+?)\s*$", re.IGNORECASE)
+_NOT_RENORMALIZED_COMMENT = re.compile(r"\bdata\s+is\s+not\s+renormalized\b", re.IGNORECASE)
+_RENORMALIZED_COMMENT = re.compile(r"\bdata\s+is\s+renormalized\b", re.IGNORECASE)
 
 
 def parse_touchstone_stream(
@@ -232,6 +241,8 @@ def parse_touchstone_stream(
         text = text[1:]
     comments: list[str] = []
     comment_count = 0
+    port_names: dict[int, str] = {}
+    is_renormalized: bool | None = None
     stated: dict[str, str] = {}
     blocks: list[str] = []
     option: dict[str, Any] | None = None
@@ -248,6 +259,16 @@ def parse_touchstone_stream(
             comment_count += 1
             if comment:
                 comments.append(comment[:300])
+                m_port = _PORT_NAME_COMMENT.match(comment)
+                if m_port:
+                    port_idx = int(m_port.group(1))
+                    port_label = m_port.group(2).strip()[:120]
+                    if port_idx >= 1 and port_label:
+                        port_names[port_idx] = port_label
+                elif _NOT_RENORMALIZED_COMMENT.search(comment):
+                    is_renormalized = False
+                elif is_renormalized is None and _RENORMALIZED_COMMENT.search(comment):
+                    is_renormalized = True
         if not code:
             continue
         if code[0] == "[":
@@ -327,6 +348,8 @@ def parse_touchstone_stream(
         "option": option,
         "comments": comments,
         "comment_lines": comment_count,
+        "port_names": port_names,
+        "is_renormalized": is_renormalized,
         "network_rows": network_rows,
         "noise_rows": noise_rows,
         "truncated": truncated,
@@ -635,6 +658,8 @@ def info_from_parsed(
     info.two_port_data_order = parsed.get("two_port_data_order")
     info.mixed_mode_order = parsed.get("mixed_mode_order")
     info.port_reference_ohms = parsed.get("port_reference_ohms")
+    info.port_names = dict(parsed.get("port_names") or {})
+    info.is_renormalized = parsed.get("is_renormalized")
 
     option = parsed["option"]
     if option is not None:

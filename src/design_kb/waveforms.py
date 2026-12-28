@@ -675,10 +675,12 @@ def load_touchstone_curves(path: str | Path) -> dict[str, Any]:
     freq_mult = _FREQ_MULTIPLIER.get(freq_unit, 1.0)
 
     if parsed.get("version_2"):
-        point_iter, meta2 = iter_points_2x(parsed)
+        point_iter_fn = lambda: iter_points_2x(parsed)[0]  # noqa: E731
+        _tmp_iter, meta2 = iter_points_2x(parsed)
         if not meta2.get("assembled") or not meta2.get("n_ports"):
             raise ValueError(f"cannot assemble Touchstone 2.0 matrix in {file_path.name}")
         n_ports = int(meta2["n_ports"])
+        del _tmp_iter
     else:
         rows = parsed.get("network_rows") or []
         if not rows:
@@ -698,7 +700,69 @@ def load_touchstone_curves(path: str | Path) -> dict[str, Any]:
             version_2=False,
         )
         parsed["_filler_rows"] = filler_rows
-        point_iter, _ = iter_points_1x(parsed, info)
+        point_iter_fn = lambda: iter_points_1x(parsed, info)[0]  # noqa: E731
+
+    from .waveform_features import _port_pair_from_key, _s_key, detect_port_roles
+
+    port_names = dict(parsed.get("port_names") or {})
+    is_renormalized = parsed.get("is_renormalized")
+
+    # Fast energy pre-pass for multiport role detection (only when N >= 3).
+    mean_pwr_samples: dict[str, list[complex]] = {}
+    if n_ports >= 3 and n_ports <= 16:
+        pwr_sum: dict[str, float] = {}
+        pwr_cnt: dict[str, int] = {}
+        for freq_hz, names, pairs in point_iter_fn():
+            if not math.isfinite(freq_hz):
+                continue
+            for n_raw, pair in zip(names, pairs, strict=True):
+                k = n_raw.lower()
+                db_v, ph_v = _pair_to_db_phase(pair[0], pair[1], data_format)
+                if math.isfinite(db_v) and math.isfinite(ph_v):
+                    mag = 10.0 ** (db_v / 20.0)
+                    pwr_sum[k] = pwr_sum.get(k, 0.0) + mag * mag
+                    pwr_cnt[k] = pwr_cnt.get(k, 0) + 1
+        for k, cnt in pwr_cnt.items():
+            if cnt > 0:
+                rms = math.sqrt(pwr_sum[k] / cnt)
+                mean_pwr_samples[k] = [complex(rms, 0.0)]
+
+    roles = detect_port_roles(n_ports, mean_pwr_samples, port_names=port_names)
+    input_port = int(roles["input_port"])
+    output_ports = [int(p) for p in roles["output_ports"]]
+    isolated_ports = [int(p) for p in roles["isolated_ports"]]
+    device_role = str(roles["device_role"])
+    port_role_source = str(roles["port_role_source"])
+
+    main_out: int | None = None
+    if output_ports:
+        main_out = output_ports[0]
+        if len(output_ports) >= 2 and device_role == "coupler" and mean_pwr_samples:
+            def _arm_pwr(po: int) -> float:
+                for cand_k in (_s_key(po, input_port), _s_key(input_port, po)):
+                    vals = mean_pwr_samples.get(cand_k)
+                    if vals:
+                        return abs(vals[0]) ** 2
+                return -1.0
+
+            main_out = max(output_ports, key=lambda po: (_arm_pwr(po), -po))
+    elif n_ports >= 2:
+        main_out = 2 if input_port != 2 else 1
+
+    s11_channel = _s_key(input_port, input_port)
+    s21_channel = _s_key(main_out, input_port) if main_out is not None else None
+    s11_keys = (s11_channel, f"s{input_port}_{input_port}")
+    s21_keys = (
+        (
+            _s_key(main_out, input_port),
+            f"s{main_out}_{input_port}",
+            _s_key(input_port, main_out),
+            f"s{input_port}_{main_out}",
+        )
+        if main_out is not None
+        else ()
+    )
+    _ = _port_pair_from_key
 
     freqs_hz: list[float] = []
     s11_db: list[float] = []
@@ -707,15 +771,12 @@ def load_touchstone_curves(path: str | Path) -> dict[str, Any]:
     saw_s11 = False
     saw_s21 = False
 
-    s11_keys = ("s11", "s1_1")
-    s21_keys = ("s21", "s2_1")
-
-    for freq_hz, names, pairs in point_iter:
+    for freq_hz, names, pairs in point_iter_fn():
         if not math.isfinite(freq_hz):
             continue
         by_name = {n.lower(): p for n, p in zip(names, pairs, strict=True)}
         p11 = next((by_name[k] for k in s11_keys if k in by_name), None)
-        p21 = next((by_name[k] for k in s21_keys if k in by_name), None) if n_ports >= 2 else None
+        p21 = next((by_name[k] for k in s21_keys if k in by_name), None) if main_out is not None else None
         if p11 is None and p21 is None:
             continue
         freqs_hz.append(float(freq_hz))
@@ -737,13 +798,25 @@ def load_touchstone_curves(path: str | Path) -> dict[str, Any]:
     if len(freqs_hz) < 2 or not (saw_s11 or saw_s21):
         raise ValueError(f"insufficient S-parameter points in {file_path.name}")
 
-    return {
+    result_curves: dict[str, Any] = {
         "n_ports": n_ports,
         "freqs_hz": freqs_hz,
         "s11_db": s11_db if saw_s11 else None,
         "s11_phase_rad": s11_phase_rad if saw_s11 else None,
         "s21_db": s21_db if saw_s21 else None,
+        "input_port": input_port,
+        "output_ports": output_ports,
+        "isolated_ports": isolated_ports,
+        "device_role": device_role,
+        "port_names": {str(k): v for k, v in sorted(port_names.items())},
+        "port_role_source": port_role_source,
+        "s11_channel": s11_channel,
+        "s21_channel": s21_channel,
+        "derived": True,
     }
+    if is_renormalized is not None:
+        result_curves["is_renormalized"] = is_renormalized
+    return result_curves
 
 
 def _classify_csv_port_col(
@@ -1010,6 +1083,29 @@ def load_csv_sparams_curves(path: str | Path) -> dict[str, Any]:
     return out_csv
 
 
+_CITI_MDIF_EXTS = frozenset({"cti", "cit", "cta", "cft", "mdf"})
+
+
+def _attach_port_role_meta(sig: dict[str, Any], curves: dict[str, Any]) -> None:
+    """Attach detected port-role metadata to a waveform signature's ``meta`` dict."""
+    meta = sig.get("meta")
+    if not isinstance(meta, dict):
+        return
+    for key in (
+        "input_port",
+        "output_ports",
+        "isolated_ports",
+        "device_role",
+        "port_names",
+        "port_role_source",
+        "s11_channel",
+        "s21_channel",
+        "is_renormalized",
+    ):
+        if key in curves and curves[key] is not None:
+            meta[key] = curves[key]
+
+
 def _index_features_best_effort(store: Store, asset_id: str, path: str | Path) -> None:
     """Extract and upsert physics-aware waveform features without aborting signature indexing."""
     try:
@@ -1025,6 +1121,7 @@ def _index_features_best_effort(store: Store, asset_id: str, path: str | Path) -
             mp["s_params_complex"],
             s_params_db=mp.get("s_params_db"),
             n_ports=mp["n_ports"],
+            port_names=mp.get("port_names"),
         )
         upsert_waveform_features(store, asset_id, feats)
     except Exception:
@@ -1058,8 +1155,36 @@ def index_waveform_from_touchstone(
     )
     if sig is None:
         return False
+    _attach_port_role_meta(sig, curves)
     store_signature(store, asset_id, sig, kind=kind)
     _index_features_best_effort(store, asset_id, path)
+    return True
+
+
+def index_waveform_from_citi_or_mdif(
+    store: Store,
+    asset_id: str,
+    path: str | Path,
+    *,
+    kind: str = "s_param",
+    n_bins: int = DEFAULT_BINS,
+) -> bool:
+    """Parse a CITIfile (``.cti``) or MDIF (``.mdf``) file and store its signature & features."""
+    file_path = Path(path)
+    ext = file_path.suffix.lstrip(".").lower()
+    if ext not in _CITI_MDIF_EXTS:
+        return False
+    sig, feats = _extract_waveform_bundle(file_path, ext, n_bins=n_bins)
+    if sig is None:
+        return False
+    store_signature(store, asset_id, sig, kind=kind)
+    if feats is not None:
+        try:
+            from .waveform_features import upsert_waveform_features
+
+            upsert_waveform_features(store, asset_id, feats)
+        except Exception:
+            pass
     return True
 
 
@@ -1103,7 +1228,7 @@ def _resolve_sparam_target(row: sqlite3.Row) -> tuple[Path | None, str]:
     rel_path = str(row["rel_path"])
     ext = str(row["ext"] or "").lstrip(".").lower()
     file_path = root_path / rel_path
-    if is_touchstone_ext(ext) or ext == "csv":
+    if is_touchstone_ext(ext) or ext == "csv" or ext in _CITI_MDIF_EXTS:
         return (file_path, ext) if file_path.is_file() else (None, ext)
 
     if ext != "json":
@@ -1162,13 +1287,23 @@ def _extract_waveform_bundle(
             curves = load_touchstone_curves(target)
         elif ext_low == "csv":
             curves = load_csv_sparams_curves(target)
-        elif ext_low in ("cti", "cit", "cta", "cft", "mdf"):
-            from .waveform_features import load_multiport_curves
+        elif ext_low in _CITI_MDIF_EXTS:
+            from .waveform_features import _s_key, detect_port_roles, load_multiport_curves
 
             mp = load_multiport_curves(target)
             s_comp = mp.get("s_params_complex") or {}
-            s11_c = s_comp.get("s11")
-            s21_c = s_comp.get("s21")
+            roles_cm = detect_port_roles(int(mp["n_ports"]), s_comp, port_names=mp.get("port_names"))
+            p_in_cm = int(roles_cm["input_port"])
+            outs_cm = [int(p) for p in roles_cm["output_ports"]]
+            main_out_cm = outs_cm[0] if outs_cm else (2 if int(mp["n_ports"]) >= 2 and p_in_cm != 2 else None)
+            s11_key_cm = _s_key(p_in_cm, p_in_cm)
+            s21_key_cm = _s_key(main_out_cm, p_in_cm) if main_out_cm is not None else None
+            s11_c = s_comp.get(s11_key_cm)
+            s21_c = (
+                (s_comp.get(s21_key_cm) or s_comp.get(_s_key(p_in_cm, main_out_cm)))
+                if (s21_key_cm is not None and main_out_cm is not None)
+                else None
+            )
 
             def _to_db(vals: list[complex | None] | None) -> list[float] | None:
                 if not vals:
@@ -1189,6 +1324,14 @@ def _extract_waveform_bundle(
                     for v in s11_c
                 ] if s11_c else None,
                 "n_ports": mp["n_ports"],
+                "input_port": p_in_cm,
+                "output_ports": outs_cm,
+                "isolated_ports": roles_cm["isolated_ports"],
+                "device_role": roles_cm["device_role"],
+                "port_names": {str(k): v for k, v in sorted(roles_cm["port_names"].items())},
+                "port_role_source": roles_cm["port_role_source"],
+                "s11_channel": s11_key_cm,
+                "s21_channel": s21_key_cm,
             }
         else:
             return None, None
@@ -1205,6 +1348,7 @@ def _extract_waveform_bundle(
     )
     if sig is None:
         return None, None
+    _attach_port_role_meta(sig, curves)
 
     feats: dict[str, Any] | None = None
     try:
@@ -1217,6 +1361,7 @@ def _extract_waveform_bundle(
             mp["s_params_complex"],
             s_params_db=mp.get("s_params_db"),
             n_ports=mp["n_ports"],
+            port_names=mp.get("port_names"),
         )
     except Exception:
         feats = None
@@ -2004,7 +2149,7 @@ def _rerank_candidates_exact(
     np: Any | None,
 ) -> list[dict[str, Any]]:
     """Rerank top-K curve-search candidates using full on-disk multi-port S-parameters."""
-    from .waveform_features import _normalize_port_key, load_multiport_curves
+    from .waveform_features import _normalize_port_key, align_port_channels, load_multiport_curves
 
     req_channels: list[str] | None = None
     if channels:
@@ -2081,8 +2226,13 @@ def _rerank_candidates_exact(
             continue
 
         _c_freqs, c_mag_map, c_ph_map = _extract_mp_channel_series(c_mp)
-        common_chs = [ch for ch in target_pool if ch in c_mag_map]
-        if not common_chs:
+        ch_map, align_info = align_port_channels(q_mp, c_mp)
+        common_pairs: list[tuple[str, str]] = []
+        for q_ch in target_pool:
+            c_ch = ch_map.get(q_ch, q_ch)
+            if c_ch in c_mag_map:
+                common_pairs.append((q_ch, c_ch))
+        if not common_pairs:
             item["reranked_exact"] = False
             continue
 
@@ -2094,9 +2244,9 @@ def _rerank_candidates_exact(
         ov_lo_best: float | None = None
         ov_hi_best: float | None = None
 
-        for ch in common_chs:
+        for ch, c_ch in common_pairs:
             q_xs, _q_db, q_pwr = q_mag_map[ch]
-            c_xs, _c_db, c_pwr = c_mag_map[ch]
+            c_xs, _c_db, c_pwr = c_mag_map[c_ch]
             ov_lo = max(q_xs[0], c_xs[0])
             ov_hi = min(q_xs[-1], c_xs[-1])
             if ov_hi <= ov_lo:
@@ -2120,9 +2270,9 @@ def _rerank_candidates_exact(
             ov_lo_best = ov_lo if ov_lo_best is None else min(ov_lo_best, ov_lo)
             ov_hi_best = ov_hi if ov_hi_best is None else max(ov_hi_best, ov_hi)
 
-            if phase_aware and eff_phase_weight > 0.0 and ch in q_ph_map and ch in c_ph_map:
+            if phase_aware and eff_phase_weight > 0.0 and ch in q_ph_map and c_ch in c_ph_map:
                 q_pxs, q_ph_u = q_ph_map[ch]
-                c_pxs, c_ph_u = c_ph_map[ch]
+                c_pxs, c_ph_u = c_ph_map[c_ch]
                 ov_p_lo = max(q_pxs[0], c_pxs[0])
                 ov_p_hi = min(q_pxs[-1], c_pxs[-1])
                 if ov_p_hi > ov_p_lo:
@@ -2155,6 +2305,8 @@ def _rerank_candidates_exact(
         item["reranked_exact"] = True
         item["channel_rmse_db"] = {k: round(v, 4) for k, v in ch_rmse.items()}
         item["channels_compared"] = compared_chs
+        if align_info.get("method") != "identity":
+            item["port_alignment"] = align_info
         item["rmse_db"] = round(rmse_db, 4)
         item["score"] = round(score, 6)
         if ov_lo_best is not None and ov_hi_best is not None:

@@ -676,6 +676,8 @@ class Ingestor:
                     continue
                 try:
                     from .waveforms import (
+                        _CITI_MDIF_EXTS,
+                        index_waveform_from_citi_or_mdif,
                         index_waveform_from_csv,
                         index_waveform_from_touchstone,
                     )
@@ -684,6 +686,8 @@ class Ingestor:
                         index_waveform_from_touchstone(self.store, asset_id, target_path)
                     elif target_ext == "csv":
                         index_waveform_from_csv(self.store, asset_id, target_path)
+                    elif target_ext in _CITI_MDIF_EXTS:
+                        index_waveform_from_citi_or_mdif(self.store, asset_id, target_path)
                 except Exception as exc:  # best-effort derived index
                     self.logger.warning(
                         "waveform signature skipped for %s: %s: %s",

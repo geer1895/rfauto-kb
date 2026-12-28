@@ -3,7 +3,7 @@ name: rfauto-kb
 description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, search S-parameter waveforms, inspect convergence/Pareto/priors, and verify citations over CLI or MCP.
 ---
 
-# `rfauto-kb` (`design-kb`) Agent Skill (v0.13.0)
+# `rfauto-kb` (`design-kb`) Agent Skill (v0.14.0)
 
 ## Core Rules
 
@@ -52,9 +52,9 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> prior <template> --json`
 - `dkb --home <lib> transfer-prior <template> --band LO HI [--substrate SUB] --json`
 - `dkb --home <lib> read <root> <rel_path> [--force] [--allow-aedt] --json`
-- `dkb --home <lib> wave-search --f-min F1 --f-max F2 [--s11-max DB] [--scale-invariant] --json`
+- `dkb --home <lib> wave-search --f-min F1 --f-max F2 [--s11-max DB] [--scale-invariant] [--phase-imb-max DEG] [--rli-max DB] [--rlo-max DB] [--excess-il-max DB] [--iso-max DB] --json`
 - `dkb --home <lib> wave-features <asset_id> --json`
-- `dkb --home <lib> compare-curves <file_a> <file_b> [--suggest-rules] --json`
+- `dkb --home <lib> compare-curves <file_a> <file_b> [--port-map SPEC] [--suggest-rules] --json`
 - `dkb --home <lib> graph explain <src_id> <dst_id> --json`
 - `dkb --home <lib> convergence [--solver auto|hfss|openems] [--limit N] --json`
 - `dkb --home <lib> solver-hints <template> [--out <path>] --json`
@@ -66,4 +66,4 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> eval --set eval.yaml [--diff BASE.json CURR.json] --json`
 - `dkb --home <lib> features list` (9 built-in flags)
 - `dkb --home <lib> mcp` (compact 7-tool surface; `--profile full` for all 28 tools)
-- `dkb --home <lib> serve --port 8766` (Loop Bench 0.13.0 web UI; Schema v17; WAL + RWLock)
+- `dkb --home <lib> serve --port 8766` (Loop Bench 0.14.0 web UI; Schema v17; WAL + RWLock)

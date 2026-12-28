@@ -56,6 +56,15 @@ _DEFAULT_OPTION = {
 _PORT_KEY_RE = re.compile(r"^s\s*\(?\s*(\d+)\s*[,_]?\s*(\d+)\s*\)?$", re.IGNORECASE)
 _PORT_KEY_SEP_RE = re.compile(r"^s(\d+)_(\d+)$", re.IGNORECASE)
 _NOMINAL_PHASE_DEGS = (0.0, 90.0, -90.0, 180.0)
+_INPUT_NAME_RE = re.compile(
+    r"(?:^|[^a-z0-9])(p0|in|input|sum|com|common|port_in)(?:$|[^a-z0-9])",
+    re.IGNORECASE,
+)
+_ISO_NAME_RE = re.compile(
+    r"(?:^|[^a-z0-9])(iso|isol|isolated|isolation|term|terminated|termination)(?:$|[^a-z0-9])",
+    re.IGNORECASE,
+)
+_EXACT_INPUT_NAMES = frozenset({"p0", "in", "input", "sum", "com", "port_in"})
 
 
 def _get_numpy() -> Any | None:
@@ -692,11 +701,361 @@ def _extract_transmission_and_gd(
     return result
 
 
-def parse_port_map(spec: str) -> tuple[int, int, int, int]:
-    """Parse a 4-port coupler mapping ``in,thru,cpl,iso`` (e.g. ``'1,2,3,4'``)."""
-    parts = [p for p in re.split(r"[\s,:;/]+", str(spec).strip()) if p]
+def _normalize_port_names(
+    port_names: Mapping[int | str, str] | None,
+    n_ports: int | None = None,
+) -> dict[int, str]:
+    """Normalize port name mappings to ``{1-based int: stripped name}``."""
+    out: dict[int, str] = {}
+    if not isinstance(port_names, Mapping):
+        return out
+    for raw_k, raw_v in port_names.items():
+        if isinstance(raw_k, bool):
+            continue
+        try:
+            idx = int(str(raw_k).strip())
+        except (TypeError, ValueError):
+            continue
+        if idx < 1 or (n_ports is not None and n_ports >= 1 and idx > n_ports):
+            continue
+        label = str(raw_v).strip()
+        if label:
+            out[idx] = label
+    return out
+
+
+def _compute_mean_power_matrix(
+    s_params_complex: Mapping[str, Sequence[Any]] | None,
+    s_params_db: Mapping[str, Sequence[Any]] | None = None,
+) -> dict[tuple[int, int], float]:
+    """Compute mean linear power ``mean(|S_{i,j}|^2)`` for each recorded port pair."""
+    pwr: dict[tuple[int, int], float] = {}
+    for raw_key, samples in (s_params_complex or {}).items():
+        key = _normalize_port_key(raw_key)
+        pp = _port_pair_from_key(key)
+        if pp is None:
+            continue
+        acc = 0.0
+        cnt = 0
+        for samp in samples:
+            z = _to_complex(samp)
+            if z is not None:
+                acc += z.real * z.real + z.imag * z.imag
+                cnt += 1
+        if cnt > 0:
+            pwr[pp] = acc / cnt
+    for raw_key, samples in (s_params_db or {}).items():
+        key = _normalize_port_key(raw_key)
+        pp = _port_pair_from_key(key)
+        if pp is None or pp in pwr:
+            continue
+        acc = 0.0
+        cnt = 0
+        for samp in samples:
+            db = _to_finite_float(samp)
+            if db is not None:
+                acc += 10.0 ** (db / 10.0)
+                cnt += 1
+        if cnt > 0:
+            pwr[pp] = acc / cnt
+    return pwr
+
+
+def detect_port_roles(
+    n_ports: int,
+    s_params_complex: Mapping[str, Sequence[Any]] | None,
+    port_names: Mapping[int | str, str] | None = None,
+    *,
+    s_params_db: Mapping[str, Sequence[Any]] | None = None,
+) -> dict[str, Any]:
+    """Identify input/output/isolated ports and device role using pure stdlib logic.
+
+    Priority:
+    1. Explicit ``port_names`` comments (``P0``/``IN``/``INPUT``/``SUM``/``COM``/``PORT_IN``
+       as input; ``ISO``/``TERM`` as isolated).
+    2. Deterministic off-diagonal linear-power matrix heuristic for ``N >= 3``.
+    3. Safe fallback to Port 1 as input (``port_role_source="default_p1"``).
+    """
+    n = max(1, int(n_ports))
+    norm_names = _normalize_port_names(port_names, n_ports=n)
+    pwr = _compute_mean_power_matrix(s_params_complex, s_params_db)
+
+    def _edge_pwr(j: int, i: int) -> float | None:
+        if (j, i) in pwr:
+            return pwr[(j, i)]
+        if (i, j) in pwr:
+            return pwr[(i, j)]
+        return None
+
+    iso_from_comment = sorted(p for p, lbl in norm_names.items() if _ISO_NAME_RE.search(lbl))
+    in_from_comment = [
+        p
+        for p, lbl in norm_names.items()
+        if p not in iso_from_comment and _INPUT_NAME_RE.search(lbl)
+    ]
+
+    if in_from_comment:
+        in_from_comment.sort(
+            key=lambda p: (
+                0 if norm_names[p].lower() in _EXACT_INPUT_NAMES else 1,
+                p,
+            )
+        )
+        p_in = in_from_comment[0]
+        iso_ports = [p for p in iso_from_comment if p != p_in]
+        out_ports = [p for p in range(1, n + 1) if p != p_in and p not in iso_ports]
+        if n == 2:
+            device_role = "two_port"
+        elif iso_ports:
+            device_role = "coupler"
+        elif n == 4 and len(out_ports) == 3:
+            scored = [(p, _edge_pwr(p, p_in)) for p in out_ports]
+            if all(v is not None for _p, v in scored):
+                scored_db = sorted(
+                    ((p, 10.0 * math.log10(max(float(v), 1e-12))) for p, v in scored),
+                    key=lambda item: -item[1],
+                )
+                if scored_db[0][1] > -25.0 and (scored_db[1][1] - scored_db[2][1]) >= 10.0:
+                    iso_ports = [scored_db[2][0]]
+                    out_ports = [scored_db[0][0], scored_db[1][0]]
+                    device_role = "coupler"
+                else:
+                    device_role = "divider"
+            else:
+                device_role = "divider"
+        elif n >= 3 and len(out_ports) >= 2:
+            device_role = "divider"
+        else:
+            device_role = "multiport"
+        return {
+            "input_port": p_in,
+            "output_ports": out_ports,
+            "isolated_ports": iso_ports,
+            "device_role": device_role,
+            "port_role_source": "comment",
+            "port_names": norm_names,
+        }
+
+    # Special comment case: ISO/TERM port named on a 4-port coupler without IN comment.
+    if n == 4 and iso_from_comment and pwr:
+        iso_p = iso_from_comment[0]
+        cand_in = [(p, _edge_pwr(p, iso_p)) for p in range(1, n + 1) if p != iso_p]
+        if all(v is not None for _p, v in cand_in):
+            p_in = min(cand_in, key=lambda item: (float(item[1]), item[0]))[0]
+            out_ports = [p for p in range(1, n + 1) if p not in (p_in, iso_p)]
+            out_ports.sort(key=lambda p: (-(float(_edge_pwr(p, p_in) or 0.0)), p))
+            return {
+                "input_port": p_in,
+                "output_ports": out_ports,
+                "isolated_ports": [iso_p],
+                "device_role": "coupler",
+                "port_role_source": "comment",
+                "port_names": norm_names,
+            }
+
+    # Deterministic energy matrix heuristic for N >= 3 when comments do not state input port.
+    if n >= 3 and pwr:
+        totals: dict[int, float] = {}
+        seen_counts: dict[int, int] = {}
+        partner_dbs: dict[int, dict[int, float]] = {}
+        for p in range(1, n + 1):
+            p_map: dict[int, float] = {}
+            tot = 0.0
+            for q in range(1, n + 1):
+                if q == p:
+                    continue
+                ep = _edge_pwr(q, p)
+                if ep is not None:
+                    tot += ep
+                    p_map[q] = 10.0 * math.log10(max(ep, 1e-12))
+            totals[p] = tot
+            seen_counts[p] = len(p_map)
+            partner_dbs[p] = p_map
+
+        best = max(range(1, n + 1), key=lambda p: (totals[p], seen_counts[p], -p))
+        best_dbs = list(partner_dbs[best].values())
+        second_total = max((totals[p] for p in range(1, n + 1) if p != best), default=0.0)
+
+        if (
+            len(best_dbs) >= 2
+            and max(best_dbs) > -25.0
+            and (max(best_dbs) - min(best_dbs)) <= 10.0
+            and (second_total <= 0.0 or totals[best] >= 1.2 * second_total)
+        ):
+            out_ports = [q for q in range(1, n + 1) if q != best]
+            return {
+                "input_port": best,
+                "output_ports": out_ports,
+                "isolated_ports": [],
+                "device_role": "divider",
+                "port_role_source": "energy_heuristic",
+                "port_names": norm_names,
+            }
+
+        # Check 4-port directional coupler symmetry (2 coupled/thru arms + 1 isolated port).
+        if n == 4:
+            p_in = 1 if seen_counts.get(1, 0) == 3 else max(
+                range(1, n + 1), key=lambda p: (seen_counts[p], totals[p], -p)
+            )
+            if seen_counts.get(p_in, 0) == 3:
+                ranked = sorted(partner_dbs[p_in].items(), key=lambda item: (-item[1], item[0]))
+                if ranked[0][1] > -25.0 and (ranked[1][1] - ranked[2][1]) >= 6.0:
+                    iso_p = ranked[2][0]
+                    out_ports = [ranked[0][0], ranked[1][0]]
+                    return {
+                        "input_port": p_in,
+                        "output_ports": out_ports,
+                        "isolated_ports": [iso_p],
+                        "device_role": "coupler",
+                        "port_role_source": "energy_heuristic",
+                        "port_names": norm_names,
+                    }
+
+    return {
+        "input_port": 1,
+        "output_ports": list(range(2, n + 1)),
+        "isolated_ports": [],
+        "device_role": "two_port" if n == 2 else "multiport",
+        "port_role_source": "default_p1",
+        "port_names": norm_names,
+    }
+
+
+def align_port_channels(
+    mp_a: Mapping[str, Any],
+    mp_b: Mapping[str, Any],
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Compute port and S-parameter channel mapping from ``mp_a`` onto ``mp_b``.
+
+    Returns ``(channel_map_a_to_b, alignment_info)`` where ``alignment_info``
+    records ``method`` (``"identity" | "port_name" | "port_role"``),
+    ``port_map`` (1-based ``a -> b``), and ``channel_map``.
+    """
+    n_a = int(mp_a.get("n_ports") or 0)
+    n_b = int(mp_b.get("n_ports") or 0)
+    if n_a <= 0 or n_b <= 0:
+        return {}, {"method": "identity", "port_map": {}, "channel_map": {}}
+
+    names_a = _normalize_port_names(mp_a.get("port_names"), n_ports=n_a)
+    names_b = _normalize_port_names(mp_b.get("port_names"), n_ports=n_b)
+
+    port_map: dict[int, int] = {}
+    method = "identity"
+
+    # 1. Exact normalized port-name matching when both carry overlapping names.
+    if names_a and names_b:
+        b_by_norm: dict[str, int] = {}
+        for pb, lbl in names_b.items():
+            norm = lbl.strip().lower()
+            if norm not in b_by_norm:
+                b_by_norm[norm] = pb
+        candidate_map: dict[int, int] = {}
+        used_b: set[int] = set()
+        for pa, lbl in names_a.items():
+            norm = lbl.strip().lower()
+            if norm in b_by_norm and b_by_norm[norm] not in used_b:
+                pb = b_by_norm[norm]
+                candidate_map[pa] = pb
+                used_b.add(pb)
+        if len(candidate_map) >= min(n_a, n_b, 2):
+            port_map = candidate_map
+            method = "port_name"
+
+    # 2. Fallback to detected port-role alignment (input -> input, iso -> iso, outputs -> outputs).
+    if not port_map:
+        roles_a = mp_a.get("port_roles") or detect_port_roles(
+            n_a,
+            mp_a.get("s_params_complex"),
+            port_names=names_a,
+            s_params_db=mp_a.get("s_params_db"),
+        )
+        roles_b = mp_b.get("port_roles") or detect_port_roles(
+            n_b,
+            mp_b.get("s_params_complex"),
+            port_names=names_b,
+            s_params_db=mp_b.get("s_params_db"),
+        )
+        in_a, in_b = int(roles_a["input_port"]), int(roles_b["input_port"])
+        out_a, out_b = list(roles_a["output_ports"]), list(roles_b["output_ports"])
+        iso_a, iso_b = list(roles_a["isolated_ports"]), list(roles_b["isolated_ports"])
+        candidate_map = {in_a: in_b}
+        for oa, ob in zip(out_a, out_b, strict=False):
+            candidate_map[oa] = ob
+        for ia, ib in zip(iso_a, iso_b, strict=False):
+            candidate_map[ia] = ib
+        non_id = any(k != v for k, v in candidate_map.items())
+        if non_id and (
+            roles_a.get("port_role_source") != "default_p1"
+            or roles_b.get("port_role_source") != "default_p1"
+        ):
+            port_map = candidate_map
+            method = "port_role"
+
+    if not port_map:
+        n_shared = min(n_a, n_b)
+        port_map = {p: p for p in range(1, n_shared + 1)}
+        method = "identity"
+    elif all(k == v for k, v in port_map.items()):
+        method = "identity"
+
+    ch_map: dict[str, str] = {}
+    for i, bi in port_map.items():
+        for j, bj in port_map.items():
+            ch_map[_s_key(i, j)] = _s_key(bi, bj)
+
+    info = {
+        "method": method,
+        "port_map": {str(k): v for k, v in sorted(port_map.items())},
+        "channel_map": ch_map if method != "identity" else {},
+    }
+    return ch_map, info
+
+
+def parse_port_map(spec: str) -> dict[str, Any] | tuple[int, int, int, int]:
+    """Parse a port mapping specification.
+
+    Supports:
+    - Variable-length divider syntax ``"in:out1,out2,..."`` (e.g. ``"5:1,2,3,4"``, ``"1:2,3,4,5"``)
+    - Variable-length coupler syntax ``"in:out1,out2,...:iso1,..."`` (e.g. ``"1:2,3:4"``)
+    - Legacy 4-tuple coupler syntax ``"in,thru,cpl,iso"`` (e.g. ``"1,2,3,4"``)
+    """
+    raw = str(spec).strip()
+    if not raw:
+        raise ValueError("port-map cannot be empty")
+    if ":" in raw:
+        sections = [sec.strip() for sec in raw.split(":")]
+        if len(sections) not in (2, 3):
+            raise ValueError(
+                f"variable port-map must be 'in:out1,out2,...' or 'in:out1,out2,...:iso1,...', got {spec!r}"
+            )
+        try:
+            p_in_tokens = [int(tok) for tok in re.split(r"[\s,;]+", sections[0]) if tok]
+            out_tokens = [int(tok) for tok in re.split(r"[\s,;]+", sections[1]) if tok]
+            iso_tokens = (
+                [int(tok) for tok in re.split(r"[\s,;]+", sections[2]) if tok]
+                if len(sections) == 3 and sections[2]
+                else []
+            )
+        except ValueError as exc:
+            raise ValueError(f"port-map entries must be integers, got {spec!r}") from exc
+        if len(p_in_tokens) != 1 or not out_tokens:
+            raise ValueError(
+                f"port-map requires exactly 1 input port and at least 1 output port, got {spec!r}"
+            )
+        all_ports = p_in_tokens + out_tokens + iso_tokens
+        if any(p < 1 for p in all_ports) or len(set(all_ports)) != len(all_ports):
+            raise ValueError(f"port-map must contain distinct positive port indices, got {spec!r}")
+        return {
+            "input_port": p_in_tokens[0],
+            "output_ports": out_tokens,
+            "isolated_ports": iso_tokens,
+        }
+
+    parts = [p for p in re.split(r"[\s,;/]+", raw) if p]
     if len(parts) != 4:
-        raise ValueError(f"port-map must have exactly 4 distinct positive integers (in,thru,cpl,iso), got {spec!r}")
+        raise ValueError(
+            f"port-map must be 4 distinct integers (in,thru,cpl,iso) or colon syntax (e.g. '5:1,2,3,4'), got {spec!r}"
+        )
     try:
         vals = [int(p) for p in parts]
     except ValueError as exc:
@@ -710,123 +1069,324 @@ def _s_key(i: int, j: int) -> str:
     return f"s{i}{j}" if (i < 10 and j < 10) else f"s{i}_{j}"
 
 
+def _resolve_roles_from_inputs(
+    n_ports: int | None,
+    complex_traces: Mapping[str, tuple[list[float], list[complex]]],
+    db_traces: Mapping[str, tuple[list[float], list[float]]],
+    *,
+    port_names: Mapping[int | str, str] | None = None,
+    port_map: tuple[int, int, int, int] | Mapping[str, Any] | str | None = None,
+) -> dict[str, Any]:
+    """Resolve effective ``input_port``, ``output_ports``, ``isolated_ports``, ``device_role``."""
+    norm_names = _normalize_port_names(port_names, n_ports=n_ports)
+    if port_map is not None:
+        parsed_pm = parse_port_map(port_map) if isinstance(port_map, str) else port_map
+        if isinstance(parsed_pm, Mapping):
+            p_in = int(parsed_pm["input_port"])
+            out_ports = [int(p) for p in parsed_pm.get("output_ports") or []]
+            iso_ports = [int(p) for p in parsed_pm.get("isolated_ports") or []]
+            if iso_ports:
+                role = "coupler"
+            elif len(out_ports) >= 2:
+                role = "divider"
+            elif len(out_ports) == 1 and not iso_ports:
+                role = "two_port"
+            else:
+                role = "multiport"
+            return {
+                "input_port": p_in,
+                "output_ports": out_ports,
+                "isolated_ports": iso_ports,
+                "device_role": role,
+                "port_role_source": "port_map",
+                "port_names": norm_names,
+            }
+        if isinstance(parsed_pm, tuple) and len(parsed_pm) == 4:
+            p_in, p_thru, p_cpl, p_iso = (int(x) for x in parsed_pm)
+            return {
+                "input_port": p_in,
+                "output_ports": [p_thru, p_cpl],
+                "isolated_ports": [p_iso],
+                "device_role": "coupler",
+                "port_role_source": "port_map",
+                "port_names": norm_names,
+            }
+    inferred_n = n_ports or 1
+    c_raw: dict[str, Sequence[Any]] = {k: v[1] for k, v in complex_traces.items()}
+    d_raw: dict[str, Sequence[Any]] = {k: v[1] for k, v in db_traces.items()}
+    return detect_port_roles(inferred_n, c_raw, port_names=norm_names, s_params_db=d_raw)
+
+
+def _trace_db_in_band(
+    key: str,
+    complex_traces: Mapping[str, tuple[list[float], list[complex]]],
+    db_traces: Mapping[str, tuple[list[float], list[float]]],
+    band_ghz: tuple[float, float] | None,
+) -> list[float]:
+    if key in complex_traces:
+        xs_hz, zs = complex_traces[key]
+        dbs = [_complex_to_db(z) for z in zs]
+    elif key in db_traces:
+        xs_hz, dbs = db_traces[key]
+    else:
+        return []
+    if band_ghz is not None:
+        return [db for f, db in zip(xs_hz, dbs, strict=True) if band_ghz[0] <= f * 1e-9 <= band_ghz[1]]
+    return list(dbs)
+
+
+def _trace_db_series(
+    key: str,
+    complex_traces: Mapping[str, tuple[list[float], list[complex]]],
+    db_traces: Mapping[str, tuple[list[float], list[float]]],
+) -> tuple[list[float], list[float]] | None:
+    if key in complex_traces:
+        xs_hz, zs = complex_traces[key]
+        return xs_hz, [_complex_to_db(z) for z in zs]
+    if key in db_traces:
+        return db_traces[key]
+    return None
+
+
 def _extract_multiport(
     complex_traces: dict[str, tuple[list[float], list[complex]]],
     db_traces: dict[str, tuple[list[float], list[float]]],
     band_ghz: tuple[float, float] | None,
     *,
     n_ports: int | None = None,
-    port_map: tuple[int, int, int, int] | None = None,
+    port_map: tuple[int, int, int, int] | Mapping[str, Any] | str | None = None,
+    roles: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    if port_map is not None:
-        p_in, p_thru, p_cpl, p_iso = port_map
-        thru_key = _s_key(p_thru, p_in)
-        cpl_key = _s_key(p_cpl, p_in)
-        iso_keys: tuple[str, str] = (_s_key(p_iso, p_in), _s_key(p_in, p_iso))
+    resolved_roles = dict(roles) if roles is not None else _resolve_roles_from_inputs(
+        n_ports, complex_traces, db_traces, port_map=port_map
+    )
+    p_in = int(resolved_roles["input_port"])
+    output_ports = [int(p) for p in resolved_roles["output_ports"]]
+    isolated_ports = [int(p) for p in resolved_roles["isolated_ports"]]
+    device_role = str(resolved_roles["device_role"])
+    port_role_source = str(resolved_roles["port_role_source"])
+
+    # Return loss: input (S_{in,in}) and output (all S_{o,o} for o in output_ports).
+    rli_vals = _trace_db_in_band(_s_key(p_in, p_in), complex_traces, db_traces, band_ghz)
+    rli_worst_db = round(max(rli_vals), 4) if rli_vals else None
+    rli_min_db = round(min(rli_vals), 4) if rli_vals else None
+
+    rlo_vals: list[float] = []
+    for po in output_ports:
+        rlo_vals.extend(_trace_db_in_band(_s_key(po, po), complex_traces, db_traces, band_ghz))
+    rlo_worst_db = round(max(rlo_vals), 4) if rlo_vals else None
+    rlo_min_db = round(min(rlo_vals), 4) if rlo_vals else None
+
+    # Candidate forward transmission keys S_{o,in} (with reciprocal fallback S_{in,o}).
+    arm_complex: dict[int, tuple[list[float], list[complex]]] = {}
+    arm_db: dict[int, tuple[list[float], list[float]]] = {}
+    arm_used_key: dict[int, str] = {}
+    for po in output_ports:
+        fwd = _s_key(po, p_in)
+        rev = _s_key(p_in, po)
+        if fwd in complex_traces:
+            arm_complex[po] = complex_traces[fwd]
+            arm_used_key[po] = fwd
+        elif rev in complex_traces:
+            arm_complex[po] = complex_traces[rev]
+            arm_used_key[po] = rev
+        elif fwd in db_traces:
+            arm_db[po] = db_traces[fwd]
+            arm_used_key[po] = fwd
+        elif rev in db_traces:
+            arm_db[po] = db_traces[rev]
+            arm_used_key[po] = rev
+
+    avail_out_ports = [po for po in output_ports if po in arm_complex or po in arm_db]
+    complex_out_ports = [po for po in output_ports if po in arm_complex]
+
+    # Ideal split and excess insertion loss (positive dB above ideal split).
+    ideal_split_db: float | None = None
+    excess_il_db: float | None = None
+    if device_role == "divider" and len(output_ports) >= 2:
+        ideal_split_db = round(-10.0 * math.log10(len(output_ports)), 4)
+        all_arm_dbs: list[float] = []
+        for po in avail_out_ports:
+            all_arm_dbs.extend(_trace_db_in_band(arm_used_key[po], complex_traces, db_traces, band_ghz))
+        if all_arm_dbs:
+            excess_il_db = round(ideal_split_db - min(all_arm_dbs), 4)
+    elif device_role == "two_port" and avail_out_ports:
+        ideal_split_db = 0.0
+        all_arm_dbs = _trace_db_in_band(arm_used_key[avail_out_ports[0]], complex_traces, db_traces, band_ghz)
+        if all_arm_dbs:
+            excess_il_db = round(0.0 - min(all_arm_dbs), 4)
+
+    # Isolation: couplers measure S_{iso,in}; dividers measure worst pairwise output isolation max_{i<j}|S_{ij}|.
+    iso_candidates: list[tuple[str, str]] = []
+    if isolated_ports:
+        for p_iso in isolated_ports:
+            iso_candidates.append((_s_key(p_iso, p_in), _s_key(p_in, p_iso)))
+        iso_note = "worst (highest dB) coupler isolation S_{iso,in} across active band"
+    elif device_role == "divider" or (n_ports is not None and n_ports >= 3 and len(output_ports) >= 2):
+        for i_idx in range(len(output_ports)):
+            for j_idx in range(i_idx + 1, len(output_ports)):
+                pa, pb = output_ports[i_idx], output_ports[j_idx]
+                iso_candidates.append((_s_key(pb, pa), _s_key(pa, pb)))
+        iso_note = "worst (highest dB) pairwise output isolation max_{i<j in outputs}(|Sij|_dB) across active band"
     else:
-        thru_key, cpl_key = "s21", "s31"
-        has_41_14 = any(k in complex_traces or k in db_traces for k in ("s41", "s14"))
-        if n_ports is not None and n_ports >= 4 and has_41_14:
-            iso_keys = ("s41", "s14")
-        else:
-            iso_keys = ("s32", "s23")
+        iso_note = "no isolated port or multi-arm output pair available"
 
     result: dict[str, Any] = {
+        "input_port": p_in,
+        "output_ports": output_ports,
+        "isolated_ports": isolated_ports,
+        "device_role": device_role,
+        "port_role_source": port_role_source,
+        "rli_worst_db": rli_worst_db,
+        "rli_min_db": rli_min_db,
+        "rlo_worst_db": rlo_worst_db,
+        "rlo_min_db": rlo_min_db,
+        "ideal_split_db": ideal_split_db,
+        "excess_il_db": excess_il_db,
         "amp_imbalance_db": None,
         "phase_diff_deg": None,
         "phase_nominal_deg": None,
         "phase_imbalance_deg": None,
+        "tx_phase_delta_deg": None,
         "isolation_min_db": None,
+        "iso_worst_db": None,
         "isolation_port_pair": None,
-        "isolation_note": f"worst (highest dB) isolation coupling max({'_db/'.join(iso_keys)}_db) across active band",
+        "isolation_note": iso_note,
     }
     if port_map is not None:
-        result["port_map"] = list(port_map)
+        if isinstance(port_map, tuple):
+            result["port_map"] = list(port_map)
+        elif isinstance(port_map, Mapping):
+            result["port_map"] = {
+                "input_port": p_in,
+                "output_ports": output_ports,
+                "isolated_ports": isolated_ports,
+            }
+        else:
+            result["port_map"] = str(port_map)
 
-    # Amplitude and phase balance between thru and coupled ports.
-    if thru_key in complex_traces and cpl_key in complex_traces:
-        x21, z21 = complex_traces[thru_key]
-        x31, z31 = complex_traces[cpl_key]
-        ov_lo = max(x21[0], x31[0])
-        ov_hi = min(x21[-1], x31[-1])
+    # Full-output amplitude imbalance: max_f (max_{o in outputs} dB - min_{o in outputs} dB).
+    if len(avail_out_ports) >= 2:
+        series_map: dict[int, tuple[list[float], list[float]]] = {}
+        for po in avail_out_ports:
+            ser = _trace_db_series(arm_used_key[po], complex_traces, db_traces)
+            if ser is not None:
+                series_map[po] = ser
+        if len(series_map) >= 2:
+            ov_lo = max(xs[0] for xs, _ in series_map.values())
+            ov_hi = min(xs[-1] for xs, _ in series_map.values())
+            if band_ghz is not None:
+                ov_lo = max(ov_lo, band_ghz[0] * 1e9)
+                ov_hi = min(ov_hi, band_ghz[1] * 1e9)
+            if ov_hi >= ov_lo:
+                eval_freqs = sorted(
+                    {f for xs, _ in series_map.values() for f in xs if ov_lo <= f <= ov_hi}
+                )
+                spreads: list[float] = []
+                for f in eval_freqs:
+                    vals_at_f: list[float] = []
+                    for xs, dbs in series_map.values():
+                        v = _linear_interp_real(xs, dbs, f)
+                        if v is not None:
+                            vals_at_f.append(v)
+                    if len(vals_at_f) >= 2:
+                        spreads.append(max(vals_at_f) - min(vals_at_f))
+                if spreads:
+                    result["amp_imbalance_db"] = round(max(spreads), 4)
+
+    # Full-output phase imbalance and transmission phase delta.
+    if len(complex_out_ports) >= 2:
+        ov_lo = max(arm_complex[po][0][0] for po in complex_out_ports)
+        ov_hi = min(arm_complex[po][0][-1] for po in complex_out_ports)
         if band_ghz is not None:
             ov_lo = max(ov_lo, band_ghz[0] * 1e9)
             ov_hi = min(ov_hi, band_ghz[1] * 1e9)
         if ov_hi >= ov_lo:
-            eval_freqs = sorted({f for f in x21 if ov_lo <= f <= ov_hi} | {f for f in x31 if ov_lo <= f <= ov_hi})
+            eval_freqs = sorted(
+                {f for po in complex_out_ports for f in arm_complex[po][0] if ov_lo <= f <= ov_hi}
+            )
             if eval_freqs:
-                e21 = _linear_interp_complex(x21, z21, eval_freqs)
-                e31 = _linear_interp_complex(x31, z31, eval_freqs)
-                amp_diffs = [abs(_complex_to_db(a) - _complex_to_db(b)) for a, b in zip(e21, e31, strict=True)]
-                result["amp_imbalance_db"] = round(max(amp_diffs), 4)
-
-                # Circular mean of angle(thru) - angle(cpl).
-                phase_diffs_rad = [
-                    math.atan2(a.imag, a.real) - math.atan2(b.imag, b.real)
-                    for a, b in zip(e21, e31, strict=True)
-                ]
-                mean_sin = sum(math.sin(d) for d in phase_diffs_rad) / len(phase_diffs_rad)
-                mean_cos = sum(math.cos(d) for d in phase_diffs_rad) / len(phase_diffs_rad)
-                if math.hypot(mean_sin, mean_cos) >= 1e-6:
-                    mean_deg = _wrap_deg(math.degrees(math.atan2(mean_sin, mean_cos)))
-                    nominal = min(_NOMINAL_PHASE_DEGS, key=lambda nom: _circular_dist_deg(mean_deg, nom))
-                    devs = [
-                        _circular_dist_deg(math.degrees(d), nominal)
-                        for d in phase_diffs_rad
+                interp_arms = {
+                    po: _linear_interp_complex(arm_complex[po][0], arm_complex[po][1], eval_freqs)
+                    for po in complex_out_ports
+                }
+                if len(complex_out_ports) == 2:
+                    p0, p1 = complex_out_ports[0], complex_out_ports[1]
+                    phase_diffs_rad = [
+                        math.atan2(a.imag, a.real) - math.atan2(b.imag, b.real)
+                        for a, b in zip(interp_arms[p0], interp_arms[p1], strict=True)
                     ]
-                    result["phase_diff_deg"] = round(mean_deg, 4)
-                    result["phase_nominal_deg"] = nominal
-                    result["phase_imbalance_deg"] = round(max(devs), 4)
-    elif (thru_key in complex_traces or thru_key in db_traces) and (cpl_key in complex_traces or cpl_key in db_traces):
-        if thru_key in complex_traces:
-            x21, z21 = complex_traces[thru_key]
-            d21 = [_complex_to_db(z) for z in z21]
-        else:
-            x21, d21 = db_traces[thru_key]
-        if cpl_key in complex_traces:
-            x31, z31 = complex_traces[cpl_key]
-            d31 = [_complex_to_db(z) for z in z31]
-        else:
-            x31, d31 = db_traces[cpl_key]
-        ov_lo = max(x21[0], x31[0])
-        ov_hi = min(x21[-1], x31[-1])
-        if band_ghz is not None:
-            ov_lo = max(ov_lo, band_ghz[0] * 1e9)
-            ov_hi = min(ov_hi, band_ghz[1] * 1e9)
-        if ov_hi >= ov_lo:
-            eval_freqs = sorted({f for f in x21 if ov_lo <= f <= ov_hi} | {f for f in x31 if ov_lo <= f <= ov_hi})
-            diffs: list[float] = []
-            for f in eval_freqs:
-                v21 = _linear_interp_real(x21, d21, f)
-                v31 = _linear_interp_real(x31, d31, f)
-                if v21 is not None and v31 is not None:
-                    diffs.append(abs(v21 - v31))
-            if diffs:
-                result["amp_imbalance_db"] = round(max(diffs), 4)
+                    mean_sin = sum(math.sin(d) for d in phase_diffs_rad) / len(phase_diffs_rad)
+                    mean_cos = sum(math.cos(d) for d in phase_diffs_rad) / len(phase_diffs_rad)
+                    if math.hypot(mean_sin, mean_cos) >= 1e-6:
+                        mean_deg = _wrap_deg(math.degrees(math.atan2(mean_sin, mean_cos)))
+                        nominal = min(_NOMINAL_PHASE_DEGS, key=lambda nom: _circular_dist_deg(mean_deg, nom))
+                        devs = [_circular_dist_deg(math.degrees(d), nominal) for d in phase_diffs_rad]
+                        result["phase_diff_deg"] = round(mean_deg, 4)
+                        result["phase_nominal_deg"] = nominal
+                        result["phase_imbalance_deg"] = round(max(devs), 4)
+                        result["tx_phase_delta_deg"] = round(mean_deg, 4)
+                else:
+                    # K >= 3 output arms: measure worst pairwise circular spread at each frequency
+                    # and circular mean phase offset relative to the first output arm.
+                    ref_arm = complex_out_ports[0]
+                    rel_means: list[float] = []
+                    rel_all_rad: list[float] = []
+                    for po in complex_out_ports[1:]:
+                        diffs_rad = [
+                            math.atan2(a.imag, a.real) - math.atan2(b.imag, b.real)
+                            for a, b in zip(interp_arms[ref_arm], interp_arms[po], strict=True)
+                        ]
+                        rel_all_rad.extend(diffs_rad)
+                        ms = sum(math.sin(d) for d in diffs_rad) / len(diffs_rad)
+                        mc = sum(math.cos(d) for d in diffs_rad) / len(diffs_rad)
+                        if math.hypot(ms, mc) >= 1e-6:
+                            rel_means.append(_wrap_deg(math.degrees(math.atan2(ms, mc))))
+                    if rel_all_rad:
+                        mean_sin = sum(math.sin(d) for d in rel_all_rad) / len(rel_all_rad)
+                        mean_cos = sum(math.cos(d) for d in rel_all_rad) / len(rel_all_rad)
+                        if math.hypot(mean_sin, mean_cos) >= 1e-6:
+                            mean_deg = _wrap_deg(math.degrees(math.atan2(mean_sin, mean_cos)))
+                            nominal = min(_NOMINAL_PHASE_DEGS, key=lambda nom: _circular_dist_deg(mean_deg, nom))
+                            result["phase_diff_deg"] = round(mean_deg, 4)
+                            result["phase_nominal_deg"] = nominal
+                            result["tx_phase_delta_deg"] = (
+                                round(max(rel_means, key=lambda d: abs(d)), 4) if rel_means else round(mean_deg, 4)
+                            )
+                    worst_spread = 0.0
+                    for idx_f in range(len(eval_freqs)):
+                        angs = [
+                            math.degrees(math.atan2(interp_arms[po][idx_f].imag, interp_arms[po][idx_f].real))
+                            for po in complex_out_ports
+                        ]
+                        for i_a in range(len(angs)):
+                            for j_a in range(i_a + 1, len(angs)):
+                                d = _circular_dist_deg(angs[i_a], angs[j_a])
+                                if d > worst_spread:
+                                    worst_spread = d
+                    result["phase_imbalance_deg"] = round(worst_spread, 4)
 
     # Worst isolation coupling across active band.
-    iso_vals: list[float] = []
-    used_iso_keys: list[str] = []
-    for iso_key in iso_keys:
-        if iso_key in complex_traces:
-            xs_hz, zs = complex_traces[iso_key]
-            xs_ghz = [f * 1e-9 for f in xs_hz]
-            dbs = [_complex_to_db(z) for z in zs]
-        elif iso_key in db_traces:
-            xs_hz, dbs = db_traces[iso_key]
-            xs_ghz = [f * 1e-9 for f in xs_hz]
-        else:
-            continue
-        if band_ghz is not None:
-            sel = [db for f, db in zip(xs_ghz, dbs, strict=True) if band_ghz[0] <= f <= band_ghz[1]]
-        else:
-            sel = dbs
-        if sel:
-            used_iso_keys.append(iso_key)
-            iso_vals.extend(sel)
-    if iso_vals:
-        result["isolation_min_db"] = round(max(iso_vals), 4)
-        result["isolation_port_pair"] = "/".join(used_iso_keys)
+    worst_iso_db: float | None = None
+    worst_iso_pair: str | None = None
+    for k_fwd, k_rev in iso_candidates:
+        pair_vals: list[float] = []
+        used_keys: list[str] = []
+        for iso_key in (k_fwd, k_rev):
+            sel = _trace_db_in_band(iso_key, complex_traces, db_traces, band_ghz)
+            if sel:
+                used_keys.append(iso_key)
+                pair_vals.extend(sel)
+        if pair_vals:
+            pair_worst = max(pair_vals)
+            if worst_iso_db is None or pair_worst > worst_iso_db:
+                worst_iso_db = pair_worst
+                worst_iso_pair = "/".join(used_keys)
+    if worst_iso_db is not None:
+        rounded_iso = round(worst_iso_db, 4)
+        result["isolation_min_db"] = rounded_iso
+        result["iso_worst_db"] = rounded_iso
+        result["isolation_port_pair"] = worst_iso_pair
 
     return result
 
@@ -838,7 +1398,8 @@ def extract_waveform_features(
     s_params_db: Mapping[str, Sequence[Any]] | None = None,
     n_ports: int | None = None,
     target_band_ghz: Sequence[float] | None = None,
-    port_map: tuple[int, int, int, int] | None = None,
+    port_map: tuple[int, int, int, int] | Mapping[str, Any] | str | None = None,
+    port_names: Mapping[int | str, str] | None = None,
 ) -> dict[str, Any]:
     """Extract physics-aware RF waveform features from complex (and optional dB-only) S-parameters.
 
@@ -858,6 +1419,10 @@ def extract_waveform_features(
     target_band_ghz:
         Optional ``(f_lo_ghz, f_hi_ghz)`` active band for transmission, group delay,
         and multi-port metrics.
+    port_map:
+        Optional explicit port mapping (legacy 4-tuple, colon string, or role dict).
+    port_names:
+        Optional ``{1-based port index: label}`` mapping parsed from ``! Port[k]`` comments.
     """
     warnings: list[str] = []
     freqs_list = list(freqs_hz)
@@ -893,15 +1458,25 @@ def extract_waveform_features(
                 inferred_ports = max(inferred_ports, pp[0], pp[1])
 
     resolved_ports = int(n_ports) if (n_ports is not None and int(n_ports) >= 1) else (inferred_ports or None)
+    roles = _resolve_roles_from_inputs(
+        resolved_ports,
+        complex_traces,
+        db_traces,
+        port_names=port_names,
+        port_map=port_map,
+    )
+    p_in = int(roles["input_port"])
+    out_ports = [int(p) for p in roles["output_ports"]]
+    s_in_key = _s_key(p_in, p_in)
 
-    # 1. Resonance & Bandwidth on S11
-    if "s11" in complex_traces:
-        s11_freqs, s11_c = complex_traces["s11"]
+    # 1. Resonance & Bandwidth on input reflection S_{in,in}
+    if s_in_key in complex_traces:
+        s11_freqs, s11_c = complex_traces[s_in_key]
         s11_db = [_complex_to_db(z) for z in s11_c]
         res = _extract_resonance(s11_freqs, s11_db, warnings)
         tdr = _extract_tdr(s11_freqs, s11_c, warnings)
-    elif "s11" in db_traces:
-        s11_freqs, s11_db = db_traces["s11"]
+    elif s_in_key in db_traces:
+        s11_freqs, s11_db = db_traces[s_in_key]
         res = _extract_resonance(s11_freqs, s11_db, warnings)
         tdr = {"tdr_peaks": [], "tdr_res_ps": None}
         warnings.append("tdr_unavailable_no_s11_phase")
@@ -916,13 +1491,42 @@ def extract_waveform_features(
         }
         tdr = {"tdr_peaks": [], "tdr_res_ps": None}
 
-    # 2. Transmission & Group Delay on S21 (or reciprocal S12 fallback if S21 absent)
-    s21_c = complex_traces.get("s21") or complex_traces.get("s12")
-    s21_d = db_traces.get("s21") or db_traces.get("s12")
+    # 2. Transmission & Group Delay on primary output S_{out,in} (or reciprocal fallback)
+    main_out = out_ports[0] if out_ports else (2 if resolved_ports and resolved_ports >= 2 and p_in != 2 else None)
+    if len(out_ports) >= 2 and roles.get("device_role") == "coupler":
+        best_po = main_out
+        best_pwr = -1.0
+        for po in out_ports:
+            k_fwd, k_rev = _s_key(po, p_in), _s_key(p_in, po)
+            vals_c = complex_traces.get(k_fwd) or complex_traces.get(k_rev)
+            vals_d = db_traces.get(k_fwd) or db_traces.get(k_rev)
+            if vals_c is not None and vals_c[1]:
+                mpwr = sum(z.real * z.real + z.imag * z.imag for z in vals_c[1]) / len(vals_c[1])
+            elif vals_d is not None and vals_d[1]:
+                mpwr = sum(10.0 ** (d / 10.0) for d in vals_d[1]) / len(vals_d[1])
+            else:
+                mpwr = -1.0
+            if mpwr > best_pwr:
+                best_pwr = mpwr
+                best_po = po
+        main_out = best_po
+
+    s21_c = None
+    s21_d = None
+    if main_out is not None:
+        s21_c = complex_traces.get(_s_key(main_out, p_in)) or complex_traces.get(_s_key(p_in, main_out))
+        s21_d = db_traces.get(_s_key(main_out, p_in)) or db_traces.get(_s_key(p_in, main_out))
     tx = _extract_transmission_and_gd(s21_c, s21_d, band_ghz)
 
-    # 3. Multi-Port Symmetry & Isolation
-    mp = _extract_multiport(complex_traces, db_traces, band_ghz, n_ports=resolved_ports, port_map=port_map)
+    # 3. Multi-Port Symmetry, Return Loss & Isolation
+    mp = _extract_multiport(
+        complex_traces,
+        db_traces,
+        band_ghz,
+        n_ports=resolved_ports,
+        port_map=port_map,
+        roles=roles,
+    )
 
     feats: dict[str, Any] = {
         "derived": True,
@@ -931,12 +1535,16 @@ def extract_waveform_features(
         "n_ports": resolved_ports,
         "ports_present": sorted(set(complex_traces) | set(db_traces)),
         "target_band_ghz": list(band_ghz) if band_ghz is not None else None,
+        "s11_channel": s_in_key,
+        "s21_channel": _s_key(main_out, p_in) if main_out is not None else None,
         **res,
         **tx,
         **mp,
         **tdr,
         "warnings": warnings,
     }
+    if roles.get("port_names"):
+        feats["port_names"] = {str(k): v for k, v in sorted(roles["port_names"].items())}
     return _sanitize_json(feats)
 
 
@@ -977,13 +1585,12 @@ def _load_multiport_citi_or_mdif(file_path: Path) -> dict[str, Any]:
             s_complex.setdefault(key, []).append(_pair_to_complex(pair[0], pair[1], data_fmt))
     if not freqs_hz or not s_complex:
         raise ValueError(f"no S-parameter points extracted from {file_path.name}")
-    # Infer port count from parameter names (e.g. s11, s21 -> 2 ports).
+    # Infer port count from parameter names (e.g. s11, s21 -> 2; s10_1 -> 10).
     n_ports = 1
     for key in s_complex:
-        if key.startswith("s"):
-            digits = [ch for ch in key[1:] if ch.isdigit()]
-            if digits:
-                n_ports = max(n_ports, max(int(d) for d in digits))
+        pp = _port_pair_from_key(key)
+        if pp is not None:
+            n_ports = max(n_ports, pp[0], pp[1])
     return {
         "freqs_hz": freqs_hz,
         "s_params_complex": s_complex,
@@ -1080,12 +1687,18 @@ def _load_multiport_touchstone(file_path: Path) -> dict[str, Any]:
     if len(freqs_hz) < 2 or not channels:
         raise ValueError(f"insufficient S-parameter points in {file_path.name}")
 
-    return {
+    out_mp: dict[str, Any] = {
         "n_ports": n_ports,
         "freqs_hz": freqs_hz,
         "s_params_complex": channels,
         "s_params_db": {},
     }
+    port_names = parsed.get("port_names") or {}
+    if port_names:
+        out_mp["port_names"] = dict(port_names)
+    if parsed.get("is_renormalized") is not None:
+        out_mp["is_renormalized"] = parsed["is_renormalized"]
+    return out_mp
 
 
 def _load_multiport_csv(file_path: Path) -> dict[str, Any]:
@@ -1246,19 +1859,23 @@ def _load_multiport_csv(file_path: Path) -> dict[str, Any]:
 
 
 def upsert_waveform_features(store: Store, asset_id: str, feats: dict[str, Any]) -> None:
-    """Persist derived waveform features into Schema v9 table ``waveform_features``."""
+    """Persist derived waveform features into Schema v17 table ``waveform_features``."""
     clean = _sanitize_json(feats)
     tdr_peaks = clean.get("tdr_peaks") if isinstance(clean.get("tdr_peaks"), list) else []
     tdr_peaks_json = json.dumps(tdr_peaks, ensure_ascii=False, allow_nan=False)
     features_json = json.dumps(clean, ensure_ascii=False, allow_nan=False)
+    raw_ports = clean.get("n_ports")
+    n_ports_val: int | None = None
+    if isinstance(raw_ports, int) and not isinstance(raw_ports, bool) and raw_ports >= 1:
+        n_ports_val = int(raw_ports)
 
     store.conn.execute(
         "INSERT INTO waveform_features "
         "(asset_id, f_res_ghz, s11_min_db, fbw_10db_pct, q_loaded, "
         "s21_min_db, s21_ripple_db, gd_mean_ns, gd_ripple_ns, "
         "amp_imbalance_db, phase_diff_deg, phase_imbalance_deg, isolation_min_db, "
-        "tdr_peaks_json, tdr_res_ps, features_json, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "tdr_peaks_json, tdr_res_ps, features_json, n_ports, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(asset_id) DO UPDATE SET "
         "f_res_ghz = excluded.f_res_ghz, "
         "s11_min_db = excluded.s11_min_db, "
@@ -1275,6 +1892,7 @@ def upsert_waveform_features(store: Store, asset_id: str, feats: dict[str, Any])
         "tdr_peaks_json = excluded.tdr_peaks_json, "
         "tdr_res_ps = excluded.tdr_res_ps, "
         "features_json = excluded.features_json, "
+        "n_ports = excluded.n_ports, "
         "updated_at = excluded.updated_at",
         (
             str(asset_id),
@@ -1293,6 +1911,7 @@ def upsert_waveform_features(store: Store, asset_id: str, feats: dict[str, Any])
             tdr_peaks_json,
             _to_finite_float(clean.get("tdr_res_ps")),
             features_json,
+            n_ports_val,
             utcnow(),
         ),
     )
@@ -1301,7 +1920,7 @@ def upsert_waveform_features(store: Store, asset_id: str, feats: dict[str, Any])
 def get_waveform_features(store: Store, asset_id: str) -> dict[str, Any] | None:
     """Fetch a stored ``waveform_features`` row by ``asset_id``."""
     row = store.conn.execute(
-        "SELECT asset_id, f_res_ghz, s11_min_db, fbw_10db_pct, q_loaded, "
+        "SELECT asset_id, n_ports, f_res_ghz, s11_min_db, fbw_10db_pct, q_loaded, "
         "s21_min_db, s21_ripple_db, gd_mean_ns, gd_ripple_ns, "
         "amp_imbalance_db, phase_diff_deg, phase_imbalance_deg, isolation_min_db, "
         "tdr_peaks_json, tdr_res_ps, features_json, updated_at "
@@ -1320,6 +1939,7 @@ def get_waveform_features(store: Store, asset_id: str) -> dict[str, Any] | None:
         features = {}
     return {
         "asset_id": str(row["asset_id"]),
+        "n_ports": row["n_ports"],
         "f_res_ghz": row["f_res_ghz"],
         "s11_min_db": row["s11_min_db"],
         "fbw_10db_pct": row["fbw_10db_pct"],
@@ -1354,6 +1974,11 @@ def search_by_features(
     phase_diff_target_deg: float | None = None,
     phase_diff_tol_deg: float = 15.0,
     isolation_max_db: float | None = None,
+    iso_max_db: float | None = None,
+    rli_max_db: float | None = None,
+    rlo_max_db: float | None = None,
+    excess_il_max_db: float | None = None,
+    tx_phase_delta_max_deg: float | None = None,
     gd_ripple_max_ns: float | None = None,
     tdr_peak_min_ps: float | None = None,
     tdr_peak_max_ps: float | None = None,
@@ -1374,6 +1999,12 @@ def search_by_features(
             clauses.append(f"wf.{col} {op} ?")
             params.append(num)
 
+    def _add_json_bound(expr: str, op: str, val: float | None) -> None:
+        num = _to_finite_float(val)
+        if num is not None:
+            clauses.append(f"({expr}) IS NOT NULL AND ({expr}) {op} ?")
+            params.append(num)
+
     _add_bound("f_res_ghz", ">=", f_res_min_ghz)
     _add_bound("f_res_ghz", "<=", f_res_max_ghz)
     _add_bound("fbw_10db_pct", ">=", fbw_min_pct)
@@ -1382,10 +2013,15 @@ def search_by_features(
     _add_bound("amp_imbalance_db", "<=", amp_imbalance_max_db)
     _add_bound("phase_imbalance_deg", "<=", phase_imbalance_max_deg)
     _add_bound("isolation_min_db", "<=", isolation_max_db)
+    _add_json_bound("COALESCE(json_extract(wf.features_json, '$.iso_worst_db'), wf.isolation_min_db)", "<=", iso_max_db)
+    _add_json_bound("json_extract(wf.features_json, '$.rli_worst_db')", "<=", rli_max_db)
+    _add_json_bound("json_extract(wf.features_json, '$.rlo_worst_db')", "<=", rlo_max_db)
+    _add_json_bound("json_extract(wf.features_json, '$.excess_il_db')", "<=", excess_il_max_db)
+    _add_json_bound("ABS(json_extract(wf.features_json, '$.tx_phase_delta_deg'))", "<=", tx_phase_delta_max_deg)
     _add_bound("gd_ripple_ns", "<=", gd_ripple_max_ns)
     if n_ports is not None:
-        clauses.append("ws.n_ports = ?")
-        params.append(int(n_ports))
+        clauses.append("(wf.n_ports = ? OR (wf.n_ports IS NULL AND ws.n_ports = ?))")
+        params.extend([int(n_ports), int(n_ports)])
 
     ph_target = _to_finite_float(phase_diff_target_deg)
     ph_tol = max(0.0, float(_to_finite_float(phase_diff_tol_deg) or 15.0))
@@ -1402,9 +2038,9 @@ def search_by_features(
         "SELECT wf.asset_id, wf.f_res_ghz, wf.s11_min_db, wf.fbw_10db_pct, wf.q_loaded, "
         "wf.s21_min_db, wf.s21_ripple_db, wf.gd_mean_ns, wf.gd_ripple_ns, "
         "wf.amp_imbalance_db, wf.phase_diff_deg, wf.phase_imbalance_deg, wf.isolation_min_db, "
-        "wf.tdr_peaks_json, wf.tdr_res_ps, wf.updated_at, "
+        "wf.tdr_peaks_json, wf.tdr_res_ps, wf.features_json, wf.updated_at, "
         "a.title, a.kind AS asset_kind, "
-        "ws.n_ports, ws.f_min_ghz, ws.f_max_ghz "
+        "COALESCE(wf.n_ports, ws.n_ports) AS n_ports, ws.f_min_ghz, ws.f_max_ghz "
         "FROM waveform_features wf "
         "LEFT JOIN assets a ON a.asset_id = wf.asset_id "
         "LEFT JOIN waveform_signatures ws ON ws.asset_id = wf.asset_id"
@@ -1449,6 +2085,13 @@ def search_by_features(
             if not hit_peak:
                 continue
 
+        try:
+            feat_meta = json.loads(row["features_json"] or "{}")
+            if not isinstance(feat_meta, dict):
+                feat_meta = {}
+        except (TypeError, ValueError):
+            feat_meta = {}
+
         results.append(
             {
                 "asset_id": str(row["asset_id"]),
@@ -1469,6 +2112,16 @@ def search_by_features(
                 "phase_diff_deg": row["phase_diff_deg"],
                 "phase_imbalance_deg": row["phase_imbalance_deg"],
                 "isolation_min_db": row["isolation_min_db"],
+                "iso_worst_db": feat_meta.get("iso_worst_db", row["isolation_min_db"]),
+                "rli_worst_db": feat_meta.get("rli_worst_db"),
+                "rlo_worst_db": feat_meta.get("rlo_worst_db"),
+                "ideal_split_db": feat_meta.get("ideal_split_db"),
+                "excess_il_db": feat_meta.get("excess_il_db"),
+                "tx_phase_delta_deg": feat_meta.get("tx_phase_delta_deg"),
+                "device_role": feat_meta.get("device_role"),
+                "input_port": feat_meta.get("input_port"),
+                "output_ports": feat_meta.get("output_ports"),
+                "isolated_ports": feat_meta.get("isolated_ports"),
                 "tdr_peaks": tdr_peaks,
                 "tdr_res_ps": row["tdr_res_ps"],
                 "updated_at": row["updated_at"],

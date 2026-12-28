@@ -1,4 +1,4 @@
-# AGENTS.md — `rfauto-kb` (`design-kb`) v0.13.0
+# AGENTS.md — `rfauto-kb` (`design-kb`) v0.14.0
 
 > Read this file first before modifying code, running CLI commands, or calling MCP tools.
 
@@ -31,8 +31,9 @@ dkb --home /path/to/lib find-design --f0 2.4 --s11-max=-15 --json
 dkb --home /path/to/lib prior wilkinson_power_divider --json
 dkb --home /path/to/lib transfer-prior wilkinson_power_divider --band 5.7 5.9 --json
 dkb --home /path/to/lib wave-search --f-min 9.5 --f-max 10.5 --s11-max=-10 --scale-invariant --json
+dkb --home /path/to/lib wave-search --rli-max=-15 --rlo-max=-15 --excess-il-max 0.8 --iso-max=-20 --phase-imb-max 3 --json
 dkb --home /path/to/lib wave-features ASSET_ID --json
-dkb --home /path/to/lib compare-curves A.s2p B.s2p --suggest-rules --json
+dkb --home /path/to/lib compare-curves A.s2p B.s2p --port-map 5:1,2,3,4 --suggest-rules --json
 dkb --home /path/to/lib graph explain SRC_ID DST_ID --json
 dkb --home /path/to/lib convergence --solver auto --json
 dkb --home /path/to/lib solver-hints filter --json
@@ -49,7 +50,7 @@ dkb --home /path/to/lib features enable multi_lib_federation
 # Interfaces
 dkb --home /path/to/lib mcp                         # default compact 7-tool surface
 dkb --home /path/to/lib mcp --profile full          # full 28-tool surface (exact TOOL_META parity)
-dkb --home /path/to/lib serve --port 8766           # Loop Bench 0.13.0 local web UI (WAL + RWLock)
+dkb --home /path/to/lib serve --port 8766           # Loop Bench 0.14.0 local web UI (WAL + RWLock)
 ```
 
 Note: always pass `--home` **before** the subcommand.
@@ -83,7 +84,7 @@ finally:
 - Optional physics verification bridge: `design_kb.contract_bridge` calls `rfauto-contract` when installed and `[ingest] contract_check = true`.
 - Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME` / `dkb_home` is unset.
 
-## Architecture (`v0.13.0`, Schema `v17`, `51` top-level `*.py` / `49` non-dunder modules / `101` total `.py` files)
+## Architecture (`v0.14.0`, Schema `v17`, `51` top-level `*.py` / `49` non-dunder modules / `101` total `.py` files)
 
 - `nda.py`: standalone fail-closed NDA isolation helpers enforced across all 28 MCP tools, all MCP resources, `resource_links`, `citations.verify_citations`, `verify_answer_citations`, `library_coverage`, `dkb_scan`, `/api/antenna-patterns`, `/api/perf-stats`, `RfAutoKbHook._handle_pre_solve`, `ppr_expand`, `explain_path`, `search.related_hits`, `solver_convergence`, `diagnose`, `pareto`, and `priors`.
 - `mcp_server.py` / `mcp_content.py`: lazy SQLite opening on `build_server()` (never creates `dkb.sqlite3` eagerly), exact parity (`28` full tools == `TOOL_META`, `7` compact tools).
@@ -91,9 +92,9 @@ finally:
 - `priors.py`: consolidated prior derivation, negative priors, PiBO/Optuna prior spec export, and NDA-safe first-order guided-wavelength scaling (`suggest_scaled_bounds`).
 - `citations.py`: slim verbatim citation verifier (`verify_citations`).
 - `family_exchange.py`: neutral `.rfpack.zip` inspect/import/export, `solver_hints.json`, `spec_targets.json`, and `run_hygiene_audit`.
-- `connectors/sparam_file.py` & `readers/touchstone.py`: full Touchstone 1.0 (noise rollback split), Touchstone 2.0 (`n_ports`/`n_points`/`f_min_hz`/`f_max_hz` + `[Mixed-Mode Order]`), CITIfile (`.cti`/`.cit`, default `HZ`, `MA`/`MAGANGLE`/`DBANGLE`, `SEG_LIST_BEGIN`), and MDIF (free-order `#` option line, `S_PARAMS`/`SPARAM`/`DSCRDATA`/`GMDIF`).
+- `connectors/sparam_file.py` & `readers/touchstone.py`: full Touchstone 1.0 (GB18030 fallback, unbounded `! Port[k]` / `!Data is not renormalized` parsing, noise rollback split), Touchstone 2.0 (`n_ports`/`n_points`/`f_min_hz`/`f_max_hz` + `[Mixed-Mode Order]`), CITIfile (`.cti`/`.cit`, default `HZ`, `MA`/`MAGANGLE`/`DBANGLE`, `SEG_LIST_BEGIN`), and MDIF (free-order `#` option line, `S_PARAMS`/`SPARAM`/`DSCRDATA`/`GMDIF`).
 - `connectors/ads.py` & `connectors/ansys.py`: ADS `.subst` XML / `.dsn` `MSUB` substrate parsing; Ansys custom material properties and normalized `f_min_ghz`/`f_max_ghz` sweep bounds.
-- `waveforms.py` & `waveform_features.py`: shared `unwrap_phase`, unified Touchstone/CSV/CITIfile/MDIF curve loading.
+- `waveforms.py` & `waveform_features.py`: shared `unwrap_phase`, unified Touchstone/CSV/CITIfile/MDIF curve loading and indexing, deterministic `detect_port_roles` + `align_port_channels`, multi-port divider/coupler metrics (`rli`/`rlo`/`iso_worst`/`ideal_split`/`excess_il`/full-arm amp & phase imbalance), `n_ports` persistence activating `idx_wf_feat_ports_fres`, and variable-length `--port-map`.
 - `web/server.py`: loopback HTTP workbench (`WAL` + `RWLock` + Windows-safe bounded drain on 400/413 POST responses).
 
 ## Repository Rules

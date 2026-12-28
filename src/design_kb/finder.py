@@ -409,11 +409,38 @@ def _load_csv_sparams(path: Path) -> tuple[list[float], list[float], list[float]
 
 def _load_curve(path: Path) -> tuple[list[float], list[float], list[float] | None]:
     if path.is_dir():
-        raise ValueError(f"curve path is a directory, not a file: {path} (expected .sNp/.ts or .csv)")
+        raise ValueError(f"curve path is a directory, not a file: {path} (expected .sNp/.ts, .cti/.mdf, or .csv)")
     if not path.is_file():
         raise ValueError(f"curve file not found: {path}")
-    if path.suffix.lower() == ".csv":
+    ext = path.suffix.lower().lstrip(".")
+    if ext == "csv":
         return _load_csv_sparams(path)
+    if ext in ("cti", "cit", "cta", "cft", "mdf"):
+        from .waveform_features import _s_key, detect_port_roles, load_multiport_curves
+
+        mp = load_multiport_curves(path)
+        roles = detect_port_roles(int(mp["n_ports"]), mp.get("s_params_complex"), port_names=mp.get("port_names"))
+        p_in = int(roles["input_port"])
+        outs = [int(p) for p in roles["output_ports"]]
+        main_out = outs[0] if outs else (2 if int(mp["n_ports"]) >= 2 and p_in != 2 else None)
+        s_comp = mp.get("s_params_complex") or {}
+        s11_raw = s_comp.get(_s_key(p_in, p_in))
+        if not s11_raw:
+            raise ValueError(f"no S{p_in}{p_in} data found in {path.name}")
+        freqs = [f * 1e-9 for f in mp["freqs_hz"]]
+        s11_db = [
+            20.0 * math.log10(max(abs(v), 1e-12)) if (v is not None and math.isfinite(v.real) and math.isfinite(v.imag)) else math.nan
+            for v in s11_raw
+        ]
+        s21_db: list[float] | None = None
+        if main_out is not None:
+            s21_raw = s_comp.get(_s_key(main_out, p_in)) or s_comp.get(_s_key(p_in, main_out))
+            if s21_raw:
+                s21_db = [
+                    20.0 * math.log10(max(abs(v), 1e-12)) if (v is not None and math.isfinite(v.real) and math.isfinite(v.imag)) else math.nan
+                    for v in s21_raw
+                ]
+        return freqs, s11_db, s21_db
     return _load_touchstone(path)
 
 
@@ -575,22 +602,54 @@ def _match_rules_for_symptoms(
 def _extract_curve_features_safe(
     path: Path,
     target_band_ghz: list[float] | None,
-    port_map: tuple[int, int, int, int] | None = None,
+    port_map: tuple[int, int, int, int] | dict[str, Any] | str | None = None,
+    *,
+    mp: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     try:
         from .waveform_features import extract_waveform_features, load_multiport_curves
 
-        mp = load_multiport_curves(path)
+        loaded = mp if mp is not None else load_multiport_curves(path)
         return extract_waveform_features(
-            mp["freqs_hz"],
-            mp["s_params_complex"],
-            s_params_db=mp.get("s_params_db"),
-            n_ports=mp["n_ports"],
+            loaded["freqs_hz"],
+            loaded["s_params_complex"],
+            s_params_db=loaded.get("s_params_db"),
+            n_ports=loaded["n_ports"],
             target_band_ghz=target_band_ghz,
             port_map=port_map,
+            port_names=loaded.get("port_names"),
         )
     except (ValueError, OSError):
         return None
+
+
+def _mp_trace_to_db(mp: dict[str, Any], ch_key: str) -> tuple[list[float], list[float]] | None:
+    freqs = [f * 1e-9 for f in (mp.get("freqs_hz") or [])]
+    s_comp = mp.get("s_params_complex") or {}
+    if ch_key in s_comp:
+        vals = s_comp[ch_key]
+        dbs: list[float] = []
+        for v in vals:
+            if isinstance(v, complex) and math.isfinite(v.real) and math.isfinite(v.imag):
+                dbs.append(20.0 * math.log10(max(abs(v), 1e-12)))
+            elif isinstance(v, (tuple, list)) and len(v) == 2:
+                try:
+                    rv, iv = float(v[0]), float(v[1])
+                except (TypeError, ValueError):
+                    dbs.append(math.nan)
+                else:
+                    if math.isfinite(rv) and math.isfinite(iv):
+                        dbs.append(20.0 * math.log10(max(math.hypot(rv, iv), 1e-12)))
+                    else:
+                        dbs.append(math.nan)
+            else:
+                dbs.append(math.nan)
+        return freqs, dbs
+    s_db = mp.get("s_params_db") or {}
+    if ch_key in s_db:
+        dbs = [float(v) if v is not None else math.nan for v in s_db[ch_key]]
+        return freqs, dbs
+    return None
 
 
 def compare_s_param_curves(
@@ -598,13 +657,68 @@ def compare_s_param_curves(
     path_b: Path,
     *,
     band_ghz: list[float] | None = None,
-    port_map: tuple[int, int, int, int] | None = None,
+    port_map: tuple[int, int, int, int] | dict[str, Any] | str | None = None,
     store: Store | None = None,
 ) -> dict[str, Any]:
-    """Compare two Touchstone (.sNp) or S-parameter CSV curves on their overlapping frequency grid (pure Python)."""
+    """Compare two Touchstone (.sNp/.ts), CITIfile/MDIF, or S-parameter CSV curves."""
+    from .waveform_features import (
+        _s_key,
+        align_port_channels,
+        detect_port_roles,
+        load_multiport_curves,
+    )
+
     pa, pb = Path(path_a), Path(path_b)
-    fa, s11_a, s21_a = _sort_curve(*_load_curve(pa))
-    fb, s11_b, s21_b = _sort_curve(*_load_curve(pb))
+    mp_a: dict[str, Any] | None = None
+    mp_b: dict[str, Any] | None = None
+    try:
+        mp_a = load_multiport_curves(pa)
+        mp_b = load_multiport_curves(pb)
+    except (ValueError, OSError):
+        mp_a = None
+        mp_b = None
+
+    alignment_info: dict[str, Any] | None = None
+    fa: list[float]
+    s11_a: list[float]
+    s21_a: list[float] | None
+    fb: list[float]
+    s11_b: list[float]
+    s21_b: list[float] | None
+
+    if mp_a is not None and mp_b is not None:
+        ch_map, alignment_info = align_port_channels(mp_a, mp_b)
+        roles_a = detect_port_roles(
+            int(mp_a["n_ports"]),
+            mp_a.get("s_params_complex"),
+            port_names=mp_a.get("port_names"),
+            s_params_db=mp_a.get("s_params_db"),
+        )
+        in_a = int(roles_a["input_port"])
+        outs_a = [int(p) for p in roles_a["output_ports"]]
+        main_out_a = outs_a[0] if outs_a else (2 if int(mp_a["n_ports"]) >= 2 and in_a != 2 else None)
+        s11_key_a = _s_key(in_a, in_a)
+        s21_key_a = _s_key(main_out_a, in_a) if main_out_a is not None else None
+        s11_key_b = ch_map.get(s11_key_a, s11_key_a)
+        s21_key_b = ch_map.get(s21_key_a, s21_key_a) if s21_key_a is not None else None
+
+        tr11_a = _mp_trace_to_db(mp_a, s11_key_a)
+        tr11_b = _mp_trace_to_db(mp_b, s11_key_b)
+        if tr11_a is not None and tr11_b is not None:
+            tr21_a = _mp_trace_to_db(mp_a, s21_key_a) if s21_key_a is not None else None
+            tr21_b = _mp_trace_to_db(mp_b, s21_key_b) if s21_key_b is not None else None
+            fa, s11_a, s21_a = _sort_curve(tr11_a[0], tr11_a[1], tr21_a[1] if tr21_a is not None else None)
+            fb, s11_b, s21_b = _sort_curve(tr11_b[0], tr11_b[1], tr21_b[1] if tr21_b is not None else None)
+            if alignment_info is not None:
+                alignment_info["s11_channels"] = [s11_key_a, s11_key_b]
+                if s21_key_a is not None and s21_key_b is not None:
+                    alignment_info["s21_channels"] = [s21_key_a, s21_key_b]
+        else:
+            fa, s11_a, s21_a = _sort_curve(*_load_curve(pa))
+            fb, s11_b, s21_b = _sort_curve(*_load_curve(pb))
+    else:
+        fa, s11_a, s21_a = _sort_curve(*_load_curve(pa))
+        fb, s11_b, s21_b = _sort_curve(*_load_curve(pb))
 
     lo = max(fa[0], fb[0])
     hi = min(fa[-1], fb[-1])
@@ -629,8 +743,8 @@ def compare_s_param_curves(
     rmse, mae = _curve_error_metrics(ia_f, ib_f)
     corr = _pearson(ia_f, ib_f)
 
-    features_a = _extract_curve_features_safe(pa, band_ghz, port_map=port_map)
-    features_b = _extract_curve_features_safe(pb, band_ghz, port_map=port_map)
+    features_a = _extract_curve_features_safe(pa, band_ghz, port_map=port_map, mp=mp_a)
+    features_b = _extract_curve_features_safe(pb, band_ghz, port_map=port_map, mp=mp_b)
     delta = _compute_feature_delta(features_a, features_b)
 
     out: dict[str, Any] = {
@@ -648,6 +762,8 @@ def compare_s_param_curves(
         "features_b": features_b,
         "delta": delta,
     }
+    if alignment_info is not None:
+        out["port_alignment"] = alignment_info
     if s21_a is not None and s21_b is not None:
         i21_a = _linear_resample(fa, s21_a, grid)
         i21_b = _linear_resample(fb, s21_b, grid)

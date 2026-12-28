@@ -457,6 +457,9 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         query_freqs_hz: list[float] | None = None,
         s11_db: list[float] | None = None,
         s21_db: list[float] | None = None,
+        phase_aware: bool = False,
+        channels: list[str] | None = None,
+        exact_rerank: bool = True,
         normalized: bool = False,
         scale_invariant: bool = False,
         reactance_sign: str | None = None,
@@ -464,27 +467,71 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         gamma_radius: float | None = None,
         f0_ghz: float | None = None,
         bw_ghz: float | None = None,
+        f_res_min_ghz: float | None = None,
+        f_res_max_ghz: float | None = None,
+        fbw_min_pct: float | None = None,
+        q_min: float | None = None,
+        q_max: float | None = None,
+        amp_imbalance_max_db: float | None = None,
+        phase_imbalance_max_deg: float | None = None,
+        phase_diff_target_deg: float | None = None,
+        isolation_max_db: float | None = None,
+        iso_max_db: float | None = None,
+        rli_max_db: float | None = None,
+        rlo_max_db: float | None = None,
+        excess_il_max_db: float | None = None,
+        tx_phase_delta_max_deg: float | None = None,
+        gd_ripple_max_ns: float | None = None,
         kind: str = "similar",
         n_ports: int | None = None,
         min_coverage: float = 0.8,
         allow_out_of_band: bool = False,
         limit: int = 20,
     ) -> dict[str, Any]:
-        """Search indexed S-parameter waveform signatures by mask, curve, or normalized shape.
+        """Search indexed S-parameter waveform signatures by mask, curve, normalized shape, or features.
 
         Pass ``f_min_ghz`` + ``f_max_ghz`` (with optional ``s11_max_db``,
-        ``s21_min_db``, ``s21_max_db``) for specification mask search, or
+        ``s21_min_db``, ``s21_max_db``) for specification mask search,
         ``query_freqs_hz`` with ``s11_db``/``s21_db`` for curve similarity
-        (set ``normalized=True`` for cross-band ``(f - f0) / BW`` matching).
-        Set ``scale_invariant=True`` for wavelength-scaled ``f / f_center`` mask
-        retrieval returning explicit ``scale_factor``. Optionally filter complex
-        S11 fingerprints via ``reactance_sign`` (``"inductive"`` |
-        ``"capacitive"``) or ``gamma_target=[re, im]`` + ``gamma_radius``.
+        (set ``normalized=True`` for cross-band ``(f - f0) / BW`` matching),
+        or derived feature bounds (``f_res_min_ghz``, ``fbw_min_pct``, ``q_min``,
+        ``rli_max_db``, ``rlo_max_db``, ``excess_il_max_db``, ``iso_max_db``,
+        ``amp_imbalance_max_db``, ``phase_imbalance_max_deg``,
+        ``tx_phase_delta_max_deg``, ``gd_ripple_max_ns``).
         By default, zero-coverage / endpoint-touch out-of-band candidates are
-        excluded unless ``allow_out_of_band=True``.
+        excluded unless ``allow_out_of_band=True``. NDA roots are always excluded.
         """
+        from .service import search_waveforms_by_features
+
+        feature_filters = {
+            "f_res_min_ghz": f_res_min_ghz,
+            "f_res_max_ghz": f_res_max_ghz,
+            "fbw_min_pct": fbw_min_pct,
+            "q_min": q_min,
+            "q_max": q_max,
+            "amp_imbalance_max_db": amp_imbalance_max_db,
+            "phase_imbalance_max_deg": phase_imbalance_max_deg,
+            "phase_diff_target_deg": phase_diff_target_deg,
+            "isolation_max_db": isolation_max_db,
+            "iso_max_db": iso_max_db,
+            "rli_max_db": rli_max_db,
+            "rlo_max_db": rlo_max_db,
+            "excess_il_max_db": excess_il_max_db,
+            "tx_phase_delta_max_deg": tx_phase_delta_max_deg,
+            "gd_ripple_max_ns": gd_ripple_max_ns,
+        }
+        has_feature_filters = any(val is not None for val in feature_filters.values())
         with lock:
             try:
+                if has_feature_filters and not query_freqs_hz:
+                    res = search_waveforms_by_features(
+                        store,
+                        **feature_filters,
+                        n_ports=n_ports,
+                        exclude_nda=True,
+                        limit=limit,
+                    )
+                    return {"ok": True, **res}
                 res = waveform_search(
                     store,
                     f_min_ghz=f_min_ghz,
@@ -495,6 +542,9 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                     query_freqs_hz=query_freqs_hz,
                     s11_db=s11_db,
                     s21_db=s21_db,
+                    phase_aware=phase_aware,
+                    channels=channels,
+                    exact_rerank=exact_rerank,
                     normalized=normalized,
                     scale_invariant=scale_invariant,
                     reactance_sign=reactance_sign,
@@ -506,6 +556,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                     n_ports=n_ports,
                     min_coverage=min_coverage,
                     allow_out_of_band=allow_out_of_band,
+                    exclude_nda=True,
                     limit=limit,
                 )
                 return {"ok": True, **res}
@@ -1041,24 +1092,31 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             path_a: str | None = None,
             path_b: str | None = None,
             band_ghz: list[float] | None = None,
+            port_map: str | None = None,
             suggest_rules: bool = False,
         ) -> dict[str, Any]:
             """Compare two S-parameter curves on their overlapping frequency grid.
 
-            Accepts ``asset_id_a``/``asset_id_b`` or ``path_a``/``path_b``. All file
-            paths are resolved strictly inside registered library roots.
+            Accepts ``asset_id_a``/``asset_id_b`` or ``path_a``/``path_b`` plus
+            optional ``port_map`` (e.g. ``"5:1,2,3,4"``, ``"1:2,3:4"``, or
+            legacy ``"1,2,3,4"``). All file paths are resolved strictly inside
+            registered library roots.
             """
             with lock:
                 try:
+                    from .waveform_features import parse_port_map
+
                     allowed = _allowed_roots()
                     if not allowed:
                         raise ValueError("no registered roots available for curve comparison")
                     resolved_a = _resolve_curve_file(asset_id_a, path_a, allowed)
                     resolved_b = _resolve_curve_file(asset_id_b, path_b, allowed)
+                    parsed_map = parse_port_map(port_map) if port_map else None
                     res = compare_curves(
                         resolved_a,
                         resolved_b,
                         band_ghz=band_ghz,
+                        port_map=parsed_map,
                         store=(store if suggest_rules else None),
                     )
                     return {"ok": True, **res}

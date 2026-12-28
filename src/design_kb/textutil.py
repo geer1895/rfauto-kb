@@ -43,7 +43,7 @@ def read_text_auto(path: Path, *, limit: int | None = None, errors: str = "repla
 
 
 def decode_touchstone_bytes(data: bytes) -> str:
-    """Decode Touchstone bytes honoring UTF-32/UTF-16/UTF-8 BOMs with latin-1 fallback."""
+    """Decode Touchstone bytes honoring BOMs, then UTF-8 -> GB18030 -> latin-1 fallback."""
     if data.startswith(codecs.BOM_UTF32_LE):
         return data[len(codecs.BOM_UTF32_LE) :].decode("utf-32-le", errors="replace")
     if data.startswith(codecs.BOM_UTF32_BE):
@@ -56,6 +56,10 @@ def decode_touchstone_bytes(data: bytes) -> str:
         return data.removeprefix(codecs.BOM_UTF8).decode("utf-8", errors="replace")
     try:
         return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode("gb18030")
     except UnicodeDecodeError:
         return data.decode("latin-1")
 

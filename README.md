@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="Status: Feature-Complete v0.13.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.13.0)-0D9488?style=flat-square" />
+  <img alt="Status: Feature-Complete v0.14.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.14.0)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center">English | <a href="README_zh.md">简体中文</a></p>
 
-> **Project Status — Feature-Complete (`v0.13.0`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing (Schema `v17`), bilingual synonym and formula search, curve-based lookup, fail-closed NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `28` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
+> **Project Status — Feature-Complete (`v0.14.0`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing (Schema `v17`), bilingual synonym and formula search, curve-based lookup, fail-closed NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `28` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
 
 ## What Is This in 30 Seconds?
 
@@ -93,7 +93,7 @@ Built with plain ES modules (zero external CDN requests) with **Bench Dark** and
 
 ```bash
 # Option A: Install directly from a downloaded GitHub Release wheel (offline-ready)
-pip install design_kb-0.13.0-py3-none-any.whl
+pip install design_kb-0.14.0-py3-none-any.whl
 
 # Option B: Unzip a GitHub source archive (ZIP/tar.gz) and install
 pip install .                          # or: pip install ".[mcp]" / ".[docs,ocr]"
@@ -218,4 +218,4 @@ See [docs/connectors.md](docs/connectors.md) for the generated table of built-in
 
 ## Release Notes
 
-Release Notes: `v0.13.0` completes the Round-3 surgical hardening pass: rescues lean deterministic `eval.py` (`dkb eval --set / --diff` and real scored `dkb demo`), restores 5 alive CLI↔MCP tools (`dkb_prior_spec`, `dkb_transfer_prior`, `dkb_graph_neighbors`, `dkb_hygiene_audit`, `dkb_coverage` -> `28` full / `7` compact with exact `TOOL_META` parity), seals all 7 remaining fail-closed NDA leaks (citations/quote oracle, `verify_answer_citations`, `/api/antenna-patterns`, `library_coverage`, `dkb_scan`, `/api/perf-stats`, and `RfAutoKbHook._handle_pre_solve`), fixes Touchstone 2.0 `.sNp` ordering, CITIfile `.cti` curves, real Keysight ADS `.subst` XML units/materials, VNA dB/angle CSV curves, Ansys `AdaptiveFreq`/`MaximumPasses` extraction, required `--band` on `dkb transfer-prior`, removes dead Web UI panels (`view_case.js`, dead `api.*`/404 calls) with a static JS contract test, and prunes dead `--sparse`/`--colbert` flags and unused `digitize_pdf_figures`/multi-head code. Invariants verified: Apache-2.0, strictly 2 core deps (`typer`, `pyyaml`), Schema `v17`, `9` feature flags, `51` top-level `src/design_kb/*.py` files (`49` non-dunder modules / `101` total `.py` files). Current version: `v0.13.0`.
+Release Notes: `v0.14.0` fixes multi-port divider/coupler waveform ingestion and retrieval (zero schema upgrade, `compact 7 / full 28` MCP tools unchanged): adds `utf-8 -> gb18030 -> latin-1` decoding for Touchstone files plus unbounded `! Port[k]` and `!Data is not renormalized` parsing; introduces pure-stdlib `detect_port_roles` and `align_port_channels` so non-P1-input dividers (e.g., 5-port Port-5 input) compute true `S_{in,in}`, `rli`/`rlo`, pairwise output isolation `max_{i<j}|S_{ij}|`, `ideal_split_db`, `excess_il_db`, and full-arm amplitude/phase imbalance; fixes `upsert_waveform_features` missing `n_ports` (activating `idx_wf_feat_ports_fres`), variable-length `--port-map`, and `cli/search.py` `fbw_10db_pct`/`q_loaded` keys; exposes feature filters (`--phase-imb-max`, `--rli-max`, `--rlo-max`, `--excess-il-max`, `--iso-max`) on `dkb wave-search` and existing `dkb_wave_search`/`dkb_compare_curves` MCP tools; and wires `.cti`/`.mdf` waveform extraction into the scan pipeline. Invariants verified: Apache-2.0, strictly 2 core deps (`typer`, `pyyaml`), Schema `v17`, `9` feature flags. Current version: `v0.14.0`.
