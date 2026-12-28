@@ -478,8 +478,13 @@ def register(
                 f"scan: {scan['seen']} seen, {scan['ok']} read, {scan['empty']} empty, "
                 f"{scan['degraded']} unreadable, {scan['failed']} failed, in {scan['seconds']} s"
             )
-            smoke = result["smoke"]
-            typer.echo(f"smoke: {smoke['matched']}/{smoke['queries']} queries matched (recall={smoke['recall_at_k']:.2f})")
+            ev = result["evaluation"]
+            recall = ev.get("recall_at_k")
+            recall_s = f"{recall:.2f}" if isinstance(recall, (int, float)) else "n/a"
+            typer.echo(
+                f"eval: {ev['scored']}/{ev['cases']} scored, "
+                f"recall@{ev['k']}={recall_s}, mrr={ev.get('mrr')}"
+            )
             typer.echo(f"\ntry it:  dkb --home '{result['library']}' search \"isolation resistor\"")
             typer.echo(f"         dkb --home '{result['library']}' context \"WD-2242 divider @2.4GHz\"")
         if not result["passed"]:
