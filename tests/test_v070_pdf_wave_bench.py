@@ -675,10 +675,10 @@ def test_e2e_agent_directory_ingestion_retrieval_and_ab_benchmark(tmp_path: Path
 
 
 def test_v070_version_and_no_new_top_level_modules(tmp_path: Path) -> None:
-    assert __version__ == "0.14.1"
+    assert __version__ == "0.15.0"
     assert SCHEMA_VERSION == 17
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.14.1"
+    assert parsed["project"]["version"] == "0.15.0"
     assert len(parsed["project"]["dependencies"]) == 2
     current_top = {p.name for p in (REPO_ROOT / "src" / "design_kb").glob("*.py")}
     assert len(current_top) == 51, f"Expected 51 top-level src/design_kb/*.py modules, got {len(current_top)}"

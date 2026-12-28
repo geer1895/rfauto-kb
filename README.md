@@ -13,7 +13,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="Status: Feature-Complete v0.14.1" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.14.1)-0D9488?style=flat-square" />
+  <img alt="Status: Feature-Complete v0.15.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.15.0)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <p align="center">English | <a href="README_zh.md">简体中文</a></p>
 
-> **Project Status — Feature-Complete (`v0.14.1`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing (Schema `v17`), bilingual synonym and formula search, curve-based lookup, fail-closed NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `28` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
+> **Project Status — Feature-Complete (`v0.15.0`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing (Schema `v17`), `6` entry-point RF memory analyzers (`design_kb.analyzers`), bilingual synonym and formula search, curve-based lookup, fail-closed NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `29` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
 
 ## What Is This in 30 Seconds?
 
@@ -93,7 +93,7 @@ Built with plain ES modules (zero external CDN requests) with **Bench Dark** and
 
 ```bash
 # Option A: Install directly from a downloaded GitHub Release wheel (offline-ready)
-pip install design_kb-0.14.1-py3-none-any.whl
+pip install design_kb-0.15.0-py3-none-any.whl
 
 # Option B: Unzip a GitHub source archive (ZIP/tar.gz) and install
 pip install .                          # or: pip install ".[mcp]" / ".[docs,ocr]"
@@ -102,7 +102,7 @@ pip install .                          # or: pip install ".[mcp]" / ".[docs,ocr]
 git clone https://github.com/geer1895/rfauto-kb.git
 cd rfauto-kb
 pip install -e "."                     # core: index, search, filters, curves, historical ranges
-pip install -e ".[mcp]"                # + MCP server (7 compact default, 28 full tools)
+pip install -e ".[mcp]"                # + MCP server (7 compact default, 29 full tools)
 pip install -e ".[docs,ocr]"           # + PDF/Office/HTML/EPUB and local OCR
 pip install -e ".[all]"                # all permissively licensed extras (no AEDT license needed)
 ```
@@ -218,4 +218,4 @@ See [docs/connectors.md](docs/connectors.md) for the generated table of built-in
 
 ## Release Notes
 
-Release Notes: `v0.14.1` clears the remaining lint, warning, typing, Windows-guard, and documentation-drift items from `v0.14.0` (zero schema upgrade, `compact 7 / full 28` MCP tools unchanged): removes an unused test import (`ruff check src tests` zero errors), sets explicit `dtype="f4"` on h5py test datasets (zero warnings), adds `self.wfile.flush()` in HTTP test handlers for Windows socket reliability, fixes 4 type/platform guards (`waveforms.search_by_mask` optional bounds, `cli/manage.export_dataset` non-None `fractions` tuple, `readers/touchstone.to_fields` `dict[str, Any]`, `connectors/ansys._stop` `sys.platform != "win32"` guard), and syncs `0.14.1` / `compact 7 / full 28` / `51` top-level `*.py` (`49` non-dunder, `101` total `.py`) / `dkb_compare_curves` & `! Port[k]` docs across README, technical guides, `AGENTS.md`, `llms.txt`, and mirrored `SKILL.md` files. Invariants verified: Apache-2.0, strictly 2 core deps (`typer`, `pyyaml`), Schema `v17`, `9` feature flags. Current version: `v0.14.1`.
+Release Notes: `v0.15.0` introduces the `design_kb.analyzers` entry-point plugin slot (`AnalyzerPlugin` protocol + `AnalyzerRegistry`) with 6 recovered, NDA-isolated, zero-schema-bump RF engineering memory analyzers (`datasheet_compare`, `dimensionless`, `failure_radar`, `fidelity_bias`, `plot_digitizer`, `worked_case` with deterministic offline `distill_run_logs`), adds `dkb analyze list` / `dkb analyze run <id>` CLI commands and the read-only `dkb_analyze` MCP tool (`compact 7 / full 29`), and updates the three remaining `0.13.0` labels in `docs/architecture.md` and `web_static/`. Invariants verified: Apache-2.0, strictly 2 core deps (`typer`, `pyyaml`), Schema `v17`, `9` feature flags, fail-closed NDA isolation across all analyzers, CLI, and MCP surfaces. Current version: `v0.15.0`.

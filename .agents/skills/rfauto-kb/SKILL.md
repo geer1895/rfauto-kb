@@ -3,20 +3,20 @@ name: rfauto-kb
 description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, search S-parameter waveforms, inspect convergence/Pareto/priors, and verify citations over CLI or MCP.
 ---
 
-# `rfauto-kb` (`design-kb`) Agent Skill (v0.14.1)
+# `rfauto-kb` (`design-kb`) Agent Skill (v0.15.0)
 
 ## Core Rules
 
 1. **Source checkout only**: install from a GitHub source checkout (`pip install -e .`), never from PyPI (2 core runtime deps: `typer>=0.12`, `pyyaml>=6.0`).
 2. **Always quote provenance**: cite `asset_id` and source `root:rel_path`. Verify quotes with `dkb_verify_citations` before concluding.
 3. **Never fabricate physics**: treat `derived=True` / `not_a_solver_result=True` outputs as empirical hints to verify with a solver.
-4. **Fail-closed NDA isolation**: all 28 MCP tools, all MCP resources, citations verification, `library_coverage`, `dkb_scan`, `/api/antenna-patterns`, `/api/perf-stats`, `RfAutoKbHook._handle_pre_solve`, graph walks, exports, priors, Pareto, diagnose, and convergence strictly exclude NDA roots.
+4. **Fail-closed NDA isolation**: all 29 MCP tools, all 6 `design_kb.analyzers` plugins, all MCP resources, citations verification, `library_coverage`, `dkb_scan`, `/api/antenna-patterns`, `/api/perf-stats`, `RfAutoKbHook._handle_pre_solve`, graph walks, exports, priors, Pareto, diagnose, and convergence strictly exclude NDA roots.
 5. **Search before reading expensive files**: locate `.aedt` files via search first, then call `dkb_read_file` / `dkb read` for that single file (static L1 by default; PyAEDT L2 requires `ansys_read=true` plus `ansys_agent_read=true` or `--allow-aedt`).
 
-## MCP Surface (Exact Parity: 28 Full / 7 Compact)
+## MCP Surface (Exact Parity: 29 Full / 7 Compact)
 
 - **Compact profile (default, 7 tools)**: `dkb_search`, `dkb_get`, `dkb_context`, `dkb_find_design`, `dkb_wave_search`, `dkb_read_file`, `dkb_verify_citations`.
-- **Full profile (28 tools)**: adds `dkb_compare`, `dkb_status`, `dkb_stats`, `dkb_coverage`, `dkb_scan`, `dkb_waveform_features`, `dkb_compare_curves`, `dkb_antenna_patterns`, `dkb_prior_pack`, `dkb_prior_spec`, `dkb_transfer_prior`, `dkb_pareto_front`, `dkb_diagnose`, `dkb_record_note`, `dkb_graph`, `dkb_graph_neighbors`, `dkb_hygiene_audit`, `dkb_convergence`, `dkb_inspect_rfpack`, `dkb_solver_hints`, `dkb_export_targets`.
+- **Full profile (29 tools)**: adds `dkb_compare`, `dkb_status`, `dkb_stats`, `dkb_coverage`, `dkb_scan`, `dkb_waveform_features`, `dkb_compare_curves`, `dkb_antenna_patterns`, `dkb_prior_pack`, `dkb_prior_spec`, `dkb_transfer_prior`, `dkb_pareto_front`, `dkb_diagnose`, `dkb_record_note`, `dkb_graph`, `dkb_graph_neighbors`, `dkb_hygiene_audit`, `dkb_convergence`, `dkb_inspect_rfpack`, `dkb_solver_hints`, `dkb_export_targets`, `dkb_analyze`.
 - **Resources (4)**: `dkb://asset/{asset_id}`, `dkb://template/{name}/summary`, `dkb://prior/{template}`, `dkb://rules/{topic}` (plus `dkb://status`, `dkb://coverage`).
 - **Prompts (3)**: `rf-design-kickoff`, `rf-debug-s-param`, `rf-post-run-review`.
 
@@ -65,5 +65,6 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> dedup report --json` / `dkb --home <lib> dedup mark --json`
 - `dkb --home <lib> eval --set eval.yaml [--diff BASE.json CURR.json] --json`
 - `dkb --home <lib> features list` (9 built-in flags)
-- `dkb --home <lib> mcp` (compact 7-tool surface; `--profile full` for all 28 tools)
-- `dkb --home <lib> serve --port 8766` (Loop Bench 0.14.1 web UI; Schema v17; WAL + RWLock)
+- `dkb --home <lib> analyze list --json` / `dkb --home <lib> analyze run <id> --json` (6 built-in `design_kb.analyzers` plugins)
+- `dkb --home <lib> mcp` (compact 7-tool surface; `--profile full` for all 29 tools)
+- `dkb --home <lib> serve --port 8766` (Loop Bench 0.15.0 web UI; Schema v17; WAL + RWLock)

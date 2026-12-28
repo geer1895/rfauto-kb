@@ -128,11 +128,13 @@ anything.
 
 - `dkb mcp --profile compact` exposes a lean **7-tool** surface tailored for
   local 7B–32B models: `dkb_search`, `dkb_get` (with optional `max_chars` /
-  `offset` pagination), `dkb_case`, `dkb_accelerate`, `dkb_wave_search`,
+  `offset` pagination), `dkb_context`, `dkb_find_design`, `dkb_wave_search`,
   `dkb_read_file`, and `dkb_verify_citations`.
-- `dkb mcp --profile full` exposes all **28** tools (exact `TOOL_META` parity) including
+- `dkb mcp --profile full` exposes all **29** tools (exact `TOOL_META` parity) including
   prior packs, diagnosis, spec finding, comparison, Pareto, transfer, graph
-  walking, `dkb_nearest_eval`, `dkb_scan`, and `dkb_record_note`.
+  walking, `dkb_scan`, `dkb_record_note`, and `dkb_analyze` (read-only dispatcher
+  for `design_kb.analyzers` plugins, with `out_path` writes disallowed and file
+  inputs constrained to registered non-NDA roots).
 - `dkb_search` attaches lightweight `resource_links` pointing to
   `dkb://asset/{asset_id}`.
 - When using `dkb_read_file` with PyAEDT L2 enabled, set your MCP client's

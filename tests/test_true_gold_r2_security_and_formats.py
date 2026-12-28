@@ -303,7 +303,7 @@ def test_mcp_lazy_db_and_exact_parity(tmp_path: Path) -> None:
     assert not db_path.exists()
     f_names = {t.name for t in srv_f._tool_manager.list_tools()}
     assert f_names == set(mc.TOOL_META.keys())
-    assert len(f_names) == 28
+    assert len(f_names) == 29
 
 
 def test_schema_v17_migration_drops_all_ghost_tables(tmp_path: Path) -> None:

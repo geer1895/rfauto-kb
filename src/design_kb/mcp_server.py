@@ -40,7 +40,9 @@ INSTRUCTIONS_FULL = (
     "bounds, dkb_record_note for evidence-checked pending notes, dkb_graph and dkb_graph_neighbors "
     "for asset relations, dkb_hygiene_audit for library health checks, dkb_convergence for solver "
     "convergence telemetry, dkb_inspect_rfpack for read-only .rfpack.zip validation, and "
-    "dkb_solver_hints / dkb_export_targets for neutral JSON exports. "
+    "dkb_solver_hints / dkb_export_targets for neutral JSON exports, and dkb_analyze to list or run "
+    "read-only RF memory analyzer plugins (design_kb.analyzers: fidelity_bias, failure_radar, "
+    "datasheet_compare, dimensionless, plot_digitizer, worked_case). "
     "Every result names the file it came from; quote that path when you cite it. "
     "The library reports what files record and never computes physics."
 )
@@ -1209,6 +1211,67 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 return _apply_budget(res, max_tokens)
             except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
                 return {"ok": False, "error": str(exc), "zip_path": zip_path}
+
+        @server.tool()
+        def dkb_analyze(
+            analyzer_id: str,
+            params: dict[str, Any] | None = None,
+            max_tokens: int | None = None,
+        ) -> dict[str, Any]:
+            """List or run a read-only ``design_kb.analyzers`` plugin with fail-closed NDA isolation.
+
+            Pass ``analyzer_id="list"`` to inspect registered analyzers, or pass a
+            plugin ID such as ``fidelity_bias``, ``failure_radar``,
+            ``datasheet_compare``, ``dimensionless``, ``plot_digitizer``, or
+            ``worked_case`` with its keyword arguments in ``params``. File writes
+            (``out_path``) are disallowed; any file input path must lie inside a
+            registered non-NDA root.
+            """
+            from .analyzers import analyzer_registry
+
+            aid = str(analyzer_id or "").strip()
+            if aid == "list":
+                items = analyzer_registry.catalog()
+                return _apply_budget({"ok": True, "analyzers": items, "count": len(items)}, max_tokens)
+            if analyzer_registry.get(aid) is None:
+                return {
+                    "ok": False,
+                    "error": f"unknown analyzer {aid!r}; available: {', '.join(analyzer_registry.ids)}",
+                }
+            kwargs = dict(params) if isinstance(params, dict) else {}
+            if kwargs.get("out_path"):
+                return {
+                    "ok": False,
+                    "error": "dkb_analyze is read-only; out_path file writes are disallowed",
+                }
+            if "svg_text" in kwargs and kwargs["svg_text"] is not None:
+                raw_svg = kwargs["svg_text"]
+                if not isinstance(raw_svg, str) or not raw_svg.lstrip().startswith("<"):
+                    return {
+                        "ok": False,
+                        "analyzer_id": aid,
+                        "error": "svg_text must be inline SVG XML starting with '<'",
+                    }
+            with lock:
+                try:
+                    for key in ("input_path", "svg_path", "img_path"):
+                        raw_val = kwargs.get(key)
+                        if not raw_val:
+                            continue
+                        allowed = _allowed_roots()
+                        if not allowed:
+                            raise ValueError("no registered non-NDA roots available")
+                        try:
+                            safe = _assert_under_roots(Path(str(raw_val)), allowed)
+                        except ValueError as exc:
+                            raise ValueError("input path is outside registered non-NDA roots") from exc
+                        kwargs[key] = str(safe)
+                    res = analyzer_registry.run(aid, store, **kwargs)
+                    return _apply_budget({"ok": True, "analyzer_id": aid, **res}, max_tokens)
+                except OSError:
+                    return {"ok": False, "analyzer_id": aid, "error": "analyzer file I/O failed"}
+                except (ValueError, KeyError, RuntimeError) as exc:
+                    return {"ok": False, "analyzer_id": aid, "error": str(exc)}
 
 
     # What an agent reads between tool calls: assets in full, capability cards, priors, rules.

@@ -194,7 +194,7 @@ def test_nda_sealed_mcp_scan_and_28_tool_parity(tmp_path: Path) -> None:
 
     server = build_server(home, profile="full")
     names = sorted(server._tool_manager._tools.keys())
-    assert len(names) == 28
+    assert len(names) == 29
     assert set(names) == set(TOOL_META.keys())
     assert len(COMPACT_TOOLS) == 7
     assert {"dkb_prior_spec", "dkb_transfer_prior", "dkb_graph_neighbors", "dkb_hygiene_audit", "dkb_coverage"} <= set(names)
@@ -409,7 +409,7 @@ def test_store_v17_migration_drops_episode_ghost_tables(tmp_path: Path) -> None:
 
 # ------------------------------------------------------------ Item 1 & 5: Rescue & Prune
 def test_eval_rescue_and_cam_map_elites_federation_budget_mineru(tmp_path: Path) -> None:
-    assert __version__ == "0.14.1"
+    assert __version__ == "0.15.0"
     assert not hasattr(IngestSettings, "digitize_pdf_figures")
     assert "digitize_pdf_figures" not in PdfConnector.settings
 

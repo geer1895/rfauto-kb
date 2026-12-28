@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "design-kb"
-version = "0.14.1"
+version = "0.15.0"
 description = "Local-first, plugin-based knowledge base for engineering design files."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -82,6 +82,14 @@ dkb = "design_kb.cli:main"
 [project.entry-points."design_kb.plugins"]
 # Third-party plugins register here. Built-in features are listed in
 # design_kb.features.BUILTIN_FEATURES and do not need an entry point.
+
+[project.entry-points."design_kb.analyzers"]
+datasheet_compare = "design_kb.analyzers:datasheet_compare_analyzer"
+dimensionless = "design_kb.analyzers:dimensionless_analyzer"
+failure_radar = "design_kb.analyzers:failure_radar_analyzer"
+fidelity_bias = "design_kb.analyzers:fidelity_bias_analyzer"
+plot_digitizer = "design_kb.analyzers:plot_digitizer_analyzer"
+worked_case = "design_kb.analyzers:worked_case_analyzer"
 
 [project.entry-points."rfauto.hooks"]
 kb = "design_kb.plugins.rfauto:rfauto_kb_hook"

@@ -352,10 +352,10 @@ test('i18n includes Loop Bench v6.2 keys and updated 31-feature copy in both zh 
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.zh, key), true, `missing zh.${key}`);
     assert.equal(Object.prototype.hasOwnProperty.call(DICT.en, key), true, `missing en.${key}`);
   }
-  assert.match(DICT.zh['guide.title'], /0\.13\.0/);
-  assert.match(DICT.en['guide.title'], /0\.13\.0/);
-  assert.match(DICT.zh['lab.conceptTitle'], /0\.13\.0/);
-  assert.match(DICT.en['lab.conceptTitle'], /0\.13\.0/);
+  assert.match(DICT.zh['guide.title'], /0\.15\.0/);
+  assert.match(DICT.en['guide.title'], /0\.15\.0/);
+  assert.match(DICT.zh['lab.conceptTitle'], /0\.15\.0/);
+  assert.match(DICT.en['lab.conceptTitle'], /0\.15\.0/);
   assert.match(DICT.zh['lab.secFeatures'], /\b9\b/);
   assert.match(DICT.en['lab.secFeatures'], /\b9\b/);
   assert.match(DICT.en['curves.hygieneNorm'], /σ/);

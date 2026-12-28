@@ -484,7 +484,7 @@ def test_feature_search_cli_keys_mcp_and_nda_isolation(tmp_path: Path) -> None:
 
     srv_f = build_server(lib_dir, profile="full")
     f_tools = {t.name: t for t in srv_f._tool_manager.list_tools()}
-    assert len(f_tools) == 28
+    assert len(f_tools) == 29
     ws_out = f_tools["dkb_wave_search"].fn(
         n_ports=5,
         rli_max_db=-15.0,

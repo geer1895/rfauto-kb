@@ -10,7 +10,7 @@ import typer
 from typer.core import TyperGroup
 
 from .. import __version__
-from . import design, ingest, manage, search
+from . import analyze, design, ingest, manage, search
 from .common import (
     EMBED_KINDS,
     JsonFlag,
@@ -113,6 +113,7 @@ def options(
 ingest.register(app, roots_app)
 search.register(app)
 design.register(app)
+analyze.register(app)
 manage.register(app, models_app, graph_app, note_app)
 
 

@@ -25,7 +25,7 @@ TOOLS = {
     "dkb_antenna_patterns", "dkb_prior_pack", "dkb_prior_spec", "dkb_transfer_prior",
     "dkb_pareto_front", "dkb_diagnose", "dkb_record_note", "dkb_graph",
     "dkb_graph_neighbors", "dkb_hygiene_audit", "dkb_convergence",
-    "dkb_inspect_rfpack", "dkb_solver_hints", "dkb_export_targets",
+    "dkb_inspect_rfpack", "dkb_solver_hints", "dkb_export_targets", "dkb_analyze",
 }
 
 
