@@ -112,6 +112,10 @@ finally:
    ruff check src tests
    pytest -q
    ```
+5. **Strictly separate recall from physical signoff**: compressed waveform signatures, vector rankings, and digitized plots are recall/advisory aids only — never claim full-band spec satisfaction from resampled signatures or cross-band prefix fallbacks; distinguish `recall_hit` from verified raw-point compliance.
+6. **Preserve provenance, physical evidence, and lossless `.rfpack.zip` roundtrips**: track independent physical observations (`artifact_id` / `observation_id` / `design_id`) so repeated exports/repackaging never inflate prior statistics or leak across train/eval holdouts; preserve original Touchstone network evidence across `import-rfpack` -> `export-rfpack`.
+7. **Counterexample-first & metamorphic verification**: every new feature or fix must start from an independent failing counterexample and pass metamorphic invariants (repeated re-import invariance, dict key-order invariance, unified `outcome`/`metrics` holdout parity, transient read-error retry in watchers).
+8. **Honest capability scope for optional analyzers/connectors**: retain specialized connectors and analyzers as opt-in, lazy-loaded tools for external users, but label advisory/reconstructed outputs honestly (e.g. magnitude-only plot reconstruction, advisory failure hints) and pause feature expansion while P0 correctness defects remain open.
 
 ## Progressive Reference Map
 
