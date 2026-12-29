@@ -32,18 +32,110 @@ def _resolve_contract_exe(contract_exe: str | Path | None = None) -> str | None:
     return shutil.which("rfauto-contract")
 
 
+_CORE_FORENSICS_RULE_IDS = frozenset({
+    "checks.forensics.passivity",
+    "checks.forensics.reciprocity",
+    "passivity",
+    "reciprocity",
+})
+
+
+def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, Any]:
+    """Resolve seven-state credibility fields from a ``contract_report`` dict.
+
+    Never falls back to ``forensics_clean=True`` when ``credibility_states`` is
+    present (even if malformed/non-dict), ``overall_status`` is ``OUT_OF_SCOPE``,
+    a core forensics check abstained, or result details report incomplete/partial
+    evidence.
+    """
+    overall_status = report_dict.get("overall_status")
+    overall_up = str(overall_status or "").upper()
+    meta = report_dict.get("metadata")
+    cred_present = (
+        isinstance(meta, Mapping)
+        and "credibility_states" in meta
+        and meta.get("credibility_states") is not None
+    )
+    cred = meta.get("credibility_states") if cred_present else None
+    has_cred_dict = isinstance(cred, dict)
+
+    spec_satisfied: bool | None = None
+    evidence_complete: bool | None = None
+    signoff_eligible: bool | None = None
+    blocking_reasons: list[str] = []
+    if has_cred_dict:
+        raw_ss = cred.get("spec_satisfied")
+        raw_ec = cred.get("evidence_complete")
+        raw_se = cred.get("signoff_eligible")
+        spec_satisfied = raw_ss if isinstance(raw_ss, bool) else None
+        evidence_complete = raw_ec if isinstance(raw_ec, bool) else None
+        signoff_eligible = raw_se if isinstance(raw_se, bool) else None
+        raw_br = cred.get("blocking_reasons")
+        if isinstance(raw_br, list):
+            blocking_reasons = [str(x) for x in raw_br]
+
+    core_forensics_oos = False
+    incomplete_details = False
+    raw_results = report_dict.get("results")
+    if isinstance(raw_results, (list, tuple)):
+        for r in raw_results:
+            if not isinstance(r, Mapping):
+                continue
+            rid = str(r.get("rule_id") or r.get("check_id") or "")
+            if (
+                rid in _CORE_FORENSICS_RULE_IDS
+                and str(r.get("status") or "").upper() == "OUT_OF_SCOPE"
+            ):
+                core_forensics_oos = True
+            details = r.get("details")
+            if isinstance(details, Mapping) and (
+                details.get("partial_necessary_condition_only") is True
+                or details.get("full_passivity_proven") is False
+                or bool(details.get("measured_mask_ignored"))
+            ):
+                incomplete_details = True
+
+    cred_pv = cred.get("physics_verified") if has_cred_dict else None
+    top_pv = report_dict.get("physics_verified")
+    fc = report_dict.get("forensics_clean")
+    overall_is_oos = overall_up == "OUT_OF_SCOPE"
+    fallback_allowed = (
+        not cred_present
+        and not overall_is_oos
+        and not core_forensics_oos
+        and not incomplete_details
+    )
+    if isinstance(cred_pv, bool):
+        physics_verified: bool | None = cred_pv
+    elif isinstance(top_pv, bool):
+        physics_verified = top_pv
+    elif fallback_allowed and isinstance(fc, bool):
+        physics_verified = fc
+    else:
+        physics_verified = None
+
+    return {
+        "physics_verified": physics_verified,
+        "spec_satisfied": spec_satisfied,
+        "evidence_complete": evidence_complete,
+        "signoff_eligible": signoff_eligible,
+        "overall_status": overall_status,
+        "blocking_reasons": blocking_reasons,
+        "cred_present": cred_present,
+        "fallback_allowed": fallback_allowed,
+    }
+
+
 def _extract_summary(report_dict: Mapping[str, Any]) -> dict[str, Any]:
     forensics_clean = report_dict.get("forensics_clean")
-    overall = str(report_dict.get("overall_status") or "").upper()
-    verified: bool | None
-    if isinstance(forensics_clean, bool):
-        verified = forensics_clean
-    elif overall == "PASS":
-        verified = True
-    elif overall == "FAIL":
-        verified = False
-    else:
-        verified = None
+    cred_info = resolve_contract_credibility(report_dict)
+    overall = str(cred_info["overall_status"] or "").upper()
+    verified: bool | None = cred_info["physics_verified"]
+    if verified is None and cred_info["fallback_allowed"]:
+        if overall == "PASS":
+            verified = True
+        elif overall == "FAIL":
+            verified = False
     meta = report_dict.get("metadata") if isinstance(report_dict.get("metadata"), Mapping) else {}
     root_causes = meta.get("root_causes", [])
     detected_active_raw = meta.get("detected_active")
@@ -83,7 +175,11 @@ def _extract_summary(report_dict: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "available": True,
         "physics_verified": verified,
+        "spec_satisfied": cred_info["spec_satisfied"],
+        "evidence_complete": cred_info["evidence_complete"],
+        "signoff_eligible": cred_info["signoff_eligible"],
         "overall_status": overall or "UNKNOWN",
+        "blocking_reasons": list(cred_info["blocking_reasons"]),
         "forensics_clean": forensics_clean if isinstance(forensics_clean, bool) else None,
         "passivity_ok": passivity_ok,
         "reciprocity_ok": reciprocity_ok,
@@ -569,23 +665,30 @@ def audit_rfpack(
     exit_code = cli_res.get("exit_code")
     valid = exit_code == 0 and bool(payload.get("ok", True))
     contract_rep = payload.get("contract_report") if isinstance(payload.get("contract_report"), Mapping) else payload
-    overall = str(contract_rep.get("overall_status") or payload.get("overall_status") or "").upper() or None
-    pv: bool | None = None
-    if isinstance(payload.get("physics_verified"), bool):
-        pv = payload["physics_verified"]
-    elif isinstance(contract_rep.get("physics_verified"), bool):
-        pv = contract_rep["physics_verified"]
-    elif isinstance(contract_rep.get("forensics_clean"), bool):
-        pv = contract_rep["forensics_clean"]
-    elif overall == "PASS":
-        pv = True
-    elif overall == "FAIL":
-        pv = False
+    cred_info = resolve_contract_credibility(contract_rep)
+    overall = str(cred_info["overall_status"] or payload.get("overall_status") or "").upper() or None
+    pv: bool | None = cred_info["physics_verified"]
+    if (
+        pv is None
+        and not cred_info["cred_present"]
+        and cred_info["fallback_allowed"]
+        and overall != "OUT_OF_SCOPE"
+    ):
+        if isinstance(payload.get("physics_verified"), bool):
+            pv = payload["physics_verified"]
+        elif overall == "PASS":
+            pv = True
+        elif overall == "FAIL":
+            pv = False
     return {
         "available": True,
         "valid": valid,
         "physics_verified": pv,
+        "spec_satisfied": cred_info["spec_satisfied"],
+        "evidence_complete": cred_info["evidence_complete"],
+        "signoff_eligible": cred_info["signoff_eligible"],
         "overall_status": overall,
+        "blocking_reasons": list(cred_info["blocking_reasons"]),
         "source": "cli",
         "exit_code": exit_code,
         "payload": payload,

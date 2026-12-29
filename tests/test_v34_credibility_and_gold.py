@@ -90,6 +90,7 @@ def _make_rfpack_bundle(
     measured_mask: list[list[bool]] | None = None,
     extra_manifest: dict[str, Any] | None = None,
     kb_provenance: dict[str, Any] | None = None,
+    contract_report: dict[str, Any] | None = None,
     s11_max_db: float | None = None,
 ) -> str:
     ts_sha = hashlib.sha256(ts_bytes).hexdigest()
@@ -103,6 +104,9 @@ def _make_rfpack_bundle(
     if kb_provenance is not None:
         files_map["kb_provenance"] = "kb_provenance.json"
         payloads["kb_provenance.json"] = json.dumps(kb_provenance).encode("utf-8")
+    if contract_report is not None:
+        files_map["contract_report"] = "contract_report.json"
+        payloads["contract_report.json"] = json.dumps(contract_report).encode("utf-8")
     manifest: dict[str, Any] = {
         "schema_version": "1.0",
         "bundle_type": "rfauto_rfpack",
@@ -788,3 +792,339 @@ def test_auditor_regressions_all_7_defects(tmp_path: Path) -> None:
     assert '"reconstructed_magnitude_only": True' in mt_src
     assert '"phase_reconstructed": False' in mt_src
     assert '"signoff_eligible": False' in mt_src
+
+
+# ---------------------------------------------------------------------------
+# Wave 4B Finding A2 (P1): .rfpack.zip credibility_states seven-state fidelity
+# ---------------------------------------------------------------------------
+
+
+def test_wave4b_rfpack_credibility_states_seven_state_fidelity(tmp_path: Path) -> None:
+    from design_kb.connectors.rfauto_helm import _parse_rfpack_archive
+    from design_kb.family_exchange import inspect_rfpack
+
+    # 1. Counterexample: forensics_clean=True MUST NOT override credibility_states.physics_verified=False.
+    partial_pack = tmp_path / "partial_mask.rfpack.zip"
+    _make_rfpack_bundle(
+        partial_pack,
+        _SAMPLE_S2P,
+        template="wilkinson_partial",
+        contract_report={
+            "overall_status": "PASS",
+            "forensics_clean": True,
+            "metadata": {
+                "credibility_states": {
+                    "physics_verified": False,
+                    "evidence_complete": False,
+                    "spec_satisfied": None,
+                    "signoff_eligible": False,
+                    "blocking_reasons": ["partial_measured_mask"],
+                }
+            },
+        },
+    )
+    info = inspect_rfpack(partial_pack)
+    assert info["physics_verified"] is False
+    assert info["evidence_complete"] is False
+    assert info["spec_satisfied"] is None
+    assert info["signoff_eligible"] is False
+    assert info["overall_status"] == "PASS"
+    assert info["blocking_reasons"] == ["partial_measured_mask"]
+
+    with zipfile.ZipFile(partial_pack, "r") as zf:
+        summary, drafts = _parse_rfpack_archive(zf, partial_pack.name)
+    assert summary["physics_verified"] is False
+    audit = drafts[0].fields["contract_audit"]
+    assert audit["physics_verified"] is False
+    assert audit["evidence_complete"] is False
+    assert audit["spec_satisfied"] is None
+    assert audit["signoff_eligible"] is False
+    assert audit["overall_status"] == "PASS"
+    assert audit["blocking_reasons"] == ["partial_measured_mask"]
+
+    # 2. Physics-verified spec-FAIL case preserves seven-state separation.
+    spec_fail_pack = tmp_path / "spec_fail.rfpack.zip"
+    _make_rfpack_bundle(
+        spec_fail_pack,
+        _SAMPLE_S2P,
+        template="coupled_filter_spec_fail",
+        contract_report={
+            "overall_status": "FAIL",
+            "exit_code": 1,
+            "forensics_clean": True,
+            "metadata": {
+                "credibility_states": {
+                    "schema_version": "1.0",
+                    "execution_success": True,
+                    "evidence_complete": True,
+                    "physics_verified": True,
+                    "spec_satisfied": False,
+                    "eligible_for_ranking": True,
+                    "signoff_eligible": False,
+                    "blocking_reasons": ["spec_failed"],
+                }
+            },
+        },
+    )
+    sf_info = inspect_rfpack(spec_fail_pack)
+    assert sf_info["physics_verified"] is True
+    assert sf_info["spec_satisfied"] is False
+    assert sf_info["evidence_complete"] is True
+    assert sf_info["signoff_eligible"] is False
+    assert sf_info["overall_status"] == "FAIL"
+    assert sf_info["blocking_reasons"] == ["spec_failed"]
+    with zipfile.ZipFile(spec_fail_pack, "r") as zf:
+        _, sf_drafts = _parse_rfpack_archive(zf, spec_fail_pack.name)
+    sf_audit = sf_drafts[0].fields["contract_audit"]
+    assert sf_audit["physics_verified"] is True
+    assert sf_audit["spec_satisfied"] is False
+    assert sf_audit["evidence_complete"] is True
+    assert sf_audit["signoff_eligible"] is False
+    assert sf_audit["overall_status"] == "FAIL"
+    assert sf_audit["blocking_reasons"] == ["spec_failed"]
+
+    # 3. Absent credibility_states with overall_status=OUT_OF_SCOPE must NOT fall back to forensics_clean.
+    oos_pack = tmp_path / "oos_overall.rfpack.zip"
+    _make_rfpack_bundle(
+        oos_pack,
+        _SAMPLE_S2P,
+        contract_report={"overall_status": "OUT_OF_SCOPE", "forensics_clean": True},
+    )
+    oos_info = inspect_rfpack(oos_pack)
+    assert oos_info["physics_verified"] is None
+    assert oos_info["overall_status"] == "OUT_OF_SCOPE"
+
+    # 4. Absent credibility_states with core forensics passivity/reciprocity OUT_OF_SCOPE must NOT fall back.
+    core_oos_pack = tmp_path / "core_oos.rfpack.zip"
+    _make_rfpack_bundle(
+        core_oos_pack,
+        _SAMPLE_S2P,
+        contract_report={
+            "overall_status": "PASS",
+            "forensics_clean": True,
+            "results": [
+                {"rule_id": "checks.forensics.passivity", "status": "OUT_OF_SCOPE"},
+            ],
+        },
+    )
+    assert inspect_rfpack(core_oos_pack)["physics_verified"] is None
+
+    # 5. Absent credibility_states with only intergrid_passivity OUT_OF_SCOPE stays backward-compatible.
+    ig_oos_pack = tmp_path / "intergrid_oos.rfpack.zip"
+    _make_rfpack_bundle(
+        ig_oos_pack,
+        _SAMPLE_S2P,
+        contract_report={
+            "overall_status": "PASS",
+            "forensics_clean": True,
+            "results": [
+                {"rule_id": "checks.forensics.passivity", "status": "PASS"},
+                {"rule_id": "checks.forensics.intergrid_passivity", "status": "OUT_OF_SCOPE"},
+            ],
+        },
+    )
+    assert inspect_rfpack(ig_oos_pack)["physics_verified"] is True
+
+    # 6. Present credibility_states without boolean physics_verified must NOT fall back to forensics_clean.
+    cred_partial_pack = tmp_path / "cred_missing_pv.rfpack.zip"
+    _make_rfpack_bundle(
+        cred_partial_pack,
+        _SAMPLE_S2P,
+        contract_report={
+            "overall_status": "PASS",
+            "forensics_clean": True,
+            "metadata": {
+                "credibility_states": {
+                    "evidence_complete": False,
+                    "signoff_eligible": False,
+                    "blocking_reasons": ["missing_evidence"],
+                }
+            },
+        },
+    )
+    cp_info = inspect_rfpack(cred_partial_pack)
+    assert cp_info["physics_verified"] is None
+    assert cp_info["evidence_complete"] is False
+    assert cp_info["signoff_eligible"] is False
+    assert cp_info["blocking_reasons"] == ["missing_evidence"]
+
+    # 7. Legacy report without credibility_states or OUT_OF_SCOPE stays backward-compatible.
+    legacy_pack = tmp_path / "legacy.rfpack.zip"
+    _make_rfpack_bundle(
+        legacy_pack,
+        _SAMPLE_S2P,
+        contract_report={"overall_status": "PASS", "forensics_clean": True, "root_causes": []},
+    )
+    leg_info = inspect_rfpack(legacy_pack)
+    assert leg_info["physics_verified"] is True
+    assert leg_info["spec_satisfied"] is None
+    assert leg_info["evidence_complete"] is None
+    assert leg_info["signoff_eligible"] is None
+    assert leg_info["overall_status"] == "PASS"
+    assert leg_info["blocking_reasons"] == []
+
+    # 8. Downstream import_rfpack persists contract_verified=0 (not 1) for partial-mask bundle.
+    st = Store.open(":memory:")
+    try:
+        imp = import_rfpack(st, partial_pack)
+        row = st.conn.execute(
+            "SELECT contract_verified FROM design_facets WHERE asset_id = ?",
+            (str(imp["asset_id"]),),
+        ).fetchone()
+        assert row is not None and row[0] == 0
+    finally:
+        st.close()
+
+
+def test_wave4b_audit_4b_malformed_cred_legacy_details_and_contract_bridge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import design_kb.contract_bridge as bridge
+    from design_kb.family_exchange import inspect_rfpack
+
+    # Bug 1a: malformed non-dict metadata.credibility_states must NOT fall back to forensics_clean=True.
+    for idx, bad_cred in enumerate((["not", "a", "dict"], "bad", 123)):
+        pack = tmp_path / f"malformed_cred_{idx}.rfpack.zip"
+        _make_rfpack_bundle(
+            pack,
+            _SAMPLE_S2P,
+            template=f"bad_cred_{idx}",
+            contract_report={
+                "overall_status": "PASS",
+                "forensics_clean": True,
+                "metadata": {"credibility_states": bad_cred},
+            },
+        )
+        info = inspect_rfpack(pack)
+        assert info["physics_verified"] is None
+        st = Store.open(":memory:")
+        try:
+            imp = import_rfpack(st, pack)
+            row = st.conn.execute(
+                "SELECT contract_verified FROM design_facets WHERE asset_id = ?",
+                (str(imp["asset_id"]),),
+            ).fetchone()
+            assert row is not None and row[0] is None
+        finally:
+            st.close()
+
+    # Bug 1b: legacy report without credibility_states whose details signal partial/ignored mask.
+    for idx, details in enumerate(
+        (
+            {"partial_necessary_condition_only": True},
+            {"full_passivity_proven": False},
+            {"measured_mask_ignored": "expected 2D mask"},
+        )
+    ):
+        pack = tmp_path / f"legacy_partial_{idx}.rfpack.zip"
+        _make_rfpack_bundle(
+            pack,
+            _SAMPLE_S2P,
+            template=f"legacy_partial_{idx}",
+            contract_report={
+                "overall_status": "PASS",
+                "forensics_clean": True,
+                "results": [
+                    {
+                        "rule_id": "checks.forensics.passivity",
+                        "status": "PASS",
+                        "details": details,
+                    }
+                ],
+            },
+        )
+        info = inspect_rfpack(pack)
+        assert info["physics_verified"] is None
+        st = Store.open(":memory:")
+        try:
+            imp = import_rfpack(st, pack)
+            row = st.conn.execute(
+                "SELECT contract_verified FROM design_facets WHERE asset_id = ?",
+                (str(imp["asset_id"]),),
+            ).fetchone()
+            assert row is not None and row[0] is None
+        finally:
+            st.close()
+
+    # Bug 2a: contract_bridge._extract_summary honors credibility_states and OUT_OF_SCOPE.
+    partial_rep = {
+        "overall_status": "OUT_OF_SCOPE",
+        "forensics_clean": True,
+        "metadata": {
+            "credibility_states": {
+                "physics_verified": False,
+                "evidence_complete": False,
+                "spec_satisfied": None,
+                "signoff_eligible": False,
+                "blocking_reasons": ["partial_measured_mask"],
+            }
+        },
+        "results": [
+            {
+                "rule_id": "checks.forensics.passivity",
+                "status": "PASS",
+                "details": {"partial_necessary_condition_only": True, "full_passivity_proven": False},
+            }
+        ],
+    }
+    s_partial = bridge._extract_summary(partial_rep)
+    assert s_partial["physics_verified"] is False
+    assert s_partial["evidence_complete"] is False
+    assert s_partial["spec_satisfied"] is None
+    assert s_partial["signoff_eligible"] is False
+    assert s_partial["overall_status"] == "OUT_OF_SCOPE"
+    assert s_partial["blocking_reasons"] == ["partial_measured_mask"]
+
+    s_oos = bridge._extract_summary({"overall_status": "OUT_OF_SCOPE", "forensics_clean": True})
+    assert s_oos["physics_verified"] is None
+    assert s_oos["overall_status"] == "OUT_OF_SCOPE"
+
+    s_bad_cred = bridge._extract_summary(
+        {"overall_status": "PASS", "forensics_clean": True, "metadata": {"credibility_states": "oops"}}
+    )
+    assert s_bad_cred["physics_verified"] is None
+
+    # Bug 2b: audit_rfpack honors credibility_states and blocks stale payload physics_verified.
+    fake_pack = tmp_path / "cli_audit.rfpack.zip"
+    _make_rfpack_bundle(fake_pack, _SAMPLE_S2P)
+    monkeypatch.setattr(
+        bridge,
+        "_run_contract_cli_json",
+        lambda *a, **kw: {
+            "available": True,
+            "exit_code": 1,
+            "payload": {
+                "ok": True,
+                "physics_verified": True,
+                "overall_status": "PASS",
+                "contract_report": partial_rep,
+            },
+        },
+    )
+    res = bridge.audit_rfpack(fake_pack)
+    assert res["physics_verified"] is False
+    assert res["evidence_complete"] is False
+    assert res["spec_satisfied"] is None
+    assert res["signoff_eligible"] is False
+    assert res["overall_status"] == "OUT_OF_SCOPE"
+    assert res["blocking_reasons"] == ["partial_measured_mask"]
+
+    monkeypatch.setattr(
+        bridge,
+        "_run_contract_cli_json",
+        lambda *a, **kw: {
+            "available": True,
+            "exit_code": 0,
+            "payload": {
+                "ok": True,
+                "physics_verified": True,
+                "overall_status": "PASS",
+                "contract_report": {
+                    "overall_status": "PASS",
+                    "forensics_clean": True,
+                    "metadata": {"credibility_states": ["bad"]},
+                },
+            },
+        },
+    )
+    assert bridge.audit_rfpack(fake_pack)["physics_verified"] is None

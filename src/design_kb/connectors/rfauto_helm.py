@@ -600,17 +600,29 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
     kb_prov = extracted_files.get("kb_provenance")
 
     physics_verified: bool | None = None
+    spec_satisfied: bool | None = None
+    evidence_complete: bool | None = None
+    signoff_eligible: bool | None = None
+    overall_status: Any = None
+    blocking_reasons: list[str] = []
     contract_audit: dict[str, Any] | None = None
     if isinstance(contract_rep, Mapping):
-        fc = contract_rep.get("forensics_clean")
-        pv = contract_rep.get("physics_verified")
-        if isinstance(pv, bool):
-            physics_verified = pv
-        elif isinstance(fc, bool):
-            physics_verified = fc
+        from ..contract_bridge import resolve_contract_credibility
+
+        cred_info = resolve_contract_credibility(contract_rep)
+        physics_verified = cred_info["physics_verified"]
+        spec_satisfied = cred_info["spec_satisfied"]
+        evidence_complete = cred_info["evidence_complete"]
+        signoff_eligible = cred_info["signoff_eligible"]
+        overall_status = cred_info["overall_status"]
+        blocking_reasons = list(cred_info["blocking_reasons"])
         contract_audit = {
             "physics_verified": physics_verified,
-            "overall_status": contract_rep.get("overall_status"),
+            "spec_satisfied": spec_satisfied,
+            "evidence_complete": evidence_complete,
+            "signoff_eligible": signoff_eligible,
+            "overall_status": overall_status,
+            "blocking_reasons": list(blocking_reasons),
             "root_causes": list(contract_rep.get("root_causes") or [])
             if isinstance(contract_rep.get("root_causes"), list)
             else [],
@@ -653,6 +665,11 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "active_plugins": active_plugins,
         "seed_anchors_hz": seed_anchors,
         "physics_verified": physics_verified,
+        "spec_satisfied": spec_satisfied,
+        "evidence_complete": evidence_complete,
+        "signoff_eligible": signoff_eligible,
+        "overall_status": overall_status,
+        "blocking_reasons": list(blocking_reasons),
         "manifest": redact(dict(manifest)),
         "accuracy_certificate": redact(dict(cert)) if isinstance(cert, Mapping) else None,
         "contract_report": redact(dict(contract_rep)) if isinstance(contract_rep, Mapping) else None,
