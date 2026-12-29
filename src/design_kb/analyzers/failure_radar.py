@@ -23,6 +23,134 @@ from ..nda import nda_asset_ids
 from ..store import Store
 
 _SOLVER_ERROR_STATUSES = frozenset({"error", "diverged", "crash", "timeout"})
+_CONFOUNDER_SYMPTOMS = frozenset({"solver_error", "convergence_or_timeout", "unspecified_failure"})
+_FIDELITY_RANK: dict[str, int] = {
+    "vna": 4,
+    "measured": 4,
+    "measurement": 4,
+    "lab": 4,
+    "l4": 4,
+    "hfss": 3,
+    "cst": 3,
+    "ads": 3,
+    "em_commercial": 3,
+    "l3": 3,
+    "helm": 2,
+    "rfauto-helm": 2,
+    "rfauto_helm": 2,
+    "fem": 2,
+    "full_wave": 2,
+    "l2": 2,
+    "openems": 1,
+    "fdtd": 1,
+    "l1": 1,
+    "analytic": 0,
+    "surrogate": 0,
+    "coarse": 0,
+    "l0": 0,
+}
+
+
+def _fidelity_score(solver: Any, fidelity_tier: Any) -> int:
+    for raw in (fidelity_tier, solver):
+        tok = str(raw or "").strip().lower()
+        if not tok:
+            continue
+        if tok in _FIDELITY_RANK:
+            return _FIDELITY_RANK[tok]
+        for key, rank in _FIDELITY_RANK.items():
+            if key in tok:
+                return rank
+    return 1
+
+
+def _observation_key(row: Mapping[str, Any]) -> str:
+    """Gold-5 canonical deduplication key preventing repeated copies inflating risk counts."""
+    tpl = str(row.get("template") or "").strip().lower()
+    slv = str(row.get("solver") or "").strip().lower()
+    rid = str(row.get("run_id") or "").strip().lower()
+    raw_params = _safe_json_dict(row.get("params_json"))
+    canon_params = sorted(
+        (str(k), round(float(v), 6))
+        for k, v in raw_params.items()
+        if _finite_float(v) is not None
+    )
+    payload = json.dumps(
+        {
+            "tpl": tpl,
+            "slv": slv,
+            "rid": rid,
+            "status": str(row.get("status") or "").strip().lower(),
+            "params": canon_params,
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _classify_failure_domain(row: Mapping[str, Any], sig: tuple[str, ...]) -> str:
+    """Separate transient execution confounders from physics axioms and spec misses."""
+    status = str(row.get("status") or "").strip().lower()
+    cv = row.get("contract_verified")
+    sig_set = set(sig)
+    if cv == 0 or "passivity_or_contract_fail" in sig_set:
+        return "physics_axiom"
+    if status in {"timeout", "crash", "error"} and not (sig_set - _CONFOUNDER_SYMPTOMS):
+        return "execution_confounder"
+    if sig_set and sig_set.issubset(_CONFOUNDER_SYMPTOMS) and status in _SOLVER_ERROR_STATUSES:
+        return "execution_confounder"
+    return "physical_spec"
+
+
+def _load_refuting_passes(
+    store: Store,
+    *,
+    nda_blocked: set[str],
+    allow_fake: bool = False,
+) -> list[dict[str, Any]]:
+    """Read-only load of unique non-NDA passing observations for FAMA forgetting decay."""
+    if not _table_exists(store, "design_facets"):
+        return []
+    df_cols = _table_columns(store, "design_facets")
+    has_run_id = "run_id" in df_cols
+    where_parts = [
+        "df.feasible = 1",
+        "lower(coalesce(df.status, 'ok')) NOT IN ('failed', 'fail', 'error', 'diverged', 'crash', 'timeout')",
+        "coalesce(df.contract_verified, 1) != 0",
+    ]
+    if not allow_fake:
+        where_parts.append("lower(trim(coalesce(df.fidelity_tier, ''))) != 'fake'")
+        where_parts.append("lower(trim(coalesce(df.solver, ''))) != 'fake'")
+    sql = (
+        "SELECT df.asset_id, df.template, df.solver, df.fidelity_tier, df.status, "
+        + ("df.run_id, " if has_run_id else "'' AS run_id, ")
+        + "df.params_json "
+        f"FROM design_facets df WHERE {' AND '.join(where_parts)} ORDER BY df.asset_id"
+    )
+    seen_keys: set[str] = set()
+    passes: list[dict[str, Any]] = []
+    for raw_row in store.conn.execute(sql):
+        row = dict(raw_row)
+        aid = str(row.get("asset_id") or "")
+        if aid in nda_blocked:
+            continue
+        obs_k = _observation_key(row)
+        if obs_k in seen_keys:
+            continue
+        seen_keys.add(obs_k)
+        p_map: dict[str, float] = {}
+        for k, v in _safe_json_dict(row.get("params_json")).items():
+            fv = _finite_float(v)
+            if fv is not None:
+                p_map[str(k)] = fv
+        passes.append({
+            "asset_id": aid,
+            "template": str(row.get("template") or "").strip().lower(),
+            "solver": str(row.get("solver") or "").strip().lower(),
+            "fidelity_rank": _fidelity_score(row.get("solver"), row.get("fidelity_tier")),
+            "params": p_map,
+        })
+    return passes
 
 _SYMPTOM_LABELS: dict[str, str] = {
     "freq_shift_high": "Frequency Shift High",
@@ -848,8 +976,12 @@ def build_failure_radar(
     if not _table_exists(store, "design_facets"):
         return {
             "archetypes": [],
+            "operational_advisories": [],
             "n_failures_scanned": 0,
+            "n_unique_failures": 0,
+            "n_duplicates_deduped": 0,
             "n_archetypes": 0,
+            "n_operational_advisories": 0,
             "n_wf_resolved_via_sibling": 0,
             "n_template_backfilled": 0,
             "allow_fake": bool(allow_fake),
@@ -959,7 +1091,10 @@ def build_failure_radar(
     sibling_tpl_by_file = _load_sibling_templates_by_file(store, sorted(set(need_tpl_ids)), nda_blocked=nda_blocked)
 
     grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    operational_rows: list[dict[str, Any]] = []
+    seen_obs_keys: set[str] = set()
     n_scanned = 0
+    n_dups_deduped = 0
     n_wf_sibling = 0
     n_tpl_backfilled = 0
 
@@ -977,6 +1112,14 @@ def build_failure_radar(
 
         if template_norm and resolved_tpl.strip().lower() != template_norm:
             continue
+
+        obs_key = _observation_key(row)
+        if obs_key in seen_obs_keys:
+            n_dups_deduped += 1
+            n_scanned += 1
+            continue
+        seen_obs_keys.add(obs_key)
+        row["_fidelity_rank"] = _fidelity_score(row.get("solver"), row.get("fidelity_tier"))
 
         wf_map = {
             "f_res_ghz": row.get("wf_f_res_ghz"),
@@ -1010,7 +1153,20 @@ def build_failure_radar(
             asset_text=asset_text,
             include_fallback=True,
         )
-        grouped.setdefault(sig, []).append(row)
+        domain = _classify_failure_domain(row, sig)
+        row["_failure_domain"] = domain
+        if domain == "execution_confounder":
+            operational_rows.append({
+                "asset_id": aid,
+                "template": resolved_tpl,
+                "solver": str(row.get("solver") or "").strip(),
+                "status": str(row.get("status") or "").strip().lower(),
+                "failure_domain": "execution_confounder",
+                "symptom_signature": list(sig),
+                "physical_risk_weight": 0.0,
+            })
+        else:
+            grouped.setdefault(sig, []).append(row)
         n_scanned += 1
 
     clusters: list[dict[str, Any]] = [
@@ -1045,6 +1201,7 @@ def build_failure_radar(
 
     meta_map = _load_asset_meta(store, sorted(set(rep_ids)), nda_blocked=nda_blocked)
     rules = _load_rules(store, nda_blocked=nda_blocked)
+    refuting_passes = _load_refuting_passes(store, nda_blocked=nda_blocked, allow_fake=allow_fake)
 
     archetypes: list[dict[str, Any]] = []
     used_ids: set[str] = set()
@@ -1057,7 +1214,43 @@ def build_failure_radar(
         used_ids.add(aid)
 
         templates = sorted({str(r.get("template") or "").strip() for r in rows if str(r.get("template") or "").strip()})
+        tpl_lower_set = {t.lower() for t in templates}
         solvers = sorted({str(r.get("solver") or "").strip() for r in rows if str(r.get("solver") or "").strip()})
+        param_ranges = _compute_param_ranges(rows)
+        max_fail_fid = max((int(r.get("_fidelity_rank", 1)) for r in rows), default=1)
+        domains = {str(r.get("_failure_domain") or "physical_spec") for r in rows}
+        dom_label = "physics_axiom" if "physics_axiom" in domains else "physical_spec"
+
+        # FAMA forgetting decay: higher-or-equal-fidelity passing evidence in same template
+        # & parameter neighbourhood attenuates stale lower-fidelity failure scores.
+        n_refutes = 0
+        for p_obs in refuting_passes:
+            if p_obs["fidelity_rank"] < max_fail_fid:
+                continue
+            if tpl_lower_set and p_obs["template"] not in tpl_lower_set:
+                continue
+            if param_ranges and p_obs["params"]:
+                shared_keys = [k for k in param_ranges if k in p_obs["params"]]
+                if shared_keys and not all(
+                    _param_proximity(
+                        p_obs["params"][k],
+                        float(param_ranges[k]["min"]),
+                        float(param_ranges[k]["median"]),
+                        float(param_ranges[k]["max"]),
+                    )
+                    >= 0.5
+                    for k in shared_keys
+                ):
+                    continue
+            n_refutes += 1
+        decay_factor = round(math.exp(-0.7 * float(n_refutes)), 4) if n_refutes > 0 else 1.0
+        if decay_factor <= 0.30:
+            epistemic_state = "refuted"
+        elif n_refutes > 0:
+            epistemic_state = "contested"
+        else:
+            epistemic_state = "active"
+
         representative_asset_ids = [str(r.get("asset_id") or "") for r in rows[:5] if r.get("asset_id")]
         citations = []
         for rep_id in representative_asset_ids:
@@ -1081,10 +1274,15 @@ def build_failure_radar(
             "archetype_id": aid,
             "symptom_signature": list(sig),
             "label": _format_label(sig),
+            "failure_domain": dom_label,
+            "epistemic_state": epistemic_state,
+            "decay_factor": decay_factor,
+            "n_refuting_passes": n_refutes,
+            "max_failure_fidelity": max_fail_fid,
             "count": len(rows),
             "templates": templates,
             "solvers": solvers,
-            "param_ranges": _compute_param_ranges(rows),
+            "param_ranges": param_ranges,
             "representative_asset_ids": representative_asset_ids,
             "citations": citations,
             "linked_rules": _match_rules(rules, cluster["tags"], templates, limit=3),
@@ -1092,8 +1290,12 @@ def build_failure_radar(
 
     return {
         "archetypes": archetypes,
+        "operational_advisories": operational_rows,
         "n_failures_scanned": n_scanned,
+        "n_unique_failures": len(seen_obs_keys),
+        "n_duplicates_deduped": n_dups_deduped,
         "n_archetypes": len(archetypes),
+        "n_operational_advisories": len(operational_rows),
         "n_wf_resolved_via_sibling": n_wf_sibling,
         "n_template_backfilled": n_tpl_backfilled,
         "allow_fake": bool(allow_fake),
@@ -1178,13 +1380,20 @@ def check_candidate_risk(
             score = 0.0
 
         score = max(0.0, min(1.0, score))
-        if score < _MIN_WARNING_SCORE:
+        decay = float(arch.get("decay_factor", 1.0))
+        score_eff = round(score * decay, 4)
+        if score_eff < _MIN_WARNING_SCORE:
             continue
 
         warnings.append({
             "archetype_id": arch["archetype_id"],
             "label": arch["label"],
-            "risk_score": round(score, 4),
+            "failure_domain": arch.get("failure_domain", "physical_spec"),
+            "epistemic_state": arch.get("epistemic_state", "active"),
+            "decay_factor": decay,
+            "risk_score_raw": round(score, 4),
+            "risk_score": score_eff,
+            "score_eff": score_eff,
             "template_match": template_match,
             "matched_symptoms": matched_symptoms,
             "matched_params": sorted(matched_params),
@@ -1193,8 +1402,8 @@ def check_candidate_risk(
             "linked_rules": arch["linked_rules"],
         })
 
-    warnings.sort(key=lambda w: (-w["risk_score"], -w["count"], w["archetype_id"]))
-    max_score = warnings[0]["risk_score"] if warnings else 0.0
+    warnings.sort(key=lambda w: (-w["score_eff"], -w["count"], w["archetype_id"]))
+    max_score = warnings[0]["score_eff"] if warnings else 0.0
     if max_score >= 0.70:
         overall_risk = "high"
     elif max_score >= 0.40:
