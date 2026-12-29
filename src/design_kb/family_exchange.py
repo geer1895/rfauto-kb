@@ -8,12 +8,14 @@ values or solver verdicts.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
 import math
 import statistics
 import zipfile
+import zlib
 from collections import Counter
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -30,7 +32,6 @@ from .store import Store
 
 SCHEMA_VERSION = "1.0"
 _MAX_RFPACK_BYTES = 16 * 1024 * 1024
-_DEFAULT_HELM_PLUGINS = ("fast_sparse_waveport",)
 
 
 def _finite_float(value: Any) -> float | None:
@@ -73,12 +74,72 @@ def _extract_s11_s21_from_fields(fields: Mapping[str, Any]) -> tuple[float | Non
 
 
 def _extract_band_ghz(fields: Mapping[str, Any]) -> list[float] | None:
-    raw = fields.get("band_ghz") or fields.get("freq_range_ghz")
+    raw = fields.get("target_passband_ghz") or fields.get("band_ghz") or fields.get("freq_range_ghz")
     if isinstance(raw, (list, tuple)) and len(raw) == 2:
         lo, hi = _finite_float(raw[0]), _finite_float(raw[1])
         if lo is not None and hi is not None and lo <= hi:
             return [lo, hi]
     return None
+
+
+def _extract_passband_and_sweep(fields: Mapping[str, Any]) -> tuple[list[float] | None, list[float] | None]:
+    """Return ``(target_passband_ghz, sweep_band_ghz)`` without conflating measured sweep with passband."""
+    passband: list[float] | None = None
+    for pk in ("target_passband_ghz", "passband_ghz", "band_ghz"):
+        raw = fields.get(pk)
+        if isinstance(raw, (list, tuple)) and len(raw) == 2:
+            lo, hi = _finite_float(raw[0]), _finite_float(raw[1])
+            if lo is not None and hi is not None and lo <= hi:
+                passband = [lo, hi]
+                break
+    sweep: list[float] | None = None
+    for sk in ("sweep_band_ghz", "freq_range_ghz"):
+        raw = fields.get(sk)
+        if isinstance(raw, (list, tuple)) and len(raw) == 2:
+            lo, hi = _finite_float(raw[0]), _finite_float(raw[1])
+            if lo is not None and hi is not None and lo <= hi:
+                sweep = [lo, hi]
+                break
+    if sweep is None:
+        f_lo = _finite_float(fields.get("f_min_hz"))
+        f_hi = _finite_float(fields.get("f_max_hz"))
+        if f_lo is not None and f_hi is not None and f_lo <= f_hi:
+            sweep = [round(f_lo * 1e-9, 6), round(f_hi * 1e-9, 6)]
+    return passband, sweep
+
+
+def _extract_observation_identity(
+    fields: Mapping[str, Any],
+    *,
+    asset_id: str,
+) -> tuple[str, str, str | None]:
+    """Extract ``(observation_id_key, artifact_id, reexport_of)`` per CONTRACT_MATRIX §65.4.
+
+    Never derives ``observation_id`` from a zip filename alone.
+    """
+    prov_sources = (
+        fields,
+        fields.get("provenance_chain") if isinstance(fields.get("provenance_chain"), Mapping) else {},
+        fields.get("kb_provenance") if isinstance(fields.get("kb_provenance"), Mapping) else {},
+    )
+
+    def _pick(key: str) -> str | None:
+        for src in prov_sources:
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return None
+
+    artifact_id = _pick("artifact_id") or asset_id
+    reexport_of = _pick("reexport_of") or _pick("derived_from")
+    obs_id = _pick("observation_id") or _pick("solve_receipt_id")
+    if obs_id:
+        return f"obs:{obs_id}", artifact_id, reexport_of
+    for sha_key in ("touchstone_sha256", "actual_touchstone_sha256"):
+        sha = _pick(sha_key)
+        if sha:
+            return f"sha:{sha.lower()}", artifact_id, reexport_of
+    return f"asset:{asset_id}", artifact_id, reexport_of
 
 
 def _extract_anchors_hz(fields: Mapping[str, Any]) -> list[float]:
@@ -147,10 +208,12 @@ def build_solver_hints(
         if (plugins_raw or found_anchors) and len(source_asset_ids) < cap:
             source_asset_ids.append(aid)
 
+    has_evidence = bool(plugin_counts) and bool(source_asset_ids)
+    fallback_default = not has_evidence
     recommended_plugins = (
         [name for name, _cnt in plugin_counts.most_common(8)]
-        if plugin_counts
-        else list(_DEFAULT_HELM_PLUGINS)
+        if has_evidence
+        else []
     )
     # Deduplicate anchors while keeping deterministic sorted order.
     dedup_anchors = sorted({round(val, 3) for val in anchors_hz if math.isfinite(val) and val > 0})[:16]
@@ -159,6 +222,7 @@ def build_solver_hints(
         "schema_version": SCHEMA_VERSION,
         "derived": True,
         "not_a_solver_result": True,
+        "fallback_default": fallback_default,
         "template": tpl,
         "recommended_plugins": recommended_plugins,
         "seed_anchors_hz": dedup_anchors,
@@ -179,9 +243,13 @@ def build_spec_targets(
 
     s11_vals: list[float] = []
     s21_vals: list[float] = []
-    band_lows: list[float] = []
-    band_highs: list[float] = []
+    passband_lows: list[float] = []
+    passband_highs: list[float] = []
+    sweep_lows: list[float] = []
+    sweep_highs: list[float] = []
     prior_points: list[dict[str, Any]] = []
+    n_artifacts = 0
+    obs_groups: dict[str, tuple[tuple[int, int, str], str, Any, Mapping[str, Any], bool | None, str, str | None]] = {}
 
     from .nda import nda_asset_ids
 
@@ -190,7 +258,8 @@ def build_spec_targets(
         "SELECT asset_id, title, fields_json FROM assets WHERE kind IN ('design_run', 'design_point', 'verified_design') ORDER BY created_at DESC"
     )
     for row in rows:
-        if str(row["asset_id"]) in nda_blocked:
+        aid = str(row["asset_id"])
+        if aid in nda_blocked:
             continue
         fields = json.loads(row["fields_json"] or "{}")
         if not isinstance(fields, Mapping) or not _matches_template(fields, tpl_norm):
@@ -203,17 +272,30 @@ def build_spec_targets(
             pv = fields["physics_verified"]
         if pv is False:
             continue
+        n_artifacts += 1
+        obs_key, art_id, reexport_of = _extract_observation_identity(fields, asset_id=aid)
+        # Prefer original (non-reexport), then physics_verified=True, then deterministic asset_id.
+        pref = (0 if reexport_of is None else 1, 0 if pv is True else 1, aid)
+        existing = obs_groups.get(obs_key)
+        if existing is None or pref < existing[0]:
+            obs_groups[obs_key] = (pref, aid, row, fields, pv, art_id, reexport_of)
 
+    for obs_key in sorted(obs_groups):
+        _pref, aid, row, fields, pv, art_id, reexport_of = obs_groups[obs_key]
         s11, s21 = _extract_s11_s21_from_fields(fields)
         if s11 is not None:
             s11_vals.append(s11)
         if s21 is not None:
             s21_vals.append(s21)
 
-        band = _extract_band_ghz(fields)
-        if band is not None:
-            band_lows.append(band[0])
-            band_highs.append(band[1])
+        passband, sweep = _extract_passband_and_sweep(fields)
+        if passband is not None:
+            passband_lows.append(passband[0])
+            passband_highs.append(passband[1])
+        if sweep is not None:
+            sweep_lows.append(sweep[0])
+            sweep_highs.append(sweep[1])
+        band = passband if passband is not None else sweep
 
         if len(prior_points) < cap:
             f_ghz: float | None = None
@@ -232,6 +314,9 @@ def build_spec_targets(
                 prior_points.append(
                     {
                         "label": str(fields.get("run_id") or row["asset_id"]),
+                        "observation_id": obs_key,
+                        "artifact_id": art_id,
+                        "reexport_of": reexport_of,
                         "f_ghz": f_ghz,
                         "bw_frac": bw_frac,
                         "il_db": round(-s21, 4) if s21 is not None else None,
@@ -241,9 +326,13 @@ def build_spec_targets(
                     }
                 )
 
-    band_out: list[float] | None = None
-    if band_lows and band_highs:
-        band_out = [round(statistics.median(band_lows), 6), round(statistics.median(band_highs), 6)]
+    passband_out: list[float] | None = None
+    if passband_lows and passband_highs:
+        passband_out = [round(statistics.median(passband_lows), 6), round(statistics.median(passband_highs), 6)]
+    sweep_out: list[float] | None = None
+    if sweep_lows and sweep_highs:
+        sweep_out = [round(statistics.median(sweep_lows), 6), round(statistics.median(sweep_highs), 6)]
+    band_out = passband_out if passband_out is not None else sweep_out
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -251,8 +340,12 @@ def build_spec_targets(
         "not_a_solver_result": True,
         "template": tpl,
         "band_ghz": band_out,
+        "target_passband_ghz": passband_out,
+        "sweep_band_ghz": sweep_out,
         "s11_max_db_p50": round(statistics.median(s11_vals), 4) if s11_vals else None,
         "s21_min_db_p50": round(statistics.median(s21_vals), 4) if s21_vals else None,
+        "n_artifacts": n_artifacts,
+        "n_independent_observations": len(obs_groups),
         "prior_points": prior_points,
     }
 
@@ -395,6 +488,9 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
     ts_parsed: dict[str, Any] | None = None
     touchstone_parse_error: str | None = None
     warnings: list[str] = []
+    raw_ts_bytes: bytes | None = None
+    raw_ts_name: str | None = None
+    raw_ts_sha: str | None = None
     try:
         with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
             summary, drafts = _parse_rfpack_archive(zf, target.name)
@@ -405,7 +501,10 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
                 try:
                     ts_info = zf.getinfo(ts_rel)
                     if ts_info.file_size <= _MAX_RFPACK_BYTES:
-                        ts_parsed = _parse_embedded_touchstone_bytes(zf.read(ts_info), ts_rel)
+                        raw_ts_bytes = zf.read(ts_info)
+                        raw_ts_name = ts_rel
+                        raw_ts_sha = hashlib.sha256(raw_ts_bytes).hexdigest()
+                        ts_parsed = _parse_embedded_touchstone_bytes(raw_ts_bytes, ts_rel)
                         if ts_parsed is None:
                             touchstone_parse_error = f"embedded Touchstone {ts_rel!r} could not be parsed as S-parameter data"
                             warnings.append(touchstone_parse_error)
@@ -415,6 +514,36 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
                     warnings.append(f"touchstone parse failed for {ts_rel!r}: {touchstone_parse_error}")
     except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
         raise ValueError(f"invalid rfpack zip archive: {exc}") from exc
+
+    # Persist exact Touchstone bytes for lossless re-export (content-addressed on disk + zlib+b64 fallback).
+    if drafts and raw_ts_bytes is not None and raw_ts_name is not None and raw_ts_sha is not None:
+        df0 = drafts[0].fields
+        df0["embedded_touchstone_name"] = raw_ts_name
+        df0["embedded_touchstone_sha256"] = raw_ts_sha
+        db_p = _on_disk_db_path(store)
+        on_disk_db = db_p is not None
+        if on_disk_db:
+            assert db_p is not None
+            blob_rel = f".rfpack_blobs/{raw_ts_sha[:2]}/{raw_ts_sha}.bin"
+            blob_path = db_p.parent / blob_rel
+            blob_path.parent.mkdir(parents=True, exist_ok=True)
+            if not blob_path.exists():
+                blob_path.write_bytes(raw_ts_bytes)
+            df0["embedded_touchstone_blob_rel"] = blob_rel
+        # Always embed compact zlib+base64 in SQLite for :memory: DBs or small Touchstone payloads (<= 512 KB).
+        if (not on_disk_db) or len(raw_ts_bytes) <= 512 * 1024:
+            df0["embedded_touchstone_zlib_b64"] = base64.b64encode(
+                zlib.compress(raw_ts_bytes, level=6)
+            ).decode("ascii")
+        if not df0.get("observation_id"):
+            df0["observation_id"] = f"obs_sha256_{raw_ts_sha}"
+        if not df0.get("artifact_id"):
+            df0["artifact_id"] = f"art_rfpack_{sha[:16]}"
+        prov_chain = df0.get("provenance_chain")
+        if isinstance(prov_chain, dict):
+            prov_chain["artifact_id"] = df0["artifact_id"]
+            prov_chain["observation_id"] = df0["observation_id"]
+            prov_chain["touchstone_sha256"] = raw_ts_sha
 
     sig: dict[str, Any] | None = None
     feats: dict[str, Any] | None = None
@@ -528,6 +657,7 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         "source": target.name,
         "bundle_sha256": sha,
         "integrity_status": summary["integrity_status"],
+        "asset_id": asset_ids[0] if asset_ids else None,
         "asset_ids": asset_ids,
         "present_files": summary["present_files"],
         "v2_keys_present": summary.get("v2_keys_present") or [],
@@ -538,6 +668,8 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         "calibration_profile_present": summary.get("calibration_profile") is not None,
         "poynting_audit_present": summary.get("poynting_audit") is not None,
         "template_family": summary["template_family"],
+        "touchstone_persisted": raw_ts_bytes is not None,
+        "touchstone_sha256": raw_ts_sha,
         "waveform_materialized": waveform_materialized,
         "features_materialized": features_materialized,
         "design_facet_populated": design_facet_populated,
@@ -564,6 +696,72 @@ def _resolve_asset_touchstone(store: Store, asset: Mapping[str, Any]) -> Path | 
         if (root_dir in candidate.parents or candidate == root_dir) and candidate.is_file():
             return candidate
     return None
+
+
+def _on_disk_db_path(store: Store) -> Path | None:
+    """Return the SQLite file path when ``store`` is writable and disk-backed (not ``:memory:``)."""
+    db_p = getattr(store, "db_path", None)
+    if db_p is None or getattr(store, "readonly", False):
+        return None
+    path_obj = Path(db_p)
+    raw = str(path_obj)
+    if raw == ":memory:" or path_obj.name == ":memory:" or raw.startswith("file:"):
+        return None
+    if not path_obj.parent.is_dir():
+        return None
+    return path_obj
+
+
+def _restore_persisted_touchstone(
+    store: Store,
+    fields: Mapping[str, Any],
+) -> tuple[str, bytes, str] | None:
+    """Restore persisted Touchstone bytes from SQLite zlib+b64 or content-addressed blob store."""
+    expected_sha = str(
+        fields.get("embedded_touchstone_sha256")
+        or fields.get("actual_touchstone_sha256")
+        or fields.get("touchstone_sha256")
+        or ""
+    ).strip().lower()
+    raw_name = str(
+        fields.get("embedded_touchstone_name")
+        or fields.get("touchstone")
+        or "nominal.s2p"
+    )
+    safe_ts = is_safe_rfpack_path(raw_name) or "nominal.s2p"
+
+    restored: bytes | None = None
+    zb64 = fields.get("embedded_touchstone_zlib_b64")
+    if isinstance(zb64, str) and zb64:
+        try:
+            restored = zlib.decompress(base64.b64decode(zb64.encode("ascii")))
+        except Exception as exc:
+            raise ValueError(f"failed to decode embedded touchstone payload: {exc}") from exc
+    if restored is None:
+        raw_b64 = fields.get("embedded_touchstone_b64")
+        if isinstance(raw_b64, str) and raw_b64:
+            try:
+                restored = base64.b64decode(raw_b64.encode("ascii"))
+            except Exception as exc:
+                raise ValueError(f"failed to decode embedded touchstone base64: {exc}") from exc
+    if restored is None:
+        blob_rel = fields.get("embedded_touchstone_blob_rel")
+        db_p = _on_disk_db_path(store)
+        if isinstance(blob_rel, str) and blob_rel and db_p is not None:
+            safe_blob = is_safe_rfpack_path(blob_rel)
+            if safe_blob is not None:
+                root_dir = db_p.parent.resolve()
+                cand = (root_dir / safe_blob).resolve()
+                if root_dir in cand.parents and cand.is_file():
+                    restored = cand.read_bytes()
+    if restored is None:
+        return None
+    actual_sha = hashlib.sha256(restored).hexdigest()
+    if expected_sha and actual_sha != expected_sha:
+        raise ValueError(
+            f"persisted touchstone sha256 mismatch: expected {expected_sha}, got {actual_sha}"
+        )
+    return safe_ts, restored, actual_sha
 
 
 def export_rfpack(
@@ -597,6 +795,11 @@ def export_rfpack(
         ts_arcname = safe_ts
         ts_sha = hashlib.sha256(ts_bytes).hexdigest()
         payloads[safe_ts] = ts_bytes
+    else:
+        persisted = _restore_persisted_touchstone(store, fields)
+        if persisted is not None:
+            ts_arcname, ts_bytes, ts_sha = persisted
+            payloads[ts_arcname] = ts_bytes
 
     def _attach_json(key: str, arcname: str, obj: Any) -> None:
         if obj is None:
@@ -620,12 +823,26 @@ def export_rfpack(
     for r_key in _RFPACK_RECEIPT_OPTIONAL_KEYS:
         _attach_json(r_key, f"{r_key}.json", fields.get(r_key))
 
+    orig_prov = fields.get("provenance_chain") if isinstance(fields.get("provenance_chain"), Mapping) else {}
+    obs_id = fields.get("observation_id") or orig_prov.get("observation_id") or (
+        f"obs_sha256_{ts_sha}" if ts_sha else None
+    )
     prov: dict[str, Any] = {
         "asset_id": asset_id,
         "kind": asset.get("kind"),
         "title": asset.get("title"),
         "template": fields.get("template_family") or fields.get("template"),
         "fidelity_tier": fields.get("fidelity_tier"),
+        "design_id": fields.get("design_id") or orig_prov.get("design_id"),
+        "geometry_revision": orig_prov.get("geometry_revision"),
+        "solve_request_id": orig_prov.get("solve_request_id"),
+        "solve_receipt_id": fields.get("solve_receipt_id") or orig_prov.get("solve_receipt_id"),
+        "contract_report_id": orig_prov.get("contract_report_id"),
+        "observation_id": obs_id,
+        "artifact_id": f"art_export_{asset_id[:12]}",
+        "touchstone_sha256": ts_sha,
+        "derived_from": fields.get("artifact_id") or orig_prov.get("artifact_id"),
+        "reexport_of": fields.get("artifact_id") or orig_prov.get("artifact_id"),
         "exported_at": datetime.now(UTC).isoformat(),
     }
     if isinstance(kb_provenance, Mapping):
@@ -639,6 +856,8 @@ def export_rfpack(
         "created_at": datetime.now(UTC).isoformat(),
         "files": files_map,
     }
+    if fields.get("measured_mask") is not None:
+        manifest["measured_mask"] = fields["measured_mask"]
     if ts_arcname is not None:
         manifest["touchstone"] = ts_arcname
         manifest["touchstone_sha256"] = ts_sha

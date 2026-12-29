@@ -299,6 +299,7 @@ class LibraryWatcher:
                     guard=self.guard,
                 )
 
+                failed_keys: set[tuple[str, str]] = set()
                 for action, keys in (("added", added), ("modified", modified)):
                     for root_name, rel_path in keys:
                         root = roots_by_name.get(root_name)
@@ -323,6 +324,7 @@ class LibraryWatcher:
                                 "at": utcnow(),
                             }
                         except Exception as exc:
+                            failed_keys.add((root_name, rel_path))
                             ev = {
                                 "event": action,
                                 "root": root_name,
@@ -396,8 +398,17 @@ class LibraryWatcher:
             finally:
                 store.close()
 
+            next_snapshot = dict(current)
+            for failed_key in failed_keys:
+                if prev is not None and failed_key in prev:
+                    # Keep prior clean fingerprint so the modified file stays dirty for retry.
+                    next_snapshot[failed_key] = prev[failed_key]
+                else:
+                    # Drop from seen snapshot so transient errors are retried even with unchanged mtime/size.
+                    next_snapshot.pop(failed_key, None)
+
             with self._lock:
-                self._last_snapshot = current
+                self._last_snapshot = next_snapshot
                 self._last_scan_at = now
             return events
 

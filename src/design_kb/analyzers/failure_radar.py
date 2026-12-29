@@ -1100,6 +1100,7 @@ def build_failure_radar(
         "template": template_clean,
         "derived": True,
         "not_a_solver_result": True,
+        "advisory_only": True,
     }
 
 
@@ -1146,8 +1147,10 @@ def check_candidate_risk(
 
         matched_params: list[str] = []
         param_scores: list[float] = []
+        expected_param_keys: set[str] = set()
         if template_match and cand_params and arch["param_ranges"]:
-            for key, bounds in arch["param_ranges"].items():
+            expected_param_keys = set(arch["param_ranges"].keys()) | set(cand_params.keys())
+            for key, bounds in sorted(arch["param_ranges"].items()):
                 if key not in cand_params:
                     continue
                 prox = _param_proximity(
@@ -1160,7 +1163,10 @@ def check_candidate_risk(
                     matched_params.append(key)
                     param_scores.append(prox)
 
-        param_overlap = (sum(param_scores) / len(param_scores)) if param_scores else 0.0
+        # Divide by total expected/queried parameters so partial 1/N matches never inflate to 1.0.
+        param_overlap = (
+            (sum(param_scores) / len(expected_param_keys)) if expected_param_keys else 0.0
+        )
 
         if sym_overlap > 0.0 and param_overlap > 0.0:
             score = 0.6 * sym_overlap + 0.4 * param_overlap
@@ -1206,6 +1212,7 @@ def check_candidate_risk(
         "allow_fake": bool(allow_fake),
         "derived": True,
         "not_a_solver_result": True,
+        "advisory_only": True,
     }
 
 

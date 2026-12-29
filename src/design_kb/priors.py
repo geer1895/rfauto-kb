@@ -11,6 +11,7 @@ import json
 import math
 import re
 import statistics
+from collections.abc import Mapping
 from typing import Any
 
 from .store import Store
@@ -32,12 +33,45 @@ def _linear_quantile(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
 
 
+def _merge_outcome_and_metrics(fields: dict[str, Any]) -> dict[str, Any]:
+    """Merge ``fields['outcome']`` and ``fields['metrics']`` without mutating input dicts."""
+    merged: dict[str, Any] = {}
+    outcome = fields.get("outcome")
+    if isinstance(outcome, dict):
+        merged.update(outcome)
+    metrics = fields.get("metrics")
+    if isinstance(metrics, dict):
+        merged.update(metrics)
+    return merged
+
+
+def _observation_key(fields_or_pt: dict[str, Any]) -> str:
+    """Return the independent physical observation deduplication key for a record."""
+    for src in (fields_or_pt, fields_or_pt.get("provenance_chain"), fields_or_pt.get("kb_provenance")):
+        if not isinstance(src, dict):
+            continue
+        obs = src.get("observation_id")
+        if isinstance(obs, str) and obs.strip():
+            return f"obs:{obs.strip()}"
+        rcpt = src.get("solve_receipt_id")
+        if isinstance(rcpt, str) and rcpt.strip():
+            return f"rcpt:{rcpt.strip()}"
+    for sha_key in ("touchstone_sha256", "actual_touchstone_sha256"):
+        sha = fields_or_pt.get(sha_key)
+        if isinstance(sha, str) and sha.strip():
+            return f"sha:{sha.strip().lower()}"
+    aid = fields_or_pt.get("asset_id") or fields_or_pt.get("run_id") or ""
+    return f"asset:{aid}"
+
+
 def enrich_pack_metrics(store: Store, pack: dict[str, Any]) -> dict[str, Any]:
-    """Attach stored ``fields.metrics`` onto ``prior_pack`` points from SQLite without mutating stored data."""
+    """Attach merged ``fields.outcome`` and ``fields.metrics`` onto ``prior_pack`` points read-only."""
     out = copy.deepcopy(pack)
     points = out.get("points") or []
     aids = [pt["asset_id"] for pt in points if pt.get("asset_id")]
     metrics_by_id: dict[str, dict[str, Any]] = {}
+    outcome_by_id: dict[str, dict[str, Any]] = {}
+    prov_by_id: dict[str, dict[str, Any]] = {}
     for start in range(0, len(aids), 400):
         chunk = aids[start : start + 400]
         marks = ",".join("?" * len(chunk))
@@ -45,12 +79,35 @@ def enrich_pack_metrics(store: Store, pack: dict[str, Any]) -> dict[str, Any]:
             f"SELECT asset_id, fields_json FROM assets WHERE asset_id IN ({marks})", chunk
         ):
             data = json.loads(row["fields_json"] or "{}")
-            if isinstance(data.get("metrics"), dict):
-                metrics_by_id[row["asset_id"]] = data["metrics"]
+            if not isinstance(data, dict):
+                continue
+            merged = _merge_outcome_and_metrics(data)
+            if merged:
+                metrics_by_id[row["asset_id"]] = merged
+            if isinstance(data.get("outcome"), dict):
+                outcome_by_id[row["asset_id"]] = dict(data["outcome"])
+            prov_info: dict[str, Any] = {}
+            for pk in ("observation_id", "artifact_id", "design_id", "touchstone_sha256", "solve_receipt_id", "reexport_of", "derived_from"):
+                if data.get(pk) is not None:
+                    prov_info[pk] = data[pk]
+            if isinstance(data.get("provenance_chain"), dict):
+                prov_info["provenance_chain"] = dict(data["provenance_chain"])
+            if prov_info:
+                prov_by_id[row["asset_id"]] = prov_info
     for pt in points:
         aid = pt.get("asset_id")
-        if aid and aid in metrics_by_id and "metrics" not in pt:
-            pt["metrics"] = metrics_by_id[aid]
+        if not aid:
+            continue
+        if aid in metrics_by_id:
+            existing = pt.get("metrics") if isinstance(pt.get("metrics"), dict) else {}
+            merged_pt = dict(metrics_by_id[aid])
+            merged_pt.update(existing)
+            pt["metrics"] = merged_pt
+        if aid in outcome_by_id and "outcome" not in pt:
+            pt["outcome"] = outcome_by_id[aid]
+        if aid in prov_by_id:
+            for pk, pv in prov_by_id[aid].items():
+                pt.setdefault(pk, pv)
     return out
 
 
@@ -124,8 +181,8 @@ def outcome_points_pack(
         if fidelity and tier != fidelity:
             continue
         params = fields.get("params")
-        outcome = fields.get("outcome")
-        if not isinstance(params, dict) or not isinstance(outcome, dict):
+        outcome = _merge_outcome_and_metrics(fields)
+        if not isinstance(params, dict) or not outcome:
             continue
         metric_val = outcome.get(metric_key) if metric_key else None
         if metric_key and not _is_num(metric_val):
@@ -141,7 +198,7 @@ def outcome_points_pack(
                     )
         raw_cost = fields.get("cost")
         cost_val = float(raw_cost) if _is_num(raw_cost) else None
-        points.append({
+        pt_entry: dict[str, Any] = {
             "asset_id": row["asset_id"],
             "run_id": fields.get("run_id"),
             "fidelity_tier": tier or None,
@@ -151,7 +208,11 @@ def outcome_points_pack(
             "cost": cost_val,
             "params": {str(k): v for k, v in params.items()},
             "metrics": {str(k): v for k, v in outcome.items()},
-        })
+        }
+        for pk in ("observation_id", "artifact_id", "design_id", "touchstone_sha256", "solve_receipt_id", "reexport_of"):
+            if fields.get(pk) is not None:
+                pt_entry[pk] = fields[pk]
+        points.append(pt_entry)
     points.sort(key=lambda pt: (
         0 if _is_num(pt["cost"]) else 1,
         float(pt["cost"]) if _is_num(pt["cost"]) else (
@@ -235,11 +296,21 @@ def derive_prior_bounds(
             }
         )
 
-    stats = {"given": 0, "excluded_leakage": 0, "excluded_incomplete": 0, "kept": 0}
+    stats = {
+        "given": 0,
+        "excluded_leakage": 0,
+        "excluded_incomplete": 0,
+        "excluded_duplicate_observations": 0,
+        "kept": 0,
+        "n_artifacts": 0,
+        "n_independent_observations": 0,
+    }
     candidates: list[dict[str, Any]] = []
+    seen_obs: dict[str, int] = {}
     for pt in pack.get("points") or []:
         stats["given"] += 1
-        metrics = pt.get("metrics") or {}
+        stats["n_artifacts"] += 1
+        metrics = _merge_outcome_and_metrics(pt)
         metric_val = _metric_value_for_leakage(metrics, metric_key)
         if exclude_target_le is not None and metric_val is not None and metric_val <= float(exclude_target_le):
             stats["excluded_leakage"] += 1
@@ -250,8 +321,23 @@ def derive_prior_bounds(
             continue
         cost_val = float(pt["cost"]) if _is_num(pt.get("cost")) else float("inf")
         sort_metric = metric_val if metric_val is not None else cost_val
-        candidates.append({"point": pt, "cost": cost_val, "metric": sort_metric})
+        cand = {"point": pt, "cost": cost_val, "metric": sort_metric}
+        obs_key = _observation_key(pt)
+        prev_idx = seen_obs.get(obs_key)
+        if prev_idx is None:
+            seen_obs[obs_key] = len(candidates)
+            candidates.append(cand)
+        else:
+            stats["excluded_duplicate_observations"] += 1
+            prev_pt = candidates[prev_idx]["point"]
+            # Prefer non-reexport over repackaged copy, then lower cost / metric.
+            if prev_pt.get("reexport_of") is not None and pt.get("reexport_of") is None:
+                candidates[prev_idx] = cand
+            elif (pt.get("reexport_of") is None) == (prev_pt.get("reexport_of") is None):
+                if (cand["cost"], cand["metric"]) < (candidates[prev_idx]["cost"], candidates[prev_idx]["metric"]):
+                    candidates[prev_idx] = cand
 
+    stats["n_independent_observations"] = len(candidates)
     candidates.sort(key=lambda item: (item["cost"], item["metric"], str(item["point"].get("asset_id") or "")))
     chosen = candidates[: max(top_k, 1)]
     stats["kept"] = len(chosen)
@@ -772,18 +858,107 @@ def build_survey_and_schematic_seed(
     target_f0 = f0_ghz
     if target_f0 is None and band_ghz and len(band_ghz) == 2 and _is_num(band_ghz[0]) and _is_num(band_ghz[1]):
         target_f0 = 0.5 * (float(band_ghz[0]) + float(band_ghz[1]))
+    want_band: tuple[float, float] | None = None
+    if band_ghz and len(band_ghz) == 2 and _is_num(band_ghz[0]) and _is_num(band_ghz[1]):
+        want_band = (
+            min(float(band_ghz[0]), float(band_ghz[1])),
+            max(float(band_ghz[0]), float(band_ghz[1])),
+        )
+    elif target_f0 is not None and _is_num(target_f0):
+        want_band = (float(target_f0), float(target_f0))
+    want_sub_key = _substrate_key(substrate) if substrate else ""
+    want_tpl_key = re.sub(r"[^a-z0-9]+", "", str(template_family or "").lower())
+
+    def _compat_record(fields: dict[str, Any]) -> bool:
+        """Enforce band/template/substrate compatibility so unrelated boards never pollute seeds."""
+        rec_sub_raw = fields.get("substrate") or fields.get("material")
+        if isinstance(rec_sub_raw, dict):
+            rec_sub_name = str(rec_sub_raw.get("name") or rec_sub_raw.get("material") or "")
+        else:
+            rec_sub_name = str(rec_sub_raw or "")
+        rec_sub_key = _substrate_key(rec_sub_name) if rec_sub_name else ""
+        rec_tpl_raw = str(
+            fields.get("template_family")
+            or fields.get("template")
+            or fields.get("device_type")
+            or fields.get("board_type")
+            or ""
+        )
+        rec_tpl_key = re.sub(r"[^a-z0-9]+", "", rec_tpl_raw.lower())
+        rec_band_raw = fields.get("band_ghz") or fields.get("freq_range_ghz")
+        rec_band: tuple[float, float] | None = None
+        if isinstance(rec_band_raw, (list, tuple)) and len(rec_band_raw) == 2 and _is_num(rec_band_raw[0]) and _is_num(rec_band_raw[1]):
+            rec_band = (min(float(rec_band_raw[0]), float(rec_band_raw[1])), max(float(rec_band_raw[0]), float(rec_band_raw[1])))
+        elif _is_num(fields.get("f0_ghz")):
+            f_c = float(fields["f0_ghz"])
+            rec_band = (f_c, f_c)
+        elif _is_num(fields.get("f_min_hz")) and _is_num(fields.get("f_max_hz")):
+            rec_band = (float(fields["f_min_hz"]) * 1e-9, float(fields["f_max_hz"]) * 1e-9)
+
+        if want_sub_key and rec_sub_key and (want_sub_key not in rec_sub_key and rec_sub_key not in want_sub_key):
+            return False
+        if want_tpl_key and rec_tpl_key and (want_tpl_key not in rec_tpl_key and rec_tpl_key not in want_tpl_key):
+            return False
+        if want_band is not None and rec_band is not None:
+            if rec_band[1] < want_band[0] - 1e-6 or rec_band[0] > want_band[1] + 1e-6:
+                return False
+        # When caller constrains substrate/band, require at least one explicit matching cue on PCB rows.
+        if (want_sub_key or want_band is not None) and not (rec_sub_key or rec_tpl_key or rec_band is not None):
+            return False
+        return True
 
     sub_rows: list[dict[str, Any]] = []
     stk_rows: list[dict[str, Any]] = []
+    seen_subs: set[str] = set()
 
-    # Collect PCB/IPC-2581 impedance constraints & component hints (strictly NDA-filtered).
+    def _add_substrate_candidate(aid: str, name: str, fields: Mapping[str, Any], source_kind: str) -> None:
+        clean_name = name.strip()
+        if not clean_name:
+            return
+        sk = _substrate_key(clean_name) or clean_name.lower()
+        if sk in seen_subs or len(sub_rows) >= 12:
+            return
+        seen_subs.add(sk)
+        entry: dict[str, Any] = {"name": clean_name, "source_kind": source_kind, "asset_id": aid}
+        for fk in ("er", "dk", "tan_d", "df", "h_mm", "thickness_mm", "foil_type", "glass_style", "solder_mask_er", "solder_mask_tan_delta"):
+            if fields.get(fk) is not None:
+                entry[fk] = fields[fk]
+        sub_rows.append(entry)
+
+    # Collect compatible substrate candidates from substrate/template/design_run records.
+    sub_assets = store.conn.execute(
+        "SELECT asset_id, kind, title, fields_json FROM assets "
+        "WHERE kind IN ('substrate', 'template', 'design_run') ORDER BY created_at DESC LIMIT 60"
+    ).fetchall()
+    for srow in sub_assets:
+        said = str(srow["asset_id"])
+        if said in nda_blocked:
+            continue
+        try:
+            sfields = json.loads(srow["fields_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(sfields, dict) or not _compat_record(sfields):
+            continue
+        sub_obj = sfields.get("substrate")
+        if isinstance(sub_obj, dict):
+            sname = str(sub_obj.get("name") or sub_obj.get("material") or "")
+            merged_sub = {**sfields, **sub_obj}
+            _add_substrate_candidate(said, sname, merged_sub, str(srow["kind"]))
+        elif isinstance(sub_obj, str) and sub_obj.strip():
+            _add_substrate_candidate(said, sub_obj, sfields, str(srow["kind"]))
+        elif srow["kind"] == "substrate":
+            sname = str(sfields.get("name") or sfields.get("material") or srow["title"] or "")
+            _add_substrate_candidate(said, sname, sfields, "substrate")
+
+    # Collect compatible PCB/IPC-2581 stackups, impedance constraints & component hints (strictly NDA-filtered).
     impedance_rules: list[dict[str, Any]] = []
     bom_hints: list[dict[str, Any]] = []
     pcb_citations: list[dict[str, Any]] = []
     seen_bom: set[tuple[str, str]] = set()
     rows = store.conn.execute(
         "SELECT asset_id, kind, title, fields_json FROM assets "
-        "WHERE kind IN ('pcb', 'pcb_stackup') ORDER BY created_at DESC LIMIT 25"
+        "WHERE kind IN ('pcb', 'pcb_stackup') ORDER BY created_at DESC LIMIT 50"
     ).fetchall()
     for row in rows:
         aid = str(row["asset_id"])
@@ -793,9 +968,28 @@ def build_survey_and_schematic_seed(
             fields = json.loads(row["fields_json"] or "{}")
         except (TypeError, ValueError):
             continue
-        if not isinstance(fields, dict):
+        if not isinstance(fields, dict) or not _compat_record(fields):
             continue
         used = False
+        sub_raw = fields.get("substrate")
+        if isinstance(sub_raw, dict):
+            _add_substrate_candidate(aid, str(sub_raw.get("name") or sub_raw.get("material") or ""), {**fields, **sub_raw}, str(row["kind"]))
+            used = True
+        elif isinstance(sub_raw, str) and sub_raw.strip():
+            _add_substrate_candidate(aid, sub_raw, fields, str(row["kind"]))
+            used = True
+        if row["kind"] == "pcb_stackup" or fields.get("layers") or fields.get("stackup"):
+            if len(stk_rows) < 12:
+                stk_entry: dict[str, Any] = {
+                    "asset_id": aid,
+                    "title": str(row["title"] or aid),
+                    "substrate": fields.get("substrate"),
+                }
+                for sk_key in ("layers", "stackup", "foil_type", "glass_style", "solder_mask_er", "solder_mask_tan_delta", "h_mm", "total_thickness_mm"):
+                    if fields.get(sk_key) is not None:
+                        stk_entry[sk_key] = fields[sk_key]
+                stk_rows.append(stk_entry)
+                used = True
         for imp in fields.get("impedance_constraints") or ():
             if isinstance(imp, dict) and len(impedance_rules) < 20:
                 impedance_rules.append({**imp, "asset_id": aid})
@@ -823,6 +1017,7 @@ def build_survey_and_schematic_seed(
         "derived": True,
         "not_a_solver_result": True,
         "is_health_verdict": False,
+        "advisory_only": True,
         "cross_band_projected": bool(spec.get("cross_band_projected", False)),
         "param_starting_space": spec.get("optuna_search_space") or {},
         "diverse_seeds": spec.get("diverse_seeds") or [],
@@ -1018,20 +1213,28 @@ def build_prior_spec(
         if not drift_warnings:
             drift_warnings.append("no qualifying historical points matched; fell back to outer bounds")
 
-    # Reconstruct surviving ordered candidates matching derived["bounds"] parameters
+    # Reconstruct surviving ordered candidates matching derived["bounds"] parameters,
+    # deduplicating repackaged artifacts by independent observation_id.
     kept_points: list[dict[str, Any]] = []
+    seen_kept_obs: dict[str, int] = {}
     for pt in points:
-        metrics = pt.get("metrics") or {}
+        metrics = _merge_outcome_and_metrics(pt)
         mv = _metric_value_for_leakage(metrics, metric_key)
         if exclude_target_le is not None and mv is not None and mv <= float(exclude_target_le):
             continue
         params = pt.get("params") or {}
         if bounds and not all(_is_num(params.get(name)) for name in bounds):
             continue
-        kept_points.append(pt)
+        obs_key = _observation_key(pt)
+        prev_idx = seen_kept_obs.get(obs_key)
+        if prev_idx is None:
+            seen_kept_obs[obs_key] = len(kept_points)
+            kept_points.append(pt)
+        elif kept_points[prev_idx].get("reexport_of") is not None and pt.get("reexport_of") is None:
+            kept_points[prev_idx] = pt
     def _kept_sort_key(pt: dict[str, Any]) -> tuple[float, float, str]:
         cost_val = float(pt["cost"]) if _is_num(pt.get("cost")) else float("inf")
-        mv = _metric_value_for_leakage(pt.get("metrics") or {}, metric_key)
+        mv = _metric_value_for_leakage(_merge_outcome_and_metrics(pt), metric_key)
         sort_metric = mv if mv is not None else cost_val
         return (cost_val, sort_metric, str(pt.get("asset_id") or ""))
 

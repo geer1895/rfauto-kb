@@ -138,7 +138,7 @@ def _lookup_substrate_table(
     raw_low = name.strip().lower()
     material = _H_IN_NAME.sub("", raw_low)
     normalized: dict[str, Mapping[str, float]] = {}
-    for key, entry in table.items():
+    for key, entry in sorted(table.items(), key=lambda kv: str(kv[0]).lower()):
         if not isinstance(entry, Mapping):
             continue
         k_low = str(key).strip().lower()
@@ -265,7 +265,7 @@ def compute_invariants(
     length_over_lambda_g: dict[str, float] = {}
     width_over_h: dict[str, float] = {}
     if isinstance(params, Mapping):
-        for raw_key, raw_val in params.items():
+        for raw_key, raw_val in sorted(params.items(), key=lambda kv: str(kv[0])):
             val = _pos_float(raw_val)
             if val is None:
                 continue
@@ -419,13 +419,41 @@ def copper_skin_depth_mm(f_ghz: float, sigma_s_m: float = _COPPER_SIGMA) -> floa
     return 1000.0 / math.sqrt(math.pi * (f_val * 1e9) * _MU0 * sig)
 
 
+_CANONICAL_WIDTH_PRIORITY: tuple[str, ...] = (
+    "w_mm", "w", "trace_w_mm", "trace_w", "line_w_mm", "line_w",
+    "feed_w_mm", "feed_w", "width_mm", "width",
+)
+_GAP_ONLY_CUES: tuple[str, ...] = ("gap", "slot", "space", "sep")
+
+
 def _infer_microstrip_width_mm(params: Mapping[str, Any], h_mm: float | None) -> float:
+    """Resolve microstrip trace width deterministically, independent of dict key order."""
     if isinstance(params, Mapping):
-        for k, v in params.items():
-            if _is_width_gap_key(str(k).lower()):
-                num = _pos_float(v)
-                if num is not None:
-                    return num
+        width_cands: list[tuple[int, str, float]] = []
+        gap_cands: list[tuple[str, float]] = []
+        for raw_k, raw_v in params.items():
+            k_str = str(raw_k)
+            k_low = k_str.lower()
+            if not _is_width_gap_key(k_low):
+                continue
+            num = _pos_float(raw_v)
+            if num is None:
+                continue
+            if any(cue in k_low for cue in _GAP_ONLY_CUES):
+                gap_cands.append((k_low, num))
+            else:
+                prio = (
+                    _CANONICAL_WIDTH_PRIORITY.index(k_low)
+                    if k_low in _CANONICAL_WIDTH_PRIORITY
+                    else len(_CANONICAL_WIDTH_PRIORITY)
+                )
+                width_cands.append((prio, k_low, num))
+        if width_cands:
+            width_cands.sort(key=lambda item: (item[0], item[1]))
+            return width_cands[0][2]
+        if gap_cands:
+            gap_cands.sort(key=lambda item: item[0])
+            return gap_cands[0][1]
     return (h_mm * 1.9) if (h_mm is not None and h_mm > 0.0) else 1.0
 
 
@@ -467,7 +495,7 @@ def compute_buckingham_pi_vector(
     length_over_lambda_g: dict[str, float] = {}
     width_over_h: dict[str, float] = {}
     if isinstance(params, Mapping):
-        for raw_key, raw_val in params.items():
+        for raw_key, raw_val in sorted(params.items(), key=lambda kv: str(kv[0])):
             val = _pos_float(raw_val)
             if val is None:
                 continue

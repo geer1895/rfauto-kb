@@ -676,6 +676,45 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "v2_keys_present": [k for k in _RFPACK_V2_OPTIONAL_KEYS if k in extracted_files],
     }
 
+    prov_src: Mapping[str, Any] = kb_prov if isinstance(kb_prov, Mapping) else {}
+    cert_src: Mapping[str, Any] = cert if isinstance(cert, Mapping) else {}
+    man_prov = manifest.get("provenance_chain") if isinstance(manifest.get("provenance_chain"), Mapping) else {}
+
+    def _pick_prov(key: str) -> Any:
+        for src in (prov_src, man_prov, manifest, cert_src):
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return None
+
+    prov_design_id = _pick_prov("design_id")
+    prov_geom_rev = _pick_prov("geometry_revision")
+    prov_solve_req = _pick_prov("solve_request_id")
+    prov_solve_rcpt = _pick_prov("solve_receipt_id")
+    prov_contract_rep = _pick_prov("contract_report_id")
+    prov_obs_id = _pick_prov("observation_id") or prov_solve_rcpt or (
+        f"obs_sha256_{actual_sha}" if actual_sha else None
+    )
+    prov_art_id = _pick_prov("artifact_id")
+    prov_derived_from = _pick_prov("derived_from")
+    prov_reexport_of = _pick_prov("reexport_of")
+    provenance_chain: dict[str, Any] = {
+        "schema_version": "1.0",
+        "design_id": prov_design_id,
+        "geometry_revision": prov_geom_rev,
+        "solve_request_id": prov_solve_req,
+        "solve_receipt_id": prov_solve_rcpt,
+        "contract_report_id": prov_contract_rep,
+        "observation_id": prov_obs_id,
+        "artifact_id": prov_art_id,
+        "touchstone_sha256": actual_sha or expected_sha or None,
+        "derived_from": prov_derived_from,
+        "reexport_of": prov_reexport_of,
+    }
+    measured_mask = manifest.get("measured_mask")
+    if measured_mask is None and isinstance(cert_src.get("measured_mask"), list):
+        measured_mask = cert_src.get("measured_mask")
+
     fields: dict[str, Any] = {
         "run_id": f"rfpack:{Path(source_name).stem}",
         "run_shape": "rfpack_bundle",
@@ -687,6 +726,13 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "touchstone_sha256": expected_sha or None,
         "actual_touchstone_sha256": actual_sha,
         "integrity": {"status": integrity_status},
+        "design_id": prov_design_id,
+        "observation_id": prov_obs_id,
+        "artifact_id": prov_art_id,
+        "solve_receipt_id": prov_solve_rcpt,
+        "derived_from": prov_derived_from,
+        "reexport_of": prov_reexport_of,
+        "provenance_chain": provenance_chain,
         "active_plugins": active_plugins,
         "seed_anchors_hz": seed_anchors,
         "accuracy_certificate": summary["accuracy_certificate"],
@@ -698,6 +744,8 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "status": "done",
         "verdict": str(contract_rep.get("overall_status") or "not_recorded") if isinstance(contract_rep, Mapping) else "not_recorded",
     }
+    if measured_mask is not None:
+        fields["measured_mask"] = measured_mask
     for extra_key in (
         "contract_mask",
         "corner_manifest",

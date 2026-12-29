@@ -527,18 +527,21 @@ def extract_waveform_signature(
     f_max_ghz = f_max_hz / 1e9
 
     s11_min_db: float | None = None
+    s11_max_db: float | None = None
     s11_min_freq_ghz: float | None = None
     s11_bw_10db_ghz: float | None = None
     if s11_complex is not None:
         xs11_m, _, _, ys11_m, _ = s11_complex
         min_idx = min(range(len(ys11_m)), key=lambda i: ys11_m[i])
         s11_min_db = round(ys11_m[min_idx], 4)
+        s11_max_db = round(max(ys11_m), 4)
         s11_min_freq_ghz = round(xs11_m[min_idx] / 1e9, 6)
         s11_bw_10db_ghz = _bandwidth_below_db([x / 1e9 for x in xs11_m], ys11_m, -10.0)
     elif s11_power is not None:
         xs11_m, ys11_m, _ = s11_power
         min_idx = min(range(len(ys11_m)), key=lambda i: ys11_m[i])
         s11_min_db = round(ys11_m[min_idx], 4)
+        s11_max_db = round(max(ys11_m), 4)
         s11_min_freq_ghz = round(xs11_m[min_idx] / 1e9, 6)
         s11_bw_10db_ghz = _bandwidth_below_db([x / 1e9 for x in xs11_m], ys11_m, -10.0)
 
@@ -551,6 +554,7 @@ def extract_waveform_signature(
 
     meta: dict[str, Any] = {
         "s11_min_db": s11_min_db,
+        "s11_max_db": s11_max_db,
         "s11_min_freq_ghz": s11_min_freq_ghz,
         "s11_bw_10db_ghz": s11_bw_10db_ghz,
         "s21_max_db": s21_max_db,
@@ -1851,6 +1855,12 @@ def search_by_mask(
         violations: list[float] = []
         cov_ratios: list[float] = []
         missing_in_band_channel = False
+        n_points_raw = int(row["n_points"] or 0)
+        n_bins_sig = int(row["n_bins"] or 0)
+        aliasing_risk = n_points_raw > n_bins_sig
+        span_tol = max(1e-9, 1e-9 * max(abs(row_lo), abs(row_hi), 1.0))
+        full_span_covered = eval_lo <= row_lo + span_tol and eval_hi >= row_hi - span_tol
+        unverified_meta_bound = False
 
         if need_s11 and s11_vals is not None and s11_ub is not None:
             ch_cov = _channel_coverage(row_lo, row_hi, s11_vals, eval_lo, eval_hi)
@@ -1862,6 +1872,14 @@ def search_by_mask(
                 margin = s11_ub - val
                 margins.append(margin)
                 violations.append(max(0.0, -margin))
+            if full_span_covered:
+                meta_s11_max = _to_finite_float(meta.get("s11_max_db"))
+                if meta_s11_max is not None:
+                    margin = s11_ub - meta_s11_max
+                    margins.append(margin)
+                    violations.append(max(0.0, -margin))
+                elif aliasing_risk:
+                    unverified_meta_bound = True
 
         if need_s21 and s21_vals is not None:
             ch_cov = _channel_coverage(row_lo, row_hi, s21_vals, eval_lo, eval_hi)
@@ -1874,11 +1892,27 @@ def search_by_mask(
                     margin = val - s21_lb
                     margins.append(margin)
                     violations.append(max(0.0, -margin))
+                if full_span_covered:
+                    meta_s21_min = _to_finite_float(meta.get("s21_min_db"))
+                    if meta_s21_min is not None:
+                        margin = meta_s21_min - s21_lb
+                        margins.append(margin)
+                        violations.append(max(0.0, -margin))
+                    elif aliasing_risk:
+                        unverified_meta_bound = True
             if s21_ub is not None:
                 for val in sampled:
                     margin = s21_ub - val
                     margins.append(margin)
                     violations.append(max(0.0, -margin))
+                if full_span_covered:
+                    meta_s21_max = _to_finite_float(meta.get("s21_max_db"))
+                    if meta_s21_max is not None:
+                        margin = s21_ub - meta_s21_max
+                        margins.append(margin)
+                        violations.append(max(0.0, -margin))
+                    elif aliasing_risk:
+                        unverified_meta_bound = True
 
         if not need_s11 and not need_s21:
             span = eval_hi - eval_lo
@@ -1898,7 +1932,11 @@ def search_by_mask(
                 continue
             margin_db = min(margins)
             violation_db = max(violations)
-            satisfied = violation_db == 0.0 and coverage_ratio >= cov_req
+            satisfied = (
+                violation_db == 0.0
+                and coverage_ratio >= cov_req
+                and not unverified_meta_bound
+            )
 
         item: dict[str, Any] = {
             "asset_id": str(row["asset_id"]),
@@ -1910,6 +1948,9 @@ def search_by_mask(
             "coverage_ratio": round(coverage_ratio, 4),
             "violation_db": round(violation_db, 4),
             "margin_db": round(margin_db, 4),
+            "recall_only": True,
+            "verified_full_band": False,
+            "aliasing_risk": aliasing_risk,
             "meta": meta,
             "derived": True,
         }

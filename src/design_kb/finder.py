@@ -77,21 +77,46 @@ def _match_band_suffixed(
     return best[2] if best is not None else None
 
 
+def _has_band_suffixed(
+    container: dict[str, Any],
+    prefixes: tuple[str, ...],
+    *,
+    exclude_substrings: tuple[str, ...] = (),
+) -> bool:
+    for k, v in container.items():
+        if not _is_num(v):
+            continue
+        low_k = str(k).lower()
+        if any(bad in low_k for bad in exclude_substrings):
+            continue
+        if any(low_k.startswith(pref) for pref in prefixes) and _BAND_SUFFIX.search(low_k):
+            return True
+    return False
+
+
 def _extract_s11_db(fields: dict[str, Any], *, target_band: tuple[float, float] | None = None) -> float | None:
     """Extract worst in-band S11 (dB). Never substitutes single-point dip ``s11_db_min_in_band``."""
+    saw_disjoint_band_suffix = False
     for container_key in ("outcome", "metrics"):
         c = fields.get(container_key)
         if isinstance(c, dict):
             band_val = _match_band_suffixed(c, ("s11_db_max",), target_band, exclude_substrings=("min",))
             if band_val is not None:
                 return band_val
+            if target_band is not None and _has_band_suffixed(c, ("s11_db_max",), exclude_substrings=("min",)):
+                saw_disjoint_band_suffix = True
+                continue
             for key in ("s11_db_max_in_band", "s11_max_db"):
                 if _is_num(c.get(key)):
                     return float(c[key])
             for k, v in c.items():
                 low_k = str(k).lower()
+                if "@" in low_k:
+                    continue
                 if low_k.startswith("s11_db_max") and "min" not in low_k and _is_num(v):
                     return float(v)
+    if saw_disjoint_band_suffix:
+        return None
     if _is_num(fields.get("s11_max_db")):
         return float(fields["s11_max_db"])
     return None
@@ -99,44 +124,69 @@ def _extract_s11_db(fields: dict[str, Any], *, target_band: tuple[float, float] 
 
 def _extract_s11_min_db(fields: dict[str, Any], *, target_band: tuple[float, float] | None = None) -> float | None:
     """Extract single-point deepest dip ``s11_db_min_in_band`` separately from worst in-band S11."""
+    saw_disjoint_band_suffix = False
     for container_key in ("outcome", "metrics"):
         c = fields.get(container_key)
         if isinstance(c, dict):
             band_val = _match_band_suffixed(c, ("s11_db_min",), target_band, exclude_substrings=("max",))
             if band_val is not None:
                 return band_val
+            if target_band is not None and _has_band_suffixed(c, ("s11_db_min",), exclude_substrings=("max",)):
+                saw_disjoint_band_suffix = True
+                continue
             for key in ("s11_db_min_in_band", "s11_min_db"):
                 if _is_num(c.get(key)):
                     return float(c[key])
             for k, v in c.items():
                 low_k = str(k).lower()
+                if "@" in low_k:
+                    continue
                 if low_k.startswith("s11_db_min") and "max" not in low_k and _is_num(v):
                     return float(v)
+    if saw_disjoint_band_suffix:
+        return None
     if _is_num(fields.get("s11_min_db")):
         return float(fields["s11_min_db"])
     return None
 
 
 def _extract_s21_db(fields: dict[str, Any], *, target_band: tuple[float, float] | None = None) -> float | None:
+    """Extract worst-case minimum in-band S21 (dB) for ``S21 >= limit`` specs.
+
+    Never substitutes ``s21_max_db`` for a lower-bound check, and never falls
+    back to a disjoint ``@lo-hi`` band suffix when ``target_band`` is provided.
+    """
+    saw_disjoint_band_suffix = False
     for container_key in ("outcome", "metrics"):
         c = fields.get(container_key)
         if isinstance(c, dict):
-            band_val = _match_band_suffixed(
-                c,
-                ("s21_db_mean", "s21_db_min", "s21_db_"),
-                target_band,
-                exclude_substrings=("ripple",),
-            )
-            if band_val is not None:
-                return band_val
-            for key in ("s21_db_mean_in_band", "s21_db_min_in_band", "s21_max_db"):
+            if target_band is not None:
+                band_val = _match_band_suffixed(
+                    c, ("s21_db_min",), target_band, exclude_substrings=("ripple", "max")
+                )
+                if band_val is None:
+                    band_val = _match_band_suffixed(
+                        c, ("s21_db_mean", "s21_db_"), target_band, exclude_substrings=("ripple", "max")
+                    )
+                if band_val is not None:
+                    return band_val
+                if _has_band_suffixed(
+                    c, ("s21_db_min", "s21_db_mean", "s21_db_"), exclude_substrings=("ripple", "max")
+                ):
+                    saw_disjoint_band_suffix = True
+                    continue
+            for key in ("s21_db_min_in_band", "s21_min_db", "s21_db_mean_in_band"):
                 if _is_num(c.get(key)):
                     return float(c[key])
             for k, v in c.items():
                 low_k = str(k).lower()
-                if low_k.startswith("s21_db_") and "ripple" not in low_k and _is_num(v):
+                if "@" in low_k:
+                    continue
+                if low_k.startswith("s21_db_") and "ripple" not in low_k and "max" not in low_k and _is_num(v):
                     return float(v)
-    for direct in ("s21_max_db", "s21_min_db"):
+    if saw_disjoint_band_suffix:
+        return None
+    for direct in ("s21_min_db", "s21_db_min_in_band"):
         if _is_num(fields.get(direct)):
             return float(fields[direct])
     return None
@@ -210,8 +260,8 @@ def _facet_candidate_ids(
         clauses.append("s11_max_db IS NOT NULL AND s11_max_db <= ?")
         params.append(float(s11_max_db))
     if s21_min_db is not None and target_band is None:
-        clauses.append("(s21_min_db >= ? OR (s21_min_db IS NULL AND s21_max_db >= ?))")
-        params.extend((float(s21_min_db), float(s21_min_db)))
+        clauses.append("s21_min_db IS NOT NULL AND s21_min_db >= ?")
+        params.append(float(s21_min_db))
     where = " AND ".join(clauses)
     id_rows = store.conn.execute(f"SELECT asset_id FROM design_facets WHERE {where}", params).fetchall()
     return [str(r[0]) for r in id_rows]
