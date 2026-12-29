@@ -110,17 +110,25 @@ class LibraryWatcher:
         use_watchdog: bool = True,
         max_events: int = 200,
         guard: bool = False,
+        root_name: str | None = None,
+        embed: bool = False,
     ) -> None:
         if isinstance(home_or_config, LibraryConfig):
             self.config = home_or_config
         else:
             self.config = LibraryConfig.load(Path(home_or_config))
 
+        if root_name is not None and self.config.root(root_name) is None:
+            known = ", ".join(r.name for r in self.config.roots) or "(none)"
+            raise ValueError(f"unknown root: {root_name!r} (registered: {known})")
+
         self.db_path = self.config.home / "dkb.sqlite3"
         self.poll_interval_s = max(0.05, float(poll_interval_s))
         self.debounce_s = max(0.0, float(debounce_s))
         self.refresh_waveforms = bool(refresh_waveforms)
         self.guard = bool(guard)
+        self.root_name = root_name
+        self.embed = bool(embed)
         self._max_events = max(1, int(max_events))
 
         self._backend = "watchdog" if (use_watchdog and _probe_watchdog()) else "polling"
@@ -134,6 +142,12 @@ class LibraryWatcher:
         self._last_snapshot: Snapshot | None = None
         self._events: deque[dict[str, Any]] = deque(maxlen=self._max_events)
         self._last_scan_at = ""
+
+    def _active_roots(self) -> list[RootConfig]:
+        if self.root_name is None:
+            return list(self.config.roots)
+        matched = self.config.root(self.root_name)
+        return [matched] if matched is not None else []
 
     @property
     def backend(self) -> str:
@@ -164,7 +178,10 @@ class LibraryWatcher:
             return {
                 "running": self._running,
                 "backend": self._backend,
-                "roots_count": len(self.config.roots),
+                "roots_count": len(self._active_roots()),
+                "root_filter": self.root_name,
+                "embed": self.embed,
+                "guard": self.guard,
                 "n_events": len(self._events),
                 "last_scan_at": self._last_scan_at,
             }
@@ -174,13 +191,14 @@ class LibraryWatcher:
         store: Store,
         current: Snapshot,
         per_root: dict[str, set[str]],
+        roots: list[RootConfig] | None = None,
     ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]]]:
         """Compare the first disk snapshot against existing non-missing DB rows."""
         added: list[tuple[str, str]] = []
         modified: list[tuple[str, str]] = []
         deleted: list[tuple[str, str]] = []
 
-        for root in self.config.roots:
+        for root in (roots if roots is not None else self._active_roots()):
             rows = store.conn.execute(
                 "SELECT rel_path, size, mtime_ns FROM files "
                 "WHERE root_id = ? AND status != ? AND container IS NULL",
@@ -246,7 +264,7 @@ class LibraryWatcher:
     def run_once(self) -> list[dict[str, Any]]:
         """Diff roots against the last snapshot and incrementally ingest changes."""
         with self._scan_lock:
-            roots = list(self.config.roots)
+            roots = self._active_roots()
             roots_by_name = {r.name: r for r in roots}
             home_resolved = self.config.home.resolve()
             exclude_dirs = self._exclude_dirs()
@@ -266,7 +284,7 @@ class LibraryWatcher:
             store = Store.open(self.db_path, threaded=False)
             try:
                 if prev is None:
-                    added, modified, deleted = self._diff_initial(store, current, per_root)
+                    added, modified, deleted = self._diff_initial(store, current, per_root, roots)
                 else:
                     added = sorted(k for k in current if k not in prev)
                     modified = sorted(k for k in current if k in prev and prev[k] != current[k])
@@ -344,6 +362,36 @@ class LibraryWatcher:
                             events.append(ev)
                             self._record_event(ev)
 
+                if self.embed and (added or modified):
+                    try:
+                        from .cli.common import EMBED_KINDS
+                        from .vectors import embed as embed_assets
+                        from .vectors import encoder_cached
+
+                        spec = self.config.models.vector_encoder or "hashing"
+                        prov = self.config.models.onnx_provider
+                        encoder = (
+                            encoder_cached(spec, provider=prov) if prov else encoder_cached(spec)
+                        )
+                        roots_filter = [self.root_name] if self.root_name is not None else None
+                        n_emb = embed_assets(store, encoder, EMBED_KINDS, roots=roots_filter)
+                        if n_emb > 0:
+                            emb_ev = {
+                                "event": "embedded",
+                                "root": self.root_name or "*",
+                                "count": int(n_emb),
+                                "encoder": encoder.name,
+                                "at": utcnow(),
+                            }
+                            events.append(emb_ev)
+                            self._record_event(emb_ev)
+                    except Exception as exc:
+                        _LOGGER.warning(
+                            "watcher incremental embed failed: %s: %s",
+                            type(exc).__name__,
+                            str(exc)[:160],
+                        )
+
                 store.commit()
             finally:
                 store.close()
@@ -371,7 +419,7 @@ class LibraryWatcher:
         observer = Observer()
         handler = _Handler()
         scheduled = 0
-        for root in self.config.roots:
+        for root in self._active_roots():
             root_path = Path(root.path).expanduser().resolve()
             if root_path.is_dir():
                 observer.schedule(handler, str(root_path), recursive=True)

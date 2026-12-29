@@ -317,6 +317,9 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
                 poll_interval_s=interval,
                 refresh_waveforms=not no_waveforms,
                 use_watchdog=use_watchdog,
+                guard=True,
+                root_name=root,
+                embed=embed,
             )
             if once:
                 result = watcher.run_once()

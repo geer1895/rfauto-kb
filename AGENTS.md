@@ -64,11 +64,11 @@ Note: always pass `--home` **before** the subcommand.
 ```python
 from pathlib import Path
 from design_kb.store import Store
-from design_kb.search import search
+from design_kb.search import SearchQuery, run_search
 
 store = Store.open(Path("/path/to/lib/dkb.sqlite3"))
 try:
-    hits = search(store, "wilkinson 2.4GHz", limit=5)
+    hits, total = run_search(store, SearchQuery(text="wilkinson 2.4GHz", limit=5))
 finally:
     store.close()
 ```
