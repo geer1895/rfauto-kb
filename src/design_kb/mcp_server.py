@@ -93,7 +93,8 @@ def _load_mcp():
         from mcp.server.mcpserver import MCPServer
     except ImportError as exc:  # the core does not depend on the MCP SDK
         raise SystemExit(
-            'the MCP SDK is not installed. Run: pip install -e ".[mcp]"'
+            'the MCP SDK is not installed. Install from source (pip install -e ".[mcp]") '
+            'or GitHub wheel (pip install "design-kb[mcp] @ <wheel.whl>").'
         ) from exc
     return MCPServer
 

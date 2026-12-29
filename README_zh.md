@@ -120,6 +120,10 @@ dkb --home dkb-demo-library analyze list --json
 dkb --home dkb-demo-library analyze run worked_case --template wilkinson_power_divider --json
 dkb --home dkb-demo-library wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --json
 dkb --home dkb-demo-library serve --port 8780
+# 索引你自己的本地目录（root add 需依次传 <name> <path>）：
+dkb --home my-lib init
+dkb --home my-lib root add my_runs ./runs
+dkb --home my-lib scan --fast
 ```
 
 > 记得始终把 `--home <library_dir>` 写在子命令**前面**。
