@@ -534,3 +534,257 @@ def test_mechanism_fixes_schematic_seed_dimensionless_radar_digitizer_and_hints(
         assert math.isfinite(dig["values_db"][0])
     finally:
         st.close()
+
+
+# ---------------------------------------------------------------------------
+# Red-team audit regressions (#80: 5 P0 + 2 P1)
+# ---------------------------------------------------------------------------
+
+
+def test_auditor_regressions_all_7_defects(tmp_path: Path) -> None:
+    # 1. P0 K1 sub-band aliasing bypass (per-bin conservative envelope + legacy fail-closed)
+    st1 = Store.open(tmp_path / "aud1.sqlite3")
+    try:
+        n_pts = 1001
+        f_hz = [0.5e9 + (2.5e9 * i / (n_pts - 1)) for i in range(n_pts)]
+        s11 = [-25.0] * n_pts
+        s21 = [-30.0 if abs((f / 1.0e9) - 1.5) <= 0.002 else -0.1 for f in f_hz]
+        sig = extract_waveform_signature(f_hz, s11_db=s11, s21_db=s21, n_ports=2)
+        assert sig is not None
+        assert "s21_min_bins_db" in sig["meta"]
+        store_signature(st1, "subband_notch", sig)
+
+        legacy = dict(sig)
+        legacy["meta"] = {"s21_min_db": -30.0, "s21_max_db": -0.1, "derived": True}
+        store_signature(st1, "subband_legacy", legacy)
+
+        sub_hits = {
+            h["asset_id"]: h
+            for h in search_by_mask(st1, f_min_ghz=1.0, f_max_ghz=2.0, s21_min_db=-3.0)
+        }
+        assert sub_hits["subband_notch"]["satisfied"] is False
+        assert sub_hits["subband_notch"]["violation_db"] == pytest.approx(27.0, abs=0.05)
+        assert sub_hits["subband_legacy"]["satisfied"] is False
+
+        # Disjoint clean sub-band [2.0, 2.5] GHz with no notch remains satisfied.
+        clean_hits = {
+            h["asset_id"]: h
+            for h in search_by_mask(st1, f_min_ghz=2.0, f_max_ghz=2.5, s21_min_db=-3.0)
+        }
+        assert clean_hits["subband_notch"]["satisfied"] is True
+        assert clean_hits["subband_legacy"]["satisfied"] is False
+    finally:
+        st1.close()
+
+    # 2. P0 K1 finder cross-container band leak & s21 min beating mean across containers
+    assert (
+        _extract_s11_db(
+            {"outcome": {"s11_db_max@1-2": -25.0}, "metrics": {"s11_max_db": -25.0}},
+            target_band=(6.0, 8.0),
+        )
+        is None
+    )
+    assert (
+        _extract_s21_db({"outcome": {"s21_db_mean_in_band": -0.5}, "s21_min_db": -24.0}) == -24.0
+    )
+    assert (
+        _extract_s21_db(
+            {"outcome": {"s21_db_mean_in_band": -0.5}, "metrics": {"s21_min_db": -22.0}}
+        )
+        == -22.0
+    )
+
+    # 3. P0 X3 read-only Store export of >512 KB Touchstone from .rfpack_blobs/
+    big_rows = [f"{1.0 + i * 0.001:.6f} -20.0 0.0 -0.2 0.0 -0.2 0.0 -20.0 0.0\n" for i in range(15000)]
+    big_s2p = ("! Big synthetic s2p\n# GHz S DB R 50\n" + "".join(big_rows)).encode("utf-8")
+    assert len(big_s2p) > 512 * 1024
+    big_zip = tmp_path / "big.rfpack.zip"
+    big_sha = _make_rfpack_bundle(big_zip, big_s2p, ts_name="big.s2p")
+    db_big = tmp_path / "big_ro.sqlite3"
+    stw = Store.open(db_big)
+    try:
+        imp_big = import_rfpack(stw, big_zip)
+        aid_big = str(imp_big["asset_id"])
+    finally:
+        stw.close()
+    str_ro = Store.open(db_big, readonly=True)
+    try:
+        re_big = tmp_path / "big_reexp.rfpack.zip"
+        exp_big = export_rfpack(str_ro, aid_big, re_big)
+        assert exp_big["touchstone"] == "big.s2p"
+        assert exp_big["touchstone_sha256"] == big_sha
+    finally:
+        str_ro.close()
+
+    # 4. P0 Gold-5 cross-source observation_id normalization (obs_sha256_/sha & obs:/rcpt:)
+    st4 = Store.open(tmp_path / "aud4.sqlite3")
+    try:
+        st4.upsert_root("pub", "pub", "pub", False, {})
+        ts_sha = "a" * 64
+        _add_design_asset(
+            st4,
+            tmp_path,
+            "run_sha",
+            {
+                "template_family": "g5_xsrc",
+                "touchstone_sha256": ts_sha,
+                "params": {"w": 1.0},
+                "cost": 1.0,
+                "s11_max_db": -28.0,
+                "physics_verified": True,
+            },
+            mtime_ns=1,
+        )
+        _add_design_asset(
+            st4,
+            tmp_path,
+            "rfpack_obs_sha",
+            {
+                "template_family": "g5_xsrc",
+                "observation_id": f"obs_sha256_{ts_sha}",
+                "params": {"w": 1.1},
+                "cost": 1.0,
+                "s11_max_db": -28.0,
+                "physics_verified": True,
+            },
+            mtime_ns=2,
+        )
+        _add_design_asset(
+            st4,
+            tmp_path,
+            "run_rcpt_a",
+            {
+                "template_family": "g5_rcpt",
+                "solve_receipt_id": "rcpt_C",
+                "params": {"w": 1.0},
+                "cost": 1.0,
+                "s11_max_db": -20.0,
+                "outcome": {"s11_db_max_in_band": -20.0},
+                "fidelity_tier": "helm",
+            },
+            mtime_ns=3,
+        )
+        _add_design_asset(
+            st4,
+            tmp_path,
+            "run_rcpt_b",
+            {
+                "template_family": "g5_rcpt",
+                "observation_id": "rcpt_C",
+                "params": {"w": 1.1},
+                "cost": 1.0,
+                "s11_max_db": -20.0,
+                "outcome": {"s11_db_max_in_band": -20.0},
+                "fidelity_tier": "helm",
+            },
+            mtime_ns=4,
+        )
+        st4.commit()
+
+        t_sha = build_spec_targets(st4, "g5_xsrc")
+        assert t_sha["n_artifacts"] == 2 and t_sha["n_independent_observations"] == 1
+        d_sha = derive_prior_bounds(enrich_pack_metrics(st4, prior_pack(st4, "g5_xsrc")))
+        assert d_sha["stats"]["n_artifacts"] == 2 and d_sha["stats"]["n_independent_observations"] == 1
+        d_rcpt = derive_prior_bounds(enrich_pack_metrics(st4, prior_pack(st4, "g5_rcpt")))
+        assert d_rcpt["stats"]["n_artifacts"] == 2 and d_rcpt["stats"]["n_independent_observations"] == 1
+    finally:
+        st4.close()
+
+    # 5. P0 §3.3 kind="substrate" compat filter + NDA SQL LIMIT masking
+    st5 = Store.open(tmp_path / "aud5.sqlite3")
+    try:
+        st5.upsert_root("pub", "pub", "pub", False, {})
+        st5.upsert_root("nda", "nda", "nda", True, {})
+        _add_design_asset(
+            st5,
+            tmp_path,
+            "sub_ro",
+            {"name": "RO4350B", "er": 3.66},
+            kind="substrate",
+            title="RO4350B",
+        )
+        _add_design_asset(
+            st5,
+            tmp_path,
+            "sub_fr4",
+            {"name": "FR4", "template_family": "bpf"},
+            kind="substrate",
+            title="FR4",
+        )
+        _add_design_asset(
+            st5,
+            tmp_path,
+            "pub_stk",
+            {
+                "template_family": "bpf",
+                "substrate": {"name": "RO4350B", "er": 3.66},
+                "band_ghz": [6.5, 7.5],
+                "layers": [{"name": "L1", "thickness_mm": 0.035}],
+            },
+            kind="pcb_stackup",
+            title="Public RO4350B stackup",
+        )
+        # Insert 65 newer NDA stackup rows that would have masked pub_stk with SQL LIMIT 50.
+        for i in range(65):
+            fid = file_id_for("nda", f"nda_stk_{i}.json")
+            st5.upsert_file(
+                FileRecord(
+                    path=None,
+                    rel_path=f"nda_stk_{i}.json",
+                    name=f"nda_stk_{i}.json",
+                    ext="json",
+                    size=10,
+                    mtime_ns=1000 + i,
+                    content_sha256=f"nda_sha_{i}",
+                    root_id="nda",
+                    root_path=tmp_path,
+                )
+            )
+            st5.replace_assets(
+                fid,
+                [
+                    AssetDraft(
+                        kind="pcb_stackup",
+                        title=f"NDA stackup {i}",
+                        locator=f"nda_{i}",
+                        text=f"nda_{i}",
+                        fields={
+                            "template_family": "bpf",
+                            "substrate": {"name": f"NDA_MAT_{i}", "er": 9.9},
+                            "band_ghz": [6.5, 7.5],
+                            "layers": [{"name": "L1", "thickness_mm": 0.035}],
+                        },
+                        level=Level.PARSED,
+                        method="test_v34",
+                    )
+                ],
+                content_sha256=f"nda_sha_{i}",
+                connector_id="test_v34",
+                connector_version="1",
+            )
+        st5.commit()
+
+        seed5 = build_survey_and_schematic_seed(
+            st5, "bpf", band_ghz=[6.5, 7.5], substrate="RO4350B"
+        )
+        sub_names = [s["name"] for s in seed5["substrate_candidates"]]
+        assert sub_names == ["RO4350B"]
+        assert len(seed5["stackup_candidates"]) == 1
+        assert seed5["stackup_candidates"][0]["title"] == "Public RO4350B stackup"
+    finally:
+        st5.close()
+
+    # 6. P1 dimensionless case-collision key-order invariance
+    pi_a = compute_buckingham_pi_vector({"w_mm": 1.2, "W_MM": 2.4}, f0_ghz=5.0, er=3.66, h_mm=0.508)
+    pi_b = compute_buckingham_pi_vector({"W_MM": 2.4, "w_mm": 1.2}, f0_ghz=5.0, er=3.66, h_mm=0.508)
+    assert pi_a == pi_b
+
+    # 7. P1 digitize_image_multitrace top-level flags (check source contract without requiring Pillow)
+    import inspect
+
+    from design_kb.analyzers import plot_digitizer as pd_mod
+
+    mt_src = inspect.getsource(pd_mod.digitize_image_multitrace)
+    assert '"reconstructed_magnitude_only": True' in mt_src
+    assert '"phase_reconstructed": False' in mt_src
+    assert '"signoff_eligible": False' in mt_src

@@ -420,6 +420,90 @@ def _bandwidth_below_db(
     return round(bw, 6)
 
 
+def _bin_envelope_db(
+    xs_hz: list[float],
+    ys_db: list[float],
+    f_min_hz: float,
+    f_max_hz: float,
+    n_bins: int,
+) -> tuple[list[float | None], list[float | None]]:
+    """Compute exact per-bin ``(min_bins_db, max_bins_db)`` envelopes over ``[f_min_hz, f_max_hz]``.
+
+    Bin ``b`` owns the closed interval ``[max(f_min, c_b - step/2), min(f_max, c_b + step/2)]``.
+    Every raw sample contributes to its owning bin (capturing narrow notches/peaks),
+    and every piecewise-linear segment crossing a bin boundary evaluates the exact
+    boundary value in both adjacent bins (zero out-of-band smearing).
+    """
+    mins: list[float | None] = [None] * n_bins
+    maxs: list[float | None] = [None] * n_bins
+    span = f_max_hz - f_min_hz
+    if not xs_hz or span <= 0.0 or n_bins < 2:
+        return mins, maxs
+    step = span / (n_bins - 1)
+
+    def _update(b: int, val: float) -> None:
+        if 0 <= b < n_bins and math.isfinite(val):
+            cur_lo = mins[b]
+            cur_hi = maxs[b]
+            mins[b] = val if cur_lo is None else min(cur_lo, val)
+            maxs[b] = val if cur_hi is None else max(cur_hi, val)
+
+    def _owner_bin(fx: float) -> int:
+        # Bin centers sit at f_min_hz + b * step; boundaries at (b + 0.5) * step.
+        idx = math.floor((fx - f_min_hz) / step + 0.5)
+        return max(0, min(n_bins - 1, idx))
+
+    prev_x: float | None = None
+    prev_y: float | None = None
+    for fx, vy in zip(xs_hz, ys_db, strict=True):
+        if not (math.isfinite(fx) and math.isfinite(vy)):
+            prev_x = None
+            prev_y = None
+            continue
+        _update(_owner_bin(fx), vy)
+        if prev_x is not None and prev_y is not None and fx > prev_x:
+            b0 = _owner_bin(prev_x)
+            b1 = _owner_bin(fx)
+            for b in range(min(b0, b1), max(b0, b1)):
+                edge_x = f_min_hz + (b + 0.5) * step
+                if prev_x <= edge_x <= fx:
+                    t = (edge_x - prev_x) / (fx - prev_x)
+                    edge_y = prev_y + t * (vy - prev_y)
+                    _update(b, edge_y)
+                    _update(b + 1, edge_y)
+        prev_x = fx
+        prev_y = vy
+    return (
+        [round(v, 4) if v is not None else None for v in mins],
+        [round(v, 4) if v is not None else None for v in maxs],
+    )
+
+
+def _window_bin_slice(
+    env_raw: Any,
+    n_bins_sig: int,
+    row_lo: float,
+    row_hi: float,
+    win_lo: float,
+    win_hi: float,
+) -> list[float] | None:
+    """Return finite envelope values for all bins whose owning interval overlaps ``[win_lo, win_hi]``."""
+    if not isinstance(env_raw, list) or len(env_raw) != n_bins_sig or n_bins_sig < 2:
+        return None
+    row_span = row_hi - row_lo
+    if row_span <= 0.0:
+        return None
+    step_ghz = row_span / (n_bins_sig - 1)
+    tol = max(1e-12, 1e-12 * max(abs(row_lo), abs(row_hi), 1.0))
+    # Bin b owns [row_lo + (b - 0.5)*step, row_lo + (b + 0.5)*step].
+    b_lo = max(0, min(n_bins_sig - 1, math.floor((win_lo - row_lo) / step_ghz + 0.5 + tol)))
+    b_hi = max(0, min(n_bins_sig - 1, math.ceil((win_hi - row_lo) / step_ghz - 0.5 - tol)))
+    if b_hi < b_lo:
+        b_hi = b_lo
+    vals = [v for item in env_raw[b_lo : b_hi + 1] if (v := _to_finite_float(item)) is not None]
+    return vals if vals else None
+
+
 def extract_waveform_signature(
     freqs_hz: Sequence[float],
     s11_db: Sequence[float] | None = None,
@@ -530,6 +614,7 @@ def extract_waveform_signature(
     s11_max_db: float | None = None
     s11_min_freq_ghz: float | None = None
     s11_bw_10db_ghz: float | None = None
+    s11_max_bins_db: list[float | None] | None = None
     if s11_complex is not None:
         xs11_m, _, _, ys11_m, _ = s11_complex
         min_idx = min(range(len(ys11_m)), key=lambda i: ys11_m[i])
@@ -537,6 +622,7 @@ def extract_waveform_signature(
         s11_max_db = round(max(ys11_m), 4)
         s11_min_freq_ghz = round(xs11_m[min_idx] / 1e9, 6)
         s11_bw_10db_ghz = _bandwidth_below_db([x / 1e9 for x in xs11_m], ys11_m, -10.0)
+        _, s11_max_bins_db = _bin_envelope_db(xs11_m, ys11_m, f_min_hz, f_max_hz, n_bins)
     elif s11_power is not None:
         xs11_m, ys11_m, _ = s11_power
         min_idx = min(range(len(ys11_m)), key=lambda i: ys11_m[i])
@@ -544,13 +630,17 @@ def extract_waveform_signature(
         s11_max_db = round(max(ys11_m), 4)
         s11_min_freq_ghz = round(xs11_m[min_idx] / 1e9, 6)
         s11_bw_10db_ghz = _bandwidth_below_db([x / 1e9 for x in xs11_m], ys11_m, -10.0)
+        _, s11_max_bins_db = _bin_envelope_db(xs11_m, ys11_m, f_min_hz, f_max_hz, n_bins)
 
     s21_max_db: float | None = None
     s21_min_db: float | None = None
+    s21_min_bins_db: list[float | None] | None = None
+    s21_max_bins_db: list[float | None] | None = None
     if s21_power is not None:
-        _, ys21_m, _ = s21_power
+        xs21_m, ys21_m, _ = s21_power
         s21_max_db = round(max(ys21_m), 4)
         s21_min_db = round(min(ys21_m), 4)
+        s21_min_bins_db, s21_max_bins_db = _bin_envelope_db(xs21_m, ys21_m, f_min_hz, f_max_hz, n_bins)
 
     meta: dict[str, Any] = {
         "s11_min_db": s11_min_db,
@@ -562,6 +652,12 @@ def extract_waveform_signature(
         "derived": True,
         "derived_method": _DERIVED_METHOD,
     }
+    if s11_max_bins_db is not None:
+        meta["s11_max_bins_db"] = s11_max_bins_db
+    if s21_min_bins_db is not None:
+        meta["s21_min_bins_db"] = s21_min_bins_db
+    if s21_max_bins_db is not None:
+        meta["s21_max_bins_db"] = s21_max_bins_db
 
     return {
         "n_ports": n_ports,
@@ -1880,6 +1976,16 @@ def search_by_mask(
                     violations.append(max(0.0, -margin))
                 elif aliasing_risk:
                     unverified_meta_bound = True
+            else:
+                env_s11_max = _window_bin_slice(
+                    meta.get("s11_max_bins_db"), n_bins_sig, row_lo, row_hi, win_lo, win_hi
+                )
+                if env_s11_max is not None:
+                    margin = s11_ub - max(env_s11_max)
+                    margins.append(margin)
+                    violations.append(max(0.0, -margin))
+                elif aliasing_risk:
+                    unverified_meta_bound = True
 
         if need_s21 and s21_vals is not None:
             ch_cov = _channel_coverage(row_lo, row_hi, s21_vals, eval_lo, eval_hi)
@@ -1900,6 +2006,16 @@ def search_by_mask(
                         violations.append(max(0.0, -margin))
                     elif aliasing_risk:
                         unverified_meta_bound = True
+                else:
+                    env_s21_min = _window_bin_slice(
+                        meta.get("s21_min_bins_db"), n_bins_sig, row_lo, row_hi, win_lo, win_hi
+                    )
+                    if env_s21_min is not None:
+                        margin = min(env_s21_min) - s21_lb
+                        margins.append(margin)
+                        violations.append(max(0.0, -margin))
+                    elif aliasing_risk:
+                        unverified_meta_bound = True
             if s21_ub is not None:
                 for val in sampled:
                     margin = s21_ub - val
@@ -1909,6 +2025,16 @@ def search_by_mask(
                     meta_s21_max = _to_finite_float(meta.get("s21_max_db"))
                     if meta_s21_max is not None:
                         margin = s21_ub - meta_s21_max
+                        margins.append(margin)
+                        violations.append(max(0.0, -margin))
+                    elif aliasing_risk:
+                        unverified_meta_bound = True
+                else:
+                    env_s21_max = _window_bin_slice(
+                        meta.get("s21_max_bins_db"), n_bins_sig, row_lo, row_hi, win_lo, win_hi
+                    )
+                    if env_s21_max is not None:
+                        margin = s21_ub - max(env_s21_max)
                         margins.append(margin)
                         violations.append(max(0.0, -margin))
                     elif aliasing_risk:

@@ -28,6 +28,7 @@ from .connectors.rfauto_helm import (
     _parse_rfpack_archive,
     is_safe_rfpack_path,
 )
+from .priors import _observation_key
 from .store import Store
 
 SCHEMA_VERSION = "1.0"
@@ -132,14 +133,8 @@ def _extract_observation_identity(
 
     artifact_id = _pick("artifact_id") or asset_id
     reexport_of = _pick("reexport_of") or _pick("derived_from")
-    obs_id = _pick("observation_id") or _pick("solve_receipt_id")
-    if obs_id:
-        return f"obs:{obs_id}", artifact_id, reexport_of
-    for sha_key in ("touchstone_sha256", "actual_touchstone_sha256"):
-        sha = _pick(sha_key)
-        if sha:
-            return f"sha:{sha.lower()}", artifact_id, reexport_of
-    return f"asset:{asset_id}", artifact_id, reexport_of
+    obs_key = _observation_key(fields, fallback_id=asset_id)
+    return obs_key, artifact_id, reexport_of
 
 
 def _extract_anchors_hz(fields: Mapping[str, Any]) -> list[float]:
@@ -520,7 +515,7 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
         df0 = drafts[0].fields
         df0["embedded_touchstone_name"] = raw_ts_name
         df0["embedded_touchstone_sha256"] = raw_ts_sha
-        db_p = _on_disk_db_path(store)
+        db_p = _on_disk_db_path(store, require_writable=True)
         on_disk_db = db_p is not None
         if on_disk_db:
             assert db_p is not None
@@ -698,10 +693,12 @@ def _resolve_asset_touchstone(store: Store, asset: Mapping[str, Any]) -> Path | 
     return None
 
 
-def _on_disk_db_path(store: Store) -> Path | None:
-    """Return the SQLite file path when ``store`` is writable and disk-backed (not ``:memory:``)."""
+def _on_disk_db_path(store: Store, *, require_writable: bool = False) -> Path | None:
+    """Return the SQLite file path when ``store`` is disk-backed (not ``:memory:``)."""
     db_p = getattr(store, "db_path", None)
-    if db_p is None or getattr(store, "readonly", False):
+    if db_p is None:
+        return None
+    if require_writable and getattr(store, "readonly", False):
         return None
     path_obj = Path(db_p)
     raw = str(path_obj)
@@ -746,7 +743,7 @@ def _restore_persisted_touchstone(
                 raise ValueError(f"failed to decode embedded touchstone base64: {exc}") from exc
     if restored is None:
         blob_rel = fields.get("embedded_touchstone_blob_rel")
-        db_p = _on_disk_db_path(store)
+        db_p = _on_disk_db_path(store, require_writable=False)
         if isinstance(blob_rel, str) and blob_rel and db_p is not None:
             safe_blob = is_safe_rfpack_path(blob_rel)
             if safe_blob is not None:

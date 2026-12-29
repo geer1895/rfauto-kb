@@ -45,22 +45,23 @@ def _merge_outcome_and_metrics(fields: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
-def _observation_key(fields_or_pt: dict[str, Any]) -> str:
-    """Return the independent physical observation deduplication key for a record."""
+def _observation_key(fields_or_pt: Mapping[str, Any], *, fallback_id: str = "") -> str:
+    """Return the canonical independent physical observation deduplication key."""
     for src in (fields_or_pt, fields_or_pt.get("provenance_chain"), fields_or_pt.get("kb_provenance")):
-        if not isinstance(src, dict):
+        if not isinstance(src, Mapping):
             continue
-        obs = src.get("observation_id")
-        if isinstance(obs, str) and obs.strip():
-            return f"obs:{obs.strip()}"
-        rcpt = src.get("solve_receipt_id")
-        if isinstance(rcpt, str) and rcpt.strip():
-            return f"rcpt:{rcpt.strip()}"
+        for key in ("observation_id", "solve_receipt_id"):
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                tok = val.strip()
+                if tok.lower().startswith("obs_sha256_"):
+                    return f"sha:{tok[len('obs_sha256_'):].lower()}"
+                return f"obs:{tok}"
     for sha_key in ("touchstone_sha256", "actual_touchstone_sha256"):
         sha = fields_or_pt.get(sha_key)
         if isinstance(sha, str) and sha.strip():
             return f"sha:{sha.strip().lower()}"
-    aid = fields_or_pt.get("asset_id") or fields_or_pt.get("run_id") or ""
+    aid = fallback_id or fields_or_pt.get("asset_id") or fields_or_pt.get("run_id") or ""
     return f"asset:{aid}"
 
 
@@ -869,13 +870,15 @@ def build_survey_and_schematic_seed(
     want_sub_key = _substrate_key(substrate) if substrate else ""
     want_tpl_key = re.sub(r"[^a-z0-9]+", "", str(template_family or "").lower())
 
-    def _compat_record(fields: dict[str, Any]) -> bool:
+    def _compat_record(fields: dict[str, Any], *, kind: str = "", title: str = "") -> bool:
         """Enforce band/template/substrate compatibility so unrelated boards never pollute seeds."""
         rec_sub_raw = fields.get("substrate") or fields.get("material")
         if isinstance(rec_sub_raw, dict):
             rec_sub_name = str(rec_sub_raw.get("name") or rec_sub_raw.get("material") or "")
         else:
             rec_sub_name = str(rec_sub_raw or "")
+        if not rec_sub_name and kind == "substrate":
+            rec_sub_name = str(fields.get("name") or title or "")
         rec_sub_key = _substrate_key(rec_sub_name) if rec_sub_name else ""
         rec_tpl_raw = str(
             fields.get("template_family")
@@ -925,12 +928,22 @@ def build_survey_and_schematic_seed(
                 entry[fk] = fields[fk]
         sub_rows.append(entry)
 
+    # Filter NDA roots BEFORE truncating so NDA rows can never mask public candidates.
+    non_nda_clause = (
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM file_assets fa JOIN files f ON f.file_id = fa.file_id "
+        "JOIN roots r ON r.id = f.root_id WHERE fa.asset_id = a.asset_id AND r.nda = 1)"
+    )
+
     # Collect compatible substrate candidates from substrate/template/design_run records.
     sub_assets = store.conn.execute(
-        "SELECT asset_id, kind, title, fields_json FROM assets "
-        "WHERE kind IN ('substrate', 'template', 'design_run') ORDER BY created_at DESC LIMIT 60"
+        f"SELECT a.asset_id, a.kind, a.title, a.fields_json FROM assets a "
+        f"WHERE a.kind IN ('substrate', 'template', 'design_run') {non_nda_clause} "
+        f"ORDER BY a.created_at DESC"
     ).fetchall()
     for srow in sub_assets:
+        if len(sub_rows) >= 12:
+            break
         said = str(srow["asset_id"])
         if said in nda_blocked:
             continue
@@ -938,7 +951,9 @@ def build_survey_and_schematic_seed(
             sfields = json.loads(srow["fields_json"] or "{}")
         except (TypeError, ValueError):
             continue
-        if not isinstance(sfields, dict) or not _compat_record(sfields):
+        if not isinstance(sfields, dict) or not _compat_record(
+            sfields, kind=str(srow["kind"]), title=str(srow["title"] or "")
+        ):
             continue
         sub_obj = sfields.get("substrate")
         if isinstance(sub_obj, dict):
@@ -957,8 +972,9 @@ def build_survey_and_schematic_seed(
     pcb_citations: list[dict[str, Any]] = []
     seen_bom: set[tuple[str, str]] = set()
     rows = store.conn.execute(
-        "SELECT asset_id, kind, title, fields_json FROM assets "
-        "WHERE kind IN ('pcb', 'pcb_stackup') ORDER BY created_at DESC LIMIT 50"
+        f"SELECT a.asset_id, a.kind, a.title, a.fields_json FROM assets a "
+        f"WHERE a.kind IN ('pcb', 'pcb_stackup') {non_nda_clause} "
+        f"ORDER BY a.created_at DESC"
     ).fetchall()
     for row in rows:
         aid = str(row["asset_id"])
@@ -968,7 +984,9 @@ def build_survey_and_schematic_seed(
             fields = json.loads(row["fields_json"] or "{}")
         except (TypeError, ValueError):
             continue
-        if not isinstance(fields, dict) or not _compat_record(fields):
+        if not isinstance(fields, dict) or not _compat_record(
+            fields, kind=str(row["kind"]), title=str(row["title"] or "")
+        ):
             continue
         used = False
         sub_raw = fields.get("substrate")

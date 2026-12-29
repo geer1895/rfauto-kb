@@ -429,8 +429,8 @@ _GAP_ONLY_CUES: tuple[str, ...] = ("gap", "slot", "space", "sep")
 def _infer_microstrip_width_mm(params: Mapping[str, Any], h_mm: float | None) -> float:
     """Resolve microstrip trace width deterministically, independent of dict key order."""
     if isinstance(params, Mapping):
-        width_cands: list[tuple[int, str, float]] = []
-        gap_cands: list[tuple[str, float]] = []
+        width_cands: list[tuple[int, str, str, float]] = []
+        gap_cands: list[tuple[str, str, float]] = []
         for raw_k, raw_v in params.items():
             k_str = str(raw_k)
             k_low = k_str.lower()
@@ -440,20 +440,20 @@ def _infer_microstrip_width_mm(params: Mapping[str, Any], h_mm: float | None) ->
             if num is None:
                 continue
             if any(cue in k_low for cue in _GAP_ONLY_CUES):
-                gap_cands.append((k_low, num))
+                gap_cands.append((k_low, k_str, num))
             else:
                 prio = (
                     _CANONICAL_WIDTH_PRIORITY.index(k_low)
                     if k_low in _CANONICAL_WIDTH_PRIORITY
                     else len(_CANONICAL_WIDTH_PRIORITY)
                 )
-                width_cands.append((prio, k_low, num))
+                width_cands.append((prio, k_low, k_str, num))
         if width_cands:
-            width_cands.sort(key=lambda item: (item[0], item[1]))
-            return width_cands[0][2]
+            width_cands.sort(key=lambda item: (item[0], item[1], item[2]))
+            return width_cands[0][3]
         if gap_cands:
-            gap_cands.sort(key=lambda item: item[0])
-            return gap_cands[0][1]
+            gap_cands.sort(key=lambda item: (item[0], item[1]))
+            return gap_cands[0][2]
     return (h_mm * 1.9) if (h_mm is not None and h_mm > 0.0) else 1.0
 
 
