@@ -262,6 +262,8 @@ def register(app: typer.Typer) -> None:
                     min_coverage=min_coverage,
                     exclude_nda=not include_nda,
                 )
+                if attach_lib and explain:
+                    raise ValueError("cannot combine --attach-lib with --explain")
                 if attach_lib:
                     from ..federation import AttachedLibrarySpec
                     from ..service import federated_search_assets
@@ -286,6 +288,7 @@ def register(app: typer.Typer) -> None:
                         encoder=encoder,
                         reranker=reranker,
                         expand=use_expand,
+                        extra_synonyms=extra_synonyms,
                     )
                     hits = list(fed.get("hits") or [])
                     total = int(fed.get("total") or 0)
@@ -536,6 +539,10 @@ def register(app: typer.Typer) -> None:
             str | None,
             typer.Option("--encoder", help='"hashing", or a folder holding a model.'),
         ] = None,
+        include_nda: Annotated[
+            bool,
+            typer.Option("--include-nda", help="Include NDA-isolated roots (local CLI only)."),
+        ] = False,
         json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print JSON.")] = True,
     ) -> None:
         """The assets nearest to a text by vector. Needs `dkb embed` first; never downloads a model."""
@@ -548,7 +555,7 @@ def register(app: typer.Typer) -> None:
             spec = encoder or cfg.models.vector_encoder or "hashing"
             prov = cfg.models.onnx_provider
             enc = encoder_from(spec, provider=prov) if prov else encoder_from(spec)
-            found = nearest(session.store(), enc, query, k)
+            found = nearest(session.store(), enc, query, k, exclude_nda=not include_nda)
         except (RuntimeError, OSError) as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=1) from exc
@@ -704,8 +711,16 @@ def register(app: typer.Typer) -> None:
             if (gamma_re is None) != (gamma_im is None):
                 raise ValueError("--gamma-re and --gamma-im must be supplied together")
             gamma_target = (gamma_re, gamma_im) if (gamma_re is not None and gamma_im is not None) else None
+            has_mask_or_smith = any(
+                val is not None
+                for val in (f_min, f_max, s11_max, s21_min, s21_max, reactance_sign, gamma_re, gamma_im, gamma_radius)
+            )
             if has_feature_flags and curve_file is not None:
                 raise ValueError("cannot combine --curve-file with derived waveform feature flags")
+            if has_feature_flags and has_mask_or_smith:
+                raise ValueError("cannot combine mask/Smith flags with derived waveform feature flags")
+            if curve_file is not None and has_mask_or_smith:
+                raise ValueError("cannot combine --curve-file with mask/Smith flags")
             store = session.store()
             if has_feature_flags:
                 result = search_waveforms_by_features(
@@ -828,6 +843,9 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Score a YAML retrieval evaluation set, or diff two saved JSON reports."""
         if diff is not None:
+            if set_file is not None:
+                typer.secho("cannot combine --diff with --set", err=True)
+                raise typer.Exit(code=2)
             from ..eval import diff_reports
             from ..textutil import read_text_auto
 

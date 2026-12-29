@@ -103,8 +103,8 @@ def load_structured(path: Path) -> tuple[Any, str | None]:
                 return None, deep
             return yaml.safe_load(text), None
         if ext == ".toml":
-            with open(path, "rb") as handle:
-                return tomllib.load(handle), None
+            text = _decode_bytes(path.read_bytes())
+            return tomllib.loads(text), None
     except (OSError, ValueError, RecursionError, yaml.YAMLError, tomllib.TOMLDecodeError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
     return None, f"unsupported extension: {ext}"

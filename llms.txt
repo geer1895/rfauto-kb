@@ -24,7 +24,7 @@
 - `dkb --home <lib> prior wilkinson_power_divider --format schematic-seed --json`
 - `dkb --home <lib> transfer-prior wilkinson_power_divider --band 5.7 5.9 --json`
 - `dkb --home <lib> import-rfpack bundle.rfpack.zip --json`
-- `dkb --home <lib> wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --min-coverage 0.8 [--scale-invariant] [--reactance-sign inductive|capacitive] [--phase-imb-max DEG] [--rli-max DB] [--rlo-max DB] [--excess-il-max DB] [--iso-max DB] --json`
+- `dkb --home <lib> wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --min-coverage 0.8 [--scale-invariant] [--reactance-sign inductive|capacitive] --json` (or derived features: `dkb --home <lib> wave-search [--phase-imb-max DEG] [--rli-max DB] [--rlo-max DB] [--excess-il-max DB] [--iso-max DB] --json`)
 - `dkb --home <lib> compare-curves A.s5p B.s5p [--port-map 5:1,2,3,4] [--suggest-rules] --json` (MCP: `dkb_compare_curves` with `port_map`, unbounded `! Port[k]` parsing, and automatic multi-port divider/coupler role detection)
 - `dkb --home <lib> analyze list --json` (6 built-in `design_kb.analyzers` plugins: `datasheet_compare`, `dimensionless`, `failure_radar`, `fidelity_bias`, `plot_digitizer`, `worked_case`)
 - `dkb --home <lib> analyze run fidelity_bias --template wilkinson_power_divider --json`

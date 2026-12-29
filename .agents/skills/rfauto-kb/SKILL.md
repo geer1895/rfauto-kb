@@ -7,7 +7,7 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 
 ## Core Rules
 
-1. **Source checkout only**: install from a GitHub source checkout (`pip install -e .`), never from PyPI (2 core runtime deps: `typer>=0.12`, `pyyaml>=6.0`).
+1. **GitHub-only install (no PyPI)**: install from a GitHub source checkout (`pip install -e .`) or Release wheel/sdist, never from PyPI (2 core runtime deps: `typer>=0.12`, `pyyaml>=6.0`).
 2. **Always quote provenance**: cite `asset_id` and source `root:rel_path`. Verify quotes with `dkb_verify_citations` before concluding.
 3. **Never fabricate physics**: treat `derived=True` / `not_a_solver_result=True` outputs as empirical hints to verify with a solver.
 4. **Fail-closed NDA isolation**: all 29 MCP tools, all 6 `design_kb.analyzers` plugins, all MCP resources, citations verification, `library_coverage`, `dkb_scan`, `/api/antenna-patterns`, `/api/perf-stats`, `RfAutoKbHook._handle_pre_solve`, graph walks, exports, priors, Pareto, diagnose, and convergence strictly exclude NDA roots.
@@ -52,7 +52,7 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> prior <template> --json`
 - `dkb --home <lib> transfer-prior <template> --band LO HI [--substrate SUB] --json`
 - `dkb --home <lib> read <root> <rel_path> [--force] [--allow-aedt] --json`
-- `dkb --home <lib> wave-search --f-min F1 --f-max F2 [--s11-max DB] [--scale-invariant] [--phase-imb-max DEG] [--rli-max DB] [--rlo-max DB] [--excess-il-max DB] [--iso-max DB] --json`
+- `dkb --home <lib> wave-search --f-min F1 --f-max F2 [--s11-max DB] [--scale-invariant] --json` (or feature filters: `dkb --home <lib> wave-search [--phase-imb-max DEG] [--rli-max DB] [--rlo-max DB] [--excess-il-max DB] [--iso-max DB] --json`)
 - `dkb --home <lib> wave-features <asset_id> --json`
 - `dkb --home <lib> compare-curves <file_a> <file_b> [--port-map SPEC] [--suggest-rules] --json`
 - `dkb --home <lib> graph explain <src_id> <dst_id> --json`
@@ -63,7 +63,7 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> export-rfpack <asset_id> --out <out.rfpack.zip> --json`
 - `dkb --home <lib> hygiene-audit [--check-physics] [--quarantine] --json`
 - `dkb --home <lib> dedup report --json` / `dkb --home <lib> dedup mark --json`
-- `dkb --home <lib> eval --set eval.yaml [--diff BASE.json CURR.json] --json`
+- `dkb --home <lib> eval --set eval.yaml --json` / `dkb --home <lib> eval --diff BASE.json CURR.json --json`
 - `dkb --home <lib> features list` (9 built-in flags)
 - `dkb --home <lib> analyze list --json` / `dkb --home <lib> analyze run <id> --json` (6 built-in `design_kb.analyzers` plugins)
 - `dkb --home <lib> mcp` (compact 7-tool surface; `--profile full` for all 29 tools)

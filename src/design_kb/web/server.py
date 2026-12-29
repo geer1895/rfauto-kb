@@ -1,4 +1,4 @@
-"""Read-only local loopback HTTP server for the Loop Bench 0.12.0 web workbench."""
+"""Read-only local loopback HTTP server for the Loop Bench 0.15.1 web workbench."""
 
 from __future__ import annotations
 
@@ -72,7 +72,6 @@ _STATIC_ALLOWLIST: frozenset[str] = frozenset({
     "guide.js",
     "viz.js",
     "view_search.js",
-    "view_case.js",
     "view_design.js",
     "view_charts.js",
     "view_graph.js",
@@ -1101,8 +1100,7 @@ def build_app(
 
     def _is_empty() -> bool:
         with lock:
-            row = store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()
-            return int(row[0]) == 0 if row else True
+            return int(store.status(exclude_nda=True).get("assets") or 0) == 0
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -1203,8 +1201,7 @@ def build_app(
 
             if path == "/api/demo-status":
                 with lock:
-                    row = store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()
-                    n_assets = int(row[0]) if row else 0
+                    n_assets = int(store.status(exclude_nda=True).get("assets") or 0)
                     tpls = _known_templates(store)
                 is_empty = n_assets == 0
                 self._send_json(
@@ -1226,8 +1223,8 @@ def build_app(
                 is_empty = int(data.get("assets") or 0) == 0
                 data["demo_fallback"] = False
                 data["empty"] = is_empty
-                data["ui_version"] = "8.0"
-                data["workbench"] = "Loop Bench v8.0"
+                data["ui_version"] = "0.15.1"
+                data["workbench"] = "Loop Bench 0.15.1"
                 data["models"] = {
                     "vector_encoder": config.models.vector_encoder,
                     "reranker": config.models.reranker,
@@ -1298,6 +1295,7 @@ def build_app(
                                 encoder=enc,
                                 reranker=rr,
                                 expand=use_expand,
+                                extra_synonyms=extra,
                             )
                             norm_hits: list[dict[str, Any]] = []
                             for raw_hit in res.get("hits") or []:

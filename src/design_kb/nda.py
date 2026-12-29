@@ -6,11 +6,12 @@ silently returning an empty set and weakening NDA isolation.
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import socket
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .store import Store
@@ -23,6 +24,7 @@ _GLOBALROOT_RE = re.compile(r"^[\\/]{2}[?.][\\/]+globalroot(?:[\\/]|$)", re.IGNO
 _FILE_URI_RE = re.compile(r"^file:", re.IGNORECASE)
 
 
+@functools.lru_cache(maxsize=1)
 def _local_hostnames() -> frozenset[str]:
     names = {"localhost", "127.0.0.1", "::1", "[::1]"}
     comp = os.environ.get("COMPUTERNAME", "").strip().lower()
@@ -50,9 +52,13 @@ def reject_file_uri(raw: str | Path) -> None:
 
 def _strip_win_extended_prefix(text: str) -> str:
     """Normalize Windows device/extended-length/local-admin-share UNC paths and reject GLOBALROOT."""
+    if not text.startswith(("\\\\", "//")):
+        return text
     cur = text
-    local_hosts = _local_hostnames()
+    local_hosts: frozenset[str] | None = None
     for _ in range(4):
+        if not cur.startswith(("\\\\", "//")):
+            break
         if _GLOBALROOT_RE.match(cur):
             raise ValueError("GLOBALROOT device paths are not allowed")
         low = cur.lower()
@@ -64,6 +70,8 @@ def _strip_win_extended_prefix(text: str) -> str:
             continue
         unc_m = _UNC_ADMIN_SHARE_RE.match(cur)
         if unc_m:
+            if local_hosts is None:
+                local_hosts = _local_hostnames()
             host = unc_m.group(1).strip().lower()
             if host in local_hosts:
                 drive = unc_m.group(2).upper() + ":"
@@ -166,12 +174,61 @@ def nda_note_ids(store: Store, nda_blocked: set[str] | None = None) -> set[str]:
 
 
 def nda_root_names(store: Store) -> set[str]:
-    """Return all root names marked ``nda = 1`` (fail-closed)."""
+    """Return all root names marked ``nda = 1`` in SQLite (fail-closed)."""
     rows = store.conn.execute("SELECT name FROM roots WHERE nda = 1").fetchall()
     return {str(row[0]) for row in rows if row and row[0]}
 
 
+def _load_config_for_nda(store: Store, config: Any | None) -> Any | None:
+    """Return ``config`` or load ``dkb.toml`` next to ``store.db_path`` (fail-closed)."""
+    if config is not None:
+        return config
+    raw_db = getattr(store, "db_path", None) or getattr(store, "path", None)
+    if not raw_db or str(raw_db) == ":memory:":
+        return None
+    db_path = Path(raw_db)
+    cfg_path = db_path.parent / "dkb.toml"
+    if not cfg_path.is_file():
+        return None
+    from .config import LibraryConfig
+
+    return LibraryConfig.load(db_path.parent)
+
+
+def all_nda_root_names(store: Store, config: Any | None = None) -> set[str]:
+    """Union SQLite ``roots.nda = 1`` names with ``dkb.toml`` ``nda = true`` names."""
+    names = nda_root_names(store)
+    cfg = _load_config_for_nda(store, config)
+    if cfg is not None:
+        for r in getattr(cfg, "roots", ()):
+            if getattr(r, "nda", False) and getattr(r, "name", None):
+                names.add(str(r.name))
+    return names
+
+
+def all_nda_root_paths(store: Store, config: Any | None = None) -> set[str]:
+    """Union normalized canonical paths of NDA roots from SQLite and ``dkb.toml``."""
+    names = all_nda_root_names(store, config=config)
+    paths: set[str] = set()
+    rows = store.conn.execute("SELECT name, path, nda FROM roots").fetchall()
+    for row in rows:
+        r_name = str(row[0] or "")
+        r_path = str(row[1] or "").strip()
+        if (bool(row[2]) or r_name in names) and r_path and not r_path.startswith("virtual://"):
+            paths.add(normalize_fs_path(r_path))
+    cfg = _load_config_for_nda(store, config)
+    if cfg is not None:
+        for r in getattr(cfg, "roots", ()):
+            r_name = str(getattr(r, "name", "") or "")
+            r_path = str(getattr(r, "path", "") or "").strip()
+            if (getattr(r, "nda", False) or r_name in names) and r_path:
+                paths.add(normalize_fs_path(r_path))
+    return paths
+
+
 __all__ = [
+    "all_nda_root_names",
+    "all_nda_root_paths",
     "is_path_under",
     "nda_asset_ids",
     "nda_file_ids",

@@ -564,14 +564,22 @@ def _match_rules_for_symptoms(
     symptoms: list[str],
     *,
     limit: int = 5,
+    exclude_nda: bool = True,
 ) -> list[dict[str, Any]]:
     if not symptoms:
         return []
+    blocked: set[str] = set()
+    if exclude_nda:
+        from .nda import nda_asset_ids
+
+        blocked = nda_asset_ids(store)
     rows = store.conn.execute(
         "SELECT asset_id, title, locator, text FROM assets WHERE kind = 'rule'"
     ).fetchall()
     scored: list[tuple[int, str, dict[str, Any]]] = []
     for row in rows:
+        if str(row["asset_id"]) in blocked:
+            continue
         haystack = f"{row['title'] or ''} {row['text'] or ''}".lower()
         matched_symptoms: list[str] = []
         hit_count = 0

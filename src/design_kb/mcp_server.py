@@ -429,9 +429,9 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
         try:
             # Use a dedicated SQLite connection so heavy file I/O does not hold the server lock.
             local_store = Store.open(db_path, threaded=False)
-            from .nda import nda_root_names
+            from .nda import all_nda_root_names
 
-            if root in nda_root_names(local_store):
+            if root in all_nda_root_names(local_store, config=config):
                 return {"ok": False, "error": f"root is NDA-restricted: {root}", "root": root, "rel_path": rel_path}
             result = read_single_file(
                 local_store,
@@ -523,9 +523,23 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             "gd_ripple_max_ns": gd_ripple_max_ns,
         }
         has_feature_filters = any(val is not None for val in feature_filters.values())
+        has_mask_or_smith = any(
+            val is not None
+            for val in (f_min_ghz, f_max_ghz, s11_max_db, s21_min_db, s21_max_db, reactance_sign, gamma_target, gamma_radius)
+        )
         with lock:
             try:
-                if has_feature_filters and not query_freqs_hz:
+                if has_feature_filters and query_freqs_hz:
+                    raise ValueError("cannot combine query_freqs_hz with derived waveform feature filters")
+                if has_feature_filters and has_mask_or_smith:
+                    raise ValueError("cannot combine mask/Smith parameters with derived waveform feature filters")
+                if query_freqs_hz and has_mask_or_smith:
+                    raise ValueError("cannot combine query_freqs_hz with mask/Smith parameters")
+                if phase_aware:
+                    raise ValueError(
+                        "phase_aware=True requires phase data (s11_phase_rad/query_path), which is not supported by dkb_wave_search; use CLI `dkb wave-search --curve-file ... --phase-aware`"
+                    )
+                if has_feature_filters:
                     res = search_waveforms_by_features(
                         store,
                         **feature_filters,
@@ -988,22 +1002,23 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                 return note
 
         def _allowed_roots() -> list[Path]:
-            from .nda import nda_root_names, normalize_fs_path, resolve_clean_path
+            from .nda import (
+                all_nda_root_names,
+                all_nda_root_paths,
+                normalize_fs_path,
+                resolve_clean_path,
+            )
 
-            nda_names = nda_root_names(store)
-            nda_paths: set[str] = set()
-            for r in store.list_roots():
-                raw_p = str(r["path"] or "").strip()
-                if r["name"] in nda_names and raw_p:
-                    nda_paths.add(normalize_fs_path(raw_p))
+            nda_names = all_nda_root_names(store, config=config)
+            nda_paths = all_nda_root_paths(store, config=config)
             roots: list[Path] = []
             seen: set[str] = set()
             for raw_dir in (
-                *(r.path for r in config.roots if r.name not in nda_names),
+                *(r.path for r in config.roots if not r.nda and r.name not in nda_names),
                 *(r["path"] for r in store.list_roots() if r["name"] not in nda_names),
             ):
                 raw_s = str(raw_dir or "").strip()
-                if not raw_s:
+                if not raw_s or raw_s.startswith("virtual://"):
                     continue
                 resolved = resolve_clean_path(raw_s)
                 key = normalize_fs_path(resolved)
@@ -1013,15 +1028,12 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
             return roots
 
         def _assert_under_roots(candidate: Path, allowed: list[Path]) -> Path:
-            from .nda import is_path_under, nda_root_names, resolve_clean_path
+            from .nda import all_nda_root_paths, is_path_under, resolve_clean_path
 
             resolved = resolve_clean_path(candidate)
-            nda_names = nda_root_names(store)
-            for r in store.list_roots():
-                raw_p = str(r["path"] or "").strip()
-                if r["name"] in nda_names and raw_p:
-                    if is_path_under(resolved, raw_p):
-                        raise ValueError(f"curve path is outside registered roots: {candidate}")
+            for nda_p in all_nda_root_paths(store, config=config):
+                if is_path_under(resolved, nda_p):
+                    raise ValueError(f"curve path is outside registered roots: {candidate}")
             for root_dir in allowed:
                 if is_path_under(resolved, root_dir):
                     return resolved
@@ -1268,7 +1280,7 @@ def build_server(home: str | Path | None = None, *, profile: str = "compact") ->
                     return _apply_budget({"ok": True, "analyzer_id": aid, **res}, max_tokens)
                 except OSError:
                     return {"ok": False, "analyzer_id": aid, "error": "analyzer file I/O failed"}
-                except (ValueError, KeyError, RuntimeError) as exc:
+                except (ValueError, KeyError, RuntimeError, TypeError) as exc:
                     return {"ok": False, "analyzer_id": aid, "error": str(exc)}
 
 
@@ -1294,6 +1306,7 @@ def client_config(
     transport: str = "stdio",
     port: int = 8765,
     profile: str = "compact",
+    host: str = "127.0.0.1",
 ) -> dict[str, Any]:
     """A ready-made client registration for this library."""
     entry: dict[str, Any] = {"command": "dkb", "args": ["mcp"]}
@@ -1302,7 +1315,8 @@ def client_config(
     if profile != "compact":
         entry["args"] += ["--profile", profile]
     if transport == "http":
-        entry = {"url": f"http://127.0.0.1:{port}/mcp"}
+        fmt_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        entry = {"url": f"http://{fmt_host}:{port}/mcp"}
     return {"mcpServers": {"design-kb": entry}}
 
 
@@ -1318,7 +1332,7 @@ def main(argv: list[str] | None = None) -> None:
                         help="Print a client registration snippet and exit.")
     args = parser.parse_args(argv)
     if args.print_config:
-        print(json.dumps(client_config(args.home, args.transport, args.port, args.profile), indent=2))
+        print(json.dumps(client_config(args.home, args.transport, args.port, args.profile, host=args.host), indent=2))
         return
     server = build_server(args.home, profile=args.profile)
     if args.transport == "http":

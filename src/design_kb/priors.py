@@ -742,6 +742,7 @@ def build_survey_and_schematic_seed(
     er: float | None = None,
     h_mm: float | None = None,
     top_k: int = 10,
+    fidelity: str | None = None,
     allow_fake: bool = False,
 ) -> dict[str, Any]:
     """Assemble a provenance-cited paper-survey & schematic seed bundle (no solver calls).
@@ -758,6 +759,7 @@ def build_survey_and_schematic_seed(
     spec = build_prior_spec(
         store,
         template_family,
+        fidelity=fidelity,
         band_ghz=band_ghz,
         f0_ghz=f0_ghz,
         substrate=substrate,

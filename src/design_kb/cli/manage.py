@@ -1030,13 +1030,20 @@ def dedup_report_cmd(
     from ..dedup import find_duplicates, report_text, report_to_dict
 
     session: Session = ctx.obj
-    agree, short = _dedup_settings(session, similarity, min_chars)
-    store = session.store()
-    found = find_duplicates(store, similarity=agree, min_chars=short, kinds=kind or None)
-    if json_output:
-        _emit(report_to_dict(found), True)
-    else:
-        typer.echo(report_text(found, store, limit=limit))
+    try:
+        agree, short = _dedup_settings(session, similarity, min_chars)
+        store = session.store()
+        found = find_duplicates(store, similarity=agree, min_chars=short, kinds=kind or None)
+        if json_output:
+            data = report_to_dict(found)
+            if isinstance(data.get("clusters"), list):
+                data["clusters"] = data["clusters"][:limit]
+            _emit(data, True)
+        else:
+            typer.echo(report_text(found, store, limit=limit))
+    finally:
+        if hasattr(session, "close"):
+            session.close()
 
 
 @dedup_app.command("mark")
@@ -1075,11 +1082,15 @@ def dedup_mark_cmd(
     from ..graph import index_duplicates
 
     session: Session = ctx.obj
-    agree, short = _dedup_settings(session, similarity, min_chars)
-    store = session.store()
-    found = find_duplicates(store, similarity=agree, min_chars=short, kinds=kind or None)
-    written = mark_duplicates(store, found)
-    written["relations"] = index_duplicates(store)
+    try:
+        agree, short = _dedup_settings(session, similarity, min_chars)
+        store = session.store()
+        found = find_duplicates(store, similarity=agree, min_chars=short, kinds=kind or None)
+        written = mark_duplicates(store, found)
+        written["relations"] = index_duplicates(store)
+    finally:
+        if hasattr(session, "close"):
+            session.close()
     if json_output:
         _emit(
             {

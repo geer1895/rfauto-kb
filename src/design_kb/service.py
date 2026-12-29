@@ -1218,6 +1218,7 @@ def federated_search_assets(
     encoder: Any = None,
     reranker: Any = None,
     expand: bool = True,
+    extra_synonyms: Any = (),
 ) -> dict[str, Any]:
     """Run read-only federated search across the primary library and attached libraries."""
     from .federation import federated_search
@@ -1233,6 +1234,7 @@ def federated_search_assets(
         encoder=encoder,
         reranker=reranker,
         expand=expand,
+        extra_synonyms=extra_synonyms,
     )
     return {"ok": True, **res}
 

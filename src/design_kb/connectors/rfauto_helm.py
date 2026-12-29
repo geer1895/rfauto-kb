@@ -746,6 +746,29 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         *summary["present_files"],
     ]
     _promote_rfpack_metrics(extracted_files, fields, text_parts)
+    if touchstone_rel and integrity_status != "mismatch":
+        try:
+            ts_info = zf.getinfo(touchstone_rel)
+            if ts_info.file_size <= 64 * 1024 * 1024:
+                from ..family_exchange import _parse_embedded_touchstone_bytes
+
+                ts_parsed = _parse_embedded_touchstone_bytes(zf.read(ts_info), touchstone_rel)
+                if ts_parsed is not None:
+                    fields["n_ports"] = ts_parsed["n_ports"]
+                    fields["f_min_hz"] = min(ts_parsed["freqs_hz"])
+                    fields["f_max_hz"] = max(ts_parsed["freqs_hz"])
+                    if ts_parsed.get("s11_db"):
+                        fin11 = [v for v in ts_parsed["s11_db"] if math.isfinite(v)]
+                        if fin11:
+                            fields.setdefault("s11_min_db", round(min(fin11), 4))
+                            fields.setdefault("s11_max_db", round(max(fin11), 4))
+                    if ts_parsed.get("s21_db"):
+                        fin21 = [v for v in ts_parsed["s21_db"] if math.isfinite(v)]
+                        if fin21:
+                            fields.setdefault("s21_max_db", round(max(fin21), 4))
+                            fields.setdefault("s21_min_db", round(min(fin21), 4))
+        except (KeyError, ValueError, OSError):
+            pass
     if fields.get("f0_ghz") is not None:
         text_parts.append(f"f0_ghz {fields['f0_ghz']:g}")
     bundle_draft = AssetDraft(

@@ -93,6 +93,7 @@ def register(app: typer.Typer) -> None:
                     f0_ghz=f0,
                     substrate=substrate,
                     top_k=top,
+                    fidelity=fidelity,
                     allow_fake=allow_fake,
                 )
             elif fmt.strip().lower() == "pack":
@@ -598,12 +599,18 @@ def register(app: typer.Typer) -> None:
         from ..family_exchange import build_solver_hints
 
         session: Session = ctx.obj
-        hints = build_solver_hints(session.store(), template, limit=limit)
-        if out is not None:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps(hints, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        try:
+            hints = build_solver_hints(session.store(), template, limit=limit)
+            if out is not None:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(json.dumps(hints, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        except (ValueError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
         if json_output or out is None:
-            _emit(hints, True if json_output else False)
+            _emit(hints, True)
         else:
             typer.echo(f"solver-hints written to {out}")
 
@@ -619,12 +626,18 @@ def register(app: typer.Typer) -> None:
         from ..family_exchange import build_spec_targets
 
         session: Session = ctx.obj
-        targets = build_spec_targets(session.store(), template, limit=limit)
-        if out is not None:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps(targets, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        try:
+            targets = build_spec_targets(session.store(), template, limit=limit)
+            if out is not None:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(json.dumps(targets, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        except (ValueError, OSError) as exc:
+            typer.secho(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        finally:
+            session.close()
         if json_output or out is None:
-            _emit(targets, True if json_output else False)
+            _emit(targets, True)
         else:
             typer.echo(f"spec-targets written to {out}")
 

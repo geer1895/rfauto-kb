@@ -6,7 +6,7 @@
 
 `rfauto-kb` (Python package `design-kb`, CLI `dkb`) is a local, offline library for RF and microwave project files. It takes scattered folders—S-parameter sweeps (`.sNp` / `.ts`), static `.aedt` files, KiCad / Gerber / Excellon / IPC-2581 / ODB++ fabrication data, two-column IEEE PDFs, part datasheets, and `.rfpack.zip` solver bundles—and indexes them into a single SQLite file where every search hit points back to the exact source file and section.
 
-It keeps core dependencies strictly to `typer` and `pyyaml` (`51` top-level `*.py` / `49` non-dunder modules, `101` total `.py` files, no LLM required), locks source folders read-only using Python audit hooks, keeps NDA-marked folders out of shared surfaces by default via standalone `design_kb.nda`, and includes fast scanning (`dkb scan --fast`), a local bilingual web UI (zero hardcoded fake demo data), and progressive MCP tools (`7` compact / `29` full).
+It keeps core dependencies strictly to `typer` and `pyyaml` (`51` top-level `*.py` / `49` non-dunder modules, `110` total `.py` files, no LLM required), locks source folders read-only using Python audit hooks, keeps NDA-marked folders out of shared surfaces by default via standalone `design_kb.nda`, and includes fast scanning (`dkb scan --fast`), a local bilingual web UI (zero hardcoded fake demo data), and progressive MCP tools (`7` compact / `29` full).
 
 <p align="center">
   <picture>
@@ -116,8 +116,8 @@ When an archive contains an exact duplicate of an already-indexed standalone fil
 
 | Metric | Measured Result | Notes |
 | :--- | :--- | :--- |
-| Footprint & structure | **`2` core deps**, **`51` top-level `*.py` / `49` non-dunder (`101` total `.py`)**, `SCHEMA_VERSION = 17` | Core requires only `typer` and `pyyaml` |
-| MCP tool count parity | **`compact 7` / `full 28 == 28 == 28`** | Server, docs, and tests stay in lockstep |
+| Footprint & structure | **`2` core deps**, **`51` top-level `*.py` / `49` non-dunder (`110` total `.py`)**, `SCHEMA_VERSION = 17` | Core requires only `typer` and `pyyaml` |
+| MCP tool count parity | **`compact 7` / `full 29 == 29 == 29`** | Server, docs, and tests stay in lockstep |
 | Retrieval & abstention | **`nDCG@10 = 1.0`**, **`abstention = 1.0`** | Zero made-up hits on unanswerable queries |
 | Multi-format folder eval | **`Recall@5 >= 0.95`**, **`MRR@5 >= 0.88`** | `0` out-of-band noise, `0` NDA leaks |
 | Gerber arc extrema test | **`200/200`** random quarter-circle arcs | Handles 4 candidate centers & degenerate arcs |
@@ -152,6 +152,6 @@ When an archive contains an exact duplicate of an already-indexed standalone fil
 
 - **Status — Feature-Complete (`v0.15.1`, Maintenance Mode)**: day-to-day offline search, curve matching, fabrication file indexing, pluggable `design_kb.analyzers` memory analyzers, and fail-closed NDA isolation are mature, de-hyped, and stable. No further major features are planned; future updates will cover bug fixes and format compatibility.
 - **Honest PDF limit**: pure rule-based PDF parsing (`pdfplumber` + thin-line/caption heuristics) works well on clean native vector tables, but does not reliably parse scanned PDFs, screenshots, or complex merged cells. For heavy scanned literature tables, enable the optional `docling` backend already wired into the repo.
-- **Not a simulator or physics judge**: `rfauto-kb` never solves EM fields and never issues pass/fail physics verdicts (`is_health_verdict=False` on `sparam-hygiene`). Use `rfauto-contract` for passivity, reciprocity, and spec checks.
+- **Not a simulator or physics judge**: `rfauto-kb` never solves EM fields and never issues pass/fail physics verdicts (`is_health_verdict=False` on `hygiene-audit`). Use `rfauto-contract` for passivity, reciprocity, and spec checks.
 - **Offline by default**: no cloud uploads, no runtime weight downloads, no reverse `import rfauto`, and read-only `?mode=ro` mounting when used as a plugin.
 - **More docs**: [`architecture.md`](architecture.md) · [`search.md`](search.md) · [`connectors.md`](connectors.md) · [`privacy.md`](privacy.md) · [`mcp.md`](mcp.md).

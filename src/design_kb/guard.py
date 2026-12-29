@@ -24,6 +24,8 @@ import sys
 import threading
 from typing import Any
 
+from .nda import _GLOBALROOT_RE, _strip_win_extended_prefix
+
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _WRITE_MODES = frozenset("wax+")
 # Events naming the thing being changed: (path argument, dir_fd argument).
@@ -167,11 +169,20 @@ def _norm(path: Any) -> str | None:
         path = path.decode("utf-8", "replace")
     if not isinstance(path, str) or not path:
         return None  # a file descriptor or something exotic
-    return os.path.normcase(os.path.realpath(path))
+    if _GLOBALROOT_RE.match(path):
+        return "__GLOBALROOT_BLOCKED__"
+    stripped = _strip_win_extended_prefix(path)
+    resolved = os.path.realpath(stripped)
+    if _GLOBALROOT_RE.match(resolved):
+        return "__GLOBALROOT_BLOCKED__"
+    resolved = _strip_win_extended_prefix(resolved)
+    return os.path.normcase(os.path.normpath(resolved))
 
 
 def _is_under(norm: str, root: str) -> bool:
     """True when ``norm`` is ``root`` itself or inside ``root`` (handles drive/POSIX roots)."""
+    if norm == "__GLOBALROOT_BLOCKED__":
+        return True
     if norm == root:
         return True
     try:

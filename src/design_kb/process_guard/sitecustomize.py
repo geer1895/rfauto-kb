@@ -17,6 +17,8 @@ already being loaded, because it runs before the application starts.
 
 import errno
 import os
+import re
+import socket
 import sys
 
 _PROTECTED = []
@@ -25,6 +27,63 @@ _LOG = os.environ.get("DKB_GUARD_LOG") or None
 _STOPPED = []
 _HOOK_INSTALLED = False
 _IN_LOG = False
+_UNC_ADMIN_SHARE_RE = re.compile(
+    r"^[\\/]{2}([^\\/]+)[\\/]+([A-Za-z])\$(?:[\\/]+(.*))?$",
+    re.IGNORECASE,
+)
+_GLOBALROOT_RE = re.compile(r"^[\\/]{2}[?.][\\/]+globalroot(?:[\\/]|$)", re.IGNORECASE)
+
+
+_LOCAL_HOSTS = None
+
+
+def _local_hostnames():
+    global _LOCAL_HOSTS
+    if _LOCAL_HOSTS is not None:
+        return _LOCAL_HOSTS
+    names = {"localhost", "127.0.0.1", "::1", "[::1]"}
+    comp = os.environ.get("COMPUTERNAME", "").strip().lower()
+    if comp:
+        names.add(comp)
+    try:
+        host = socket.gethostname().strip().lower()
+        if host:
+            names.add(host)
+            names.add(host.split(".", 1)[0])
+    except OSError:
+        pass
+    _LOCAL_HOSTS = names
+    return names
+
+
+def _strip_win_prefix(text):
+    if not text.startswith(("\\\\", "//")):
+        return text
+    cur = text
+    hosts = None
+    for _ in range(4):
+        if not cur.startswith(("\\\\", "//")):
+            break
+        if _GLOBALROOT_RE.match(cur):
+            return cur
+        low = cur.lower()
+        if low.startswith(("\\\\?\\unc\\", "//?/unc/", "\\\\.\\unc\\", "//./unc/")):
+            cur = "\\\\" + cur[8:].replace("/", "\\")
+            continue
+        if cur.startswith(("\\\\?\\", "//?/", "\\\\.\\", "//./")):
+            cur = cur[4:]
+            continue
+        m = _UNC_ADMIN_SHARE_RE.match(cur)
+        if m:
+            if hosts is None:
+                hosts = _local_hostnames()
+            if m.group(1).strip().lower() in hosts:
+                drive = m.group(2).upper() + ":"
+                tail = (m.group(3) or "").replace("/", "\\")
+                cur = f"{drive}\\{tail}" if tail else f"{drive}\\"
+                continue
+        break
+    return cur
 
 
 def _split(name):
@@ -38,10 +97,19 @@ def _norm(path):
         path = path.decode("utf-8", "replace")
     if not isinstance(path, str) or not path:
         return None
-    return os.path.normcase(os.path.realpath(path))
+    if _GLOBALROOT_RE.match(path):
+        return "__GLOBALROOT_BLOCKED__"
+    stripped = _strip_win_prefix(path)
+    resolved = os.path.realpath(stripped)
+    if _GLOBALROOT_RE.match(resolved):
+        return "__GLOBALROOT_BLOCKED__"
+    resolved = _strip_win_prefix(resolved)
+    return os.path.normcase(os.path.normpath(resolved))
 
 
 def _is_under(norm, root):
+    if norm == "__GLOBALROOT_BLOCKED__":
+        return True
     if norm == root:
         return True
     try:

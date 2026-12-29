@@ -881,12 +881,19 @@ def analyze_library_convergence(
     from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
+    if nda_blocked:
+        blocked_ids = sorted(nda_blocked)
+        clauses = []
+        block_params: list[Any] = []
+        for start in range(0, len(blocked_ids), 400):
+            chunk = blocked_ids[start : start + 400]
+            marks = ",".join("?" * len(chunk))
+            clauses.append(f"a.asset_id NOT IN ({marks})")
+            block_params.extend(chunk)
+        sql = sql.replace("ORDER BY a.asset_id ", f"AND {' AND '.join(clauses)} ORDER BY a.asset_id ")
+        params.extend(block_params)
     params.append(max_rows)
-    rows = [
-        row
-        for row in store.conn.execute(sql, params).fetchall()
-        if str(row[0] or "") not in nda_blocked
-    ]
+    rows = store.conn.execute(sql, params).fetchall()
 
     records: list[dict[str, Any]] = []
     flag_counter: Counter[str] = Counter()

@@ -453,32 +453,41 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
                     df.setdefault("s11_max_db", round(max(fin11), 4))
 
     file_key = f"rfpack:{sha[:16]}"
+    rel_key = f"{sha[:12]}/{target.name}"
     now = datetime.now(UTC).isoformat()
     store.conn.execute(
         "INSERT OR IGNORE INTO roots (id, name, path, nda, options_json, added_at) VALUES (?, ?, ?, 0, '{}', ?)",
         ("__rfpack__", "__rfpack__", "virtual://rfpack", now),
     )
     existing_row = store.conn.execute(
-        "SELECT file_id FROM files WHERE root_id = '__rfpack__' AND rel_path = ?",
-        (target.name,),
+        "SELECT file_id FROM files WHERE file_id = ?",
+        (file_key,),
     ).fetchone()
-    if existing_row is not None and str(existing_row[0]) != file_key:
-        store.forget_file(str(existing_row[0]))
-    store.conn.execute(
-        """
-        INSERT INTO files (
-            file_id, root_id, rel_path, name, ext, size, mtime_ns, content_sha256,
-            container, depth, connector_id, connector_version, level, status, n_assets,
-            scanned_at, extracted_at
-        ) VALUES (?, '__rfpack__', ?, ?, 'zip', ?, 0, ?, NULL, 0, 'rfauto_helm', '1', 1, 'ok', ?, ?, ?)
-        ON CONFLICT(root_id, rel_path) DO UPDATE SET
-            content_sha256 = excluded.content_sha256,
-            size = excluded.size,
-            n_assets = excluded.n_assets,
-            extracted_at = excluded.extracted_at
-        """,
-        (file_key, target.name, target.name, len(raw), sha, len(drafts), now, now),
-    )
+    if existing_row is None:
+        store.conn.execute(
+            """
+            INSERT INTO files (
+                file_id, root_id, rel_path, name, ext, size, mtime_ns, content_sha256,
+                container, depth, connector_id, connector_version, level, status, n_assets,
+                scanned_at, extracted_at
+            ) VALUES (?, '__rfpack__', ?, ?, 'zip', ?, 0, ?, NULL, 0, 'rfauto_helm', '1', 1, 'ok', ?, ?, ?)
+            """,
+            (file_key, rel_key, target.name, len(raw), sha, len(drafts), now, now),
+        )
+    else:
+        store.conn.execute(
+            """
+            UPDATE files SET
+                rel_path = ?,
+                name = ?,
+                content_sha256 = ?,
+                size = ?,
+                n_assets = ?,
+                extracted_at = ?
+            WHERE file_id = ?
+            """,
+            (rel_key, target.name, sha, len(raw), len(drafts), now, file_key),
+        )
     asset_ids = store.replace_assets(
         file_key,
         drafts,

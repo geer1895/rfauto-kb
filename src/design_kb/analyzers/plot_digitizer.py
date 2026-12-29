@@ -55,14 +55,12 @@ _BEZIER_STEPS = 8
 
 
 def _reject_nda_path(store: Store, candidate: str | Path) -> None:
-    """Fail closed if ``candidate`` resolves inside any root marked ``nda = 1``."""
+    """Fail closed if ``candidate`` resolves inside any NDA-isolated root (SQLite or dkb.toml)."""
+    from ..nda import all_nda_root_paths
+
     resolved = resolve_clean_path(candidate)
-    rows = store.conn.execute("SELECT path FROM roots WHERE nda = 1").fetchall()
-    for row in rows:
-        root_raw = str(row[0] or "").strip()
-        if not root_raw:
-            continue
-        if is_path_under(resolved, root_raw):
+    for root_norm in all_nda_root_paths(store):
+        if is_path_under(resolved, root_norm):
             raise ValueError("path is inside an NDA-isolated root and cannot be read")
 
 

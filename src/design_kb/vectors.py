@@ -200,7 +200,7 @@ class OnnxEncoder:
         meta: dict[str, Any] = {}
         meta_path = folder / "dkb_encoder.json"
         if meta_path.is_file():
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
         self._np = np
         self.tokenizer = tokenizers.Tokenizer.from_file(str(tokenizer_path))
         self.session = onnxruntime.InferenceSession(
@@ -247,7 +247,7 @@ class OnnxEncoder:
         for cfg_rel in ("config.json", "onnx/config.json"):
             cfg = folder / cfg_rel
             if cfg.is_file():
-                data = json.loads(cfg.read_text(encoding="utf-8"))
+                data = json.loads(cfg.read_text(encoding="utf-8-sig"))
                 if isinstance(data.get("hidden_size"), int):
                     return int(data["hidden_size"])
         return len(self._encode_raw(["probe"])[0])
@@ -370,7 +370,7 @@ class OnnxReranker:
         meta: dict[str, Any] = {}
         meta_path = folder / "dkb_reranker.json"
         if meta_path.is_file():
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
         self._np = np
         self.name = str(meta.get("name") or f"onnx:{folder.name}")
         self.max_length = int(meta.get("max_length") or 256)
@@ -759,9 +759,24 @@ def vector_rank(
     return [(asset_id, round(sim, 4)) for asset_id, sim in scored[:k]]
 
 
-def similar(store: Store, encoder: Encoder, text: str, k: int = 10) -> list[dict[str, Any]]:
+def similar(
+    store: Store,
+    encoder: Encoder,
+    text: str,
+    k: int = 10,
+    *,
+    exclude_nda: bool = True,
+) -> list[dict[str, Any]]:
     """The assets whose vectors lie closest to the question's. Vectors are stored unit-length."""
-    ranked = vector_rank(store, encoder, text, k=k)
+    allowed_ids: set[str] | None = None
+    if exclude_nda:
+        from .nda import nda_asset_ids
+
+        blocked = nda_asset_ids(store)
+        if blocked:
+            rows = store.conn.execute("SELECT asset_id FROM assets").fetchall()
+            allowed_ids = {str(r[0]) for r in rows if r[0] and str(r[0]) not in blocked}
+    ranked = vector_rank(store, encoder, text, k=k, allowed_ids=allowed_ids)
     out = []
     for asset_id, closeness in ranked:
         asset = store.get_asset(asset_id)

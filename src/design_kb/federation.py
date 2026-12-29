@@ -221,6 +221,7 @@ def federated_search(
     encoder: Any = None,
     reranker: Any = None,
     expand: bool = True,
+    extra_synonyms: Any = (),
 ) -> dict[str, Any]:
     """Run read-only federated search across primary and attached libraries.
 
@@ -245,6 +246,7 @@ def federated_search(
         reranker=reranker,
         mode=mode,
         expand=expand,
+        extra_synonyms=extra_synonyms,
     )
     tagged_primary: list[dict[str, Any]] = []
     for hit in primary_hits:
@@ -260,7 +262,7 @@ def federated_search(
         "alias": "primary",
         "role": "primary",
         "available": True,
-        "allow_nda": True,
+        "allow_nda": not base_q.exclude_nda,
         "hit_count": len(tagged_primary),
         "total": primary_total,
         "error": None,

@@ -44,7 +44,7 @@ into a library of its own (the folder next to this one, named like it with
 - `rf/`: a two-port Touchstone file (`DB`), a complex `RI` Touchstone file
   (for Smith chart and waveform search), a SPICE netlist and a Verilog module.
 - `runs/`: a synthetic `wilkinson_power_divider` run folder with an `eval_point`
-  trajectory (for `case`, `accelerate` and `nearest-eval`).
+  trajectory (for `prior`, `find-design` and `convergence`).
 - `knowledge/`: a synthetic troubleshooting `rule` and `sensitivity_ranking`.
 - `cad/`: the same bracket as STEP, STL and DXF.
 - `board/`: a KiCad board with its Gerber and drill files.

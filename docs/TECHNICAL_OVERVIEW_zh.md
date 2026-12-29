@@ -6,7 +6,7 @@
 
 `rfauto-kb`（包名 `design-kb`，命令行 `dkb`）是一个装在你本机、完全离线的射频资料库工具。它专门帮你收拾那些散落在几十个文件夹里的历史工程——S 参数曲线（`.sNp` / `.ts`）、静态 `.aedt`、KiCad / Gerber / Excellon / IPC-2581 / ODB++ 制造文件、双栏 IEEE 论文 PDF、器件数据手册和 `.rfpack.zip` 求解包——整理进一个带出处页码的本地 SQLite 数据库，搜完直接告诉你答案来自哪个文件、哪一段。
 
-它只依赖 `typer` 和 `pyyaml` 两个基础包（`51` 个顶层 `*.py` / `49` 个非 dunder 模块，共 `101` 个 `.py` 文件，不装大模型也能跑），扫描时用系统审计钩子锁住源目录只读不写，通过独立 `design_kb.nda` 模块默认挡住保密（NDA）目录防止外泄，并附带 `dkb scan --fast` 极速扫描、诚实空库提示的本地网页界面和给 AI 助手用的 MCP 工具（默认 `7` / 完整 `29`）。
+它只依赖 `typer` 和 `pyyaml` 两个基础包（`51` 个顶层 `*.py` / `49` 个非 dunder 模块，共 `110` 个 `.py` 文件，不装大模型也能跑），扫描时用系统审计钩子锁住源目录只读不写，通过独立 `design_kb.nda` 模块默认挡住保密（NDA）目录防止外泄，并附带 `dkb scan --fast` 极速扫描、诚实空库提示的本地网页界面和给 AI 助手用的 MCP 工具（默认 `7` / 完整 `29`）。
 
 <p align="center">
   <picture>
@@ -116,8 +116,8 @@ flowchart TD
 
 | 测试项目 | 实测结果 | 说明 |
 | :--- | :--- | :--- |
-| 安装体量与结构 | **`2` 个核心依赖**、**`51` 个顶层 `*.py` / `49` 个非 dunder 模块（共 `101` 个 `.py`）**、`SCHEMA_VERSION = 17` | 核心只装 `typer` 和 `pyyaml` |
-| MCP 工具数量一致性 | **`compact 7` / `full 28 == 28 == 28`** | 服务端、文档与测试完全对齐 |
+| 安装体量与结构 | **`2` 个核心依赖**、**`51` 个顶层 `*.py` / `49` 个非 dunder 模块（共 `110` 个 `.py`）**、`SCHEMA_VERSION = 17` | 核心只装 `typer` 和 `pyyaml` |
+| MCP 工具数量一致性 | **`compact 7` / `full 29 == 29 == 29`** | 服务端、文档与测试完全对齐 |
 | 检索与拒答评测 | **`nDCG@10 = 1.0`**、**`abstention = 1.0`** | 资料库里没有答案的问题不乱编命中 |
 | 多格式目录评测 | **`Recall@5 >= 0.95`**、**`MRR@5 >= 0.88`** | `0` 条带外噪声混入，`0` 条保密泄漏 |
 | Gerber 圆弧边界验证 | **`200/200`** 随机象限圆弧通过 | 正确处理 4 个候选圆心与退化弧 |
@@ -152,6 +152,6 @@ flowchart TD
 
 - **项目状态（`v0.15.1` 功能完备封板，维护模式）**：作为本地只读的射频工程资料库，日常检索、波形对比、制造文件整理、`design_kb.analyzers` 分析插件和故障闭环保密隔离都已经去伪存真且稳定。后续基本不再加新功能，只做 Bug 修复与兼容性维护。
 - **客观边界**：纯规则 PDF 解析（`pdfplumber` + 细横线和图题锚定）适合规整的原生矢量表格，碰到扫描件、截图表格或复杂多层合并单元格会力不从心；有重度文献表格抽取需求时，直接启用仓内预留的可选 `docling` 后端即可。
-- **不代替仿真器，也不下健康判决**：`rfauto-kb` 不算电磁场，也不判 S 参数合不合格（`sparam-hygiene` 明确标 `is_health_verdict=False`）；物理无源/互易检查请交给 `rfauto-contract`。
+- **不代替仿真器，也不下健康判决**：`rfauto-kb` 不算电磁场，也不判 S 参数合不合格（`hygiene-audit` 明确标 `is_health_verdict=False`）；物理无源/互易检查请交给 `rfauto-contract`。
 - **零默认外联**：不上传云端、不自动下载模型权重、不反向 `import rfauto`；作为插件被挂载时只以 `?mode=ro` 只读打开数据库。
 - **延伸阅读**：[`architecture.md`](architecture.md) · [`search.md`](search.md) · [`connectors.md`](connectors.md) · [`privacy.md`](privacy.md) · [`mcp.md`](mcp.md)。

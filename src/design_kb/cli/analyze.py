@@ -108,7 +108,7 @@ def run_analyzer(
     include_unverified: Annotated[bool, typer.Option("--include-unverified", help="Include contract_verified=0 records.")] = False,
     real_solver_only: Annotated[bool, typer.Option("--real-solver-only", help="Restrict to real_solver=1 records.")] = False,
     params_json: Annotated[str | None, typer.Option("--params-json", help="Extra JSON object of analyzer kwargs.")] = None,
-    json_output: JsonFlag = True,
+    json_output: Annotated[bool, typer.Option("--json/--no-json", help="Print JSON output.")] = True,
 ) -> None:
     """Run a registered analyzer plugin against the library (fail-closed NDA)."""
     from ..analyzers import analyzer_registry
@@ -162,10 +162,21 @@ def run_analyzer(
         kwargs["y_min_db"] = y_min
     if y_max is not None:
         kwargs["y_max_db"] = y_max
+    from click.core import ParameterSource
+
+    def _explicit(name: str) -> bool:
+        try:
+            return ctx.get_parameter_source(name) == ParameterSource.COMMANDLINE
+        except (AttributeError, KeyError):
+            return False
+
     if analyzer_id == "plot_digitizer":
-        kwargs.setdefault("param", param_name)
-        kwargs.setdefault("n_points", n_points)
-        kwargs.setdefault("trace_color", trace_color)
+        if _explicit("param_name") or "param" not in kwargs:
+            kwargs["param"] = param_name
+        if _explicit("n_points") or "n_points" not in kwargs:
+            kwargs["n_points"] = n_points
+        if _explicit("trace_color") or "trace_color" not in kwargs:
+            kwargs["trace_color"] = trace_color
         if out_path is not None:
             kwargs["out_path"] = str(out_path)
         if search_after:
@@ -173,17 +184,23 @@ def run_analyzer(
     if limit is not None:
         kwargs["limit"] = limit
     if analyzer_id == "worked_case":
-        kwargs.setdefault("max_chars", max_chars)
-        kwargs.setdefault("max_examples", max_examples)
-        kwargs.setdefault("max_anti_patterns", max_anti_patterns)
-    kwargs.setdefault("allow_fake", allow_fake)
-    kwargs.setdefault("include_unverified", include_unverified)
-    kwargs.setdefault("real_solver_only", real_solver_only)
+        if _explicit("max_chars") or "max_chars" not in kwargs:
+            kwargs["max_chars"] = max_chars
+        if _explicit("max_examples") or "max_examples" not in kwargs:
+            kwargs["max_examples"] = max_examples
+        if _explicit("max_anti_patterns") or "max_anti_patterns" not in kwargs:
+            kwargs["max_anti_patterns"] = max_anti_patterns
+    if _explicit("allow_fake") or "allow_fake" not in kwargs:
+        kwargs["allow_fake"] = allow_fake
+    if _explicit("include_unverified") or "include_unverified" not in kwargs:
+        kwargs["include_unverified"] = include_unverified
+    if _explicit("real_solver_only") or "real_solver_only" not in kwargs:
+        kwargs["real_solver_only"] = real_solver_only
 
     session: Session = ctx.obj
     try:
         result = analyzer_registry.run(analyzer_id, session.store(), **kwargs)
-    except (ValueError, KeyError, RuntimeError, OSError) as exc:
+    except (ValueError, KeyError, RuntimeError, OSError, TypeError) as exc:
         typer.secho(f"analyzer {analyzer_id!r} failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     finally:

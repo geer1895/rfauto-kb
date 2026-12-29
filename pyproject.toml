@@ -25,7 +25,7 @@ classifiers = [
 dependencies = ["typer>=0.12", "pyyaml>=6.0"]
 
 # Optional capabilities are extras so the core stays small. Their dependency
-# trees are permissively licensed (audited: see docs/contributing.md) and work
+# trees are permissively licensed (audited: see CONTRIBUTING.md) and work
 # offline: nothing downloads a model at run time. A connector whose extra is
 # not installed steps aside, and the file falls back to a catalog entry;
 # installing the extra has the file read again on the next ordinary scan.
@@ -70,7 +70,7 @@ dev = [
   "reportlab>=4",
   "design-kb[docs,ocr,data,vectors,ann]",
 ]
-all = ["design-kb[docs,ocr,mcp,ansys,data,vectors,ann,gds]"]
+all = ["design-kb[docs,ocr,mcp,data,vectors,ann,gds]"]
 
 [project.scripts]
 dkb = "design_kb.cli:main"
