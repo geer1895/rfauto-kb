@@ -268,3 +268,65 @@ def test_c3_adversarial_22_cases_zero_overrides(monkeypatch, tmp_path: Path) -> 
     assert honest_spec_fail["signoff_eligible"] is False
     assert honest_spec_fail["high_cred"] is False
     assert honest_spec_fail["blocking_reasons"] == ["spec_failed"]
+
+
+def test_c3_redteam_four_bypasses_fixed() -> None:
+    """Regressions for all 4 C3 bypasses reported by v-redteam (#190)."""
+    from design_kb.contract_bridge import _extract_summary, resolve_contract_credibility
+
+    # 1. ERROR status in results[]
+    err_rep = {
+        "overall_status": "PASS",
+        "forensics_clean": True,
+        "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}},
+        "results": [{"rule_id": "checks.forensics.passivity", "status": "ERROR"}],
+    }
+    err_cred = resolve_contract_credibility(err_rep)
+    err_sum = _extract_summary(err_rep)
+    assert err_cred["physics_verified"] is False
+    assert err_cred["signoff_eligible"] is False
+    assert err_cred["high_cred"] is False
+    assert err_cred["blocking_reasons"]
+    assert err_sum["passivity_ok"] is False
+    assert "checks.forensics.passivity" in err_sum["failed_checks"]
+
+    # 2. Non-zero (1, 3) and malformed (bool/str) exit_code with optimistic PASS
+    for bad_rc, expected_pv in ((1, False), (3, None), (True, None), (False, None), ("bad", None)):
+        rc_rep = {
+            "overall_status": "PASS",
+            "exit_code": bad_rc,
+            "forensics_clean": True,
+            "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}},
+        }
+        rc_cred = resolve_contract_credibility(rc_rep)
+        assert rc_cred["physics_verified"] is expected_pv, f"exit_code={bad_rc!r}: {rc_cred}"
+        assert rc_cred["signoff_eligible"] is False, f"exit_code={bad_rc!r}: {rc_cred}"
+        assert rc_cred["high_cred"] is False, f"exit_code={bad_rc!r}: {rc_cred}"
+        assert rc_cred["blocking_reasons"], f"exit_code={bad_rc!r}: {rc_cred}"
+
+    # 3. Malformed results container or non-Mapping entry in results[]
+    for bad_results in (["corrupt"], "bad", {"not": "a list"}):
+        mr_rep = {
+            "overall_status": "PASS",
+            "forensics_clean": True,
+            "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}},
+            "results": bad_results,
+        }
+        mr_cred = resolve_contract_credibility(mr_rep)
+        assert mr_cred["physics_verified"] is None, f"results={bad_results!r}: {mr_cred}"
+        assert mr_cred["signoff_eligible"] is False, f"results={bad_results!r}: {mr_cred}"
+        assert mr_cred["high_cred"] is False, f"results={bad_results!r}: {mr_cred}"
+        assert "malformed_results" in mr_cred["blocking_reasons"]
+
+    # 4. bounds.* physical bound failure overrides physics_verified even without signoff_eligible/spec_satisfied
+    bnd_rep = {
+        "overall_status": "FAIL",
+        "forensics_clean": True,
+        "metadata": {"credibility_states": {"physics_verified": True}},
+        "results": [{"rule_id": "bounds.bode_fano", "status": "FAIL"}],
+    }
+    bnd_cred = resolve_contract_credibility(bnd_rep)
+    assert bnd_cred["physics_verified"] is False
+    assert bnd_cred["signoff_eligible"] is False
+    assert bnd_cred["high_cred"] is False
+    assert "physical_bound_failed" in bnd_cred["blocking_reasons"]
