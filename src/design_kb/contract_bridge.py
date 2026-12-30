@@ -377,6 +377,8 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
         _append_reason(blocking_reasons, "malformed_results")
         if physics_verified is not False:
             physics_verified = None
+        if spec_satisfied is not False:
+            spec_satisfied = None
         signoff_eligible = False
         fallback_allowed = False
 
@@ -401,6 +403,8 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
         _append_reason(blocking_reasons, "malformed_credibility_states")
         if physics_verified is not False:
             physics_verified = None
+        if spec_satisfied is not False:
+            spec_satisfied = None
         if signoff_eligible is True:
             signoff_eligible = False
         fallback_allowed = False

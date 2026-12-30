@@ -775,7 +775,7 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "rfpack_manifest": summary["manifest"],
         "present_files": summary["present_files"],
         "status": "done",
-        "verdict": str(contract_rep.get("overall_status") or "not_recorded") if isinstance(contract_rep, Mapping) else "not_recorded",
+        "verdict": "not_recorded",
     }
     if measured_mask is not None:
         fields["measured_mask"] = measured_mask
@@ -817,11 +817,19 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         elif overall_up in ("FAIL", "HARD_VIOLATION", "ERROR"):
             fields["verdict"] = overall_up
             fields["feasible"] = False
-        elif overall_up == "PASS" and physics_verified is True and evidence_complete is not False:
+        elif (
+            overall_up == "PASS"
+            and physics_verified is True
+            and evidence_complete is not False
+            and not blocking_reasons
+        ):
             fields["verdict"] = "PASS"
             fields["feasible"] = True
         elif overall_up == "OUT_OF_SCOPE":
             fields["verdict"] = "OUT_OF_SCOPE"
+            fields["feasible"] = None
+        else:
+            fields["verdict"] = "UNVERIFIED"
             fields["feasible"] = None
     for z0_src in (manifest, cert if isinstance(cert, Mapping) else {}):
         z0_hz = z0_src.get("z0_ref_per_port_hz")

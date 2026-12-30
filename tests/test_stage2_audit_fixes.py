@@ -203,6 +203,54 @@ def test_p0_3_rfpack_and_facet_suppress_feasible_when_contract_verified_false(tm
     assert facet["contract_verified"] == 0
     assert facet["feasible"] == 0
 
+    # Round 2 (#232): malformed result status "FAILED" and evidence_complete=False must not leak verdict="PASS"/feasible=1.
+    for idx, rep in enumerate((
+        {
+            "overall_status": "PASS",
+            "exit_code": 0,
+            "forensics_clean": True,
+            "metadata": {"credibility_states": {"physics_verified": True, "spec_satisfied": True, "signoff_eligible": True}},
+            "results": [{"rule_id": "checks.forensics.passivity", "status": "FAILED"}],
+        },
+        {
+            "overall_status": "PASS",
+            "metadata": {"credibility_states": {"physics_verified": True, "evidence_complete": False, "spec_satisfied": True, "signoff_eligible": False}},
+            "results": [{"rule_id": "checks.forensics.passivity", "status": "PASS"}],
+        },
+    )):
+        r2_pack = tmp_path / f"r2_leak_{idx}.rfpack.zip"
+        _write_rfpack(
+            r2_pack,
+            [
+                ("dut.s2p", _CLEAN_S2P),
+                ("contract_report.json", json.dumps(rep).encode("utf-8")),
+            ],
+            {
+                "schema_version": "1.0",
+                "bundle_type": "rfauto_rfpack",
+                "created_by": "rfauto-helm",
+                "touchstone": "dut.s2p",
+                "touchstone_sha256": ts_sha,
+                "files": {"contract_report": "contract_report.json"},
+            },
+        )
+        st_r2 = Store.open(":memory:")
+        try:
+            imp_r2 = import_rfpack(st_r2, r2_pack)
+            a_r2 = st_r2.get_asset(str(imp_r2["asset_id"]))
+            assert a_r2 is not None
+            assert a_r2["fields"]["verdict"] == "UNVERIFIED"
+            assert a_r2["fields"]["feasible"] is None
+            if idx == 0:
+                assert a_r2["fields"]["contract_audit"]["spec_satisfied"] is None
+            row_r2 = st_r2.conn.execute(
+                "SELECT feasible FROM design_facets WHERE asset_id = ?",
+                (str(imp_r2["asset_id"]),),
+            ).fetchone()
+            assert row_r2 is not None and row_r2[0] is None
+        finally:
+            st_r2.close()
+
 
 # ---------------------------------------------------------------------------
 # P0-4: exact transmission zero (S21=0+0j -> -inf dB) never dropped in sub-band search
