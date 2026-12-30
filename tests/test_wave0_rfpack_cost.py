@@ -359,3 +359,91 @@ def test_wave0_extract_design_facet_blocks_derived_cost_when_unverified() -> Non
         },
     )
     assert f_zero is not None and f_zero["cost"] is None and f_zero["feasible"] == 0
+
+
+def test_wave0_r2_hb_receipt_cost_leak_and_status_margin_sign_consistency(tmp_path: Path) -> None:
+    ts_sha = hashlib.sha256(_SAMPLE_S2P).hexdigest()
+
+    def _make_hb_bundle(name: str, contract_report: dict[str, Any] | None) -> Path:
+        dest = tmp_path / name
+        hb_rec = {"schema_version": "1.0", "metrics": {"cost": 0.01, "pout_dbm": 30.0}}
+        files_map = {
+            "accuracy_certificate": "accuracy_certificate.json",
+            "geometry_spec": "geometry_spec.json",
+            "hb_receipt": "hb_receipt.json",
+        }
+        payloads = {
+            "dut.s2p": _SAMPLE_S2P,
+            "accuracy_certificate.json": json.dumps({"case": "w0_r2_hb"}).encode("utf-8"),
+            "geometry_spec.json": json.dumps({"params": {"w_mm": 1.0}}).encode("utf-8"),
+            "hb_receipt.json": json.dumps(hb_rec).encode("utf-8"),
+        }
+        if contract_report is not None:
+            files_map["contract_report"] = "contract_report.json"
+            payloads["contract_report.json"] = json.dumps(contract_report).encode("utf-8")
+        payloads["manifest.json"] = json.dumps({
+            "schema_version": "1.0",
+            "bundle_type": "rfauto_rfpack",
+            "created_by": "rfauto-helm",
+            "touchstone": "dut.s2p",
+            "touchstone_sha256": ts_sha,
+            "files": files_map,
+        }).encode("utf-8")
+        with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for k, v in sorted(payloads.items()):
+                zf.writestr(k, v)
+        return dest
+
+    st = Store.open(":memory:")
+    try:
+        # 1a. OUT_OF_SCOPE bundle with hb_receipt.metrics.cost must not leak cost (pout_dbm retained).
+        p_oos_hb = _make_hb_bundle("oos_hb.rfpack.zip", {"overall_status": "OUT_OF_SCOPE"})
+        imp_oos = import_rfpack(st, p_oos_hb)
+        row_oos = st.conn.execute("SELECT cost FROM design_facets WHERE asset_id = ?", (imp_oos["asset_id"],)).fetchone()
+        assert row_oos is not None and row_oos[0] is None
+        a_oos = st.get_asset(str(imp_oos["asset_id"]))
+        assert a_oos is not None and a_oos["fields"]["metrics"]["pout_dbm"] == pytest.approx(30.0)
+        assert "cost" not in a_oos["fields"]["metrics"]
+
+        # 1b. Bundle without contract_report with hb_receipt.metrics.cost must not leak cost.
+        p_no_rep = _make_hb_bundle("no_rep_hb.rfpack.zip", None)
+        imp_no = import_rfpack(st, p_no_rep)
+        row_no = st.conn.execute("SELECT cost FROM design_facets WHERE asset_id = ?", (imp_no["asset_id"],)).fetchone()
+        assert row_no is not None and row_no[0] is None
+
+        # 2. Contradictory status<->margin signs fail closed to cost=None.
+        for cid, ov, ss, st_item, margin in (
+            ("fail_pos_margin", "FAIL", False, "FAIL", 5.0),
+            ("fail_zero_margin", "FAIL", False, "FAIL", 0.0),
+            ("pass_neg_margin", "PASS", True, "PASS", -5.0),
+        ):
+            p_bad = _make_bundle(
+                tmp_path / f"{cid}.rfpack.zip",
+                template="w0_r2_sign",
+                params={"w_mm": 1.2},
+                contract_report={
+                    "overall_status": ov,
+                    "exit_code": 1 if ov == "FAIL" else 0,
+                    "forensics_clean": True,
+                    "metadata": {
+                        "credibility_states": {
+                            "physics_verified": True,
+                            "evidence_complete": True,
+                            "spec_satisfied": ss,
+                            "signoff_eligible": False,
+                            "blocking_reasons": ["spec_failed"] if ov == "FAIL" else [],
+                        }
+                    },
+                    "results": [
+                        {"rule_id": "checks.forensics.passivity", "category": "forensics", "status": "PASS"},
+                        {"rule_id": "spec.s11", "category": "spec", "status": st_item, "margin": margin},
+                    ],
+                },
+            )
+            imp_bad = import_rfpack(st, p_bad)
+            row_bad = st.conn.execute("SELECT cost FROM design_facets WHERE asset_id = ?", (imp_bad["asset_id"],)).fetchone()
+            assert row_bad is not None and row_bad[0] is None, f"{cid}: {row_bad}"
+        assert prior_pack(st, "w0_r2_hb")["points"] == []
+        assert prior_pack(st, "w0_r2_sign")["points"] == []
+    finally:
+        st.close()

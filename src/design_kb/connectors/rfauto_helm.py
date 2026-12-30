@@ -357,11 +357,15 @@ def _derive_cost_from_contract_specs(contract_rep: Mapping[str, Any]) -> float |
         if not (cat == "spec" or tier == "SPEC_ASSERTION" or rid.startswith("spec.")):
             continue
         status_up = str(item.get("status") or "").strip().upper()
-        if status_up in ("OUT_OF_SCOPE", "ERROR", "SKIP", "SKIPPED", "NOT_RUN", "ABSTAIN"):
+        if status_up not in ("PASS", "FAIL", "WARN"):
             return None
         raw_m = item.get("margin") if "margin" in item else item.get("margin_db")
         mv = _finite_float(raw_m)
         if mv is None:
+            return None
+        if status_up == "FAIL" and mv >= 0.0:
+            return None
+        if status_up == "PASS" and mv < 0.0:
             return None
         margins.append(mv)
     if not margins:
@@ -908,6 +912,24 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         else:
             fields["verdict"] = "UNVERIFIED"
             fields["feasible"] = None
+    for z0_src in (manifest, cert if isinstance(cert, Mapping) else {}):
+        z0_hz = z0_src.get("z0_ref_per_port_hz")
+        if z0_hz is not None and "z0_ref_per_port_hz" not in fields:
+            fields["z0_ref_per_port_hz"] = redact(z0_hz)
+    if isinstance(cert, Mapping):
+        if cert.get("max_var_bound_db") is not None:
+            fields["max_var_bound_db"] = _finite_float(cert.get("max_var_bound_db"))
+    text_parts = [
+        source_name,
+        "rfauto_rfpack",
+        created_by,
+        template,
+        touchstone_rel or "",
+        integrity_status,
+        *active_plugins,
+        *summary["present_files"],
+    ]
+    _promote_rfpack_metrics(extracted_files, fields, text_parts)
     # Wave 0: populate cost ONLY when contract credibility is genuinely verified
     # (physics_verified is True and evidence_complete is True, no hard/malformed blockers).
     cost_eligible = (
@@ -938,29 +960,11 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
                 fields["derived"] = True
                 fields["cost_source"] = "derived_from_contract_worst_margin"
                 fields["worst_spec_margin_db"] = 0.0 if worst_margin == 0.0 else round(float(worst_margin), 6)
-    elif isinstance(contract_rep, Mapping):
-        # Never leak an unverified cost into design_facets / prior_pack.
+    else:
+        # Never leak an unverified cost (incl. promoted receipt metrics) into design_facets / prior_pack.
         fields.pop("cost", None)
         if isinstance(fields.get("metrics"), dict):
             fields["metrics"].pop("cost", None)
-    for z0_src in (manifest, cert if isinstance(cert, Mapping) else {}):
-        z0_hz = z0_src.get("z0_ref_per_port_hz")
-        if z0_hz is not None and "z0_ref_per_port_hz" not in fields:
-            fields["z0_ref_per_port_hz"] = redact(z0_hz)
-    if isinstance(cert, Mapping):
-        if cert.get("max_var_bound_db") is not None:
-            fields["max_var_bound_db"] = _finite_float(cert.get("max_var_bound_db"))
-    text_parts = [
-        source_name,
-        "rfauto_rfpack",
-        created_by,
-        template,
-        touchstone_rel or "",
-        integrity_status,
-        *active_plugins,
-        *summary["present_files"],
-    ]
-    _promote_rfpack_metrics(extracted_files, fields, text_parts)
     if touchstone_rel and integrity_status != "mismatch":
         try:
             ts_info = member_map[touchstone_rel]
