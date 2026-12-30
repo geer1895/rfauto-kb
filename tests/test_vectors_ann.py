@@ -512,3 +512,103 @@ def test_embed_invalidates_the_sidecar(tmp_path: Path) -> None:
     assert any((store.get_asset(asset_id) or {}).get("title", "").startswith("w new")
                for asset_id, _sim in ranked)
     store.close()
+
+
+def test_c4_usearch_non_ascii_chinese_path_uses_buffer_io(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C4 regression: USearchHnswBackend works on Chinese/non-ASCII paths without C++ path I/O."""
+    usearch_idx = pytest.importorskip("usearch.index")
+    cn_home = tmp_path / "知识库_中文测试_设计"
+    cn_home.mkdir()
+    (cn_home / "dkb.toml").write_text('[models]\nvector_index = "usearch"\n', encoding="utf-8")
+
+    # Simulate CP936/non-UTF-8 Windows rejecting non-ASCII paths in usearch's C++ path APIs.
+    orig_save = usearch_idx.Index.save
+    orig_load = usearch_idx.Index.load
+    orig_view = usearch_idx.Index.view
+
+    def _reject_non_ascii_path(target: object) -> None:
+        if isinstance(target, (str, Path)) and not str(target).isascii():
+            raise RuntimeError(f"simulated CP936 failure for non-ASCII path: {target}")
+
+    def guarded_save(self, path_or_buffer=None, progress=None):
+        _reject_non_ascii_path(path_or_buffer)
+        return orig_save(self, path_or_buffer, progress)
+
+    def guarded_load(self, path_or_buffer=None, progress=None):
+        _reject_non_ascii_path(path_or_buffer)
+        return orig_load(self, path_or_buffer, progress)
+
+    def guarded_view(self, path_or_buffer=None, progress=None):
+        _reject_non_ascii_path(path_or_buffer)
+        return orig_view(self, path_or_buffer, progress)
+
+    monkeypatch.setattr(usearch_idx.Index, "save", guarded_save)
+    monkeypatch.setattr(usearch_idx.Index, "load", guarded_load)
+    monkeypatch.setattr(usearch_idx.Index, "view", guarded_view)
+
+    store, ids, vecs = _library(cn_home, 40, seed=42)
+    # Build and persist under Chinese path.
+    be = open_backend("usearch", encoder_name=ENCODER_NAME, dim=DIM, home=cn_home, store=store)
+    assert be.health_check()["count"] == 40
+    be.close()
+
+    # Reopen via mmap view under Chinese path.
+    be2 = open_backend("usearch", encoder_name=ENCODER_NAME, dim=DIM, home=cn_home, store=store)
+    assert be2.health_check()["loaded_from_disk"] is True
+    assert be2.query(vecs[0].tolist(), 3)[0][0] == ids[0]
+
+    # Mutate (triggers _ensure_writable -> buffer load, then save on close) under Chinese path.
+    be2.delete([ids[0]])
+    be2.upsert([ids[0]], [vecs[0]])
+    be2.close()
+
+    # Reopen again and verify persisted graph matches.
+    be3 = open_backend("usearch", encoder_name=ENCODER_NAME, dim=DIM, home=cn_home, store=store)
+    assert be3.health_check()["loaded_from_disk"] is True
+    assert be3.query(vecs[0].tolist(), 3)[0][0] == ids[0]
+    be3.close()
+    store.close()
+
+
+def test_c4_dkb_embed_chinese_home_persists_and_reloads(tmp_path: Path) -> None:
+    """C4 end-to-end: `dkb embed` + `dkb rebuild-index --backend usearch` in a Chinese --home."""
+    pytest.importorskip("usearch")
+    from typer.testing import CliRunner
+
+    from design_kb.cli import app
+
+    cn_home = tmp_path / "中文库_embed测试"
+    cn_docs = tmp_path / "文档_射频资料"
+    cn_home.mkdir()
+    cn_docs.mkdir()
+    (cn_docs / "filter.md").write_text(
+        "# Microstrip Filter\n\nCoupled-line bandpass filter on RO4350B at 5.8 GHz.\n",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    assert runner.invoke(app, ["--home", str(cn_home), "init"]).exit_code == 0
+    assert runner.invoke(app, ["--home", str(cn_home), "root", "add", "rf", str(cn_docs)]).exit_code == 0
+    (cn_home / "dkb.toml").write_text(
+        (cn_home / "dkb.toml").read_text(encoding="utf-8") + '\n[models]\nvector_index = "usearch"\n',
+        encoding="utf-8",
+    )
+    r_scan = runner.invoke(app, ["--home", str(cn_home), "scan", "--json"])
+    assert r_scan.exit_code == 0, r_scan.output
+    r_embed = runner.invoke(app, ["--home", str(cn_home), "embed", "--json"])
+    assert r_embed.exit_code == 0, r_embed.output
+    r_build = runner.invoke(app, ["--home", str(cn_home), "rebuild-index", "--backend", "usearch", "--json"])
+    assert r_build.exit_code == 0, r_build.output
+    payload = json.loads(r_build.stdout)
+    assert payload["backend"] == "usearch"
+    assert payload["count"] >= 1
+    assert list((cn_home / "index").glob("*.usearch"))
+
+    # Reopen store and verify vector_rank loads persisted index cleanly.
+    store = Store.open(cn_home / "dkb.sqlite3")
+    try:
+        hits = vector_rank(store, TokenHashingEncoder(), "bandpass filter RO4350B", k=3)
+        assert hits
+    finally:
+        store.close()

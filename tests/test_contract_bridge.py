@@ -81,3 +81,190 @@ def test_extract_summary_prefers_rule_id_over_check_id_and_name() -> None:
         }
     )
     assert summary["failed_checks"] == ["RF-PASS-01", "reciprocity", "causality", "unknown"]
+
+
+def test_c3_adversarial_22_cases_zero_overrides(monkeypatch, tmp_path: Path) -> None:
+    """C3 regression: declared booleans never override failed/OOS/malformed evidence (0/22)."""
+    import design_kb.contract_bridge as bridge
+    from design_kb.contract_bridge import _extract_summary, resolve_contract_credibility
+
+    # Each entry: (case_id, report_dict, expected_pv, expected_signoff_not_true)
+    adversarial_cases = [
+        # Case I family: top-level physics_verified=True overriding malformed/incomplete cred
+        (
+            "I1_malformed_str",
+            {"overall_status": "PASS", "forensics_clean": True, "physics_verified": True, "metadata": {"credibility_states": "oops"}},
+            None,
+        ),
+        (
+            "I2_malformed_list",
+            {"overall_status": "PASS", "forensics_clean": True, "physics_verified": True, "metadata": {"credibility_states": ["bad"]}},
+            None,
+        ),
+        (
+            "I3_malformed_int",
+            {"overall_status": "PASS", "forensics_clean": True, "physics_verified": True, "metadata": {"credibility_states": 1}},
+            None,
+        ),
+        (
+            "I4_missing_cred_pv",
+            {"overall_status": "PASS", "forensics_clean": True, "physics_verified": True, "metadata": {"credibility_states": {"signoff_eligible": True}}},
+            None,
+        ),
+        (
+            "I5_non_bool_cred_pv",
+            {"overall_status": "PASS", "forensics_clean": True, "physics_verified": True, "metadata": {"credibility_states": {"physics_verified": "true", "signoff_eligible": True}}},
+            None,
+        ),
+        # Case J family: physics_verified=True alongside passivity/reciprocity/forensics failure
+        (
+            "J1_passivity_fail_result",
+            {"overall_status": "PASS", "forensics_clean": True, "physics_verified": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}, "results": [{"rule_id": "checks.forensics.passivity", "status": "FAIL"}]},
+            False,
+        ),
+        (
+            "J2_top_passivity_ok_false",
+            {"overall_status": "PASS", "forensics_clean": True, "physics_verified": True, "passivity_ok": False, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}},
+            False,
+        ),
+        (
+            "J3_reciprocity_fail_result",
+            {"overall_status": "PASS", "forensics_clean": True, "physics_verified": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}, "results": [{"rule_id": "checks.forensics.reciprocity", "status": "FAIL"}]},
+            False,
+        ),
+        (
+            "J4_sticky_passivity_fail_then_pass",
+            {"overall_status": "PASS", "forensics_clean": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}, "results": [{"rule_id": "checks.forensics.passivity", "status": "FAIL"}, {"rule_id": "checks.forensics.intergrid_passivity", "status": "PASS"}]},
+            False,
+        ),
+        (
+            "J5_forensics_clean_false",
+            {"overall_status": "PASS", "forensics_clean": False, "physics_verified": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}},
+            False,
+        ),
+        (
+            "J6_intergrid_fail",
+            {"overall_status": "PASS", "forensics_clean": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}, "results": [{"rule_id": "checks.forensics.intergrid_passivity", "status": "FAIL"}]},
+            False,
+        ),
+        (
+            "J7_causality_hard_violation",
+            {"overall_status": "PASS", "forensics_clean": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}, "results": [{"rule_id": "checks.forensics.causality", "status": "HARD_VIOLATION"}]},
+            False,
+        ),
+        (
+            "J8_exit_code_2",
+            {"overall_status": "PASS", "exit_code": 2, "forensics_clean": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}},
+            False,
+        ),
+        (
+            "J9_overall_hard_violation",
+            {"overall_status": "HARD_VIOLATION", "forensics_clean": True, "physics_verified": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}},
+            False,
+        ),
+        # Case P family: self-consistent forged credibility_states vs FAIL / OOS
+        (
+            "P1_forged_cred_overall_fail",
+            {"overall_status": "FAIL", "forensics_clean": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True, "spec_satisfied": True}}},
+            False,
+        ),
+        (
+            "P2_forged_cred_signoff_with_result_fail",
+            {"overall_status": "PASS", "forensics_clean": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}, "results": [{"rule_id": "spec.s11_max_db", "status": "FAIL"}]},
+            False,
+        ),
+        (
+            "P3_forged_cred_spec_sat_with_result_fail",
+            {"overall_status": "FAIL", "forensics_clean": True, "metadata": {"credibility_states": {"physics_verified": True, "spec_satisfied": True, "signoff_eligible": False}}, "results": [{"rule_id": "spec.s11_max_db", "status": "FAIL"}]},
+            False,
+        ),
+        (
+            "P4_bare_top_pv_with_overall_fail",
+            {"overall_status": "FAIL", "forensics_clean": True, "physics_verified": True},
+            False,
+        ),
+        (
+            "P5_bare_top_pv_with_result_fail",
+            {"overall_status": "PASS", "forensics_clean": True, "physics_verified": True, "results": [{"rule_id": "spec.s21_min_db", "status": "FAIL"}]},
+            False,
+        ),
+        (
+            "P6_forged_cred_overall_oos",
+            {"overall_status": "OUT_OF_SCOPE", "forensics_clean": True, "physics_verified": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}},
+            None,
+        ),
+        (
+            "P7_forged_cred_core_oos",
+            {"overall_status": "PASS", "forensics_clean": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}, "results": [{"rule_id": "checks.forensics.passivity", "status": "OUT_OF_SCOPE"}]},
+            None,
+        ),
+        (
+            "P8_forged_cred_incomplete_details",
+            {"overall_status": "PASS", "forensics_clean": True, "metadata": {"credibility_states": {"physics_verified": True, "signoff_eligible": True}}, "results": [{"rule_id": "checks.forensics.passivity", "status": "PASS", "details": {"partial_necessary_condition_only": True}}]},
+            None,
+        ),
+    ]
+    assert len(adversarial_cases) == 22
+
+    overrides = 0
+    for case_id, rep, expected_pv in adversarial_cases:
+        cred = resolve_contract_credibility(rep)
+        summary = _extract_summary(rep)
+        if cred["physics_verified"] is True or summary["physics_verified"] is True:
+            overrides += 1
+        assert cred["physics_verified"] is expected_pv, f"{case_id}: {cred}"
+        assert summary["physics_verified"] is expected_pv, f"{case_id}: {summary}"
+        assert cred["high_cred"] is False, f"{case_id}: high_cred must be False"
+        assert summary["high_cred"] is False, f"{case_id}: summary.high_cred must be False"
+        assert cred["signoff_eligible"] is not True, f"{case_id}: signoff_eligible must not be True"
+        assert summary["signoff_eligible"] is not True, f"{case_id}: summary.signoff_eligible must not be True"
+        assert cred["blocking_reasons"], f"{case_id}: blocking_reasons must be populated"
+    assert overrides == 0
+
+    # Sticky passivity_ok stays False even when a subsequent rule passes.
+    j4 = _extract_summary(adversarial_cases[8][1])
+    assert j4["passivity_ok"] is False
+
+    # audit_rfpack blocks optimistic payload physics_verified when overall_status is FAIL or exit_code==2.
+    fake_pack = tmp_path / "c3_audit.rfpack.zip"
+    fake_pack.write_bytes(b"placeholder")
+    monkeypatch.setattr(
+        bridge,
+        "_run_contract_cli_json",
+        lambda *a, **kw: {
+            "available": True,
+            "exit_code": 1,
+            "payload": {
+                "ok": True,
+                "physics_verified": True,
+                "overall_status": "FAIL",
+                "contract_report": {"overall_status": None, "forensics_clean": True},
+            },
+        },
+    )
+    res_fail = bridge.audit_rfpack(fake_pack)
+    assert res_fail["physics_verified"] is False
+    assert res_fail["high_cred"] is False
+    assert res_fail["blocking_reasons"]
+
+    # Legitimate seven-state spec-fail (honest spec_satisfied=False, signoff_eligible=False) stays intact.
+    honest_spec_fail = resolve_contract_credibility({
+        "overall_status": "FAIL",
+        "exit_code": 1,
+        "forensics_clean": True,
+        "results": [{"rule_id": "spec.s11_max_db", "status": "FAIL"}],
+        "metadata": {
+            "credibility_states": {
+                "physics_verified": True,
+                "spec_satisfied": False,
+                "evidence_complete": True,
+                "signoff_eligible": False,
+                "blocking_reasons": ["spec_failed"],
+            }
+        },
+    })
+    assert honest_spec_fail["physics_verified"] is True
+    assert honest_spec_fail["spec_satisfied"] is False
+    assert honest_spec_fail["signoff_eligible"] is False
+    assert honest_spec_fail["high_cred"] is False
+    assert honest_spec_fail["blocking_reasons"] == ["spec_failed"]

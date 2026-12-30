@@ -6,7 +6,6 @@ silently returning an empty set and weakening NDA isolation.
 
 from __future__ import annotations
 
-import functools
 import os
 import re
 import socket
@@ -24,23 +23,42 @@ _GLOBALROOT_RE = re.compile(r"^[\\/]{2}[?.][\\/]+globalroot(?:[\\/]|$)", re.IGNO
 _FILE_URI_RE = re.compile(r"^file:", re.IGNORECASE)
 
 
-@functools.lru_cache(maxsize=1)
+_HOSTNAMES_CACHE: tuple[tuple[str, Any, Any], frozenset[str]] | None = None
+
+
+def clear_local_hostnames_cache() -> None:
+    """Clear the cached local hostname set (e.g. after env or socket overrides)."""
+    global _HOSTNAMES_CACHE
+    _HOSTNAMES_CACHE = None
+
+
 def _local_hostnames() -> frozenset[str]:
+    global _HOSTNAMES_CACHE
+    comp_raw = os.environ.get("COMPUTERNAME", "")
+    key = (comp_raw, socket.gethostname, socket.getfqdn)
+    cached = _HOSTNAMES_CACHE
+    if cached is not None and cached[0] == key:
+        return cached[1]
     names = {"localhost", "127.0.0.1", "::1", "[::1]"}
-    comp = os.environ.get("COMPUTERNAME", "").strip().lower()
+    comp = comp_raw.strip().lower()
     if comp:
         names.add(comp)
     try:
-        host = socket.gethostname().strip().lower()
+        host = str(socket.gethostname() or "").strip().lower()
         if host:
             names.add(host)
             names.add(host.split(".", 1)[0])
-        fqdn = socket.getfqdn().strip().lower()
+        fqdn = str(socket.getfqdn() or "").strip().lower()
         if fqdn:
             names.add(fqdn)
     except OSError:
         pass
-    return frozenset(names)
+    result = frozenset(names)
+    _HOSTNAMES_CACHE = (key, result)
+    return result
+
+
+_local_hostnames.cache_clear = clear_local_hostnames_cache  # type: ignore[attr-defined]
 
 
 def reject_file_uri(raw: str | Path) -> None:
@@ -229,6 +247,7 @@ def all_nda_root_paths(store: Store, config: Any | None = None) -> set[str]:
 __all__ = [
     "all_nda_root_names",
     "all_nda_root_paths",
+    "clear_local_hostnames_cache",
     "is_path_under",
     "nda_asset_ids",
     "nda_file_ids",

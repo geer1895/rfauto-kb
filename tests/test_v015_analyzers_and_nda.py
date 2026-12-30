@@ -994,3 +994,34 @@ def test_v0151_adversarial_security_and_math_regressions(tmp_path: Path) -> None
         assert mcp_bool["ok"] is False
     finally:
         store.close()
+
+
+def test_s8_nda_local_hostnames_cache_keys_on_env_and_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+    """S-8: _local_hostnames() must never leak stale cached hostnames across overrides."""
+    from design_kb import nda
+
+    nda.clear_local_hostnames_cache()
+    monkeypatch.setenv("COMPUTERNAME", "HOST-ALPHA")
+    monkeypatch.setattr(nda.socket, "gethostname", lambda: "alpha-box.local")
+    monkeypatch.setattr(nda.socket, "getfqdn", lambda: "alpha-box.internal")
+    first = nda._local_hostnames()
+    assert "host-alpha" in first
+    assert "alpha-box" in first
+    assert "alpha-box.internal" in first
+
+    monkeypatch.setenv("COMPUTERNAME", "HOST-BETA")
+    monkeypatch.setattr(nda.socket, "gethostname", lambda: "beta-box.local")
+    monkeypatch.setattr(nda.socket, "getfqdn", lambda: "beta-box.internal")
+    second = nda._local_hostnames()
+    assert "host-beta" in second
+    assert "beta-box" in second
+    assert "host-alpha" not in second
+
+    # Stateful callable returning a new hostname refreshes after explicit clear hook.
+    state = {"name": "gamma-1"}
+    monkeypatch.setattr(nda.socket, "gethostname", lambda: state["name"])
+    assert "gamma-1" in nda._local_hostnames()
+    state["name"] = "gamma-2"
+    nda._local_hostnames.cache_clear()
+    assert "gamma-2" in nda._local_hostnames()
+    nda.clear_local_hostnames_cache()

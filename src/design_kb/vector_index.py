@@ -53,8 +53,11 @@ import hashlib
 import importlib.util
 import json
 import math
+import mmap
 import os
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 import weakref
@@ -508,6 +511,9 @@ class USearchHnswBackend:
         self._next_key = 0
         self._dirty = False
         self._loaded_from_disk = False
+        self._viewed_file: Any = None
+        self._viewed_mmap: Any = None
+        self._viewed_buffer: bytes | None = None
         if not self._load_existing():
             self._start_empty()
             if store is not None:
@@ -536,6 +542,73 @@ class USearchHnswBackend:
         self.stamp = _stamp_from_ids([], self.dim, store, self.encoder_name)
         self._persist_sidecar()
 
+    def _release_view(self) -> None:
+        """Release any Python-owned mmap/buffer backing a viewed usearch index."""
+        mm = self._viewed_mmap
+        fh = self._viewed_file
+        self._viewed_mmap = None
+        self._viewed_file = None
+        self._viewed_buffer = None
+        if mm is not None:
+            try:
+                mm.close()
+            except (OSError, BufferError, ValueError):
+                pass
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+    def _view_from_path(self, index: Any, path: Path) -> None:
+        """Memory-map ``path`` via Python wide-char I/O so non-ASCII Windows paths work."""
+        if path.stat().st_size <= 0:
+            raise ValueError("empty usearch index file")
+        fh: Any = None
+        mm: Any = None
+        try:
+            fh = path.open("rb")
+            mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            index.view(mm)
+        except Exception:
+            if mm is not None:
+                try:
+                    mm.close()
+                except (OSError, BufferError, ValueError):
+                    pass
+            if fh is not None:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+            # Fallback: read via wide-char Path.read_bytes() and keep buffer alive.
+            buf = path.read_bytes()
+            index.view(buf)
+            self._viewed_buffer = buf
+            return
+        self._viewed_file = fh
+        self._viewed_mmap = mm
+
+    def _load_from_path(self, index: Any, path: Path) -> Any:
+        """Load a writable copy of ``path`` via Python wide-char buffer I/O.
+
+        Falls back to ASCII temp-file staging if ``usearch`` rejects buffer loads.
+        """
+        buf = path.read_bytes()
+        try:
+            index.load(buf)
+            return index
+        except TypeError:
+            pass
+        restored = self._index_cls.restore(buf) if hasattr(self._index_cls, "restore") else None
+        if restored is not None:
+            return restored
+        with tempfile.TemporaryDirectory(prefix="dkb_us_") as stage_dir:
+            stage = Path(stage_dir) / "index.usearch"
+            stage.write_bytes(buf)
+            index.load(str(stage))
+        return index
+
     def _load_existing(self) -> bool:
         """Adopt the on-disk index only when file and sidecar check out."""
         if not (self._index_path.is_file() and self._sidecar_path.is_file()):
@@ -560,13 +633,17 @@ class USearchHnswBackend:
         stamp = sidecar.get("stamp") or {}
         if not stamp or int(stamp["count"] if "count" in stamp and stamp["count"] is not None else -1) != len(keys):
             return False
+        index = self._new_index()
         try:
-            index = self._new_index()
             if keys:
-                index.view(str(self._index_path))  # memory-mapped: queries touch disk lazily
+                self._view_from_path(index, self._index_path)  # memory-mapped via Python handle
                 if len(index) != len(keys):
+                    index = None
+                    self._release_view()
                     return False
         except Exception:
+            index = None
+            self._release_view()
             return False
         self._index = index
         self._keys = keys
@@ -604,6 +681,7 @@ class USearchHnswBackend:
         )
         with self._lock:
             self._index = index
+            self._release_view()
             self._keys = dict(enumerate(ids))
             self._key_of = {asset_id: key for key, asset_id in self._keys.items()}
             self._next_key = n
@@ -723,8 +801,9 @@ class USearchHnswBackend:
         the first mutation of an opened one."""
         if self._loaded_from_disk:
             index = self._new_index()
-            index.load(str(self._index_path))
+            index = self._load_from_path(index, self._index_path)
             self._index = index
+            self._release_view()
             self._loaded_from_disk = False
 
     def _after_mutation(self) -> None:
@@ -737,7 +816,19 @@ class USearchHnswBackend:
         if not self._dirty or self._index is None:
             return
         tmp = self._index_path.with_name(self._index_path.name + ".tmp")
-        self._index.save(str(tmp))
+        buf: Any = None
+        try:
+            buf = self._index.save()
+        except TypeError:
+            buf = None
+        if buf is not None:
+            with tmp.open("wb") as fh:
+                fh.write(buf)
+        else:
+            with tempfile.TemporaryDirectory(prefix="dkb_us_") as stage_dir:
+                stage = Path(stage_dir) / "index.usearch"
+                self._index.save(str(stage))
+                shutil.copyfile(stage, tmp)
         _replace_file(tmp, self._index_path)
         self._dirty = False
 
@@ -778,6 +869,7 @@ class USearchHnswBackend:
                 self._save_index()
             finally:
                 self._index = None
+                self._release_view()
 
 
 # ----------------------------------------------------------- sqlite backend

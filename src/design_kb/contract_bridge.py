@@ -40,16 +40,127 @@ _CORE_FORENSICS_RULE_IDS = frozenset({
 })
 
 
+def _append_reason(reasons: list[str], reason: str) -> None:
+    if reason and reason not in reasons:
+        reasons.append(reason)
+
+
+def _is_core_forensics_rule(rule_id: str) -> bool:
+    rid_low = rule_id.lower()
+    return (
+        rule_id in _CORE_FORENSICS_RULE_IDS
+        or ("passivity" in rid_low and "intergrid" not in rid_low)
+        or "reciprocity" in rid_low
+    )
+
+
+def _is_forensics_rule(rule_id: str) -> bool:
+    rid_low = rule_id.lower()
+    return (
+        _is_core_forensics_rule(rule_id)
+        or rid_low.startswith("checks.forensics.")
+        or "intergrid" in rid_low
+        or "causality" in rid_low
+        or "stability" in rid_low
+    )
+
+
+def _reconcile_results(report_dict: Mapping[str, Any]) -> dict[str, Any]:
+    """Scan ``results[]`` and top-level flags with fail-sticky semantics."""
+    passivity_ok: bool | None = None
+    reciprocity_ok: bool | None = None
+    top_pass = report_dict.get("passivity_ok")
+    if isinstance(top_pass, bool):
+        passivity_ok = top_pass
+    top_recip = report_dict.get("reciprocity_ok")
+    if isinstance(top_recip, bool):
+        reciprocity_ok = top_recip
+
+    any_result_fail = False
+    any_result_hard_violation = False
+    forensics_failed = False
+    core_forensics_oos = False
+    incomplete_details = False
+    failed_checks: list[str] = []
+
+    raw_results = report_dict.get("results")
+    if isinstance(raw_results, (list, tuple)):
+        for item in raw_results:
+            if not isinstance(item, Mapping):
+                continue
+            status_up = str(item.get("status") or "").upper()
+            rid = str(item.get("rule_id") or item.get("check_id") or item.get("name") or "unknown")
+            rid_low = rid.lower()
+            is_core = _is_core_forensics_rule(rid)
+            is_forensics = _is_forensics_rule(rid)
+
+            if status_up == "HARD_VIOLATION":
+                any_result_hard_violation = True
+                failed_checks.append(rid)
+                if is_forensics:
+                    forensics_failed = True
+            elif status_up == "FAIL":
+                any_result_fail = True
+                failed_checks.append(rid)
+                if is_forensics:
+                    forensics_failed = True
+
+            if "passivity" in rid_low:
+                if status_up in ("FAIL", "HARD_VIOLATION"):
+                    passivity_ok = False
+                elif status_up == "OUT_OF_SCOPE" and is_core and passivity_ok is not False:
+                    passivity_ok = None
+                elif status_up == "PASS" and passivity_ok is None:
+                    passivity_ok = True
+            elif "reciprocity" in rid_low:
+                if status_up in ("FAIL", "HARD_VIOLATION"):
+                    reciprocity_ok = False
+                elif status_up == "OUT_OF_SCOPE" and is_core and reciprocity_ok is not False:
+                    reciprocity_ok = None
+                elif status_up == "PASS" and reciprocity_ok is None:
+                    reciprocity_ok = True
+
+            if is_core and status_up == "OUT_OF_SCOPE":
+                core_forensics_oos = True
+
+            details = item.get("details")
+            if isinstance(details, Mapping) and (
+                details.get("partial_necessary_condition_only") is True
+                or details.get("full_passivity_proven") is False
+                or bool(details.get("measured_mask_ignored"))
+            ):
+                incomplete_details = True
+
+    return {
+        "passivity_ok": passivity_ok,
+        "reciprocity_ok": reciprocity_ok,
+        "any_result_fail": any_result_fail,
+        "any_result_hard_violation": any_result_hard_violation,
+        "forensics_failed": forensics_failed,
+        "core_forensics_oos": core_forensics_oos,
+        "incomplete_details": incomplete_details,
+        "failed_checks": failed_checks,
+    }
+
+
 def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, Any]:
     """Resolve seven-state credibility fields from a ``contract_report`` dict.
 
-    Never falls back to ``forensics_clean=True`` when ``credibility_states`` is
-    present (even if malformed/non-dict), ``overall_status`` is ``OUT_OF_SCOPE``,
-    a core forensics check abstained, or result details report incomplete/partial
-    evidence.
+    Reconciles all declared booleans (``credibility_states.physics_verified``,
+    ``signoff_eligible``, ``spec_satisfied``, top-level ``physics_verified``,
+    and ``forensics_clean``) against actual ``results[]`` and ``overall_status``.
+    Any failed, hard-violating, malformed, or out-of-scope evidence overrides
+    optimistic declared booleans, clears ``high_cred``, and records explicit
+    ``blocking_reasons``.
     """
     overall_status = report_dict.get("overall_status")
     overall_up = str(overall_status or "").upper()
+    exit_code = report_dict.get("exit_code")
+    hard_exit = not isinstance(exit_code, bool) and exit_code == 2
+    overall_is_oos = overall_up == "OUT_OF_SCOPE"
+    overall_is_hard = overall_up == "HARD_VIOLATION" or hard_exit
+    overall_is_fail = overall_up in ("FAIL", "HARD_VIOLATION", "ERROR") or hard_exit
+
     meta = report_dict.get("metadata")
     cred_present = (
         isinstance(meta, Mapping)
@@ -58,6 +169,7 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
     )
     cred = meta.get("credibility_states") if cred_present else None
     has_cred_dict = isinstance(cred, dict)
+    cred_malformed = cred_present and not has_cred_dict
 
     spec_satisfied: bool | None = None
     evidence_complete: bool | None = None
@@ -72,47 +184,149 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
         signoff_eligible = raw_se if isinstance(raw_se, bool) else None
         raw_br = cred.get("blocking_reasons")
         if isinstance(raw_br, list):
-            blocking_reasons = [str(x) for x in raw_br]
+            for x in raw_br:
+                _append_reason(blocking_reasons, str(x))
 
-    core_forensics_oos = False
-    incomplete_details = False
-    raw_results = report_dict.get("results")
-    if isinstance(raw_results, (list, tuple)):
-        for r in raw_results:
-            if not isinstance(r, Mapping):
-                continue
-            rid = str(r.get("rule_id") or r.get("check_id") or "")
-            if (
-                rid in _CORE_FORENSICS_RULE_IDS
-                and str(r.get("status") or "").upper() == "OUT_OF_SCOPE"
-            ):
-                core_forensics_oos = True
-            details = r.get("details")
-            if isinstance(details, Mapping) and (
-                details.get("partial_necessary_condition_only") is True
-                or details.get("full_passivity_proven") is False
-                or bool(details.get("measured_mask_ignored"))
-            ):
-                incomplete_details = True
+    res = _reconcile_results(report_dict)
+    passivity_ok: bool | None = res["passivity_ok"]
+    reciprocity_ok: bool | None = res["reciprocity_ok"]
+    any_result_fail: bool = res["any_result_fail"]
+    any_result_hard_violation: bool = res["any_result_hard_violation"]
+    forensics_failed: bool = res["forensics_failed"]
+    core_forensics_oos: bool = res["core_forensics_oos"]
+    incomplete_details: bool = res["incomplete_details"]
 
     cred_pv = cred.get("physics_verified") if has_cred_dict else None
     top_pv = report_dict.get("physics_verified")
-    fc = report_dict.get("forensics_clean")
-    overall_is_oos = overall_up == "OUT_OF_SCOPE"
+    fc_raw = report_dict.get("forensics_clean")
+    fc: bool | None = fc_raw if isinstance(fc_raw, bool) else None
+
     fallback_allowed = (
         not cred_present
         and not overall_is_oos
+        and not overall_is_hard
+        and not overall_is_fail
         and not core_forensics_oos
+        and not forensics_failed
+        and not any_result_hard_violation
         and not incomplete_details
+        and passivity_ok is not False
+        and reciprocity_ok is not False
+        and fc is not False
     )
-    if isinstance(cred_pv, bool):
-        physics_verified: bool | None = cred_pv
+
+    if cred_present:
+        # Never allow top-level physics_verified or forensics_clean to override
+        # a present (including malformed or incomplete) credibility_states block.
+        physics_verified: bool | None = cred_pv if isinstance(cred_pv, bool) else None
     elif isinstance(top_pv, bool):
         physics_verified = top_pv
-    elif fallback_allowed and isinstance(fc, bool):
+    elif fallback_allowed and fc is not None:
         physics_verified = fc
     else:
         physics_verified = None
+
+    # 1. Hard/forensics failures always override optimistic declared booleans.
+    has_physics_failure = (
+        passivity_ok is False
+        or reciprocity_ok is False
+        or forensics_failed
+        or overall_is_hard
+        or any_result_hard_violation
+        or fc is False
+    )
+    if passivity_ok is False:
+        _append_reason(blocking_reasons, "passivity_failed")
+    if reciprocity_ok is False:
+        _append_reason(blocking_reasons, "reciprocity_failed")
+    if forensics_failed and passivity_ok is not False and reciprocity_ok is not False:
+        _append_reason(blocking_reasons, "forensics_failed")
+    if fc is False:
+        _append_reason(blocking_reasons, "forensics_not_clean")
+    if overall_is_hard or any_result_hard_violation:
+        _append_reason(blocking_reasons, "hard_violation")
+    if has_physics_failure:
+        physics_verified = False
+        signoff_eligible = False
+        fallback_allowed = False
+
+    # 2. Reconcile optimistic claims against overall_status=FAIL or FAIL in results[].
+    forged_against_overall = overall_is_fail and (
+        signoff_eligible is True or spec_satisfied is True
+    )
+    forged_against_results = (any_result_fail or any_result_hard_violation) and (
+        signoff_eligible is True or spec_satisfied is True
+    )
+    bare_top_pv_on_fail = (not has_cred_dict) and overall_is_fail and top_pv is True
+    bare_top_pv_on_result_fail = (not has_cred_dict) and any_result_fail and top_pv is True
+    if forged_against_overall:
+        _append_reason(blocking_reasons, "inconsistent_credibility_with_overall_fail")
+    if forged_against_results:
+        _append_reason(blocking_reasons, "inconsistent_credibility_with_failed_results")
+    if bare_top_pv_on_fail or bare_top_pv_on_result_fail:
+        _append_reason(blocking_reasons, "physics_verified_conflicts_with_fail")
+    if forged_against_overall or forged_against_results or bare_top_pv_on_fail or bare_top_pv_on_result_fail:
+        physics_verified = False
+        spec_satisfied = False
+        signoff_eligible = False
+        fallback_allowed = False
+    elif overall_is_fail and not cred_present and physics_verified is None:
+        physics_verified = False
+        _append_reason(blocking_reasons, "overall_status_failed")
+
+    if evidence_complete is False and signoff_eligible is True:
+        signoff_eligible = False
+        _append_reason(blocking_reasons, "incomplete_evidence_blocks_signoff")
+
+    # 3. Out-of-scope or incomplete forensics evidence cannot yield verified/signoff.
+    if overall_is_oos or core_forensics_oos or incomplete_details:
+        optimistic_oos = physics_verified is True or signoff_eligible is True
+        if optimistic_oos or not blocking_reasons:
+            if overall_is_oos:
+                _append_reason(blocking_reasons, "overall_out_of_scope")
+            if core_forensics_oos:
+                _append_reason(blocking_reasons, "core_forensics_out_of_scope")
+            if incomplete_details:
+                _append_reason(blocking_reasons, "incomplete_forensics_evidence")
+        if physics_verified is not False:
+            physics_verified = None
+        if signoff_eligible is True:
+            signoff_eligible = False
+        fallback_allowed = False
+
+    # 4. Malformed/incomplete credibility_states cannot be salvaged by optimistic flags.
+    if cred_malformed:
+        _append_reason(blocking_reasons, "malformed_credibility_states")
+        if physics_verified is not False:
+            physics_verified = None
+        if signoff_eligible is True:
+            signoff_eligible = False
+        fallback_allowed = False
+    elif has_cred_dict and not isinstance(cred_pv, bool):
+        if isinstance(top_pv, bool) or signoff_eligible is True or not blocking_reasons:
+            _append_reason(blocking_reasons, "missing_physics_verified")
+        if signoff_eligible is True:
+            signoff_eligible = False
+        fallback_allowed = False
+
+    high_cred = (
+        physics_verified is True
+        and not blocking_reasons
+        and not cred_malformed
+        and not overall_is_oos
+        and not overall_is_hard
+        and not overall_is_fail
+        and not any_result_fail
+        and not any_result_hard_violation
+        and not forensics_failed
+        and not core_forensics_oos
+        and not incomplete_details
+        and fc is not False
+        and passivity_ok is not False
+        and reciprocity_ok is not False
+        and evidence_complete is not False
+        and spec_satisfied is not False
+    )
 
     return {
         "physics_verified": physics_verified,
@@ -121,6 +335,7 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
         "signoff_eligible": signoff_eligible,
         "overall_status": overall_status,
         "blocking_reasons": blocking_reasons,
+        "high_cred": high_cred,
         "cred_present": cred_present,
         "fallback_allowed": fallback_allowed,
     }
@@ -129,6 +344,7 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
 def _extract_summary(report_dict: Mapping[str, Any]) -> dict[str, Any]:
     forensics_clean = report_dict.get("forensics_clean")
     cred_info = resolve_contract_credibility(report_dict)
+    res = _reconcile_results(report_dict)
     overall = str(cred_info["overall_status"] or "").upper()
     verified: bool | None = cred_info["physics_verified"]
     if verified is None and cred_info["fallback_allowed"]:
@@ -151,27 +367,6 @@ def _extract_summary(report_dict: Mapping[str, Any]) -> dict[str, Any]:
     ):
         freq_span_ghz = [round(float(f_min_raw), 6), round(float(f_max_raw), 6)]
 
-    passivity_ok: bool | None = None
-    reciprocity_ok: bool | None = None
-    failed_checks: list[str] = []
-    for item in report_dict.get("results", ()) or ():
-        if not isinstance(item, Mapping):
-            continue
-        status_up = str(item.get("status", "")).upper()
-        cid = str(item.get("rule_id") or item.get("check_id") or item.get("name") or "unknown")
-        cid_low = cid.lower()
-        if "passivity" in cid_low:
-            if status_up == "PASS":
-                passivity_ok = True
-            elif status_up == "FAIL":
-                passivity_ok = False
-        elif "reciprocity" in cid_low:
-            if status_up == "PASS":
-                reciprocity_ok = True
-            elif status_up == "FAIL":
-                reciprocity_ok = False
-        if status_up == "FAIL":
-            failed_checks.append(cid)
     return {
         "available": True,
         "physics_verified": verified,
@@ -180,12 +375,13 @@ def _extract_summary(report_dict: Mapping[str, Any]) -> dict[str, Any]:
         "signoff_eligible": cred_info["signoff_eligible"],
         "overall_status": overall or "UNKNOWN",
         "blocking_reasons": list(cred_info["blocking_reasons"]),
+        "high_cred": bool(cred_info["high_cred"]),
         "forensics_clean": forensics_clean if isinstance(forensics_clean, bool) else None,
-        "passivity_ok": passivity_ok,
-        "reciprocity_ok": reciprocity_ok,
+        "passivity_ok": res["passivity_ok"],
+        "reciprocity_ok": res["reciprocity_ok"],
         "detected_active": detected_active,
         "freq_span_ghz": freq_span_ghz,
-        "failed_checks": failed_checks,
+        "failed_checks": list(res["failed_checks"]),
         "root_causes": list(root_causes) if isinstance(root_causes, list) else [],
     }
 
@@ -668,18 +864,37 @@ def audit_rfpack(
     cred_info = resolve_contract_credibility(contract_rep)
     overall = str(cred_info["overall_status"] or payload.get("overall_status") or "").upper() or None
     pv: bool | None = cred_info["physics_verified"]
-    if (
+    blocking_reasons = list(cred_info["blocking_reasons"])
+    high_cred = bool(cred_info["high_cred"]) and valid and exit_code in (0, None)
+    hard_cli_exit = not isinstance(exit_code, bool) and exit_code == 2
+    if hard_cli_exit:
+        if pv is not False or not blocking_reasons:
+            _append_reason(blocking_reasons, "hard_violation")
+        pv = False
+        high_cred = False
+    elif overall == "OUT_OF_SCOPE":
+        if pv is True or not blocking_reasons:
+            _append_reason(blocking_reasons, "overall_out_of_scope")
+        if pv is not False:
+            pv = None
+        high_cred = False
+    elif overall in ("FAIL", "HARD_VIOLATION", "ERROR"):
+        if not cred_info["cred_present"] and pv is not False:
+            pv = False
+            _append_reason(blocking_reasons, "overall_status_failed")
+        high_cred = False
+    elif (
         pv is None
         and not cred_info["cred_present"]
         and cred_info["fallback_allowed"]
-        and overall != "OUT_OF_SCOPE"
+        and overall not in ("OUT_OF_SCOPE", "FAIL", "HARD_VIOLATION", "ERROR")
     ):
         if isinstance(payload.get("physics_verified"), bool):
             pv = payload["physics_verified"]
         elif overall == "PASS":
             pv = True
-        elif overall == "FAIL":
-            pv = False
+    if pv is not True:
+        high_cred = False
     return {
         "available": True,
         "valid": valid,
@@ -688,7 +903,8 @@ def audit_rfpack(
         "evidence_complete": cred_info["evidence_complete"],
         "signoff_eligible": cred_info["signoff_eligible"],
         "overall_status": overall,
-        "blocking_reasons": list(cred_info["blocking_reasons"]),
+        "blocking_reasons": blocking_reasons,
+        "high_cred": high_cred,
         "source": "cli",
         "exit_code": exit_code,
         "payload": payload,
