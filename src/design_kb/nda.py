@@ -6,6 +6,7 @@ silently returning an empty set and weakening NDA isolation.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import socket
@@ -90,8 +91,14 @@ def _strip_win_extended_prefix(text: str) -> str:
         if unc_m:
             if local_hosts is None:
                 local_hosts = _local_hostnames()
-            host = unc_m.group(1).strip().lower()
-            if host in local_hosts:
+            host = unc_m.group(1).strip().lower().rstrip(".")
+            is_local = host in local_hosts
+            if not is_local:
+                try:
+                    is_local = ipaddress.ip_address(host.strip("[]")).is_loopback
+                except ValueError:
+                    is_local = False
+            if is_local:
                 drive = unc_m.group(2).upper() + ":"
                 tail = (unc_m.group(3) or "").replace("/", "\\")
                 cur = f"{drive}\\{tail}" if tail else f"{drive}\\"

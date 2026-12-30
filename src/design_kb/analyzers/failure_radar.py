@@ -64,24 +64,40 @@ def _fidelity_score(solver: Any, fidelity_tier: Any) -> int:
     return 1
 
 
+_STATUS_SYNONYMS: dict[str, str] = {
+    "fail": "failed",
+    "err": "error",
+    "timed_out": "timeout",
+}
+
+
 def _observation_key(row: Mapping[str, Any]) -> str:
     """Gold-5 canonical deduplication key preventing repeated copies inflating risk counts."""
     tpl = str(row.get("template") or "").strip().lower()
     slv = str(row.get("solver") or "").strip().lower()
     rid = str(row.get("run_id") or "").strip().lower()
+    raw_status = str(row.get("status") or "").strip().lower()
+    norm_status = _STATUS_SYNONYMS.get(raw_status, raw_status)
     raw_params = _safe_json_dict(row.get("params_json"))
-    canon_params = sorted(
-        (str(k), round(float(v), 6))
-        for k, v in raw_params.items()
-        if _finite_float(v) is not None
-    )
+    canon_items: list[tuple[str, Any]] = []
+    for k, v in raw_params.items():
+        ck = str(k).strip().lower()
+        if isinstance(v, bool):
+            canon_items.append((ck, ["bool", v]))
+        elif isinstance(v, str):
+            canon_items.append((ck, ["str", v.strip().lower()]))
+        else:
+            fv = _finite_float(v)
+            if fv is not None:
+                canon_items.append((ck, ["num", round(fv, 6)]))
+    canon_items.sort(key=lambda item: item[0])
     payload = json.dumps(
         {
             "tpl": tpl,
             "slv": slv,
             "rid": rid,
-            "status": str(row.get("status") or "").strip().lower(),
-            "params": canon_params,
+            "status": norm_status,
+            "params": canon_items,
         },
         sort_keys=True,
     )
@@ -97,7 +113,11 @@ def _classify_failure_domain(row: Mapping[str, Any], sig: tuple[str, ...]) -> st
         return "physics_axiom"
     if status in {"timeout", "crash", "error"} and not (sig_set - _CONFOUNDER_SYMPTOMS):
         return "execution_confounder"
-    if sig_set and sig_set.issubset(_CONFOUNDER_SYMPTOMS) and status in _SOLVER_ERROR_STATUSES:
+    if (
+        status in {"failed", "fail"}
+        and "convergence_or_timeout" in sig_set
+        and sig_set.issubset(_CONFOUNDER_SYMPTOMS)
+    ):
         return "execution_confounder"
     return "physical_spec"
 
@@ -1223,26 +1243,32 @@ def build_failure_radar(
 
         # FAMA forgetting decay: higher-or-equal-fidelity passing evidence in same template
         # & parameter neighbourhood attenuates stale lower-fidelity failure scores.
+        # Physics axiom violations can never be refuted by ordinary passing runs.
         n_refutes = 0
-        for p_obs in refuting_passes:
-            if p_obs["fidelity_rank"] < max_fail_fid:
-                continue
-            if tpl_lower_set and p_obs["template"] not in tpl_lower_set:
-                continue
-            if param_ranges and p_obs["params"]:
-                shared_keys = [k for k in param_ranges if k in p_obs["params"]]
-                if shared_keys and not all(
-                    _param_proximity(
-                        p_obs["params"][k],
-                        float(param_ranges[k]["min"]),
-                        float(param_ranges[k]["median"]),
-                        float(param_ranges[k]["max"]),
-                    )
-                    >= 0.5
-                    for k in shared_keys
-                ):
+        if dom_label != "physics_axiom":
+            for p_obs in refuting_passes:
+                if p_obs["fidelity_rank"] < max_fail_fid:
                     continue
-            n_refutes += 1
+                if tpl_lower_set and p_obs["template"] not in tpl_lower_set:
+                    continue
+                if param_ranges:
+                    if not p_obs["params"]:
+                        continue
+                    shared_keys = [k for k in param_ranges if k in p_obs["params"]]
+                    if not shared_keys:
+                        continue
+                    if not all(
+                        _param_proximity(
+                            p_obs["params"][k],
+                            float(param_ranges[k]["min"]),
+                            float(param_ranges[k]["median"]),
+                            float(param_ranges[k]["max"]),
+                        )
+                        >= 0.5
+                        for k in shared_keys
+                    ):
+                        continue
+                n_refutes += 1
         decay_factor = round(math.exp(-0.7 * float(n_refutes)), 4) if n_refutes > 0 else 1.0
         if decay_factor <= 0.30:
             epistemic_state = "refuted"

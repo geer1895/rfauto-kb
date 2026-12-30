@@ -464,6 +464,8 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
         feasible = int(_pick_field("feasible"))
 
     cost = _finite_float(_pick_field("cost"))
+    if cost is None:
+        cost = _finite_float(metrics.get("cost"))
     solver = _clean_text(_pick_field("solver"))
     fidelity_tier = _clean_text(_pick_field("fidelity_tier", "channel"))
     real_solver_raw = _pick_field("real_solver")
@@ -486,6 +488,9 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
         contract_verified = int(fields["contract_verified"])
     elif entry is not None and isinstance(entry.get("contract_verified"), bool):
         contract_verified = int(entry["contract_verified"])
+
+    if contract_verified == 0:
+        feasible = 0
 
     n_ports_raw = _pick_field("n_ports")
     n_ports = int(n_ports_raw) if isinstance(n_ports_raw, int) and not isinstance(n_ports_raw, bool) else None

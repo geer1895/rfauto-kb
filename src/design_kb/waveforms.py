@@ -53,6 +53,22 @@ _NOTE_PREFIX = "note:"
 _HINT_KINDS = frozenset({"design_run", "design_note", "rule", "em_project"})
 _DB_FLOOR = 1e-12
 _PWR_FLOOR = 1e-24
+_ZERO_DB_FLOOR = 20.0 * math.log10(_DB_FLOOR)  # -240.0 dB exact-zero clamp matching _PWR_FLOOR
+
+
+def _to_power_db_float(value: Any) -> float | None:
+    """Convert dB value to float, clamping exact zeros (``-inf``) to ``_ZERO_DB_FLOOR``."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isfinite(num):
+        return num
+    if num == -math.inf:
+        return _ZERO_DB_FLOOR
+    return None
 _DEFAULT_OPTION = {
     "freq_unit": "GHZ",
     "parameter": "S",
@@ -180,7 +196,7 @@ def _clean_power_series(
     pairs: list[tuple[float, float]] = []
     for f_raw, db_raw in zip(freqs_hz, db_values, strict=True):
         f = _to_finite_float(f_raw)
-        db = _to_finite_float(db_raw)
+        db = _to_power_db_float(db_raw)
         if f is not None and db is not None:
             pairs.append((f, db))
     if len(pairs) < 2:
@@ -225,7 +241,7 @@ def _clean_complex_series(
     triples: list[tuple[float, float, float]] = []
     for f_raw, db_raw, ph_raw in zip(freqs_hz, db_values, phase_rad, strict=True):
         f = _to_finite_float(f_raw)
-        db = _to_finite_float(db_raw)
+        db = _to_power_db_float(db_raw)
         ph = _to_finite_float(ph_raw)
         if f is not None and db is not None and ph is not None:
             mag = 10.0 ** (db / 20.0)
@@ -456,11 +472,12 @@ def _bin_envelope_db(
     prev_x: float | None = None
     prev_y: float | None = None
     for fx, vy in zip(xs_hz, ys_db, strict=True):
-        if not (math.isfinite(fx) and math.isfinite(vy)):
+        vy_c = _to_power_db_float(vy)
+        if not math.isfinite(fx) or vy_c is None:
             prev_x = None
             prev_y = None
             continue
-        _update(_owner_bin(fx), vy)
+        _update(_owner_bin(fx), vy_c)
         if prev_x is not None and prev_y is not None and fx > prev_x:
             b0 = _owner_bin(prev_x)
             b1 = _owner_bin(fx)
@@ -468,11 +485,11 @@ def _bin_envelope_db(
                 edge_x = f_min_hz + (b + 0.5) * step
                 if prev_x <= edge_x <= fx:
                     t = (edge_x - prev_x) / (fx - prev_x)
-                    edge_y = prev_y + t * (vy - prev_y)
+                    edge_y = prev_y + t * (vy_c - prev_y)
                     _update(b, edge_y)
                     _update(b + 1, edge_y)
         prev_x = fx
-        prev_y = vy
+        prev_y = vy_c
     return (
         [round(v, 4) if v is not None else None for v in mins],
         [round(v, 4) if v is not None else None for v in maxs],
@@ -725,7 +742,7 @@ def _pair_to_db_phase(first: float, second: float, data_format: str) -> tuple[fl
         ang_rad = math.radians(float(second))
         if mag < 0 or not math.isfinite(mag):
             return math.nan, ang_rad
-        db = 20.0 * math.log10(mag) if mag > 0.0 else -math.inf
+        db = 20.0 * math.log10(max(mag, _DB_FLOOR))
         return db, ang_rad
     if fmt == "RI":
         re_val = float(first)
@@ -733,7 +750,7 @@ def _pair_to_db_phase(first: float, second: float, data_format: str) -> tuple[fl
         if not (math.isfinite(re_val) and math.isfinite(im_val)):
             return math.nan, math.nan
         mag = math.hypot(re_val, im_val)
-        db = 20.0 * math.log10(mag) if mag > 0.0 else -math.inf
+        db = 20.0 * math.log10(max(mag, _DB_FLOOR))
         return db, math.atan2(im_val, re_val)
     return math.nan, math.nan
 

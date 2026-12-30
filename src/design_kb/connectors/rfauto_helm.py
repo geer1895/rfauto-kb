@@ -527,6 +527,8 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
             raise ValueError(f"unsafe path in rfpack archive: {info.filename!r}")
         if info.flag_bits & 0x1:
             raise ValueError(f"encrypted member in rfpack archive: {safe!r}")
+        if safe in member_map:
+            raise ValueError(f"duplicate normalized member in rfpack archive: {safe!r}")
         member_map[safe] = info
 
     manifest_info = member_map.get("manifest.json")
@@ -649,6 +651,15 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
     tier = fidelity_tier(created_by)
     if tier == "unknown":
         tier = "helm" if "helm" in created_by.lower() else "unknown"
+    from ..store import _REAL_SOLVERS
+
+    tier_low = tier.lower()
+    if tier_low in _REAL_SOLVERS:
+        is_real_solver: bool | None = True
+    elif tier_low == "fake":
+        is_real_solver = False
+    else:
+        is_real_solver = None
 
     summary: dict[str, Any] = {
         "schema_version": str(manifest.get("schema_version") or "1.0"),
@@ -732,13 +743,18 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
     if measured_mask is None and isinstance(cert_src.get("measured_mask"), list):
         measured_mask = cert_src.get("measured_mask")
 
+    rfpack_run_id = (
+        f"rfpack:{prov_obs_id}"
+        if prov_obs_id
+        else (f"rfpack:sha256_{actual_sha[:16]}" if actual_sha else f"rfpack:{Path(source_name).stem}")
+    )
     fields: dict[str, Any] = {
-        "run_id": f"rfpack:{Path(source_name).stem}",
+        "run_id": rfpack_run_id,
         "run_shape": "rfpack_bundle",
         "template_family": template or None,
         "channel": created_by,
         "fidelity_tier": tier,
-        "real_solver": tier != "fake",
+        "real_solver": is_real_solver,
         "touchstone": touchstone_rel,
         "touchstone_sha256": expected_sha or None,
         "actual_touchstone_sha256": actual_sha,
@@ -794,9 +810,23 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
                 "er": _finite_float(cp.get("er_nominal")),
             }
     if isinstance(contract_rep, Mapping):
-        overall_up = str(contract_rep.get("overall_status") or "").strip().upper()
-        if overall_up in ("PASS", "FAIL"):
-            fields["feasible"] = overall_up == "PASS"
+        overall_up = str(overall_status or contract_rep.get("overall_status") or "").strip().upper()
+        if physics_verified is False:
+            fields["verdict"] = "FAIL"
+            fields["feasible"] = False
+        elif overall_up in ("FAIL", "HARD_VIOLATION", "ERROR"):
+            fields["verdict"] = overall_up
+            fields["feasible"] = False
+        elif overall_up == "PASS" and physics_verified is True and evidence_complete is not False:
+            fields["verdict"] = "PASS"
+            fields["feasible"] = True
+        elif overall_up == "OUT_OF_SCOPE":
+            fields["verdict"] = "OUT_OF_SCOPE"
+            fields["feasible"] = None
+    for z0_src in (manifest, cert if isinstance(cert, Mapping) else {}):
+        z0_hz = z0_src.get("z0_ref_per_port_hz")
+        if z0_hz is not None and "z0_ref_per_port_hz" not in fields:
+            fields["z0_ref_per_port_hz"] = redact(z0_hz)
     if isinstance(cert, Mapping):
         if cert.get("max_var_bound_db") is not None:
             fields["max_var_bound_db"] = _finite_float(cert.get("max_var_bound_db"))
@@ -813,7 +843,7 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
     _promote_rfpack_metrics(extracted_files, fields, text_parts)
     if touchstone_rel and integrity_status != "mismatch":
         try:
-            ts_info = zf.getinfo(touchstone_rel)
+            ts_info = member_map[touchstone_rel]
             if ts_info.file_size <= 64 * 1024 * 1024:
                 from ..family_exchange import _parse_embedded_touchstone_bytes
 
@@ -822,6 +852,10 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
                     fields["n_ports"] = ts_parsed["n_ports"]
                     fields["f_min_hz"] = min(ts_parsed["freqs_hz"])
                     fields["f_max_hz"] = max(ts_parsed["freqs_hz"])
+                    if ts_parsed.get("port_reference_ohms") is not None:
+                        fields["port_reference_ohms"] = list(ts_parsed["port_reference_ohms"])
+                    if ts_parsed.get("reference_impedance_comment") is not None:
+                        fields.setdefault("reference_impedance_comment", ts_parsed["reference_impedance_comment"])
                     if ts_parsed.get("s11_db"):
                         fin11 = [v for v in ts_parsed["s11_db"] if math.isfinite(v)]
                         if fin11:

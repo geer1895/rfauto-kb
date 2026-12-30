@@ -363,6 +363,8 @@ class NumpyFlatBackend:
 
     def query(self, vector: Sequence[float], k: int, allowed_ids: set[str] | None = None) -> list[tuple[str, float]]:
         k = int(k)
+        if k <= 0:
+            return []
         pair = self._matrix_pair()
         if pair is not None:
             ids, matrix = pair
@@ -711,7 +713,9 @@ class USearchHnswBackend:
     def query(self, vector: Sequence[float], k: int, allowed_ids: set[str] | None = None) -> list[tuple[str, float]]:
         if self._index is None or not self._keys:
             return []
-        k = max(int(k), 1)
+        k = int(k)
+        if k <= 0:
+            return []
         total_keys = len(self._keys)
         if allowed_ids is not None:
             allowed_count = sum(1 for aid in allowed_ids if aid in self._key_of)
@@ -1035,6 +1039,9 @@ class SqliteVecBackend:
 
     def query(self, vector: Sequence[float], k: int, allowed_ids: set[str] | None = None) -> list[tuple[str, float]]:
         if self._conn is None:
+            return []
+        k = int(k)
+        if k <= 0:
             return []
         blob = _vector_bytes(vector)
         with self._lock:

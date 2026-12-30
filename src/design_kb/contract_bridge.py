@@ -54,11 +54,30 @@ def _is_core_forensics_rule(rule_id: str) -> bool:
     )
 
 
-def _is_forensics_rule(rule_id: str) -> bool:
+_VALID_RESULT_STATUSES = frozenset({
+    "PASS",
+    "FAIL",
+    "WARN",
+    "WARNING",
+    "INFO",
+    "SKIP",
+    "SKIPPED",
+    "OUT_OF_SCOPE",
+    "HARD_VIOLATION",
+    "ERROR",
+    "NOT_RUN",
+    "ABSTAIN",
+})
+
+
+def _is_forensics_rule(rule_id: str, category: str = "") -> bool:
     rid_low = rule_id.lower()
+    cat_low = category.lower()
     return (
         _is_core_forensics_rule(rule_id)
+        or cat_low == "forensics"
         or rid_low.startswith("checks.forensics.")
+        or "undersampling" in rid_low
         or "intergrid" in rid_low
         or "causality" in rid_low
         or "stability" in rid_low
@@ -98,14 +117,22 @@ def _reconcile_results(report_dict: Mapping[str, Any]) -> dict[str, Any]:
             if not isinstance(item, Mapping):
                 malformed_results = True
                 continue
-            status_up = str(item.get("status") or "").upper()
+            status_up = str(item.get("status") or "").strip().upper()
             rid = str(item.get("rule_id") or item.get("check_id") or item.get("name") or "unknown")
             rid_low = rid.lower()
+            category = str(item.get("category") or "")
+            tier_is_hard = str(item.get("tier") or "").strip().upper() == "HARD_VIOLATION"
             is_core = _is_core_forensics_rule(rid)
-            is_forensics = _is_forensics_rule(rid)
+            is_forensics = _is_forensics_rule(rid, category)
             is_bound = _is_physical_bound_rule(rid)
 
-            if status_up == "HARD_VIOLATION":
+            if status_up not in _VALID_RESULT_STATUSES:
+                malformed_results = True
+                if status_up:
+                    failed_checks.append(rid)
+                continue
+
+            if status_up == "HARD_VIOLATION" or (tier_is_hard and status_up in ("FAIL", "ERROR")):
                 any_result_hard_violation = True
                 failed_checks.append(rid)
                 if is_forensics:
@@ -314,12 +341,15 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
         signoff_eligible = False
         fallback_allowed = False
 
-    # 3. Reconcile optimistic claims against overall_status=FAIL or FAIL in results[].
+    # 3. Reconcile optimistic claims against overall_status=PASS/FAIL or FAIL in results[].
     forged_against_overall = overall_is_fail and (
         signoff_eligible is True or spec_satisfied is True
     )
+    pass_with_failed_results = overall_up == "PASS" and (
+        any_result_fail or any_result_hard_violation or any_result_error
+    )
     forged_against_results = (any_result_fail or any_result_hard_violation or any_result_error) and (
-        signoff_eligible is True or spec_satisfied is True
+        signoff_eligible is True or spec_satisfied is True or pass_with_failed_results
     )
     bare_top_pv_on_fail = (not has_cred_dict) and overall_is_fail and top_pv is True
     bare_top_pv_on_result_fail = (not has_cred_dict) and any_result_fail and top_pv is True

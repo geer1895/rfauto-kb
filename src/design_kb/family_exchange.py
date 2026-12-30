@@ -461,7 +461,7 @@ def _parse_embedded_touchstone_bytes(
         return None
     # Keep only complex series matching freqs_hz length.
     aligned_complex = {k: v for k, v in s_complex.items() if len(v) == len(freqs_hz)}
-    return {
+    out: dict[str, Any] = {
         "n_ports": n_ports,
         "freqs_hz": freqs_hz,
         "s11_db": s11_db if saw_s11 else None,
@@ -469,6 +469,11 @@ def _parse_embedded_touchstone_bytes(
         "s21_db": s21_db if saw_s21 else None,
         "s_params_complex": aligned_complex,
     }
+    if info.port_reference_ohms:
+        out["port_reference_ohms"] = [float(v) for v in info.port_reference_ohms]
+    if info.reference_text is not None:
+        out["reference_impedance_comment"] = info.reference_text
+    return out
 
 
 def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
@@ -489,21 +494,48 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
     try:
         with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
             summary, drafts = _parse_rfpack_archive(zf, target.name)
-            if summary.get("integrity_status") == "mismatch":
+            expected_ts_sha = str(summary.get("touchstone_sha256") or "").strip().lower()
+            integrity_status = summary.get("integrity_status")
+            if integrity_status == "mismatch":
                 raise ValueError(f"touchstone sha256 mismatch in rfpack archive: {target.name}")
+            if expected_ts_sha and integrity_status in ("missing", "unreadable"):
+                raise ValueError(
+                    f"touchstone {integrity_status} in rfpack archive declaring sha256: {target.name}"
+                )
             ts_rel = summary.get("touchstone")
             if isinstance(ts_rel, str) and ts_rel:
                 try:
-                    ts_info = zf.getinfo(ts_rel)
+                    matched_infos = [
+                        info
+                        for info in zf.infolist()
+                        if not info.is_dir() and is_safe_rfpack_path(info.filename) == ts_rel
+                    ]
+                    if len(matched_infos) != 1:
+                        raise ValueError(
+                            f"expected exactly 1 member for {ts_rel!r}, found {len(matched_infos)}"
+                        )
+                    ts_info = matched_infos[0]
                     if ts_info.file_size <= _MAX_RFPACK_BYTES:
                         raw_ts_bytes = zf.read(ts_info)
                         raw_ts_name = ts_rel
                         raw_ts_sha = hashlib.sha256(raw_ts_bytes).hexdigest()
+                        if expected_ts_sha and raw_ts_sha != expected_ts_sha:
+                            raise ValueError(
+                                f"touchstone sha256 mismatch in rfpack archive: {target.name}"
+                            )
                         ts_parsed = _parse_embedded_touchstone_bytes(raw_ts_bytes, ts_rel)
                         if ts_parsed is None:
                             touchstone_parse_error = f"embedded Touchstone {ts_rel!r} could not be parsed as S-parameter data"
                             warnings.append(touchstone_parse_error)
-                except (KeyError, ValueError, OSError) as exc:
+                except ValueError:
+                    if expected_ts_sha:
+                        raise
+                    ts_parsed = None
+                except (KeyError, OSError) as exc:
+                    if expected_ts_sha:
+                        raise ValueError(
+                            f"touchstone unreadable for {ts_rel!r}: {type(exc).__name__}: {exc}"
+                        ) from exc
                     ts_parsed = None
                     touchstone_parse_error = f"{type(exc).__name__}: {exc}"
                     warnings.append(f"touchstone parse failed for {ts_rel!r}: {touchstone_parse_error}")
@@ -563,8 +595,16 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
             df["n_ports"] = ts_parsed["n_ports"]
             df["f_min_hz"] = min(ts_parsed["freqs_hz"])
             df["f_max_hz"] = max(ts_parsed["freqs_hz"])
+            if ts_parsed.get("port_reference_ohms") is not None:
+                df["port_reference_ohms"] = list(ts_parsed["port_reference_ohms"])
+            if ts_parsed.get("reference_impedance_comment") is not None:
+                df.setdefault("reference_impedance_comment", ts_parsed["reference_impedance_comment"])
             if sig is not None and isinstance(sig.get("meta"), Mapping):
                 sm = sig["meta"]
+                if ts_parsed.get("port_reference_ohms") is not None:
+                    sig["meta"]["port_reference_ohms"] = list(ts_parsed["port_reference_ohms"])
+                if df.get("z0_ref_per_port_hz") is not None:
+                    sig["meta"]["z0_ref_per_port_hz"] = df["z0_ref_per_port_hz"]
                 if sm.get("s11_min_db") is not None:
                     df.setdefault("s11_min_db", sm["s11_min_db"])
                 if sm.get("s21_max_db") is not None:
