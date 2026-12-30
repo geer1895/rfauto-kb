@@ -292,6 +292,83 @@ def _build_hb_adjoint_gradients_draft(
     )
 
 
+_COST_BLOCKING_REASONS = frozenset({
+    "malformed_results",
+    "malformed_credibility_states",
+    "invalid_exit_code",
+    "hard_violation",
+    "result_error",
+    "passivity_failed",
+    "reciprocity_failed",
+    "forensics_failed",
+    "physical_bound_failed",
+    "forensics_not_clean",
+    "overall_out_of_scope",
+    "core_forensics_out_of_scope",
+    "incomplete_forensics_evidence",
+    "incomplete_evidence_blocks_signoff",
+    "partial_measured_mask",
+    "missing_evidence",
+    "missing_physics_verified",
+})
+
+
+def _extract_explicit_rfpack_cost(
+    fields: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    cert: Mapping[str, Any] | None,
+    kb_prov: Mapping[str, Any] | None,
+) -> float | None:
+    """Return the first finite explicit scalar ``cost`` (preserving ``0.0``), else None."""
+    sources: list[Mapping[str, Any]] = [fields, manifest]
+    if isinstance(cert, Mapping):
+        sources.append(cert)
+    if isinstance(kb_prov, Mapping):
+        sources.append(kb_prov)
+    for src in sources:
+        num = _finite_float(src.get("cost"))
+        if num is not None:
+            return 0.0 if num == 0.0 else float(num)
+    for src in sources:
+        m_blk = src.get("metrics")
+        if isinstance(m_blk, Mapping):
+            num = _finite_float(m_blk.get("cost"))
+            if num is not None:
+                return 0.0 if num == 0.0 else float(num)
+    return None
+
+
+def _derive_cost_from_contract_specs(contract_rep: Mapping[str, Any]) -> float | None:
+    """Derive deterministic scalar cost ``-worst_margin`` from verified spec assertions.
+
+    Returns ``None`` (fail-closed) when no spec results exist, any spec is
+    ``OUT_OF_SCOPE`` or ``ERROR``, or any spec lacks a finite numeric margin.
+    """
+    raw_results = contract_rep.get("results")
+    if not isinstance(raw_results, (list, tuple)) or not raw_results:
+        return None
+    margins: list[float] = []
+    for item in raw_results:
+        if not isinstance(item, Mapping):
+            return None
+        cat = str(item.get("category") or "").strip().lower()
+        tier = str(item.get("tier") or "").strip().upper()
+        rid = str(item.get("rule_id") or item.get("check_id") or "").strip().lower()
+        if not (cat == "spec" or tier == "SPEC_ASSERTION" or rid.startswith("spec.")):
+            continue
+        status_up = str(item.get("status") or "").strip().upper()
+        if status_up in ("OUT_OF_SCOPE", "ERROR", "SKIP", "SKIPPED", "NOT_RUN", "ABSTAIN"):
+            return None
+        raw_m = item.get("margin") if "margin" in item else item.get("margin_db")
+        mv = _finite_float(raw_m)
+        if mv is None:
+            return None
+        margins.append(mv)
+    if not margins:
+        return None
+    return min(margins)
+
+
 def _promote_rfpack_metrics(
     extracted_files: Mapping[str, Any],
     fields: dict[str, Any],
@@ -831,6 +908,41 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         else:
             fields["verdict"] = "UNVERIFIED"
             fields["feasible"] = None
+    # Wave 0: populate cost ONLY when contract credibility is genuinely verified
+    # (physics_verified is True and evidence_complete is True, no hard/malformed blockers).
+    cost_eligible = (
+        isinstance(contract_rep, Mapping)
+        and physics_verified is True
+        and evidence_complete is True
+        and str(overall_status or contract_rep.get("overall_status") or "").strip().upper()
+        not in ("OUT_OF_SCOPE", "HARD_VIOLATION", "ERROR")
+        and not any(r in _COST_BLOCKING_REASONS for r in blocking_reasons)
+    )
+    if cost_eligible and isinstance(contract_rep, Mapping):
+        explicit_cost = _extract_explicit_rfpack_cost(
+            fields,
+            manifest,
+            cert if isinstance(cert, Mapping) else None,
+            kb_prov if isinstance(kb_prov, Mapping) else None,
+        )
+        if explicit_cost is not None:
+            fields["cost"] = explicit_cost
+            fields["cost_derived"] = False
+            fields["cost_source"] = "explicit"
+        else:
+            worst_margin = _derive_cost_from_contract_specs(contract_rep)
+            if worst_margin is not None:
+                derived_cost = -float(worst_margin)
+                fields["cost"] = 0.0 if derived_cost == 0.0 else round(derived_cost, 6)
+                fields["cost_derived"] = True
+                fields["derived"] = True
+                fields["cost_source"] = "derived_from_contract_worst_margin"
+                fields["worst_spec_margin_db"] = 0.0 if worst_margin == 0.0 else round(float(worst_margin), 6)
+    elif isinstance(contract_rep, Mapping):
+        # Never leak an unverified cost into design_facets / prior_pack.
+        fields.pop("cost", None)
+        if isinstance(fields.get("metrics"), dict):
+            fields["metrics"].pop("cost", None)
     for z0_src in (manifest, cert if isinstance(cert, Mapping) else {}):
         z0_hz = z0_src.get("z0_ref_per_port_hz")
         if z0_hz is not None and "z0_ref_per_port_hz" not in fields:

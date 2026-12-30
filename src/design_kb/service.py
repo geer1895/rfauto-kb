@@ -209,13 +209,15 @@ def library_coverage(
 
 # ------------------------------------------------------------------ prior pack
 _POINT_KEYS = (
-    "template_family", "params", "cost", "trial_number", "sample_number", "point_kind", "study",
+    "template_family", "params", "cost", "cost_derived", "derived", "cost_source",
+    "worst_spec_margin_db", "trial_number", "sample_number", "point_kind", "study",
     "campaign", "channel", "fidelity_tier", "source_file", "run_id", "design_id", "verdict",
     "band_ghz", "substrate", "objectives", "contract_audit",
 )
 _RUN_KEYS = (
     "run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "bounds", "campaign",
     "study", "objectives", "channel", "fidelity_tier", "integrity", "commit", "contract_audit",
+    "cost_derived", "derived", "cost_source", "worst_spec_margin_db",
 )
 
 
@@ -630,7 +632,7 @@ def _rank_key(
 def _pack_point(item: dict[str, Any]) -> dict[str, Any]:
     record, run = item["record"], item["run"] or {}
     span = _point_span(item)
-    return {
+    out = {
         "params": item["params"],
         "cost": item["cost"],
         "channel": item["channel"],
@@ -649,6 +651,14 @@ def _pack_point(item: dict[str, Any]) -> dict[str, Any]:
         "integrity": run.get("integrity"),
         "asset_id": record["asset_id"],
     }
+    for meta_key in ("cost_derived", "derived", "cost_source", "worst_spec_margin_db"):
+        val = record.get(meta_key)
+        if val is not None:
+            if meta_key in ("cost_derived", "derived") and isinstance(val, int) and val in (0, 1):
+                out[meta_key] = bool(val)
+            else:
+                out[meta_key] = val
+    return out
 
 
 def verify_answer_citations(

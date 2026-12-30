@@ -491,6 +491,11 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
 
     if contract_verified == 0:
         feasible = 0
+        cost = None
+    elif fields.get("cost_derived") is True:
+        ev_complete = audit.get("evidence_complete") if isinstance(audit, dict) else None
+        if contract_verified != 1 or ev_complete is not True:
+            cost = None
 
     n_ports_raw = _pick_field("n_ports")
     n_ports = int(n_ports_raw) if isinstance(n_ports_raw, int) and not isinstance(n_ports_raw, bool) else None
