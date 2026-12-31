@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
@@ -137,6 +138,173 @@ def _extract_seed_anchors(payload: Mapping[str, Any]) -> list[float]:
                     if val is not None and val > 0:
                         anchors.append(val)
     return sorted(set(anchors))
+
+
+_SPEC_BAND_RANGE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(?:[-–~]+|\.{2,}|\bto\b)\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|khz|hz)?",
+    re.I,
+)
+_SPEC_FREQ_TOKEN_RE = re.compile(r"^\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(ghz|mhz|khz|hz)?\s*$", re.I)
+
+
+def _scale_freq_to_ghz(val: float, unit: str | None) -> float:
+    u = (unit or "ghz").strip().lower()
+    if u == "mhz":
+        return val / 1e3
+    if u == "khz":
+        return val / 1e6
+    if u == "hz":
+        return val / 1e9
+    return val
+
+
+def _parse_spec_freq_ghz(val: Any, *, default_hz: bool) -> float | None:
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        fv = _finite_float(val)
+        if fv is None or fv < 0.0:
+            return None
+        return fv / 1e9 if default_hz else fv
+    if isinstance(val, str):
+        m = _SPEC_FREQ_TOKEN_RE.match(val)
+        if not m:
+            return None
+        fv = _finite_float(float(m.group(1)))
+        if fv is None or fv < 0.0:
+            return None
+        unit = m.group(2)
+        if unit:
+            return _scale_freq_to_ghz(fv, unit)
+        return fv / 1e9 if default_hz else fv
+    return None
+
+
+def _parse_spec_band_pair(raw: Any, *, default_hz: bool) -> tuple[float, float] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        return None
+    lo = _parse_spec_freq_ghz(raw[0], default_hz=default_hz)
+    hi = _parse_spec_freq_ghz(raw[1], default_hz=default_hz)
+    if lo is None or hi is None or hi < lo:
+        return None
+    return (lo, hi)
+
+
+def _parse_spec_band_str(raw: Any) -> tuple[float, float] | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    m = _SPEC_BAND_RANGE_RE.search(raw)
+    if not m:
+        return None
+    lo = _finite_float(float(m.group(1)))
+    hi = _finite_float(float(m.group(2)))
+    if lo is None or hi is None or lo < 0.0 or hi < lo:
+        return None
+    unit = m.group(3)
+    return (_scale_freq_to_ghz(lo, unit), _scale_freq_to_ghz(hi, unit))
+
+
+def _extract_explicit_rfpack_spec_band(
+    manifest: Mapping[str, Any],
+    contract_rep: Any,
+    cert: Any,
+    kb_prov: Any,
+    geom_spec: Any,
+) -> tuple[str | None, list[float] | None]:
+    """Extract an explicitly declared spec passband from rfpack metadata (never from sweep span)."""
+    sources: list[Mapping[str, Any]] = [manifest]
+    if isinstance(contract_rep, Mapping):
+        sources.append(contract_rep)
+        meta = contract_rep.get("metadata")
+        if isinstance(meta, Mapping):
+            sources.append(meta)
+    for extra in (kb_prov, cert, geom_spec):
+        if isinstance(extra, Mapping):
+            sources.append(extra)
+
+    for src in sources:
+        for key in ("spec_band_ghz", "passband_ghz", "target_band_ghz"):
+            parsed = _parse_spec_band_pair(src.get(key), default_hz=False)
+            if parsed is not None:
+                lo, hi = round(parsed[0], 6), round(parsed[1], 6)
+                return (f"{lo:g}-{hi:g} GHz", [lo, hi])
+        for key in ("spec_band_hz", "passband_hz", "target_band_hz"):
+            parsed = _parse_spec_band_pair(src.get(key), default_hz=True)
+            if parsed is not None:
+                lo, hi = round(parsed[0], 6), round(parsed[1], 6)
+                return (f"{lo:g}-{hi:g} GHz", [lo, hi])
+        band_val = src.get("band")
+        if isinstance(band_val, str):
+            parsed = _parse_spec_band_str(band_val)
+            if parsed is not None:
+                lo, hi = round(parsed[0], 6), round(parsed[1], 6)
+                return (f"{lo:g}-{hi:g} GHz", [lo, hi])
+        elif isinstance(band_val, (list, tuple)):
+            parsed = _parse_spec_band_pair(band_val, default_hz=False)
+            if parsed is not None:
+                lo, hi = round(parsed[0], 6), round(parsed[1], 6)
+                return (f"{lo:g}-{hi:g} GHz", [lo, hi])
+
+    # Fall back to explicit spec-rule bands inside contract_report.results[]
+    if isinstance(contract_rep, Mapping) and isinstance(contract_rep.get("results"), list):
+        rule_spans: list[tuple[float, float]] = []
+        for item in contract_rep["results"]:
+            if not isinstance(item, Mapping):
+                continue
+            cat = str(item.get("category") or "").strip().lower()
+            rid = str(item.get("rule_id") or item.get("rule") or "").strip().lower()
+            if cat != "spec" and not rid.startswith("spec."):
+                continue
+            containers: list[Mapping[str, Any]] = [item]
+            det = item.get("details")
+            if isinstance(det, Mapping):
+                containers.append(det)
+            found_span: tuple[float, float] | None = None
+            for box in containers:
+                for key in ("band_ghz", "spec_band_ghz", "passband_ghz"):
+                    found_span = _parse_spec_band_pair(box.get(key), default_hz=False)
+                    if found_span is not None:
+                        break
+                if found_span is not None:
+                    break
+                for key in ("band_hz", "freq_range_hz", "spec_band_hz", "passband_hz"):
+                    found_span = _parse_spec_band_pair(box.get(key), default_hz=True)
+                    if found_span is not None:
+                        break
+                if found_span is not None:
+                    break
+                raw_band = box.get("band")
+                if isinstance(raw_band, str):
+                    found_span = _parse_spec_band_str(raw_band)
+                elif isinstance(raw_band, (list, tuple)):
+                    # Treat numeric values >= 1e6 as Hz (rfauto-contract SpecRuleConfig convention).
+                    if len(raw_band) == 2 and all(
+                        isinstance(x, (int, float)) and not isinstance(x, bool) for x in raw_band
+                    ):
+                        is_hz = max(float(raw_band[0]), float(raw_band[1])) >= 1e6
+                        found_span = _parse_spec_band_pair(raw_band, default_hz=is_hz)
+                    else:
+                        found_span = _parse_spec_band_pair(raw_band, default_hz=False)
+                if found_span is not None:
+                    break
+                f_lo = _parse_spec_freq_ghz(box.get("f_low_hz"), default_hz=True)
+                f_hi = _parse_spec_freq_ghz(box.get("f_high_hz"), default_hz=True)
+                if f_lo is not None and f_hi is not None and f_hi >= f_lo:
+                    found_span = (f_lo, f_hi)
+                    break
+                f_lo = _parse_spec_freq_ghz(box.get("f_low"), default_hz=False)
+                f_hi = _parse_spec_freq_ghz(box.get("f_high"), default_hz=False)
+                if f_lo is not None and f_hi is not None and f_hi >= f_lo:
+                    found_span = (f_lo, f_hi)
+                    break
+            if found_span is not None:
+                rule_spans.append(found_span)
+        if rule_spans:
+            lo = round(min(s[0] for s in rule_spans), 6)
+            hi = round(max(s[1] for s in rule_spans), 6)
+            return (f"{lo:g}-{hi:g} GHz", [lo, hi])
+
+    return (None, None)
 
 
 def _band_ghz_from_freqs(freqs_hz: Any) -> list[float] | None:
@@ -919,6 +1087,16 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
     if isinstance(cert, Mapping):
         if cert.get("max_var_bound_db") is not None:
             fields["max_var_bound_db"] = _finite_float(cert.get("max_var_bound_db"))
+    spec_band_str, spec_band_ghz = _extract_explicit_rfpack_spec_band(
+        manifest,
+        contract_rep,
+        cert,
+        kb_prov,
+        geom_spec,
+    )
+    if spec_band_str is not None and spec_band_ghz is not None:
+        fields["band"] = spec_band_str
+        fields["spec_band_ghz"] = spec_band_ghz
     text_parts = [
         source_name,
         "rfauto_rfpack",

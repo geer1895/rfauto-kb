@@ -669,3 +669,117 @@ def test_mission_c_v5_oos_spec_satisfied_false_and_df_band_precedence(tmp_path: 
     rad_in = build_failure_radar(st_band, template="coupled_filter", band_ghz=(7.0, 8.0))
     assert rad_in["n_unique_failures"] == 4
     clear_failure_radar_cache()
+
+
+def test_import_rfpack_populates_spec_band_without_inventing_from_sweep(tmp_path: object) -> None:
+    import hashlib
+    import zipfile
+    from pathlib import Path
+
+    from design_kb.analyzers.failure_radar import clear_failure_radar_cache
+    from design_kb.family_exchange import import_rfpack
+    from design_kb.store import Store
+
+    clear_failure_radar_cache()
+    base = Path(str(tmp_path))
+    wb_s2p = (
+        b"# GHz S DB R 50\n"
+        b"2.0 -0.1 0.0 -55.0 0.0 -55.0 0.0 -0.1 0.0\n"
+        b"7.5 -4.0 0.0 -8.0 0.0 -8.0 0.0 -4.0 0.0\n"
+        b"12.0 -0.1 0.0 -55.0 0.0 -55.0 0.0 -0.1 0.0\n"
+    )
+
+    def _build_pack(name: str, *, manifest_extra: dict[str, object] | None = None, report_results: list[dict[str, object]] | None = None) -> Path:
+        dest = base / name
+        manifest: dict[str, object] = {
+            "schema_version": "1.0",
+            "bundle_type": "rfauto_rfpack",
+            "created_by": "rfauto-helm",
+            "touchstone": "dut.s2p",
+            "touchstone_sha256": hashlib.sha256(wb_s2p).hexdigest(),
+            "files": {
+                "accuracy_certificate": "accuracy_certificate.json",
+                "geometry_spec": "geometry_spec.json",
+                "contract_report": "contract_report.json",
+            },
+        }
+        if manifest_extra:
+            manifest.update(manifest_extra)
+        report = {
+            "overall_status": "FAIL",
+            "exit_code": 1,
+            "metadata": {
+                "credibility_states": {
+                    "physics_verified": True,
+                    "evidence_complete": True,
+                    "spec_satisfied": False,
+                    "signoff_eligible": False,
+                    "blocking_reasons": [],
+                }
+            },
+            "results": report_results or [{"rule_id": "spec.s21_min", "category": "spec", "status": "FAIL", "margin": -5.0}],
+        }
+        with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("dut.s2p", wb_s2p)
+            zf.writestr("accuracy_certificate.json", json.dumps({"case": "coupled_filter"}))
+            zf.writestr("geometry_spec.json", json.dumps({"params": {"w_mm": 1.0, "gap_mm": 0.22}}))
+            zf.writestr("contract_report.json", json.dumps(report))
+            zf.writestr("manifest.json", json.dumps(manifest))
+        return dest
+
+    # 1. Explicit manifest passband_ghz with 2-12 GHz Touchstone sweep
+    st1 = Store.open(":memory:")
+    try:
+        import_rfpack(st1, _build_pack("with_manifest_band.rfpack.zip", manifest_extra={"passband_ghz": [6.5, 9.0]}))
+        row = st1.conn.execute("SELECT band, f_min_ghz, f_max_ghz FROM design_facets").fetchone()
+        assert row["band"] == "6.5-9 GHz"
+        assert row["f_min_ghz"] == 2.0 and row["f_max_ghz"] == 12.0
+
+        in_band = check_candidate_risk(
+            st1, template="coupled_filter", params={"w_mm": 1.0, "gap_mm": 0.22}, band_ghz=(7.0, 8.0)
+        )
+        far_band = check_candidate_risk(
+            st1, template="coupled_filter", params={"w_mm": 1.0, "gap_mm": 0.22}, band_ghz=(2.0, 3.0)
+        )
+        assert in_band["risk_score"] > 0.0 and in_band["warnings"]
+        assert far_band["risk_score"] == 0.0 and far_band["overall_risk"] == "none" and far_band["warnings"] == []
+    finally:
+        st1.close()
+
+    # 2. Explicit contract_report rule band_hz (no manifest band)
+    st2 = Store.open(":memory:")
+    try:
+        import_rfpack(
+            st2,
+            _build_pack(
+                "with_rule_band.rfpack.zip",
+                report_results=[
+                    {
+                        "rule_id": "spec.s21_min",
+                        "category": "spec",
+                        "status": "FAIL",
+                        "margin": -5.0,
+                        "details": {"freq_range_hz": [6.5e9, 9.0e9]},
+                    }
+                ],
+            ),
+        )
+        row2 = st2.conn.execute("SELECT band FROM design_facets").fetchone()
+        assert row2["band"] == "6.5-9 GHz"
+        far2 = check_candidate_risk(
+            st2, template="coupled_filter", params={"w_mm": 1.0, "gap_mm": 0.22}, band_ghz=(2.0, 3.0)
+        )
+        assert far2["risk_score"] == 0.0
+    finally:
+        st2.close()
+
+    # 3. No declared spec band -> df.band stays empty "" (never invented from sweep span)
+    st3 = Store.open(":memory:")
+    try:
+        import_rfpack(st3, _build_pack("no_band.rfpack.zip"))
+        row3 = st3.conn.execute("SELECT band, f_min_ghz, f_max_ghz FROM design_facets").fetchone()
+        assert row3["band"] == ""
+        assert row3["f_min_ghz"] == 2.0 and row3["f_max_ghz"] == 12.0
+    finally:
+        st3.close()
+        clear_failure_radar_cache()
