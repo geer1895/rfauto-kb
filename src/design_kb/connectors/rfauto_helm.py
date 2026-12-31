@@ -980,6 +980,16 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
                         fields["port_reference_ohms"] = list(ts_parsed["port_reference_ohms"])
                     if ts_parsed.get("reference_impedance_comment") is not None:
                         fields.setdefault("reference_impedance_comment", ts_parsed["reference_impedance_comment"])
+                    if ts_parsed.get("comments"):
+                        fields.setdefault("comments", list(ts_parsed["comments"]))
+                        for cm in ts_parsed["comments"][:12]:
+                            if str(cm).strip():
+                                text_parts.append(str(cm).strip())
+                    if ts_parsed.get("port_names"):
+                        fields.setdefault("port_names", dict(ts_parsed["port_names"]))
+                        for pn in ts_parsed["port_names"].values():
+                            if str(pn).strip():
+                                text_parts.append(str(pn).strip())
                     if ts_parsed.get("s11_db"):
                         fin11 = [v for v in ts_parsed["s11_db"] if math.isfinite(v)]
                         if fin11:
@@ -992,13 +1002,49 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
                             fields.setdefault("s21_min_db", round(min(fin21), 4))
         except (KeyError, ValueError, OSError):
             pass
+    # Index template_family aliases and descriptive text from manifest/cert/contract_report.
+    if template:
+        for sep in ("_", "-"):
+            if sep in template:
+                spaced = template.replace(sep, " ").strip()
+                if spaced and spaced not in text_parts:
+                    text_parts.append(spaced)
+        hyphened = template.replace("_", "-").strip()
+        if hyphened != template and hyphened not in text_parts:
+            text_parts.append(hyphened)
+    for meta_obj, meta_keys in (
+        (manifest, ("description", "notes", "title", "name", "case", "template")),
+        (cert if isinstance(cert, Mapping) else {}, ("description", "notes", "case", "solver", "backend")),
+        (contract_rep if isinstance(contract_rep, Mapping) else {}, ("overall_status", "name", "description")),
+    ):
+        for mk in meta_keys:
+            mv = meta_obj.get(mk)
+            if isinstance(mv, str) and mv.strip():
+                text_parts.append(mv.strip()[:240])
+    man_tags = manifest.get("tags")
+    if isinstance(man_tags, (list, tuple)):
+        for mt in man_tags[:16]:
+            if isinstance(mt, str) and mt.strip():
+                text_parts.append(mt.strip())
+    if isinstance(contract_rep, Mapping):
+        for rc in (contract_rep.get("root_causes") or [])[:8]:
+            if isinstance(rc, str) and rc.strip():
+                text_parts.append(rc.strip()[:200])
+        raw_cr_res = contract_rep.get("results")
+        if isinstance(raw_cr_res, (list, tuple)):
+            for item in raw_cr_res[:16]:
+                if isinstance(item, Mapping):
+                    rid = item.get("rule_id") or item.get("check_id")
+                    if isinstance(rid, str) and rid.strip():
+                        text_parts.append(rid.strip())
     if fields.get("f0_ghz") is not None:
         text_parts.append(f"f0_ghz {fields['f0_ghz']:g}")
+    dedup_text = " ".join(dict.fromkeys(part for part in text_parts if part))
     bundle_draft = AssetDraft(
         kind="design_run",
         title=f"{Path(source_name).name} · rfpack",
         locator="rfpack",
-        text=" ".join(part for part in text_parts if part),
+        text=dedup_text,
         fields=fields,
         tags=["rfauto", "rfauto_helm", "rfpack", "rfpack_bundle", *([template] if template else [])],
         level=Level.PARSED,

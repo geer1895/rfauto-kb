@@ -28,6 +28,7 @@ from .connectors.rfauto_helm import (
     _parse_rfpack_archive,
     is_safe_rfpack_path,
 )
+from .contracts import AssetDraft
 from .priors import _observation_key
 from .store import Store
 
@@ -473,6 +474,10 @@ def _parse_embedded_touchstone_bytes(
         out["port_reference_ohms"] = [float(v) for v in info.port_reference_ohms]
     if info.reference_text is not None:
         out["reference_impedance_comment"] = info.reference_text
+    if parsed.get("comments"):
+        out["comments"] = [str(c)[:240] for c in parsed["comments"][:30] if str(c).strip()]
+    if parsed.get("port_names"):
+        out["port_names"] = {str(k): str(v) for k, v in parsed["port_names"].items() if str(v).strip()}
     return out
 
 
@@ -599,6 +604,33 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
                 df["port_reference_ohms"] = list(ts_parsed["port_reference_ohms"])
             if ts_parsed.get("reference_impedance_comment") is not None:
                 df.setdefault("reference_impedance_comment", ts_parsed["reference_impedance_comment"])
+            if ts_parsed.get("comments"):
+                df.setdefault("comments", list(ts_parsed["comments"]))
+            if ts_parsed.get("port_names"):
+                df.setdefault("port_names", dict(ts_parsed["port_names"]))
+            extra_ts_tokens: list[str] = []
+            for cm in (ts_parsed.get("comments") or [])[:12]:
+                if str(cm).strip():
+                    extra_ts_tokens.append(str(cm).strip())
+            for pv in (ts_parsed.get("port_names") or {}).values():
+                if str(pv).strip():
+                    extra_ts_tokens.append(str(pv).strip())
+            if extra_ts_tokens:
+                joined_extra = " ".join(extra_ts_tokens)
+                if joined_extra not in drafts[0].text:
+                    drafts[0] = AssetDraft(
+                        kind=drafts[0].kind,
+                        title=drafts[0].title,
+                        locator=drafts[0].locator,
+                        text=f"{drafts[0].text} {joined_extra}".strip(),
+                        fields=drafts[0].fields,
+                        tags=drafts[0].tags,
+                        level=drafts[0].level,
+                        method=drafts[0].method,
+                        evidence=drafts[0].evidence,
+                        parent=drafts[0].parent,
+                        asset_id=drafts[0].asset_id,
+                    )
             if sig is not None and isinstance(sig.get("meta"), Mapping):
                 sm = sig["meta"]
                 if ts_parsed.get("port_reference_ohms") is not None:

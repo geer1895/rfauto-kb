@@ -219,15 +219,33 @@ def _curve_asset(curve: dict, common: dict, folder: Path) -> AssetDraft:
     curve_kind = str(curve.get("kind") or "unknown")
     fields = {**{key: value for key, value in curve.items() if key != "file"},
               **common, "file": rel}
+    tpl = str(common.get("template_family") or "")
+    extra_parts: list[str] = []
+    if tpl and ("_" in tpl or "-" in tpl):
+        extra_parts.append(tpl.replace("_", " ").replace("-", " "))
     if curve_kind == "touchstone":
         sidecar, _error = load_json(folder / f"{rel}.meta.json")
-        fields["sidecar"] = redact(sidecar) if isinstance(sidecar, dict) else None
+        if isinstance(sidecar, dict):
+            fields["sidecar"] = redact(sidecar)
+            for cm in (sidecar.get("comments") or [])[:12]:
+                if isinstance(cm, str) and cm.strip():
+                    extra_parts.append(cm.strip()[:200])
+            pnames = sidecar.get("port_names")
+            if isinstance(pnames, dict):
+                for pv in pnames.values():
+                    if isinstance(pv, str) and pv.strip():
+                        extra_parts.append(pv.strip())
+        else:
+            fields["sidecar"] = None
+    curve_text = (
+        f"{tpl} {name} {Path(rel).parent.name} {common['fidelity_tier']} {common['run_id']}"
+        + (f" {' '.join(extra_parts)}" if extra_parts else "")
+    )
     return AssetDraft(
         kind="s_param",
         title=f"{common['template_family'] or 'run'} {name}",
         locator=f"s_param:{rel}",
-        text=f"{common['template_family'] or ''} {name} {Path(rel).parent.name} "
-             f"{common['fidelity_tier']} {common['run_id']}",
+        text=curve_text,
         fields=fields,
         tags=["rfauto", "s_param", common["fidelity_tier"], curve_kind],
         level=Level.PARSED,

@@ -1196,12 +1196,12 @@ class Store:
                 )
         for ordinal, (draft, asset_id) in enumerate(zip(drafts, ids, strict=True)):
             parent_id = by_locator.get(draft.parent) if draft.parent else None
-            self._write_asset(asset_id, draft, now)
+            fts_title, fts_text, fts_tags = self._write_asset(asset_id, draft, now, file_id=file_id)
             # Virtual tables are not guaranteed to support UPSERT: take the old row out, then add one.
             self.fts_remove(asset_id)
             self.fts_add(
-                asset_id, token_string(draft.title), token_string(draft.text),
-                token_string(" ".join(draft.tags)),
+                asset_id, token_string(fts_title), token_string(fts_text),
+                token_string(" ".join(fts_tags)),
             )
             self.conn.execute(
                 "INSERT OR IGNORE INTO file_assets (file_id, asset_id, ordinal, parent_asset_id) "
@@ -1216,7 +1216,96 @@ class Store:
             )
         return written
 
-    def _write_asset(self, asset_id: str, draft: AssetDraft, now: str) -> None:
+    def _write_asset(
+        self,
+        asset_id: str,
+        draft: AssetDraft,
+        now: str,
+        *,
+        file_id: str | None = None,
+    ) -> tuple[str, str, list[str]]:
+        other_owner = None
+        if file_id is not None:
+            other_owner = self.conn.execute(
+                "SELECT 1 FROM file_assets WHERE asset_id = ? AND file_id != ? LIMIT 1",
+                (asset_id, file_id),
+            ).fetchone()
+        if other_owner is not None:
+            existing = self.conn.execute(
+                "SELECT kind, title, text, fields_json, tags_json, locator, level, method, evidence_json "
+                "FROM assets WHERE asset_id = ?",
+                (asset_id,),
+            ).fetchone()
+            if existing is not None:
+                ex_title = str(existing["title"] or "")
+                ex_text = str(existing["text"] or "")
+                canon_title = ex_title if ex_title else draft.title
+                canon_text = ex_text if ex_text else draft.text
+                try:
+                    ex_fields = json.loads(existing["fields_json"] or "{}")
+                    if not isinstance(ex_fields, dict):
+                        ex_fields = {}
+                except (TypeError, ValueError):
+                    ex_fields = {}
+                try:
+                    ex_tags = json.loads(existing["tags_json"] or "[]")
+                    if not isinstance(ex_tags, list):
+                        ex_tags = []
+                except (TypeError, ValueError):
+                    ex_tags = []
+                try:
+                    ex_evidence = json.loads(existing["evidence_json"] or "{}")
+                    if not isinstance(ex_evidence, dict):
+                        ex_evidence = {}
+                except (TypeError, ValueError):
+                    ex_evidence = {}
+
+                aliases: list[str] = [
+                    str(a) for a in (ex_fields.get("aliases") or []) if isinstance(a, str) and a
+                ]
+                for cand_title in (draft.title,):
+                    if cand_title and cand_title != canon_title and cand_title not in aliases:
+                        aliases.append(cand_title)
+                if aliases:
+                    ex_fields["aliases"] = aliases
+
+                sources: list[str] = [
+                    str(s) for s in (ex_fields.get("source_paths") or []) if isinstance(s, str) and s
+                ]
+                for src_cand in (
+                    ex_evidence.get("file"),
+                    ex_fields.get("source_file"),
+                    draft.evidence.get("file") if isinstance(draft.evidence, dict) else None,
+                    draft.fields.get("source_file") if isinstance(draft.fields, dict) else None,
+                ):
+                    if isinstance(src_cand, str) and src_cand and src_cand not in sources:
+                        sources.append(src_cand)
+                if sources:
+                    ex_fields["source_paths"] = sources
+
+                merged_tags = list(dict.fromkeys([*(str(t) for t in ex_tags), *(str(t) for t in draft.tags)]))
+                self.conn.execute(
+                    """
+                    UPDATE assets SET
+                        title = ?, text = ?, fields_json = ?, tags_json = ?
+                    WHERE asset_id = ?
+                    """,
+                    (
+                        canon_title,
+                        canon_text,
+                        json.dumps(ex_fields, ensure_ascii=False, default=str),
+                        json.dumps(merged_tags, ensure_ascii=False),
+                        asset_id,
+                    ),
+                )
+                if draft.kind in FACET_KINDS:
+                    facet = extract_design_facet(draft.kind, ex_fields)
+                    if facet is not None:
+                        self._write_facet(asset_id, facet, now)
+                alias_suffix = " ".join(aliases)
+                fts_text = f"{canon_text}\n{alias_suffix}" if alias_suffix else canon_text
+                return canon_title, fts_text, merged_tags
+
         self.conn.execute(
             """
             INSERT INTO assets (asset_id, kind, title, text, fields_json, tags_json,
@@ -1238,6 +1327,7 @@ class Store:
             facet = extract_design_facet(draft.kind, draft.fields)
             if facet is not None:
                 self._write_facet(asset_id, facet, now)
+        return draft.title, draft.text, list(draft.tags)
 
     def _write_facet(self, asset_id: str, facet: dict[str, Any], now: str) -> None:
         self.conn.execute(

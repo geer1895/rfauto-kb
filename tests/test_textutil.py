@@ -30,11 +30,11 @@ def test_query_terms_are_never_unquoted_syntax_and_stop_words_are_left_out() -> 
     # A question in plain words asks for what its words mean, not for "the" and "of".
     assert match_terms("What is the width of the arm?") == ['"width"', '"arm"']
     assert match_terms("the width of the arm ") == ['"width"', '"arm"']  # closed with a space: no prefix
-    assert match_terms("功分器的隔离度") == ['"功"', '"分"', '"器"', '"隔"', '"离"', '"度"', '"功分"', '"分器"', '"隔离"', '"离度"']
+    assert match_terms("功分器的隔离度") == ['"功"', '"分"', '"隔"', '"离"', '"度"', '"功分"', '"分器"', '"隔离"', '"离度"']
     assert match_terms("what is it") == ['"what"', '"is"', '"it"*']  # nothing else to look for: the words stay
     assert fts_query("2.4 GHz") == '"2.4" OR "ghz"*'  # the last word still matches by prefix
     assert fts_query("   ") == ""
-    assert fts_query("滤波") == '"滤" OR "波" OR "滤波"'
+    assert fts_query("滤波") == '"滤" OR "滤波"'
     # A prefix only when the user may have stopped mid-word, not after punctuation.
     assert fts_query("wilkinson)") == '"wilkinson"'
 

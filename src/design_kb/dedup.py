@@ -91,6 +91,7 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import json
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -452,8 +453,17 @@ def find_duplicates(
     records.sort()
 
     clusters = _cluster(records, agree, progress)
-    long_clusters = len(clusters)
-    clusters.extend(_short_exact(store, short, kind_list))
+    short_clusters = _short_exact(store, short, kind_list)
+    clusters.extend(short_clusters)
+    # Include byte-identical file copies (files.content_sha256) even when content-keyed
+    # ingestion collapsed them to a single asset_id or gave them distinct filenames.
+    existing_sets = {
+        frozenset(str(m["asset_id"]) for m in c.members)
+        for c in clusters
+        if c.members
+    }
+    sha_clusters = _file_sha256_clusters(store, kind_list, existing_sets)
+    clusters.extend(sha_clusters)
     desc_by_id = {asset_id: (key, words) for asset_id, _kind, key, words, _least in records}
     _elect(store, clusters, desc_by_id)
     return DedupReport(
@@ -463,9 +473,65 @@ def find_duplicates(
         described=len(records),
         skipped_short=int(skipped),
         seconds=round(time.monotonic() - started, 3),
-        short_groups=len(clusters) - long_clusters,
+        short_groups=len(short_clusters) + len(sha_clusters),
         clusters=sorted(clusters, key=lambda c: (-len(c.members), c.canonical_id)),
     )
+
+
+def _file_sha256_clusters(
+    store: Store,
+    kind_list: list[str] | None,
+    existing_asset_sets: set[frozenset[str]],
+) -> list[DuplicateCluster]:
+    """Group duplicate files sharing identical ``files.content_sha256``."""
+    try:
+        rows = store.conn.execute(
+            f"SELECT f.content_sha256, f.file_id, f.rel_path, fa.asset_id, a.kind "
+            f"FROM files f "
+            f"JOIN file_assets fa ON fa.file_id = f.file_id "
+            f"JOIN assets a ON a.asset_id = fa.asset_id "
+            f"WHERE f.content_sha256 IS NOT NULL AND f.content_sha256 != ''{_kind_sql(kind_list)} "
+            f"ORDER BY f.content_sha256, a.kind, f.rel_path, fa.asset_id",
+            kind_list if kind_list else [],
+        ).fetchall()
+    except Exception:
+        return []
+    groups: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
+    for row in rows:
+        sha = str(row[0])
+        fid = str(row[1])
+        rel = str(row[2] or "")
+        aid = str(row[3])
+        kind = str(row[4])
+        groups.setdefault((sha, kind), {})[fid] = (aid, rel)
+    out: list[DuplicateCluster] = []
+    for (_sha, kind), by_fid in sorted(groups.items()):
+        if len(by_fid) < 2:
+            continue
+        asset_ids = sorted({aid for aid, _rel in by_fid.values()})
+        if len(asset_ids) > 1 and frozenset(asset_ids) in existing_asset_sets:
+            continue
+        members = [
+            {
+                "asset_id": aid,
+                "file_id": fid,
+                "rel_path": rel,
+                "similarity": 1.0,
+                "method": "file_sha256",
+            }
+            for fid, (aid, rel) in sorted(by_fid.items(), key=lambda item: item[1][1])
+        ]
+        out.append(
+            DuplicateCluster(
+                kind=kind,
+                canonical_id=members[0]["asset_id"],
+                canonical_reason="file_content_sha256",
+                members=members,
+            )
+        )
+        if len(asset_ids) > 1:
+            existing_asset_sets.add(frozenset(asset_ids))
+    return out
 
 
 def _short_exact(store: Store, short: int, kind_list: list[str] | None) -> list[DuplicateCluster]:
@@ -473,24 +539,64 @@ def _short_exact(store: Store, short: int, kind_list: list[str] | None) -> list[
 
     A short text cannot be judged for nearness, but an exact copy needs no comparison to be an exact
     copy: same kind, same title, same words — a rule, a card's small table, a template's head
-    line. Nothing finer is claimed for them.
+    line — plus embedded Touchstone SHA-256 and normalized short ``s_param`` body matches.
     """
-    groups: dict[tuple[str, str, str], list[str]] = {}
-    for asset_id, kind, title, text in store.conn.execute(
-        f"SELECT asset_id, kind, title, text FROM assets WHERE length(text) > 0 AND length(text) < ?"
+    groups: dict[tuple[str, ...], list[str]] = {}
+    seen_sets: set[frozenset[str]] = set()
+    for asset_id, kind, title, text, fields_json in store.conn.execute(
+        f"SELECT asset_id, kind, title, text, fields_json FROM assets WHERE length(text) > 0 AND length(text) < ?"
         f"{_kind_sql(kind_list)}",
         [short, *kind_list] if kind_list else [short],
     ):
-        key = (str(kind), " ".join((title or "").split()), " ".join((text or "").split()))
-        groups.setdefault(key, []).append(str(asset_id))
-    return [
-        DuplicateCluster(
-            kind=kind, canonical_id="", canonical_reason="",
-            members=[{"asset_id": asset_id, "similarity": 1.0, "method": "exact"} for asset_id in sorted(ids)],
+        aid_s = str(asset_id)
+        kind_s = str(kind)
+        norm_title = " ".join((title or "").split())
+        norm_text = " ".join((text or "").split())
+        exact_key = ("exact", kind_s, norm_title, norm_text)
+        groups.setdefault(exact_key, []).append(aid_s)
+
+        # Match short Touchstone/rfpack re-exports sharing the same embedded SHA-256.
+        ts_sha = ""
+        if fields_json and "sha256" in str(fields_json):
+            try:
+                fields_obj = json.loads(fields_json)
+            except (TypeError, ValueError):
+                fields_obj = {}
+            if isinstance(fields_obj, dict):
+                for sha_k in ("embedded_touchstone_sha256", "actual_touchstone_sha256", "touchstone_sha256"):
+                    raw_sha = fields_obj.get(sha_k)
+                    if isinstance(raw_sha, str) and len(raw_sha.strip()) >= 16:
+                        ts_sha = raw_sha.strip().lower()
+                        break
+        if ts_sha:
+            groups.setdefault(("ts_sha256", kind_s, ts_sha), []).append(aid_s)
+        elif kind_s in ("s_param", "sparam") and norm_text:
+            # Strip leading filename token when identical short sNp files carry different names.
+            parts = norm_text.split(" ", 1)
+            stripped = parts[1].strip().lower() if len(parts) == 2 and "." in parts[0] else norm_text.lower()
+            if len(stripped) >= 12:
+                groups.setdefault(("sparam_norm", kind_s, stripped), []).append(aid_s)
+
+    out: list[DuplicateCluster] = []
+    for key, ids in sorted(groups.items()):
+        uniq = sorted(set(ids))
+        if len(uniq) < 2:
+            continue
+        fset = frozenset(uniq)
+        if fset in seen_sets:
+            continue
+        seen_sets.add(fset)
+        kind_s = key[1]
+        method = "exact" if key[0] == "exact" else key[0]
+        out.append(
+            DuplicateCluster(
+                kind=kind_s,
+                canonical_id="",
+                canonical_reason="",
+                members=[{"asset_id": asset_id, "similarity": 1.0, "method": method} for asset_id in uniq],
+            )
         )
-        for (kind, _title, _text), ids in sorted(groups.items())
-        if len(ids) > 1
-    ]
+    return out
 
 
 def _kind_sql(kind_list: list[str] | None) -> str:

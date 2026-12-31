@@ -154,6 +154,8 @@ _STOP_WORDS = frozenset(
     our their theirs what which who whom whose how when where why""".split()
 )
 _STOP_CJK = frozenset("的了在是我有和就都不也一你上到说要以其这那与呢吧吗啊之还为于及把被让从向对着个们它他她")
+# Generic RF single-character CJK nouns/suffixes pruned when CJK bigrams are already present.
+_GENERIC_CJK_UNIGRAMS = frozenset("器波线频阻电")
 # Structural particles that almost never belong inside a real technical bigram (e.g. "器的", "的隔").
 _BOUNDARY_PARTICLES = frozenset("的了呢吧吗啊之与及把被让们这那其你我他她它")
 # Explicit two-character Chinese stopwords; avoids wiping real RF bigrams containing
@@ -167,11 +169,14 @@ _STOP_CJK_BIGRAMS = frozenset(
 
 def meaningful(tokens: list[str]) -> list[str]:
     """The tokens that carry what is looked for, each once, in order."""
+    has_cjk_bigram = any(len(tok) >= 2 and bool(_CJK_START.match(tok)) for tok in tokens)
     kept: list[str] = []
     for token in tokens:
         if _CJK_START.match(token):
             if len(token) == 1:
                 if token in _STOP_CJK:
+                    continue
+                if has_cjk_bigram and token in _GENERIC_CJK_UNIGRAMS:
                     continue
             elif token in _STOP_CJK_BIGRAMS or any(ch in _BOUNDARY_PARTICLES for ch in token):
                 continue

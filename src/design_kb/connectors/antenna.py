@@ -895,6 +895,8 @@ def _parse_pat(text: str) -> dict[str, Any]:
                         is_abs = True
                 elif "dbi" in kl or "dbi" in vs.lower():
                     is_abs = True
+            elif body and len(header.get("comments", [])) < 8:
+                header.setdefault("comments", []).append(body[:160])
             continue
 
         low = line.lower()
@@ -994,10 +996,12 @@ class AntennaPatternConnector:
         freq_hz = parsed.get("frequency_hz")
 
         parts: list[str] = [rec.name, parsed["format"]]
-        if header.get("name"):
-            parts.append(str(header["name"]))
-        if header.get("make"):
-            parts.append(str(header["make"]))
+        for hk in ("name", "make", "model", "antenna", "notes"):
+            if header.get(hk):
+                parts.append(str(header[hk]))
+        for cm in (header.get("comments") or [])[:8]:
+            if str(cm).strip():
+                parts.append(str(cm).strip())
         if freq_hz is not None:
             parts.append(f"{freq_hz / 1e9:.6g} GHz" if freq_hz >= 1e9 else f"{freq_hz / 1e6:.6g} MHz")
         if "peak_gain_dbi" in metrics:

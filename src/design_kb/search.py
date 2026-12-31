@@ -31,9 +31,9 @@ from .textutil import make_snippet, match_terms, meaningful, tokenize
 if TYPE_CHECKING:
     from .vectors import Encoder, Reranker
 
-# Column weights for bm25: asset_id is UNINDEXED (weight 0), title counts most (5.0),
-# then tags (3.0), then body (1.0).
-_RANK = "bm25(assets_fts, 0.0, 5.0, 1.0, 3.0)"
+# Column weights for bm25: asset_id is UNINDEXED (weight 0), title counts most (2.5),
+# then tags (2.0), then body (1.5) — balanced so body/comment/metadata matches remain competitive.
+_RANK = "bm25(assets_fts, 0.0, 2.5, 1.5, 2.0)"
 _RANKED = f"ranked AS MATERIALIZED (SELECT asset_id, {_RANK} AS rank FROM assets_fts WHERE assets_fts MATCH ?)"
 _COVERED = "JOIN coverage cov ON cov.asset_id = a.asset_id"
 
@@ -56,7 +56,7 @@ _DEEPEN_ROUNDS = 2
 _RERANK_WINDOW_CHARS = 900
 _SIBLING_MAX_CHARS = 500
 _SIBLING_TOP_CANDIDATES = 30
-_SMALL_FILTER_LIMIT = 2500
+_SMALL_FILTER_LIMIT = 5000
 _ALIAS_PRUNE_TRIGGER = 8
 _ALIAS_PRUNE_KEEP = 10
 _ALIAS_BROAD_RATIO = 0.25
@@ -1166,11 +1166,11 @@ def _small_set_filtered_search(
     *,
     count_total: bool = True,
 ) -> tuple[list[dict[str, Any]], int] | None:
-    """Invert filtered FTS queries when the structured filter matches <= 2500 assets.
+    """Invert filtered FTS queries when the structured filter matches <= 5000 assets.
 
     Scores candidate rows in Python using ``match_terms`` coverage (Porter-stemmed /
     prefix-aware to match ``assets_fts``) and lightweight BM25F weights
-    (title=5.0, tags=3.0, body=1.0). Returns ``None`` when the filtered set exceeds
+    (title=2.5, tags=2.0, body=1.5). Returns ``None`` when the filtered set exceeds
     the fast-path cap so the caller falls through to the SQLite FTS5 SQL path.
     """
     if not query.text or not (query.kinds or query.roots or query.exts or query.where):
@@ -1304,11 +1304,11 @@ def _small_set_filtered_search(
             tf_g = _field_tf(c_tags, s_tags, raw, is_pref, stem)
             tf_total = 0.0
             if tf_t and avg_title > 0.0:
-                tf_total += (5.0 * tf_t) / (1.0 - b + b * (len_t / avg_title))
+                tf_total += (2.5 * tf_t) / (1.0 - b + b * (len_t / avg_title))
             if tf_b and avg_body > 0.0:
-                tf_total += (1.0 * tf_b) / (1.0 - b + b * (len_b / avg_body))
+                tf_total += (1.5 * tf_b) / (1.0 - b + b * (len_b / avg_body))
             if tf_g and avg_tags > 0.0:
-                tf_total += (3.0 * tf_g) / (1.0 - b + b * (len_g / avg_tags))
+                tf_total += (2.0 * tf_g) / (1.0 - b + b * (len_g / avg_tags))
             if tf_total > 0.0:
                 bm25 += idf[tidx] * (tf_total * (k1 + 1.0)) / (tf_total + k1)
         if covered >= needed:
@@ -1669,19 +1669,32 @@ def _safe_json_load(value: Any) -> Any:
     return value
 
 
+_ASSET_STATS_COLUMNS = frozenset({"kind", "title", "level", "method", "locator", "asset_id"})
+
+
 def run_stats(store: Store, query: SearchQuery, by: str) -> list[dict[str, Any]]:
     """Count the assets a query matches, grouped by the value of one field.
 
-    The counts add up to the query's total: assets where the field is missing
-    are reported under ``None`` instead of being dropped.
+    Top-level ``assets`` columns (e.g. ``kind``) are grouped directly rather
+    than via ``json_extract(a.fields_json, '$.kind')``. The counts add up to
+    the query's total: assets where the field is missing are reported under
+    ``None`` instead of being dropped.
     """
     sql = build_query(store, query)
     covered = _COVERED if sql.has_text else ""
-    rows = store.conn.execute(
-        f"{sql.with_clause()}SELECT json_extract(a.fields_json, ?) AS value, COUNT(*) AS n "
-        f"FROM assets a {covered} WHERE {sql.where} GROUP BY value ORDER BY n DESC, value",
-        (*sql.terms, _json_path(by), *sql.params),
-    ).fetchall()
+    col = by.strip()
+    if col in _ASSET_STATS_COLUMNS:
+        rows = store.conn.execute(
+            f"{sql.with_clause()}SELECT a.{col} AS value, COUNT(*) AS n "
+            f"FROM assets a {covered} WHERE {sql.where} GROUP BY value ORDER BY n DESC, value",
+            (*sql.terms, *sql.params),
+        ).fetchall()
+    else:
+        rows = store.conn.execute(
+            f"{sql.with_clause()}SELECT json_extract(a.fields_json, ?) AS value, COUNT(*) AS n "
+            f"FROM assets a {covered} WHERE {sql.where} GROUP BY value ORDER BY n DESC, value",
+            (*sql.terms, _json_path(by), *sql.params),
+        ).fetchall()
     return [
         {"value": _safe_json_load(row["value"]), "count": int(row["n"])}
         for row in rows
@@ -2008,7 +2021,7 @@ def _word_page(
 ) -> tuple[list[dict[str, Any]], int]:
     """A page of word hits with copies folded. More is ranked than asked for, so folding leaves the page full."""
     need = max(query.limit + query.offset, 1)
-    wide = replace(query, limit=min(max(need * 3, 12), 500), offset=0)
+    wide = replace(query, limit=min(max(need * 3, 12), 5000), offset=0)
     if alias_text:
         hits, total = _word_search_with_aliases(store, wide, alias_text, _fts_meta=_fts_meta)
     else:
@@ -2506,7 +2519,7 @@ def _hybrid_search_impl(
         t0 = time.perf_counter() if _xray is not None else 0.0
         if query.min_coverage > 0 and query.text:
             need = max(query.limit + query.offset, 1)
-            wide = replace(query, limit=min(max(need * 3, 12), 500), offset=0)
+            wide = replace(query, limit=min(max(need * 3, 12), 5000), offset=0)
             hits, total = _run_search(store, wide, count_total=True, _fts_meta=fts_meta)
             hits = fold_copies(store, hits)[query.offset : query.offset + query.limit]
         else:
