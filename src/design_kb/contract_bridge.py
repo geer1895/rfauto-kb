@@ -651,7 +651,8 @@ def _is_incomplete_reason(reason: Any) -> bool:
 
 def audit_has_incomplete_evidence(audit: Mapping[str, Any]) -> bool:
     """Return True when a ``contract_audit`` block explicitly reports incomplete evidence."""
-    if audit.get("evidence_complete") is False:
+    ev = audit.get("evidence_complete")
+    if ev is False or (type(ev) is int and ev == 0):
         return True
     ov = str(audit.get("overall_status") or "").strip().upper()
     if ov == "OUT_OF_SCOPE":
@@ -697,18 +698,20 @@ def is_contract_untrusted_for_prior(asset_or_fields: Mapping[str, Any]) -> bool:
     """Return True when an asset must be excluded from trusted priors.
 
     Blocks explicit ``physics_verified=False`` / ``contract_verified=False`` AND
-    incomplete-evidence records (``evidence_complete=False``, ``OUT_OF_SCOPE``,
-    partial ``measured_mask``, missing band, or ambiguous/unestimated error bars).
-    Genuine legacy records without ``contract_audit`` or ``evidence_complete=False``
-    remain allowed (returns ``False``).
+    incomplete-evidence records (``evidence_complete=False`` / SQLite ``0``,
+    ``OUT_OF_SCOPE``, partial ``measured_mask``, missing band, or ambiguous /
+    unestimated error bars). Genuine legacy records without ``contract_audit``
+    or ``evidence_complete=False`` remain allowed (returns ``False``).
     """
     fields = asset_or_fields.get("fields")
     source: Mapping[str, Any] = fields if isinstance(fields, Mapping) else asset_or_fields
     if is_contract_verified(source) is False:
         return True
-    if source.get("evidence_complete") is False:
+    ev = source.get("evidence_complete")
+    if ev is False or (type(ev) is int and ev == 0):
         return True
-    if source.get("contract_verified") is False:
+    cv = source.get("contract_verified")
+    if cv is False or (type(cv) is int and cv == 0):
         return True
     audit = source.get("contract_audit")
     return isinstance(audit, Mapping) and (

@@ -213,11 +213,15 @@ _POINT_KEYS = (
     "worst_spec_margin_db", "trial_number", "sample_number", "point_kind", "study",
     "campaign", "channel", "fidelity_tier", "source_file", "run_id", "design_id", "verdict",
     "band_ghz", "substrate", "objectives", "contract_audit", "evidence_complete", "contract_verified",
+    "observation_id", "solve_receipt_id", "provenance_chain", "kb_provenance",
+    "touchstone_sha256", "actual_touchstone_sha256",
 )
 _RUN_KEYS = (
     "run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "bounds", "campaign",
     "study", "objectives", "channel", "fidelity_tier", "integrity", "commit", "contract_audit",
     "evidence_complete", "contract_verified",
+    "observation_id", "solve_receipt_id", "provenance_chain", "kb_provenance",
+    "touchstone_sha256", "actual_touchstone_sha256",
     "cost_derived", "derived", "cost_source", "worst_spec_margin_db",
 )
 

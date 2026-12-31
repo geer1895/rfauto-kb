@@ -475,7 +475,7 @@ def _gather_points(
 
     The count returned is that of the stand-in channel candidates the real-solver filter left out.
     """
-    from .contract_bridge import is_contract_verified
+    from .contract_bridge import is_contract_untrusted_for_prior
     from .nda import nda_asset_ids
     from .priors import enrich_pack_metrics, outcome_points_pack
     from .service import prior_pack
@@ -510,7 +510,7 @@ def _gather_points(
                     fields = json.loads(row["fields_json"] or "{}")
                 except (TypeError, ValueError):
                     continue
-                if is_contract_verified(fields) is False:
+                if is_contract_untrusted_for_prior(fields):
                     bad_ids.add(str(row["asset_id"]))
         if bad_ids:
             points = [pt for pt in points if str(pt.get("asset_id") or "") not in bad_ids]

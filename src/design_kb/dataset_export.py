@@ -101,9 +101,9 @@ def _gather_rows(
                 excluded["nda_root"] += 1
                 continue
             fields = json.loads(row["fields_json"] or "{}")
-            from .contract_bridge import is_contract_verified
+            from .contract_bridge import is_contract_untrusted_for_prior
 
-            if not include_unverified and is_contract_verified(fields) is False:
+            if not include_unverified and is_contract_untrusted_for_prior(fields):
                 excluded["contract_unverified"] = excluded.get("contract_unverified", 0) + 1
                 continue
             tier = str(fields.get("fidelity_tier") or fields.get("channel") or "")
