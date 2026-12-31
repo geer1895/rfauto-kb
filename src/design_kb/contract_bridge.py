@@ -693,6 +693,29 @@ def is_contract_verified(asset_or_fields: Mapping[str, Any]) -> bool | None:
     return None
 
 
+def is_contract_untrusted_for_prior(asset_or_fields: Mapping[str, Any]) -> bool:
+    """Return True when an asset must be excluded from trusted priors.
+
+    Blocks explicit ``physics_verified=False`` / ``contract_verified=False`` AND
+    incomplete-evidence records (``evidence_complete=False``, ``OUT_OF_SCOPE``,
+    partial ``measured_mask``, missing band, or ambiguous/unestimated error bars).
+    Genuine legacy records without ``contract_audit`` or ``evidence_complete=False``
+    remain allowed (returns ``False``).
+    """
+    fields = asset_or_fields.get("fields")
+    source: Mapping[str, Any] = fields if isinstance(fields, Mapping) else asset_or_fields
+    if is_contract_verified(source) is False:
+        return True
+    if source.get("evidence_complete") is False:
+        return True
+    if source.get("contract_verified") is False:
+        return True
+    audit = source.get("contract_audit")
+    return isinstance(audit, Mapping) and (
+        audit.get("physics_verified") is False or audit_has_incomplete_evidence(audit)
+    )
+
+
 def filter_verified_assets(
     items: Iterable[Mapping[str, Any]],
     *,

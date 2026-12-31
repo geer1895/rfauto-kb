@@ -128,7 +128,7 @@ def outcome_points_pack(
     (runs record the same quantity under plain and band-suffixed names, such as
     ``s11_db_max_in_band@2.3-2.5``); such a point's cost is the run's own, or 0 when it has none.
     """
-    from .contract_bridge import is_contract_verified
+    from .contract_bridge import is_contract_untrusted_for_prior
     from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
@@ -174,7 +174,7 @@ def outcome_points_pack(
         fields = json.loads(row["fields_json"] or "{}")
         if fields.get("template_family") != template_family:
             continue
-        if not include_unverified and is_contract_verified(fields) is False:
+        if not include_unverified and is_contract_untrusted_for_prior(fields):
             continue
         tier = str(fields.get("fidelity_tier") or fields.get("channel") or "")
         if not allow_fake and tier == "fake":
@@ -1076,7 +1076,7 @@ def build_prior_spec(
     exclude_target_le: float | None = None,
 ) -> dict[str, Any]:
     """Build an optimizer-ready prior spec with PiBO distributions, drift guard, and diverse seeds."""
-    from .contract_bridge import is_contract_verified
+    from .contract_bridge import is_contract_untrusted_for_prior
     from .nda import nda_asset_ids
     from .service import prior_pack
 
@@ -1112,7 +1112,7 @@ def build_prior_spec(
             for r in store.conn.execute(
                 f"SELECT asset_id, fields_json FROM assets WHERE asset_id IN ({marks})", chunk
             ):
-                if is_contract_verified(json.loads(r["fields_json"] or "{}")) is False:
+                if is_contract_untrusted_for_prior(json.loads(r["fields_json"] or "{}")):
                     unverified_ids.add(str(r["asset_id"]))
         if unverified_ids:
             enriched["points"] = [

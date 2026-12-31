@@ -415,3 +415,98 @@ def test_p1_3_kb_gate_hook_exclude_incomplete_evidence_and_colon_blockers(tmp_pa
     assert gate_after == {"rfauto_kb_applicable": True, "rfauto_kb_has_prior": True}
     hook_after = rfauto_kb_hook.on_event("pre_solve", {"dkb_home": str(home), "template": "inc_tpl"})
     assert hook_after["n_feasible_facets"] == 1
+
+
+def test_p1_prior_pack_outcome_points_and_plugin_prior_block_incomplete_evidence(tmp_path: Path) -> None:
+    """#561: rfauto_kb_prior / build_prior_spec / prior_pack / outcome_points_pack exclude N-6 incomplete rows."""
+    from design_kb.contracts import AssetDraft, FileRecord, Level
+    from design_kb.plugins.rfauto import rfauto_kb_prior
+    from design_kb.priors import build_prior_spec, outcome_points_pack
+    from design_kb.service import prior_pack
+    from design_kb.store import Store, file_id_for
+
+    home = tmp_path / "p1_prior_lib"
+    home.mkdir()
+    st = Store.open(home / "dkb.sqlite3")
+    try:
+        st.upsert_root("pub", "pub", "pub", False, {})
+        idx = 0
+        for tpl, audit in (
+            (
+                "inc_runs",
+                {
+                    "physics_verified": True,
+                    "evidence_complete": False,
+                    "signoff_eligible": False,
+                    "blocking_reasons": ["error_bar:ambiguous"],
+                },
+            ),
+            (
+                "good_runs",
+                {
+                    "physics_verified": True,
+                    "evidence_complete": True,
+                    "signoff_eligible": True,
+                    "blocking_reasons": [],
+                },
+            ),
+            ("legacy_runs", None),
+        ):
+            for k in range(3):
+                idx += 1
+                rel = f"{tpl}_{k}.json"
+                fid = file_id_for("pub", rel)
+                st.upsert_file(
+                    FileRecord(
+                        path=None, rel_path=rel, name=rel, ext="json",
+                        size=10, mtime_ns=idx, content_sha256=f"sha_{idx}", root_id="pub", root_path=None,
+                    )
+                )
+                fields: dict[str, object] = {
+                    "template_family": tpl,
+                    "feasible": True,
+                    "verdict": "PASS",
+                    "cost": 0.1 + 0.05 * k,
+                    "fidelity_tier": "helm",
+                    "params": {"w_mm": 1.0 + 0.1 * k, "l_mm": 10.0 + 0.5 * k},
+                    "metrics": {"cost": 0.1 + 0.05 * k, "s11_db_max_in_band": -18.0 - k},
+                }
+                if audit is not None:
+                    fields["contract_audit"] = audit
+                st.replace_assets(
+                    fid,
+                    [AssetDraft(kind="design_run", title=rel, locator="test", text=rel, fields=fields, level=Level.PARSED)],
+                    content_sha256=f"sha_{idx}",
+                    connector_id="test",
+                    connector_version="1",
+                )
+        st.commit()
+
+        # Blocked template: inc_runs
+        assert prior_pack(st, "inc_runs")["points"] == []
+        assert outcome_points_pack(st, "inc_runs")["points"] == []
+        spec_inc = build_prior_spec(st, "inc_runs")
+        assert spec_inc["fallback"] is True and spec_inc["diverse_seeds"] == []
+
+        # Allowed templates: good_runs and legacy_runs
+        assert len(prior_pack(st, "good_runs")["points"]) == 3
+        assert len(outcome_points_pack(st, "good_runs")["points"]) == 3
+        assert len(build_prior_spec(st, "good_runs")["diverse_seeds"]) == 3
+        assert len(prior_pack(st, "legacy_runs")["points"]) == 3
+        assert len(outcome_points_pack(st, "legacy_runs")["points"]) == 3
+        assert len(build_prior_spec(st, "legacy_runs")["diverse_seeds"]) == 3
+    finally:
+        st.close()
+
+    q_inc = rfauto_kb_prior.query_priors({"dkb_home": str(home), "template": "inc_runs", "n_diverse_seeds": 3})
+    assert q_inc["diverse_seeds"] == []
+    assert q_inc["recorded_bounds"] == {}
+    assert q_inc["fallback"] is True
+
+    q_good = rfauto_kb_prior.query_priors({"dkb_home": str(home), "template": "good_runs", "n_diverse_seeds": 3})
+    assert len(q_good["diverse_seeds"]) == 3
+    assert set(q_good["recorded_bounds"]) == {"l_mm", "w_mm"}
+
+    q_leg = rfauto_kb_prior.query_priors({"dkb_home": str(home), "template": "legacy_runs", "n_diverse_seeds": 3})
+    assert len(q_leg["diverse_seeds"]) == 3
+    assert set(q_leg["recorded_bounds"]) == {"l_mm", "w_mm"}

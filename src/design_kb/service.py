@@ -212,11 +212,12 @@ _POINT_KEYS = (
     "template_family", "params", "cost", "cost_derived", "derived", "cost_source",
     "worst_spec_margin_db", "trial_number", "sample_number", "point_kind", "study",
     "campaign", "channel", "fidelity_tier", "source_file", "run_id", "design_id", "verdict",
-    "band_ghz", "substrate", "objectives", "contract_audit",
+    "band_ghz", "substrate", "objectives", "contract_audit", "evidence_complete", "contract_verified",
 )
 _RUN_KEYS = (
     "run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "bounds", "campaign",
     "study", "objectives", "channel", "fidelity_tier", "integrity", "commit", "contract_audit",
+    "evidence_complete", "contract_verified",
     "cost_derived", "derived", "cost_source", "worst_spec_margin_db",
 )
 
@@ -365,7 +366,7 @@ def prior_pack(
     excluded = {"nda": 0, "other_fidelity": 0, "fake_channel": 0, "no_params": 0, "no_cost": 0, "duplicates": 0}
     candidates: list[dict[str, Any]] = []
 
-    from .contract_bridge import is_contract_verified
+    from .contract_bridge import is_contract_untrusted_for_prior
     from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
@@ -383,7 +384,7 @@ def prior_pack(
     def consider(record: dict[str, Any], run: dict[str, Any] | None) -> None:
         if _is_nda(record.get("asset_id")):
             return
-        if not include_unverified and is_contract_verified(record) is False:
+        if not include_unverified and is_contract_untrusted_for_prior(record):
             excluded["contract_unverified"] = excluded.get("contract_unverified", 0) + 1
             return
         params = record.get("params")

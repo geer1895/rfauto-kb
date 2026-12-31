@@ -120,7 +120,7 @@ def _filter_complete_evidence_facets(
     """
     if not facets:
         return []
-    from ..contract_bridge import audit_has_incomplete_evidence
+    from ..contract_bridge import is_contract_untrusted_for_prior
 
     aids = [str(f["asset_id"]) for f in facets if f.get("asset_id")]
     fields_by_id: dict[str, dict[str, Any]] = {}
@@ -143,16 +143,8 @@ def _filter_complete_evidence_facets(
         if facet.get("contract_verified") == 0:
             continue
         fields = fields_by_id.get(str(facet.get("asset_id") or ""))
-        if isinstance(fields, Mapping):
-            if fields.get("evidence_complete") is False:
-                continue
-            if fields.get("contract_verified") is False:
-                continue
-            audit = fields.get("contract_audit")
-            if isinstance(audit, Mapping) and (
-                audit.get("physics_verified") is False or audit_has_incomplete_evidence(audit)
-            ):
-                continue
+        if isinstance(fields, Mapping) and is_contract_untrusted_for_prior(fields):
+            continue
         kept.append(facet)
         if len(kept) >= limit:
             break
