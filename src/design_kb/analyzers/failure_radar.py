@@ -235,7 +235,10 @@ _SYMPTOM_RULE_TERMS: dict[str, tuple[str, ...]] = {
 }
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]{2,}")
-_BAND_RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:[-–~]+|\.{2,}|\bto\b)\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|hz)?", re.I)
+_BAND_RANGE_RE = re.compile(
+    r"(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?:[-–~]+|\.{2,}|\bto\b)\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(ghz|mhz|khz|hz)?",
+    re.I,
+)
 _BAND_SINGLE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|hz)?\s*$", re.I)
 
 _REASON_PASSIVITY_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -428,6 +431,8 @@ def _unit_to_ghz(value: float, unit: str | None) -> float:
     u = unit.lower()
     if u == "mhz":
         return value / 1e3
+    if u == "khz":
+        return value / 1e6
     if u == "hz":
         return value / 1e9
     return value

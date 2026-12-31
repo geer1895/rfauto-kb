@@ -260,6 +260,13 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
                 ingest_cfg = replace(ingest_cfg, ocr=False)
             eff_workers = min(4, os.cpu_count() or 1) if (fast and workers == 1) else workers
             targets = [config.root(root)] if root else config.roots
+            if not targets:
+                msg = "No roots configured. Run 'dkb root add <name> <path>' first."
+                if json_output:
+                    _emit({"roots_scanned": 0, "reports": [], "message": msg}, True)
+                else:
+                    typer.echo(msg)
+                return
             store = session.store()
             ingestor = Ingestor(store, registry, config.home, ingest_cfg, guard=not no_guard)
             reports = []

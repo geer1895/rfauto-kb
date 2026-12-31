@@ -417,3 +417,95 @@ def test_compare_s_param_curves_delta_symptoms_and_rule_citations(tmp_path: Path
     suggested_ids = {r["asset_id"] for r in rep["suggested_rules"]}
     assert {r_freq, r_il, r_tdr}.issubset(suggested_ids)
     store.close()
+
+
+def test_stage2_bandpass_passband_first_ripple_q_and_cli_fixes(tmp_path: Path) -> None:
+    """Generic synthetic 2-port bandpass + harmonic bump, empty scan, stats NDA, --version, VLF regex."""
+    import json
+    import math
+
+    from typer.testing import CliRunner
+
+    from design_kb.analyzers.failure_radar import _row_band_span_ghz
+    from design_kb.cli import app
+    from design_kb.waveform_features import _detect_s21_passband
+
+    def _synth_bpf(freqs_ghz: list[float], *, f0_ghz: float = 1.0, q_target: float = 25.0) -> dict[str, list[complex]]:
+        # Generic 2-pole Butterworth-like main passband (~-0.5 dB peak) plus a -20 dB
+        # stopband harmonic bump at 2.5*f0 (deep -85 dB stopband floor far from f0).
+        s11: list[complex] = []
+        s21: list[complex] = []
+        for f in freqs_ghz:
+            x = q_target * (f / f0_ghz - f0_ghz / f)
+            t_main = 0.94 / complex(1.0 - 0.5 * x * x, math.sqrt(2.0) * x)
+            # Distributed harmonic bump around 2.5*f0 (~-20 dB)
+            xh = 12.0 * (f / (2.5 * f0_ghz) - (2.5 * f0_ghz) / f)
+            t_harm = 0.10 / complex(1.0, xh)
+            t_tot = t_main + t_harm
+            # Enforce passive |S21| >= -88 dB floor without modifying main passband
+            if abs(t_tot) < 10.0 ** (-88.0 / 20.0):
+                t_tot = 10.0 ** (-88.0 / 20.0) + 0j
+            mag_s11 = math.sqrt(max(0.0, 1.0 - min(1.0, abs(t_tot) ** 2)))
+            s21.append(t_tot)
+            s11.append(complex(mag_s11, 0.0))
+        return {"s11": s11, "s21": s21, "s12": s21, "s22": s11}
+
+    wb_f_ghz = [0.3 + i * (2.7 / 250.0) for i in range(251)]
+    fn_f_ghz = [0.7 + i * (0.6 / 300.0) for i in range(301)]
+    wb_feats = extract_waveform_features([f * 1e9 for f in wb_f_ghz], _synth_bpf(wb_f_ghz), n_ports=2)
+    fn_feats = extract_waveform_features([f * 1e9 for f in fn_f_ghz], _synth_bpf(fn_f_ghz), n_ports=2)
+
+    assert wb_feats["s21_ripple_db"] is not None and wb_feats["s21_ripple_db"] < 3.0
+    assert fn_feats["s21_ripple_db"] is not None and fn_feats["s21_ripple_db"] < 3.0
+    assert wb_feats["f_res_ghz"] == pytest.approx(fn_feats["f_res_ghz"], rel=0.01)
+    assert wb_feats["q_loaded"] is not None and fn_feats["q_loaded"] is not None
+    assert abs(wb_feats["q_loaded"] - fn_feats["q_loaded"]) / fn_feats["q_loaded"] < 0.15
+
+    # Stopband harmonic bump (-20 dB) must never win over -0.5 dB main passband
+    pb_db = [-80.0, -40.0, -0.5, -3.5, -40.0, -60.0, -20.0, -60.0]
+    pb_f = [0.5, 0.8, 1.0, 1.02, 1.2, 1.8, 2.5, 3.0]
+    pb = _detect_s21_passband(pb_f, pb_db)
+    assert pb is not None and pb["f0_ghz"] == pytest.approx(1.0, abs=0.05)
+
+    # Single-notch filter must NOT be mistaken for a bandpass peak
+    notch_f = [0.5, 0.8, 0.98, 1.0, 1.02, 1.2, 1.5]
+    notch_db = [-0.2, -0.3, -15.0, -30.0, -15.0, -0.3, -0.2]
+    assert _detect_s21_passband(notch_f, notch_db) is None
+
+    # VLF scientific-notation & kHz band regex in failure_radar
+    assert _row_band_span_ghz({"band": "1e-05-5e-05 GHz"}, {}) == pytest.approx((1e-5, 5e-5))
+    assert _row_band_span_ghz({"band": "500-800 kHz"}, {}) == pytest.approx((5e-4, 8e-4))
+
+    # CLI: --version, empty-roots scan message, stats NDA transparency & --include-nda
+    runner = CliRunner()
+    v_res = runner.invoke(app, ["--version"])
+    assert v_res.exit_code == 0 and "design-kb" in v_res.output
+
+    home = tmp_path / "cli_stage2_lib"
+    assert runner.invoke(app, ["--home", str(home), "init"]).exit_code == 0
+    s_txt = runner.invoke(app, ["--home", str(home), "scan"])
+    assert s_txt.exit_code == 0 and "root add" in s_txt.output
+    s_json = runner.invoke(app, ["--home", str(home), "scan", "--json"])
+    assert s_json.exit_code == 0
+    assert json.loads(s_json.output)["roots_scanned"] == 0
+
+    nda_dir = tmp_path / "private_src"
+    nda_dir.mkdir()
+    (nda_dir / "note.md").write_text("# Private\nRestricted note.\n", encoding="utf-8")
+    assert runner.invoke(app, ["--home", str(home), "root", "add", "priv", str(nda_dir), "--nda"]).exit_code == 0
+    assert runner.invoke(app, ["--home", str(home), "scan"]).exit_code == 0
+
+    st_pub = runner.invoke(app, ["--home", str(home), "stats", "--by", "kind", "--json"])
+    assert st_pub.exit_code == 0
+    pub_obj = json.loads(st_pub.output)
+    assert pub_obj["groups"] == []
+    assert pub_obj["nda_roots_excluded"] == 1
+
+    st_pub_txt = runner.invoke(app, ["--home", str(home), "stats", "--by", "kind"])
+    assert st_pub_txt.exit_code == 0 and "NDA root(s) excluded" in st_pub_txt.output
+
+    st_nda = runner.invoke(app, ["--home", str(home), "stats", "--by", "kind", "--include-nda", "--json"])
+    assert st_nda.exit_code == 0
+    nda_obj = json.loads(st_nda.output)
+    assert nda_obj["nda_roots_excluded"] == 0
+    assert sum(g["count"] for g in nda_obj["groups"]) > 0

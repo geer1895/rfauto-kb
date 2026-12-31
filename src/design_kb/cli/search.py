@@ -153,24 +153,38 @@ def register(app: typer.Typer) -> None:
             list[str] | None,
             typer.Option("--where", help="Field condition, e.g. real_solver=true. Repeatable."),
         ] = None,
+        include_nda: Annotated[
+            bool,
+            typer.Option("--include-nda", help="Local CLI only: include roots marked --nda."),
+        ] = False,
         json_output: JsonFlag = False,
     ) -> None:
         """Count what a filter matches, grouped by one field. Missing values are kept."""
         session: Session = ctx.obj
+        nda_roots_excluded = 0
         try:
+            store = session.store()
             conditions = [parse_where(item) for item in (where or [])]
             groups = run_stats(
-                session.store(),
-                SearchQuery(kinds=list(kind or []), roots=list(root or []), where=conditions),
+                store,
+                SearchQuery(
+                    kinds=list(kind or []),
+                    roots=list(root or []),
+                    where=conditions,
+                    exclude_nda=not include_nda,
+                ),
                 by,
             )
+            if not include_nda:
+                row_nda = store.conn.execute("SELECT COUNT(*) FROM roots WHERE nda != 0").fetchone()
+                nda_roots_excluded = int(row_nda[0]) if row_nda else 0
         except ValueError as exc:
             typer.secho(str(exc), err=True)
             raise typer.Exit(code=2) from exc
         finally:
             session.close()
         if json_output:
-            _emit({"by": by, "groups": groups}, True)
+            _emit({"by": by, "groups": groups, "nda_roots_excluded": nda_roots_excluded}, True)
             return
         total = sum(group["count"] for group in groups)
         width = max((len(str(group["value"])) for group in groups), default=4)
@@ -180,6 +194,11 @@ def register(app: typer.Typer) -> None:
                 f"{value:{width}s}  {_n(group['count']):>10s}  {group['count'] / total:6.1%}" if total else value
             )
         typer.echo(f"{'total':{width}s}  {_n(total):>10s}")
+        if nda_roots_excluded > 0:
+            typer.echo(
+                f"note: {nda_roots_excluded} NDA root(s) excluded by default; "
+                "pass --include-nda for local-only stats."
+            )
 
     @app.command()
     def search(

@@ -620,6 +620,99 @@ def _extract_tdr(
     }
 
 
+def _crossing_span_below(
+    freqs_ghz: list[float],
+    values_db: list[float],
+    center_idx: int,
+    threshold_db: float,
+) -> tuple[float | None, float | None]:
+    """Walk left and right from ``center_idx`` to find linear-interpolated crossings <= ``threshold_db``."""
+    f_low: float | None = None
+    for i in range(center_idx - 1, -1, -1):
+        if values_db[i] <= threshold_db:
+            y0, y1 = values_db[i], values_db[i + 1]
+            f0, f1 = freqs_ghz[i], freqs_ghz[i + 1]
+            if y0 == y1:
+                f_low = f0
+            else:
+                t = (threshold_db - y0) / (y1 - y0)
+                f_low = f0 + t * (f1 - f0)
+            break
+
+    f_high: float | None = None
+    for j in range(center_idx + 1, len(values_db)):
+        if values_db[j] <= threshold_db:
+            y0, y1 = values_db[j - 1], values_db[j]
+            f0, f1 = freqs_ghz[j - 1], freqs_ghz[j]
+            if y0 == y1:
+                f_high = f1
+            else:
+                t = (threshold_db - y0) / (y1 - y0)
+                f_high = f0 + t * (f1 - f0)
+            break
+
+    return f_low, f_high
+
+
+def _detect_s21_passband(
+    freqs_ghz: list[float],
+    s21_db: list[float],
+) -> dict[str, Any] | None:
+    """Detect a closed interior S21 bandpass peak using passband-level-first ranking.
+
+    Returns ``None`` for flat thrus, lowpass/highpass responses, or notch filters
+    where either contiguous -3 dB crossing lies outside the sweep.
+    """
+    n = len(s21_db)
+    if n < 3 or len(freqs_ghz) != n:
+        return None
+    finite_vals = [v for v in s21_db if math.isfinite(v)]
+    if len(finite_vals) < 3:
+        return None
+    max_db = max(finite_vals)
+    min_db = min(finite_vals)
+    if max_db - min_db < 6.0:
+        return None
+
+    # Interior local maxima (including flat-top plateaus).
+    peaks: list[int] = []
+    i = 1
+    while i < n - 1:
+        y = s21_db[i]
+        end = i
+        while end + 1 < n - 1 and s21_db[end + 1] == y:
+            end += 1
+        if s21_db[i - 1] < y and s21_db[end + 1] < y:
+            peaks.append((i + end) // 2)
+        i = end + 1
+    if not peaks:
+        peaks = [max(range(n), key=lambda k: s21_db[k])]
+
+    # Passband level first: peaks within 6 dB of max(S21_dB) strictly outrank deeper bumps.
+    peaks.sort(key=lambda idx: (0 if s21_db[idx] >= max_db - 6.0 else 1, -s21_db[idx], freqs_ghz[idx]))
+    peak_idx = peaks[0]
+    peak_db = s21_db[peak_idx]
+    thresh_3db = peak_db - 3.0
+    f_low, f_high = _crossing_span_below(freqs_ghz, s21_db, peak_idx, thresh_3db)
+    if f_low is None or f_high is None or f_high <= f_low:
+        return None
+
+    f0_ghz = 0.5 * (f_low + f_high)
+    bw_3db_ghz = f_high - f_low
+    q_loaded = f0_ghz / bw_3db_ghz if bw_3db_ghz > 0.0 and math.isfinite(f0_ghz / bw_3db_ghz) else None
+    pb_indices = [k for k, f in enumerate(freqs_ghz) if f_low <= f <= f_high]
+    return {
+        "peak_idx": peak_idx,
+        "peak_db": peak_db,
+        "f_low_ghz": f_low,
+        "f_high_ghz": f_high,
+        "f0_ghz": f0_ghz,
+        "bw_3db_ghz": bw_3db_ghz,
+        "q_loaded": q_loaded,
+        "pb_indices": pb_indices,
+    }
+
+
 def _extract_transmission_and_gd(
     s21_complex: tuple[list[float], list[complex]] | None,
     s21_db_only: tuple[list[float], list[float]] | None,
@@ -642,8 +735,14 @@ def _extract_transmission_and_gd(
         unwrapped = _unwrap_phase(raw_phase)
 
         xs_ghz = [f * 1e-9 for f in xs_hz]
-        if band_ghz is not None:
-            band_dbs = [db for f, db in zip(xs_ghz, dbs, strict=True) if band_ghz[0] <= f <= band_ghz[1]]
+        active_band = band_ghz
+        if active_band is None:
+            pb = _detect_s21_passband(xs_ghz, dbs)
+            if pb is not None:
+                active_band = (pb["f_low_ghz"], pb["f_high_ghz"])
+                result["_passband"] = pb
+        if active_band is not None:
+            band_dbs = [db for f, db in zip(xs_ghz, dbs, strict=True) if active_band[0] <= f <= active_band[1]]
         else:
             band_dbs = dbs
         if band_dbs:
@@ -665,11 +764,11 @@ def _extract_transmission_and_gd(
                 gd_f_all.append(0.5 * (xs_ghz[i] + xs_ghz[i + 1]))
                 gd_ns_all.append(tau_ns)
 
-        if band_ghz is not None:
+        if active_band is not None:
             filtered = [
                 (f, g)
                 for f, g in zip(gd_f_all, gd_ns_all, strict=True)
-                if band_ghz[0] <= f <= band_ghz[1]
+                if active_band[0] <= f <= active_band[1]
             ]
             if filtered:
                 gd_f_band = [f for f, _ in filtered]
@@ -690,8 +789,14 @@ def _extract_transmission_and_gd(
     if s21_db_only is not None:
         xs_hz, dbs = s21_db_only
         xs_ghz = [f * 1e-9 for f in xs_hz]
-        if band_ghz is not None:
-            band_dbs = [db for f, db in zip(xs_ghz, dbs, strict=True) if band_ghz[0] <= f <= band_ghz[1]]
+        active_band = band_ghz
+        if active_band is None:
+            pb = _detect_s21_passband(xs_ghz, dbs)
+            if pb is not None:
+                active_band = (pb["f_low_ghz"], pb["f_high_ghz"])
+                result["_passband"] = pb
+        if active_band is not None:
+            band_dbs = [db for f, db in zip(xs_ghz, dbs, strict=True) if active_band[0] <= f <= active_band[1]]
         else:
             band_dbs = dbs
         if band_dbs:
@@ -1517,6 +1622,18 @@ def extract_waveform_features(
         s21_c = complex_traces.get(_s_key(main_out, p_in)) or complex_traces.get(_s_key(p_in, main_out))
         s21_d = db_traces.get(_s_key(main_out, p_in)) or db_traces.get(_s_key(p_in, main_out))
     tx = _extract_transmission_and_gd(s21_c, s21_d, band_ghz)
+    pb_info = tx.pop("_passband", None)
+    if isinstance(pb_info, dict) and pb_info.get("q_loaded") is not None:
+        res["q_loaded"] = round(float(pb_info["q_loaded"]), 4)
+        warnings[:] = [
+            w
+            for w in warnings
+            if w not in ("q_loaded_unavailable_crossing_outside_sweep", "q_loaded_unavailable_shallow_dip_gt_neg6db")
+        ]
+        f_lo_pb = float(pb_info["f_low_ghz"])
+        f_hi_pb = float(pb_info["f_high_ghz"])
+        if res.get("f_res_ghz") is None or not (f_lo_pb <= float(res["f_res_ghz"]) <= f_hi_pb):
+            res["f_res_ghz"] = round(float(pb_info["f0_ghz"]), 6)
 
     # 3. Multi-Port Symmetry, Return Loss & Isolation
     mp = _extract_multiport(
