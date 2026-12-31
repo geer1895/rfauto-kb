@@ -490,3 +490,131 @@ def test_p2_10_vector_index_query_nonpositive_k(tmp_path: Path) -> None:
         assert sv.query(q, -1) == []
     finally:
         sv.close()
+
+
+def test_n6_incomplete_evidence_never_sets_contract_verified_1(tmp_path: Path) -> None:
+    """N-6: evidence_complete=False / partial_measured_mask / OUT_OF_SCOPE never yields contract_verified=1."""
+    from design_kb.contract_bridge import filter_verified_assets, is_contract_verified
+    from design_kb.service import prior_pack
+
+    # 1. resolve_contract_credibility downgrades optimistic physics_verified=True when evidence_complete=False.
+    rep_partial_fail = {
+        "overall_status": "FAIL",
+        "exit_code": 1,
+        "forensics_clean": True,
+        "metadata": {
+            "credibility_states": {
+                "physics_verified": True,
+                "evidence_complete": False,
+                "spec_satisfied": False,
+                "signoff_eligible": False,
+                "blocking_reasons": ["partial_measured_mask", "no_band_samples"],
+            }
+        },
+        "results": [
+            {"rule_id": "spec.s21_min", "category": "spec", "status": "FAIL", "margin": -4.0},
+            {"rule_id": "checks.forensics.passivity", "category": "forensics", "status": "PASS"},
+        ],
+    }
+    cred = resolve_contract_credibility(rep_partial_fail)
+    assert cred["physics_verified"] is None
+    assert cred["evidence_complete"] is False
+    assert cred["signoff_eligible"] is False
+    assert cred["high_cred"] is False
+    assert "incomplete_evidence_blocks_physics_verified" in cred["blocking_reasons"]
+
+    # 2. E2E import_rfpack stores contract_verified=NULL (never 1), cost=NULL, and blocks prior_pack / require_verified.
+    ts_sha = hashlib.sha256(_CLEAN_S2P).hexdigest()
+    pack_path = tmp_path / "n6_partial_fail.rfpack.zip"
+    _write_rfpack(
+        pack_path,
+        [
+            ("dut.s2p", _CLEAN_S2P),
+            ("accuracy_certificate.json", json.dumps({"case": "n6_tpl"}).encode("utf-8")),
+            ("geometry_spec.json", json.dumps({"params": {"w_mm": 1.2}}).encode("utf-8")),
+            ("contract_report.json", json.dumps(rep_partial_fail).encode("utf-8")),
+        ],
+        {
+            "schema_version": "1.0",
+            "bundle_type": "rfauto_rfpack",
+            "created_by": "rfauto-helm",
+            "touchstone": "dut.s2p",
+            "touchstone_sha256": ts_sha,
+            "metrics": {"cost": 0.5},
+            "files": {
+                "accuracy_certificate": "accuracy_certificate.json",
+                "geometry_spec": "geometry_spec.json",
+                "contract_report": "contract_report.json",
+            },
+        },
+    )
+    st = Store.open(":memory:")
+    try:
+        imp = import_rfpack(st, pack_path)
+        row = st.conn.execute(
+            "SELECT contract_verified, cost FROM design_facets WHERE asset_id = ?",
+            (str(imp["asset_id"]),),
+        ).fetchone()
+        assert row is not None
+        assert row["contract_verified"] is None
+        assert row["cost"] is None
+        asset = st.get_asset(str(imp["asset_id"]))
+        assert asset is not None
+        assert is_contract_verified(asset["fields"]) is None
+        assert filter_verified_assets([asset], require_verified=True) == []
+        assert prior_pack(st, "n6_tpl")["points"] == []
+    finally:
+        st.close()
+
+    # 3. Direct extract_design_facet & is_contract_verified defense-in-depth (bypassing resolve_contract_credibility).
+    for bad_fields in (
+        {
+            "template_family": "n6",
+            "contract_audit": {"physics_verified": True, "evidence_complete": False, "overall_status": "FAIL"},
+        },
+        {
+            "template_family": "n6",
+            "contract_audit": {"physics_verified": True, "overall_status": "OUT_OF_SCOPE"},
+        },
+        {
+            "template_family": "n6",
+            "contract_audit": {
+                "physics_verified": True,
+                "blocking_reasons": ["partial_measured_mask:passivity_necessary_only"],
+            },
+        },
+        {
+            "template_family": "n6",
+            "contract_verified": True,
+            "contract_audit": {"evidence_complete": False},
+        },
+    ):
+        f_bad = extract_design_facet("design_run", bad_fields)
+        assert f_bad is not None
+        assert f_bad["contract_verified"] is None
+        assert is_contract_verified(bad_fields) is None
+
+    # 4. Positive control: complete-evidence physics-verified spec-FAIL keeps contract_verified=1.
+    ok_spec_fail = {
+        "template_family": "n6",
+        "contract_audit": {
+            "physics_verified": True,
+            "evidence_complete": True,
+            "overall_status": "FAIL",
+            "spec_satisfied": False,
+            "blocking_reasons": ["spec_failed"],
+        },
+    }
+    f_ok = extract_design_facet("design_run", ok_spec_fail)
+    assert f_ok is not None and f_ok["contract_verified"] == 1
+    assert is_contract_verified(ok_spec_fail) is True
+
+    # 5. Explicit physics failure with incomplete evidence stays contract_verified=0, feasible=0.
+    explicit_fail = {
+        "template_family": "n6",
+        "cost": -1.0,
+        "contract_audit": {"physics_verified": False, "evidence_complete": False},
+    }
+    f_fail = extract_design_facet("design_run", explicit_fail)
+    assert f_fail is not None and f_fail["contract_verified"] == 0 and f_fail["feasible"] == 0 and f_fail["cost"] is None
+    assert is_contract_verified(explicit_fail) is False

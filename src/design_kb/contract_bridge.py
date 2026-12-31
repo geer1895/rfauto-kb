@@ -368,9 +368,13 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
         physics_verified = False
         _append_reason(blocking_reasons, "overall_status_failed")
 
-    if evidence_complete is False and signoff_eligible is True:
-        signoff_eligible = False
-        _append_reason(blocking_reasons, "incomplete_evidence_blocks_signoff")
+    if evidence_complete is False:
+        if physics_verified is True:
+            physics_verified = None
+            _append_reason(blocking_reasons, "incomplete_evidence_blocks_physics_verified")
+        if signoff_eligible is True:
+            signoff_eligible = False
+            _append_reason(blocking_reasons, "incomplete_evidence_blocks_signoff")
 
     # 4. Malformed results container / entries cannot yield verified/signoff.
     if malformed_results:
@@ -608,19 +612,67 @@ def audit_touchstone(
     }
 
 
+_INCOMPLETE_EVIDENCE_BLOCKERS = frozenset({
+    "partial_measured_mask",
+    "partial_passivity_not_proven",
+    "overall_out_of_scope",
+    "core_forensics_out_of_scope",
+    "incomplete_forensics_evidence",
+    "incomplete_evidence_blocks_signoff",
+    "incomplete_evidence_blocks_physics_verified",
+    "missing_evidence",
+    "missing_physics_verified",
+    "no_band_samples",
+    "insufficient_band_coverage",
+})
+
+
+def audit_has_incomplete_evidence(audit: Mapping[str, Any]) -> bool:
+    """Return True when a ``contract_audit`` block explicitly reports incomplete evidence."""
+    if audit.get("evidence_complete") is False:
+        return True
+    ov = str(audit.get("overall_status") or "").strip().upper()
+    if ov == "OUT_OF_SCOPE":
+        return True
+    br = audit.get("blocking_reasons")
+    if isinstance(br, (list, tuple, set)):
+        for item in br:
+            low = str(item or "").strip().lower()
+            if (
+                low in _INCOMPLETE_EVIDENCE_BLOCKERS
+                or low.startswith("partial_measured_mask")
+                or low.startswith("missing_band")
+                or low.startswith("incomplete_")
+            ):
+                return True
+    return False
+
+
 def is_contract_verified(asset_or_fields: Mapping[str, Any]) -> bool | None:
-    """Return True/False when a ``contract_audit`` verdict exists, else None."""
+    """Return True/False when a ``contract_audit`` verdict exists, else None.
+
+    Enforces v3.4 seven-state separation: an audit claiming
+    ``physics_verified=True`` alongside ``evidence_complete=False`` (or
+    ``OUT_OF_SCOPE`` / incomplete-evidence blocking reasons) is NEVER returned
+    as ``True`` — it returns ``None`` (indeterminate).
+    """
     fields = asset_or_fields.get("fields")
     source: Mapping[str, Any] = fields if isinstance(fields, Mapping) else asset_or_fields
     audit = source.get("contract_audit")
     if isinstance(audit, Mapping):
         verdict = audit.get("physics_verified")
         if isinstance(verdict, bool):
+            if verdict is True and audit_has_incomplete_evidence(audit):
+                return None
             return verdict
     raw = source.get("contract_verified")
     if isinstance(raw, bool):
+        if raw is True and isinstance(audit, Mapping) and audit_has_incomplete_evidence(audit):
+            return None
         return raw
     if isinstance(raw, int) and raw in (0, 1):
+        if raw == 1 and isinstance(audit, Mapping) and audit_has_incomplete_evidence(audit):
+            return None
         return bool(raw)
     return None
 

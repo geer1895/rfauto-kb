@@ -489,6 +489,16 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
     elif entry is not None and isinstance(entry.get("contract_verified"), bool):
         contract_verified = int(entry["contract_verified"])
 
+    # v3.4 seven-state consistency: never store contract_verified=1 when the
+    # audit reports incomplete evidence (partial measured_mask, missing band,
+    # OUT_OF_SCOPE, or evidence_complete=False). Downgrade to None (indeterminate),
+    # while preserving contract_verified=0 for explicit physics failures.
+    if contract_verified == 1 and isinstance(audit, dict):
+        from .contract_bridge import audit_has_incomplete_evidence
+
+        if audit_has_incomplete_evidence(audit):
+            contract_verified = None
+
     if contract_verified == 0:
         feasible = 0
         cost = None
