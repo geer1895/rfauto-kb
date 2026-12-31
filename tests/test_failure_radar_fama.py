@@ -150,3 +150,212 @@ def test_fama_nda_pass_never_leaks_or_refutes(monkeypatch: object) -> None:
     radar = build_failure_radar(st)  # type: ignore[arg-type]
     assert radar["archetypes"][0]["n_refuting_passes"] == 0
     assert radar["archetypes"][0]["epistemic_state"] == "active"
+
+
+def test_wave_a_k1_k2_k3_seven_state_cache_nonsat_and_band_aware() -> None:
+    import time
+
+    from design_kb.analyzers.failure_radar import clear_failure_radar_cache
+    from design_kb.contracts import AssetDraft, FileRecord, Level
+    from design_kb.store import Store, file_id_for
+
+    clear_failure_radar_cache()
+
+    # (a) A-K1: OUT_OF_SCOPE / partial-mask row skipped (0 Passivity/Contract Fail).
+    st1 = Store.open(":memory:")
+    try:
+        st1.upsert_root("pub", "pub", "pub", False, {})
+        fid_oos = file_id_for("pub", "oos.json")
+        st1.upsert_file(
+            FileRecord(
+                path=None, rel_path="oos.json", name="oos.json", ext="json",
+                size=10, mtime_ns=1, content_sha256="sha_oos", root_id="pub", root_path=None,
+            )
+        )
+        st1.replace_assets(
+            fid_oos,
+            [
+                AssetDraft(
+                    kind="design_run",
+                    title="partial_mask_oos",
+                    locator="rfpack",
+                    text="partial measured mask",
+                    fields={
+                        "template_family": "wilkinson",
+                        "params": {"w_mm": 1.2, "l_mm": 10.0},
+                        "contract_audit": {
+                            "physics_verified": False,
+                            "evidence_complete": False,
+                            "overall_status": "OUT_OF_SCOPE",
+                            "blocking_reasons": ["partial_measured_mask"],
+                        },
+                    },
+                    level=Level.PARSED,
+                )
+            ],
+            content_sha256="sha_oos",
+            connector_id="test",
+            connector_version="1",
+        )
+        st1.commit()
+        rad_oos = build_failure_radar(st1)
+        assert rad_oos["n_evidence_incomplete_skipped"] == 1
+        assert rad_oos["n_archetypes"] == 0
+        assert rad_oos["archetypes"] == []
+    finally:
+        st1.close()
+
+    # (b) A-K2: Cache invalidation on insert + >10x speedup & <5ms repeated check_candidate_risk().
+    st2 = Store.open(":memory:")
+    try:
+        st2.upsert_root("pub", "pub", "pub", False, {})
+        for i in range(120):
+            fid = file_id_for("pub", f"f_{i}.json")
+            st2.upsert_file(
+                FileRecord(
+                    path=None, rel_path=f"f_{i}.json", name=f"f_{i}.json", ext="json",
+                    size=10, mtime_ns=i + 1, content_sha256=f"sha_f_{i}", root_id="pub", root_path=None,
+                )
+            )
+            st2.replace_assets(
+                fid,
+                [
+                    AssetDraft(
+                        kind="design_run",
+                        title=f"fail_{i}",
+                        locator="rfpack",
+                        text=f"poor return loss {i}",
+                        fields={
+                            "template_family": "bpf_perf",
+                            "band_ghz": [2.3, 2.5],
+                            "params": {"gap_mm": 0.20 + (i % 5) * 0.01, "w_mm": 1.0 + (i % 3) * 0.02},
+                            "s11_max_db": -3.0,
+                            "verdict": "FAIL",
+                            "feasible": False,
+                            "status": "failed",
+                            "fidelity_tier": "helm",
+                        },
+                        level=Level.PARSED,
+                    )
+                ],
+                content_sha256=f"sha_f_{i}",
+                connector_id="test",
+                connector_version="1",
+            )
+        st2.commit()
+
+        clear_failure_radar_cache()
+        t0 = time.perf_counter()
+        first = check_candidate_risk(st2, template="bpf_perf", params={"gap_mm": 0.22, "w_mm": 1.02})
+        cold_ms = (time.perf_counter() - t0) * 1000.0
+        assert "risk_score" in first and first["risk_score"] > 0.0
+
+        t1 = time.perf_counter()
+        for _ in range(10):
+            warm = check_candidate_risk(st2, template="bpf_perf", params={"gap_mm": 0.22, "w_mm": 1.02})
+        warm_ms = ((time.perf_counter() - t1) * 1000.0) / 10.0
+        assert warm["risk_score"] == first["risk_score"]
+        assert warm_ms < 5.0 or (cold_ms / max(warm_ms, 1e-6)) >= 10.0
+
+        # Inserting a brand-new record immediately invalidates cache.
+        fid_new = file_id_for("pub", "f_new.json")
+        st2.upsert_file(
+            FileRecord(
+                path=None, rel_path="f_new.json", name="f_new.json", ext="json",
+                size=10, mtime_ns=999, content_sha256="sha_f_new", root_id="pub", root_path=None,
+            )
+        )
+        st2.replace_assets(
+            fid_new,
+            [
+                AssetDraft(
+                    kind="design_run",
+                    title="fail_new",
+                    locator="rfpack",
+                    text="new failure",
+                    fields={
+                        "template_family": "other_tpl",
+                        "params": {"gap_mm": 0.5, "w_mm": 1.5},
+                        "s21_min_db": -12.0,
+                        "verdict": "FAIL",
+                        "feasible": False,
+                        "status": "failed",
+                        "fidelity_tier": "helm",
+                    },
+                    level=Level.PARSED,
+                )
+            ],
+            content_sha256="sha_f_new",
+            connector_id="test",
+            connector_version="1",
+        )
+        st2.commit()
+        r_after = check_candidate_risk(st2, template="other_tpl", params={"gap_mm": 0.5, "w_mm": 1.5})
+        assert r_after["risk_score"] > 0.0
+    finally:
+        st2.close()
+
+    # (c) A-K3 non-saturation on 24-point mixed archive + (d) band-aware separation.
+    st3 = Store.open(":memory:")
+    try:
+        st3.upsert_root("pub", "pub", "pub", False, {})
+        # Tight failure core near (gap=0.22, w=1.00) + 1 far outlier at (0.85, 2.10)
+        fail_pts = [(0.20 + (i % 5) * 0.01, 0.98 + (i % 4) * 0.015) for i in range(11)] + [(0.85, 2.10)]
+        ok_pts = [(0.55 + (i % 4) * 0.03, 1.55 + (i % 3) * 0.05) for i in range(12)]
+        idx = 0
+        for pts, ok in ((fail_pts, False), (ok_pts, True)):
+            for gap, w in pts:
+                idx += 1
+                fid = file_id_for("pub", f"m_{idx}.json")
+                st3.upsert_file(
+                    FileRecord(
+                        path=None, rel_path=f"m_{idx}.json", name=f"m_{idx}.json", ext="json",
+                        size=10, mtime_ns=idx, content_sha256=f"sha_m_{idx}", root_id="pub", root_path=None,
+                    )
+                )
+                st3.replace_assets(
+                    fid,
+                    [
+                        AssetDraft(
+                            kind="design_run",
+                            title=f"m_{idx}",
+                            locator="rfpack",
+                            text="mixed archive sample",
+                            fields={
+                                "template_family": "coupled_filter",
+                                "band_ghz": [2.3, 2.5],
+                                "params": {"gap_mm": gap, "w_mm": w},
+                                "s11_max_db": -22.0 if ok else -4.0,
+                                "verdict": "PASS" if ok else "FAIL",
+                                "feasible": ok,
+                                "status": "ok" if ok else "failed",
+                                "fidelity_tier": "helm",
+                            },
+                            level=Level.PARSED,
+                        )
+                    ],
+                    content_sha256=f"sha_m_{idx}",
+                    connector_id="test",
+                    connector_version="1",
+                )
+        st3.commit()
+
+        probe_bad = check_candidate_risk(
+            st3, template="coupled_filter", params={"gap_mm": 0.225, "w_mm": 1.005}, band_ghz=(2.3, 2.5)
+        )
+        probe_good = check_candidate_risk(
+            st3, template="coupled_filter", params={"gap_mm": 0.60, "w_mm": 1.60}, band_ghz=(2.3, 2.5)
+        )
+        probe_other_band = check_candidate_risk(
+            st3, template="coupled_filter", params={"gap_mm": 0.225, "w_mm": 1.005}, band_ghz=(5.5, 6.0)
+        )
+        assert probe_bad["risk_score"] >= 0.40
+        assert probe_bad["overall_risk"] in ("moderate", "high")
+        assert probe_good["risk_score"] < 0.15
+        assert probe_good["overall_risk"] == "none"
+        assert probe_good["warnings"] == []
+        assert probe_other_band["risk_score"] == 0.0
+        assert probe_other_band["overall_risk"] == "none"
+    finally:
+        st3.close()
+        clear_failure_radar_cache()

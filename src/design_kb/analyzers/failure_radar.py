@@ -10,11 +10,13 @@ metrics or physical verdicts.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
 import re
 import statistics
+import weakref
 from collections import Counter
 from collections.abc import Mapping
 from typing import Any
@@ -697,6 +699,18 @@ def _format_label(signature: tuple[str, ...]) -> str:
     return " + ".join(_SYMPTOM_LABELS.get(sym, sym.replace("_", " ").title()) for sym in signature)
 
 
+def _linear_quantile(sorted_vals: list[float], q: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = q * (len(sorted_vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = pos - lo
+    return sorted_vals[lo] + frac * (sorted_vals[hi] - sorted_vals[lo])
+
+
 def _compute_param_ranges(rows: list[dict[str, Any]]) -> dict[str, dict[str, float | int]]:
     buckets: dict[str, list[float]] = {}
     for row in rows:
@@ -707,13 +721,21 @@ def _compute_param_ranges(rows: list[dict[str, Any]]) -> dict[str, dict[str, flo
                 buckets.setdefault(str(key), []).append(num)
     ranges: dict[str, dict[str, float | int]] = {}
     for key in sorted(buckets):
-        vals = buckets[key]
+        vals = sorted(buckets[key])
         if not vals:
             continue
+        med = float(statistics.median(vals))
+        abs_devs = sorted(abs(v - med) for v in vals)
+        mad = 1.4826 * float(statistics.median(abs_devs))
+        iqr = (_linear_quantile(vals, 0.75) - _linear_quantile(vals, 0.25)) if len(vals) >= 4 else 0.0
+        scale = max(mad, iqr / 1.349, 0.05 * abs(med), 1e-6)
         ranges[key] = {
-            "min": round(min(vals), 6),
-            "median": round(float(statistics.median(vals)), 6),
-            "max": round(max(vals), 6),
+            "min": round(vals[0], 6),
+            "median": round(med, 6),
+            "max": round(vals[-1], 6),
+            "mad": round(mad, 6),
+            "iqr": round(iqr, 6),
+            "scale": round(scale, 6),
             "n": len(vals),
         }
     return ranges
@@ -980,35 +1002,185 @@ def _match_rules(
     return [item[2] for item in scored[:limit]]
 
 
+_RADAR_CACHE: dict[tuple[Any, ...], tuple[weakref.ref[Any], dict[str, Any]]] = {}
+_RADAR_CACHE_MAX = 64
+
+_INCOMPLETE_EVIDENCE_REASONS = frozenset({
+    "partial_measured_mask",
+    "overall_out_of_scope",
+    "core_forensics_out_of_scope",
+    "incomplete_forensics_evidence",
+    "incomplete_evidence_blocks_signoff",
+    "missing_evidence",
+    "missing_physics_verified",
+})
+_CONFIRMED_CONTRACT_FAIL_REASONS = frozenset({
+    "passivity_failed",
+    "reciprocity_failed",
+    "forensics_failed",
+    "physical_bound_failed",
+    "hard_violation",
+    "forensics_not_clean",
+    "result_error",
+})
+
+
+def clear_failure_radar_cache() -> None:
+    """Clear the in-process failure radar memoization cache."""
+    _RADAR_CACHE.clear()
+
+
+def _radar_db_fingerprint(store: Store) -> tuple[Any, ...]:
+    conn = store.conn
+    data_ver = int(conn.execute("PRAGMA data_version").fetchone()[0])
+    total_changes = int(getattr(conn, "total_changes", 0))
+    if _table_exists(store, "design_facets"):
+        stat = conn.execute("SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM design_facets").fetchone()
+        df_sig = (int(stat[0]), int(stat[1]))
+    else:
+        df_sig = (0, 0)
+    return (data_ver, total_changes, df_sig)
+
+
+def _normalize_band_ghz(
+    band_ghz: tuple[float, float] | list[float] | None,
+) -> tuple[float, float] | None:
+    if band_ghz is None:
+        return None
+    if not isinstance(band_ghz, (tuple, list)) or len(band_ghz) < 2:
+        raise ValueError("band_ghz must be a 2-element (f_min_ghz, f_max_ghz) sequence")
+    lo = _finite_float(band_ghz[0])
+    hi = _finite_float(band_ghz[1])
+    if lo is None or hi is None or lo < 0.0 or hi < 0.0:
+        raise ValueError("band_ghz bounds must be finite non-negative numbers")
+    return (min(lo, hi), max(lo, hi))
+
+
+def _row_band_span_ghz(
+    row: Mapping[str, Any],
+    fields: Mapping[str, Any],
+) -> tuple[float, float] | None:
+    f_min = _finite_float(row.get("f_min_ghz"))
+    f_max = _finite_float(row.get("f_max_ghz"))
+    if f_min is not None and f_max is not None and f_min >= 0.0 and f_max >= f_min:
+        return (f_min, f_max)
+    if f_min is not None and f_min > 0.0:
+        return (f_min, f_min)
+    if f_max is not None and f_max > 0.0:
+        return (f_max, f_max)
+    band = row.get("band")
+    if isinstance(band, str) and band.strip():
+        m_range = _BAND_RANGE_RE.search(band)
+        if m_range:
+            lo = _finite_float(m_range.group(1))
+            hi = _finite_float(m_range.group(2))
+            unit = m_range.group(3)
+            if lo is not None and hi is not None and lo >= 0.0 and hi >= lo:
+                return (_unit_to_ghz(lo, unit), _unit_to_ghz(hi, unit))
+        m_single = _BAND_SINGLE_RE.match(band)
+        if m_single:
+            val = _finite_float(m_single.group(1))
+            if val is not None and val > 0.0:
+                g = _unit_to_ghz(val, m_single.group(2))
+                return (g, g)
+    for fk in ("band_ghz", "freq_range_ghz"):
+        raw = fields.get(fk)
+        if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+            lo = _finite_float(raw[0])
+            hi = _finite_float(raw[1])
+            if lo is not None and hi is not None and lo >= 0.0 and hi >= lo:
+                return (lo, hi)
+    f0 = _extract_f0_from_fields(fields)
+    if f0 is not None:
+        return (f0, f0)
+    return None
+
+
+def _is_evidence_incomplete_row(row: Mapping[str, Any], fields: Mapping[str, Any]) -> bool:
+    """Return True when a row reflects OUT_OF_SCOPE / incomplete evidence, not a physical failure."""
+    status_low = str(row.get("status") or "").strip().lower()
+    audit = fields.get("contract_audit") if isinstance(fields.get("contract_audit"), Mapping) else {}
+    ov_up = str(audit.get("overall_status") or fields.get("verdict") or "").strip().upper()
+    ev_complete = audit.get("evidence_complete")
+    br_low = {str(x).strip().lower() for x in (audit.get("blocking_reasons") or []) if isinstance(x, str)}
+    has_confirmed_contract_fail = bool(br_low & _CONFIRMED_CONTRACT_FAIL_REASONS) or ov_up in (
+        "HARD_VIOLATION",
+        "ERROR",
+    )
+    if has_confirmed_contract_fail:
+        return False
+    if status_low == "out_of_scope" or ov_up in ("OUT_OF_SCOPE", "UNVERIFIED"):
+        return True
+    if ev_complete is False:
+        return True
+    if br_low & _INCOMPLETE_EVIDENCE_REASONS:
+        return True
+    # Bare contract_verified == 0 without feasible=0, failing status, or confirmed contract FAIL reason
+    # indicates indeterminate/missing evidence rather than a proven physical failure.
+    if (
+        row.get("contract_verified") in (0, False)
+        and row.get("feasible") not in (0, False)
+        and status_low not in {"failed", "fail", "error", "diverged", "crash", "timeout"}
+        and ov_up != "FAIL"
+        and not audit
+    ):
+        return False  # Legacy bare contract_verified=0 row with no audit keeps existing behavior.
+    return False
+
+
 def build_failure_radar(
     store: Store,
     *,
     template: str | None = None,
     max_clusters: int = 10,
     allow_fake: bool = False,
+    band_ghz: tuple[float, float] | list[float] | None = None,
 ) -> dict[str, Any]:
     """Cluster recorded non-NDA failing designs into deterministic symptom archetypes."""
     nda_blocked = nda_asset_ids(store)
     template_clean = (template or "").strip()
     template_norm = template_clean.lower()
     max_k = max(1, int(max_clusters))
+    target_band = _normalize_band_ghz(band_ghz)
+
+    store_ref: weakref.ref[Any] | None
+    try:
+        store_ref = weakref.ref(store)
+    except TypeError:
+        store_ref = None
+    cache_key: tuple[Any, ...] | None = None
+    if store_ref is not None:
+        fp = _radar_db_fingerprint(store)
+        nda_sig = hashlib.blake2b("|".join(sorted(nda_blocked)).encode("utf-8"), digest_size=8).hexdigest() if nda_blocked else ""
+        cache_key = (id(store), fp, nda_sig, template_norm, max_k, bool(allow_fake), target_band)
+        cached_entry = _RADAR_CACHE.get(cache_key)
+        if cached_entry is not None and cached_entry[0]() is store:
+            return copy.deepcopy(cached_entry[1])
 
     if not _table_exists(store, "design_facets"):
-        return {
+        empty_res = {
             "archetypes": [],
             "operational_advisories": [],
             "n_failures_scanned": 0,
             "n_unique_failures": 0,
             "n_duplicates_deduped": 0,
+            "n_evidence_incomplete_skipped": 0,
             "n_archetypes": 0,
             "n_operational_advisories": 0,
             "n_wf_resolved_via_sibling": 0,
             "n_template_backfilled": 0,
             "allow_fake": bool(allow_fake),
             "template": template_clean,
+            "band_ghz": list(target_band) if target_band is not None else None,
             "derived": True,
             "not_a_solver_result": True,
+            "advisory_only": True,
         }
+        if store_ref is not None and cache_key is not None:
+            if len(_RADAR_CACHE) >= _RADAR_CACHE_MAX:
+                _RADAR_CACHE.pop(next(iter(_RADAR_CACHE)), None)
+            _RADAR_CACHE[cache_key] = (store_ref, copy.deepcopy(empty_res))
+        return empty_res
 
     df_cols = _table_columns(store, "design_facets")
     has_wf = _table_exists(store, "waveform_features")
@@ -1115,6 +1287,7 @@ def build_failure_radar(
     seen_obs_keys: set[str] = set()
     n_scanned = 0
     n_dups_deduped = 0
+    n_evidence_incomplete_skipped = 0
     n_wf_sibling = 0
     n_tpl_backfilled = 0
 
@@ -1131,6 +1304,17 @@ def build_failure_radar(
         row["template"] = resolved_tpl
 
         if template_norm and resolved_tpl.strip().lower() != template_norm:
+            continue
+
+        if target_band is not None:
+            r_span = _row_band_span_ghz(row, fields)
+            if r_span is not None and (r_span[1] < target_band[0] or r_span[0] > target_band[1]):
+                continue
+
+        # v3.4 seven-state separation: OUT_OF_SCOPE / incomplete-evidence rows
+        # are never confirmed physical failures ("Passivity / Contract Fail").
+        if _is_evidence_incomplete_row(row, fields):
+            n_evidence_incomplete_skipped += 1
             continue
 
         obs_key = _observation_key(row)
@@ -1258,13 +1442,7 @@ def build_failure_radar(
                     if not shared_keys:
                         continue
                     if not all(
-                        _param_proximity(
-                            p_obs["params"][k],
-                            float(param_ranges[k]["min"]),
-                            float(param_ranges[k]["median"]),
-                            float(param_ranges[k]["max"]),
-                        )
-                        >= 0.5
+                        _robust_param_proximity(p_obs["params"][k], param_ranges[k]) >= 0.5
                         for k in shared_keys
                     ):
                         continue
@@ -1314,22 +1492,29 @@ def build_failure_radar(
             "linked_rules": _match_rules(rules, cluster["tags"], templates, limit=3),
         })
 
-    return {
+    result = {
         "archetypes": archetypes,
         "operational_advisories": operational_rows,
         "n_failures_scanned": n_scanned,
         "n_unique_failures": len(seen_obs_keys),
         "n_duplicates_deduped": n_dups_deduped,
+        "n_evidence_incomplete_skipped": n_evidence_incomplete_skipped,
         "n_archetypes": len(archetypes),
         "n_operational_advisories": len(operational_rows),
         "n_wf_resolved_via_sibling": n_wf_sibling,
         "n_template_backfilled": n_tpl_backfilled,
         "allow_fake": bool(allow_fake),
         "template": template_clean,
+        "band_ghz": list(target_band) if target_band is not None else None,
         "derived": True,
         "not_a_solver_result": True,
         "advisory_only": True,
     }
+    if store_ref is not None and cache_key is not None:
+        if len(_RADAR_CACHE) >= _RADAR_CACHE_MAX:
+            _RADAR_CACHE.pop(next(iter(_RADAR_CACHE)), None)
+        _RADAR_CACHE[cache_key] = (store_ref, copy.deepcopy(result))
+    return result
 
 
 def _param_proximity(value: float, lo: float, med: float, hi: float) -> float:
@@ -1343,6 +1528,21 @@ def _param_proximity(value: float, lo: float, med: float, hi: float) -> float:
     return max(0.0, 0.7 * (1.0 - dist / margin))
 
 
+def _robust_param_proximity(value: float, bounds: Mapping[str, Any]) -> float:
+    """Continuous Gaussian kernel around failure centroid using robust MAD/IQR scale."""
+    med = float(bounds["median"])
+    scale = _finite_float(bounds.get("scale"))
+    if scale is None or scale <= 0.0:
+        mad = _finite_float(bounds.get("mad")) or 0.0
+        iqr = _finite_float(bounds.get("iqr")) or 0.0
+        scale = max(mad, iqr / 1.349, 0.05 * abs(med), 1e-6)
+    z = abs(value - med) / scale
+    if z <= 0.5:
+        return 1.0
+    val = math.exp(-0.5 * (z - 0.5) ** 2)
+    return val if val >= 0.01 else 0.0
+
+
 def check_candidate_risk(
     store: Store,
     *,
@@ -1350,9 +1550,10 @@ def check_candidate_risk(
     params: Mapping[str, float] | None = None,
     waveform_features: Mapping[str, float] | None = None,
     allow_fake: bool = False,
+    band_ghz: tuple[float, float] | list[float] | None = None,
 ) -> dict[str, Any]:
     """Score a candidate design against known non-NDA failure archetypes."""
-    radar = build_failure_radar(store, template=None, allow_fake=allow_fake)
+    radar = build_failure_radar(store, template=None, allow_fake=allow_fake, band_ghz=band_ghz)
     tpl_norm = (template or "").strip().lower()
     cand_params: dict[str, float] = {}
     if isinstance(params, Mapping):
@@ -1381,12 +1582,7 @@ def check_candidate_risk(
             for key, bounds in sorted(arch["param_ranges"].items()):
                 if key not in cand_params:
                     continue
-                prox = _param_proximity(
-                    cand_params[key],
-                    float(bounds["min"]),
-                    float(bounds["median"]),
-                    float(bounds["max"]),
-                )
+                prox = _robust_param_proximity(cand_params[key], bounds)
                 if prox > 0.0:
                     matched_params.append(key)
                     param_scores.append(prox)
@@ -1442,8 +1638,10 @@ def check_candidate_risk(
     return {
         "template": template,
         "overall_risk": overall_risk,
+        "risk_score": round(float(max_score), 4),
         "warnings": warnings,
         "n_archetypes_checked": radar["n_archetypes"],
+        "band_ghz": list(_normalize_band_ghz(band_ghz)) if band_ghz is not None else None,
         "allow_fake": bool(allow_fake),
         "derived": True,
         "not_a_solver_result": True,
@@ -1471,6 +1669,7 @@ class FailureRadarAnalyzer:
                 params=kwargs.get("params"),
                 waveform_features=kwargs.get("waveform_features"),
                 allow_fake=bool(kwargs.get("allow_fake", False)),
+                band_ghz=kwargs.get("band_ghz"),
             )
         if mode != "radar":
             raise ValueError(f"unsupported failure_radar mode {mode!r}; expected 'radar' or 'check'")
@@ -1482,6 +1681,7 @@ class FailureRadarAnalyzer:
             template=kwargs.get("template"),
             max_clusters=int(raw_max),
             allow_fake=bool(kwargs.get("allow_fake", False)),
+            band_ghz=kwargs.get("band_ghz"),
         )
 
 
@@ -1491,5 +1691,6 @@ __all__ = [
     "FailureRadarAnalyzer",
     "build_failure_radar",
     "check_candidate_risk",
+    "clear_failure_radar_cache",
     "failure_radar_analyzer",
 ]
