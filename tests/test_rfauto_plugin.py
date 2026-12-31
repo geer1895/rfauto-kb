@@ -308,3 +308,110 @@ def test_prior_plugin_queries_seeded_library_readonly(tmp_path: Path) -> None:
     assert empty["recorded_bounds"] == {}
     assert empty["diverse_seeds"] == []
     assert empty["pibo_prior_density"] is None
+
+
+def test_p1_3_kb_gate_hook_exclude_incomplete_evidence_and_colon_blockers(tmp_path: Path) -> None:
+    """#554/#556: feasible=1 + contract_verified=None + evidence_complete=False must not enter KB gate/hook priors."""
+    from design_kb.contract_bridge import audit_has_incomplete_evidence
+    from design_kb.contracts import AssetDraft, FileRecord, Level
+    from design_kb.plugins.rfauto import rfauto_kb_gate, rfauto_kb_hook
+    from design_kb.store import Store, file_id_for
+
+    # 1. Colon-suffixed & error-bar blocking_reasons classification
+    for reason in (
+        "core_forensics_out_of_scope:reciprocity",
+        "overall_out_of_scope:partial",
+        "spec.s21:no_band_samples",
+        "spec.s11:insufficient_band_coverage",
+        "error_bar:unestimated",
+        "error_bar:ambiguous",
+        "AMBIGUOUS_WITHIN_ERROR_BAR",
+        "UNESTIMATED_ERROR_BAR",
+    ):
+        assert audit_has_incomplete_evidence({"blocking_reasons": [reason]}) is True, reason
+    assert audit_has_incomplete_evidence({"blocking_reasons": ["error_bar:certified_fail"]}) is False
+    assert audit_has_incomplete_evidence({"blocking_reasons": ["spec_failed"]}) is False
+
+    # 2. Live DB: incomplete-evidence feasible=1 row with contract_verified=None MUST be excluded
+    home = tmp_path / "p1_3_lib"
+    home.mkdir()
+    st = Store.open(home / "dkb.sqlite3")
+    try:
+        st.upsert_root("pub", "pub", "pub", False, {})
+        fid = file_id_for("pub", "inc.json")
+        st.upsert_file(
+            FileRecord(
+                path=None, rel_path="inc.json", name="inc.json", ext="json",
+                size=10, mtime_ns=1, content_sha256="sha_inc", root_id="pub", root_path=None,
+            )
+        )
+        st.replace_assets(
+            fid,
+            [
+                AssetDraft(
+                    kind="design_point",
+                    title="incomplete_feasible",
+                    locator="test",
+                    text="incomplete evidence sample",
+                    fields={
+                        "template_family": "inc_tpl",
+                        "feasible": True,
+                        "params": {"w_mm": 1.2},
+                        "contract_audit": {
+                            "physics_verified": True,
+                            "evidence_complete": False,
+                            "signoff_eligible": False,
+                            "blocking_reasons": ["error_bar:ambiguous"],
+                        },
+                    },
+                    level=Level.PARSED,
+                )
+            ],
+            content_sha256="sha_inc",
+            connector_id="test",
+            connector_version="1",
+        )
+        st.commit()
+    finally:
+        st.close()
+
+    gate_res = rfauto_kb_gate.check({"dkb_home": str(home), "template": "inc_tpl", "require_kb_prior": True})
+    assert gate_res == {"rfauto_kb_applicable": True, "rfauto_kb_has_prior": False}
+    hook_res = rfauto_kb_hook.on_event("pre_solve", {"dkb_home": str(home), "template": "inc_tpl"})
+    assert hook_res["n_feasible_facets"] == 0
+    assert hook_res["feasible_samples"] == []
+
+    # 3. Genuine legacy feasible=1 row with NO contract_audit remains accepted
+    st2 = Store.open(home / "dkb.sqlite3")
+    try:
+        fid_leg = file_id_for("pub", "leg.json")
+        st2.upsert_file(
+            FileRecord(
+                path=None, rel_path="leg.json", name="leg.json", ext="json",
+                size=10, mtime_ns=2, content_sha256="sha_leg", root_id="pub", root_path=None,
+            )
+        )
+        st2.replace_assets(
+            fid_leg,
+            [
+                AssetDraft(
+                    kind="design_point",
+                    title="legacy_feasible",
+                    locator="test",
+                    text="legacy sample",
+                    fields={"template_family": "inc_tpl", "feasible": True, "params": {"w_mm": 1.5}},
+                    level=Level.PARSED,
+                )
+            ],
+            content_sha256="sha_leg",
+            connector_id="test",
+            connector_version="1",
+        )
+        st2.commit()
+    finally:
+        st2.close()
+
+    gate_after = rfauto_kb_gate.check({"dkb_home": str(home), "template": "inc_tpl"})
+    assert gate_after == {"rfauto_kb_applicable": True, "rfauto_kb_has_prior": True}
+    hook_after = rfauto_kb_hook.on_event("pre_solve", {"dkb_home": str(home), "template": "inc_tpl"})
+    assert hook_after["n_feasible_facets"] == 1

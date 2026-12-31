@@ -104,6 +104,61 @@ def _record_outcome_receipt(store: Store, receipt: Mapping[str, Any]) -> dict[st
     }
 
 
+def _filter_complete_evidence_facets(
+    store: Store,
+    facets: list[dict[str, Any]],
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Drop facets carrying incomplete-evidence audits (v3.4 N-6 / P1-3).
+
+    Preserves genuine legacy facets with no ``contract_audit`` or
+    ``evidence_complete`` flag, while strictly excluding any row whose
+    ``fields_json`` reports ``evidence_complete=False``, ``contract_verified=False``,
+    or an incomplete-evidence ``contract_audit`` (even when ``feasible=1`` and
+    ``contract_verified`` is ``NULL``).
+    """
+    if not facets:
+        return []
+    from ..contract_bridge import audit_has_incomplete_evidence
+
+    aids = [str(f["asset_id"]) for f in facets if f.get("asset_id")]
+    fields_by_id: dict[str, dict[str, Any]] = {}
+    for i in range(0, len(aids), 400):
+        chunk = aids[i : i + 400]
+        placeholders = ",".join("?" for _ in chunk)
+        for row in store.conn.execute(
+            f"SELECT asset_id, fields_json FROM assets WHERE asset_id IN ({placeholders})",
+            chunk,
+        ):
+            try:
+                parsed = json.loads(row["fields_json"] or "{}")
+            except (TypeError, ValueError):
+                parsed = {}
+            if isinstance(parsed, dict):
+                fields_by_id[str(row["asset_id"])] = parsed
+
+    kept: list[dict[str, Any]] = []
+    for facet in facets:
+        if facet.get("contract_verified") == 0:
+            continue
+        fields = fields_by_id.get(str(facet.get("asset_id") or ""))
+        if isinstance(fields, Mapping):
+            if fields.get("evidence_complete") is False:
+                continue
+            if fields.get("contract_verified") is False:
+                continue
+            audit = fields.get("contract_audit")
+            if isinstance(audit, Mapping) and (
+                audit.get("physics_verified") is False or audit_has_incomplete_evidence(audit)
+            ):
+                continue
+        kept.append(facet)
+        if len(kept) >= limit:
+            break
+    return kept
+
+
 class RfAutoKbHook:
     """Stateless ``rfauto.hooks`` plugin implementing ``on_event(event, payload)``."""
 
@@ -211,16 +266,18 @@ class RfAutoKbHook:
         band = str(payload.get("band") or "").strip()
         substrate = str(payload.get("substrate") or "").strip()
         limit = int(payload.get("limit") or 10)
+        target_limit = max(1, min(limit, 50))
         store = _open_readonly_store(home / "dkb.sqlite3")
         try:
-            facets = store.query_facets(
+            raw_facets = store.query_facets(
                 template=template or None,
                 band=band or None,
                 substrate=substrate or None,
                 feasible=True,
                 exclude_unverified=True,
-                limit=max(1, min(limit, 50)),
+                limit=min(max(target_limit * 4, 50), 500),
             )
+            facets = _filter_complete_evidence_facets(store, raw_facets, limit=target_limit)
             from ..memory import notes_for
 
             notes = notes_for(
@@ -335,12 +392,13 @@ class RfAutoKbGate:
 
         store = _open_readonly_store(home / "dkb.sqlite3")
         try:
-            known_good = store.query_facets(
+            raw_good = store.query_facets(
                 template=template,
                 feasible=True,
                 exclude_unverified=True,
-                limit=1,
+                limit=50,
             )
+            known_good = _filter_complete_evidence_facets(store, raw_good, limit=1)
             if known_good:
                 return {
                     "rfauto_kb_applicable": True,

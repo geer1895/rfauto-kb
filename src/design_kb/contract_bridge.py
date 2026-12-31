@@ -624,7 +624,29 @@ _INCOMPLETE_EVIDENCE_BLOCKERS = frozenset({
     "missing_physics_verified",
     "no_band_samples",
     "insufficient_band_coverage",
+    "ambiguous_within_error_bar",
+    "unestimated_error_bar",
 })
+
+
+def _is_incomplete_reason(reason: Any) -> bool:
+    low = str(reason or "").strip().lower()
+    if not low or "certified_fail" in low:
+        return False
+    if low in _INCOMPLETE_EVIDENCE_BLOCKERS:
+        return True
+    return (
+        low.startswith("partial_measured_mask")
+        or low.startswith("missing_band")
+        or low.startswith("incomplete_")
+        or low.startswith("core_forensics_out_of_scope:")
+        or low.startswith("overall_out_of_scope:")
+        or low.startswith("missing_evidence:")
+        or low.startswith("error_bar:unestimated")
+        or low.startswith("error_bar:ambiguous")
+        or low.endswith(":no_band_samples")
+        or "insufficient_band_coverage" in low
+    )
 
 
 def audit_has_incomplete_evidence(audit: Mapping[str, Any]) -> bool:
@@ -637,13 +659,7 @@ def audit_has_incomplete_evidence(audit: Mapping[str, Any]) -> bool:
     br = audit.get("blocking_reasons")
     if isinstance(br, (list, tuple, set)):
         for item in br:
-            low = str(item or "").strip().lower()
-            if (
-                low in _INCOMPLETE_EVIDENCE_BLOCKERS
-                or low.startswith("partial_measured_mask")
-                or low.startswith("missing_band")
-                or low.startswith("incomplete_")
-            ):
+            if _is_incomplete_reason(item):
                 return True
     return False
 
