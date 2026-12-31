@@ -10,7 +10,7 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 1. **GitHub-only install (no PyPI)**: install from a GitHub source checkout (`pip install -e .`) or Release wheel/sdist, never from PyPI (2 core runtime deps: `typer>=0.12`, `pyyaml>=6.0`).
 2. **Always quote provenance**: cite `asset_id` and source `root:rel_path`. Verify quotes with `dkb_verify_citations` before concluding.
 3. **Never fabricate physics**: treat `derived=True` / `not_a_solver_result=True` outputs as empirical hints to verify with a solver.
-4. **Fail-closed NDA isolation**: all 29 MCP tools, all 6 `design_kb.analyzers` plugins, all MCP resources, citations verification, `library_coverage`, `dkb_scan`, `/api/antenna-patterns`, `/api/perf-stats`, `RfAutoKbHook._handle_pre_solve`, graph walks, exports, priors, Pareto, diagnose, and convergence strictly exclude NDA roots.
+4. **Fail-closed NDA isolation & `N-6` credibility gating**: all 29 MCP tools, all 6 `design_kb.analyzers` plugins, all MCP resources, citations verification, `library_coverage`, `dkb_scan`, `/api/antenna-patterns`, `/api/perf-stats`, `RfAutoKbHook._handle_pre_solve`, graph walks, exports, priors, Pareto, diagnose, and convergence strictly exclude NDA roots. All 9 prior/export/finder/pareto/plugin entrypoints share `is_contract_untrusted_for_prior()`: incomplete evidence (`evidence_complete=False` / SQLite `0`, `OUT_OF_SCOPE`, partial `measured_mask`, missing band, ambiguous/unestimated error bar) downgrades `contract_verified` to `None` (never `1`) and is blocked; explicit physics fail stays `0`.
 5. **Search before reading expensive files**: locate `.aedt` files via search first, then call `dkb_read_file` / `dkb read` for that single file (static L1 by default; PyAEDT L2 requires `ansys_read=true` plus `ansys_agent_read=true` or `--allow-aedt`).
 
 ## MCP Surface (Exact Parity: 29 Full / 7 Compact)
@@ -43,7 +43,7 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 
 Always place `--home <library_dir>` **before** the subcommand:
 
-- `dkb --home <lib> status` / `dkb --home <lib> doctor` / `dkb --home <lib> stats --by kind --json`
+- `dkb --home <lib> status` / `dkb --home <lib> doctor` / `dkb --home <lib> stats --by <field> [--include-nda] [--json]` (local CLI-only `--include-nda`; default JSON reports `nda_roots_excluded`)
 - `dkb compat <folder>` / `dkb --home <lib> models doctor`
 - `dkb --home <lib> scan [--fast] [--ocr|--no-ocr] [--workers N]`
 - `dkb --home <lib> search "<query>" [--include-nda] --json` (`--include-nda` is local CLI only, refused with `--attach-lib`)

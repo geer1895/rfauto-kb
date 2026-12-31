@@ -90,6 +90,7 @@ flowchart LR
 - **PCB/CAM support**: single-pass `IPC-2581` XML parsing with controlled-impedance rules; exact Gerber `G02/G03` arc extents, aperture widths in mm, and fill-region counts; Excellon drill diameters, routed slots, and blind/backdrill spans; in-memory ODB++ `matrix` listing; and SHA-256 / path-traversal-checked `.rfpack.zip` (`v1.0`) bundles.
 - **Progressive MCP tools**: starts in `compact` mode with just `7` common tools so AI agents do not waste prompt budget on 29 schemas at once; pass `--profile full` to expose all `29` tools.
 - **Conflict detection without cross-unit noise**: buckets comparisons by `(metric_tag, unit)` so return loss in dB and insertion loss in dB are never falsely reported as conflicting.
+- **Credibility & `N-6` incomplete-evidence gating**: `contract_bridge.py` downgrades incomplete evidence (`evidence_complete=False` incl. SQLite `0`, `OUT_OF_SCOPE`, partial `measured_mask`, missing band, or ambiguous/unestimated error bars) to `contract_verified=None` (never `1`), while explicit physics failures stay `0`. All 9 prior/export/finder/pareto/plugin entrypoints share `is_contract_untrusted_for_prior()` so incomplete or NDA rows cannot leak into priors, datasets, or rankings.
 
 ---
 
@@ -121,7 +122,7 @@ When an archive contains an exact duplicate of an already-indexed standalone fil
 | Retrieval & abstention | **`nDCG@10 = 1.0`**, **`abstention = 1.0`** | Zero made-up hits on unanswerable queries |
 | Multi-format folder eval | **`Recall@5 >= 0.95`**, **`MRR@5 >= 0.88`** | `0` out-of-band noise, `0` NDA leaks |
 | Gerber arc extrema test | **`200/200`** random quarter-circle arcs | Handles 4 candidate centers & degenerate arcs |
-| Automated tests | **`1,059` Python passed (`4` skipped)** | Zero `click` runtime requirement (`typer` + `pyyaml` only); clean `secret_scan` (`review: 0`) |
+| Automated tests | **`1,065` Python passed (`4` skipped)** | Zero `click` runtime requirement (`typer` + `pyyaml` only); clean `secret_scan` (`review: 0`) |
 | Dedup, stats & family recall (`C-9`/`C-3`) | **`100%` (`100/100`) recall on `560`-asset corpus** | Canonical title & NDA isolation, short-`.s2p` dedup, direct `stats --by kind` grouping |
 | `failure_radar` & Mission C v5b (5D EM) | **`182–242×` build cache (`7.0–8.8 ms` query)** | Seven-state skip, zero-coupling `band_hz -> df.band`; **`advisory_only`** (`B=12 C vs C0 +0.37 dB, p=0.414`; `B=20 +0.33 dB, p=0.129`) |
 | Messy-folder cold scan (`--fast`) | **`139.30 s`** (vs `274.29 s`, **`1.97x` faster**) | `0` failures, `25.43 MB` DB, `203` curves, `635` facets |

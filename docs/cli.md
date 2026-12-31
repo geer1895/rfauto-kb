@@ -27,6 +27,11 @@ connectors with their versions). Exits 1 when FTS5 is missing.
 Counts of what is in the library: files and assets, files by status and by
 level, assets by kind.
 
+### `dkb stats --by FIELD [--include-nda] [--json]`
+Group indexed assets by `FIELD` (for example `kind`, `root`, or `template_family`).
+NDA-tagged roots are excluded by default and counted under `nda_roots_excluded` in
+`--json` output; `--include-nda` is local CLI-only.
+
 ### `dkb coverage [root] [--json]`
 Per file family: how many files, at which levels, in which states — and the
 extensions no connector reached (level 0).

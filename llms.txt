@@ -21,9 +21,9 @@
 - `dkb compat <folder>`
 - `dkb --home <lib> scan [--fast] [--ocr|--no-ocr] [--workers N]`
 - `dkb --home <lib> status --json`
-- `dkb --home <lib> stats --by kind --json`
+- `dkb --home <lib> stats --by <field> [--include-nda] [--json]` (local CLI-only `--include-nda`; default JSON includes `nda_roots_excluded`)
 - `dkb --home <lib> search "isolation resistor" [--include-nda] --json`
-- `dkb --home <lib> prior wilkinson_power_divider --format schematic-seed --json`
+- `dkb --home <lib> prior wilkinson_power_divider --format schematic-seed --json` (and `dataset_export` / `find-design` / `pareto` / `rfauto` hook+gate+prior — unified 9-entrypoint `is_contract_untrusted_for_prior()` gate enforcing `N-6`: incomplete evidence / `evidence_complete=False` / SQLite `0` / `OUT_OF_SCOPE` / partial `measured_mask` / missing band / unestimated error bar downgrade to `contract_verified=None`, never `1`; explicit physics fail stays `0`)
 - `dkb --home <lib> transfer-prior wilkinson_power_divider --band 5.7 5.9 --json`
 - `dkb --home <lib> import-rfpack bundle.rfpack.zip --json`
 - `dkb --home <lib> wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --min-coverage 0.8 [--scale-invariant] [--reactance-sign inductive|capacitive] --json` (or derived features: `dkb --home <lib> wave-search [--phase-imb-max DEG] [--rli-max DB] [--rlo-max DB] [--excess-il-max DB] [--iso-max DB] --json`)
