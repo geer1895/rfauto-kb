@@ -41,6 +41,14 @@ _UNIX_PATH = re.compile(
     r"(?:/[\w.\-]+)+/?"
 )
 _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_SECRET_TOKEN = re.compile(
+    r"(?:\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{6,}"
+    r"|\bgithub_pat_[A-Za-z0-9_]{8,}"
+    r"|\bsk-[A-Za-z0-9_\-]{6,}"
+    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|\b(?:token|api[_-]?key|secret|password)\s*[=:]\s*[^\s,;\"']+)",
+    re.IGNORECASE,
+)
 
 # Solver channels that mean "a real electromagnetic or circuit solver ran".
 _ENGINES = (
@@ -67,7 +75,8 @@ def redact(value: Any) -> Any:
         text = _WIN_PATH.sub("<path>", value)
         text = _UNC_PATH.sub("<path>", text)
         text = _UNIX_PATH.sub("<path>", text)
-        return _IPV4.sub("<address>", text)
+        text = _IPV4.sub("<address>", text)
+        return _SECRET_TOKEN.sub("<redacted>", text)
     return value
 
 

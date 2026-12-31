@@ -101,10 +101,10 @@ class RfautoPointConnector:
             tags.append(info.dialect)
         curve_text = f"{folder.name} sparams.csv {rel_folder}"
         if info.comments:
-            curve_text = f"{curve_text} {' '.join(info.comments[:12])}"
+            curve_text = f"{curve_text} {' '.join(str(redact(str(c))) for c in info.comments[:12])}"
         port_names = getattr(info, "port_names", None)
         if isinstance(port_names, dict):
-            pn_vals = [str(v).strip() for v in port_names.values() if str(v).strip()]
+            pn_vals = [str(redact(str(v))).strip() for v in port_names.values() if str(v).strip()]
             if pn_vals:
                 curve_text = f"{curve_text} {' '.join(pn_vals)}"
         curve = AssetDraft(

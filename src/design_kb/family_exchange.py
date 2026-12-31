@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .connectors.rfauto_common import redact
 from .connectors.rfauto_helm import (
     _RFPACK_RECEIPT_OPTIONAL_KEYS,
     _RFPACK_V2_OPTIONAL_KEYS,
@@ -604,17 +605,22 @@ def import_rfpack(store: Store, zip_path: str | Path) -> dict[str, Any]:
                 df["port_reference_ohms"] = list(ts_parsed["port_reference_ohms"])
             if ts_parsed.get("reference_impedance_comment") is not None:
                 df.setdefault("reference_impedance_comment", ts_parsed["reference_impedance_comment"])
-            if ts_parsed.get("comments"):
-                df.setdefault("comments", list(ts_parsed["comments"]))
-            if ts_parsed.get("port_names"):
-                df.setdefault("port_names", dict(ts_parsed["port_names"]))
-            extra_ts_tokens: list[str] = []
-            for cm in (ts_parsed.get("comments") or [])[:12]:
-                if str(cm).strip():
-                    extra_ts_tokens.append(str(cm).strip())
-            for pv in (ts_parsed.get("port_names") or {}).values():
-                if str(pv).strip():
-                    extra_ts_tokens.append(str(pv).strip())
+            safe_comments = [
+                str(redact(str(cm))).strip()
+                for cm in (ts_parsed.get("comments") or [])
+                if str(cm).strip()
+            ]
+            safe_port_names = {
+                str(k): str(redact(str(v))).strip()
+                for k, v in (ts_parsed.get("port_names") or {}).items()
+                if str(v).strip()
+            }
+            if safe_comments:
+                df.setdefault("comments", safe_comments)
+            if safe_port_names:
+                df.setdefault("port_names", safe_port_names)
+            extra_ts_tokens: list[str] = [cm for cm in safe_comments[:12] if cm]
+            extra_ts_tokens.extend(pv for pv in safe_port_names.values() if pv)
             if extra_ts_tokens:
                 joined_extra = " ".join(extra_ts_tokens)
                 if joined_extra not in drafts[0].text:

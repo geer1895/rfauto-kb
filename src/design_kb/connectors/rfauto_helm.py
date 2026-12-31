@@ -981,15 +981,23 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
                     if ts_parsed.get("reference_impedance_comment") is not None:
                         fields.setdefault("reference_impedance_comment", ts_parsed["reference_impedance_comment"])
                     if ts_parsed.get("comments"):
-                        fields.setdefault("comments", list(ts_parsed["comments"]))
-                        for cm in ts_parsed["comments"][:12]:
-                            if str(cm).strip():
-                                text_parts.append(str(cm).strip())
+                        safe_comments = [str(redact(str(c))) for c in ts_parsed["comments"] if str(c).strip()]
+                        if safe_comments:
+                            fields.setdefault("comments", safe_comments)
+                            for cm in safe_comments[:12]:
+                                if cm.strip():
+                                    text_parts.append(cm.strip())
                     if ts_parsed.get("port_names"):
-                        fields.setdefault("port_names", dict(ts_parsed["port_names"]))
-                        for pn in ts_parsed["port_names"].values():
-                            if str(pn).strip():
-                                text_parts.append(str(pn).strip())
+                        safe_ports = {
+                            str(k): str(redact(str(v)))
+                            for k, v in ts_parsed["port_names"].items()
+                            if str(v).strip()
+                        }
+                        if safe_ports:
+                            fields.setdefault("port_names", safe_ports)
+                            for pn in safe_ports.values():
+                                if pn.strip():
+                                    text_parts.append(pn.strip())
                     if ts_parsed.get("s11_db"):
                         fin11 = [v for v in ts_parsed["s11_db"] if math.isfinite(v)]
                         if fin11:
@@ -1002,7 +1010,7 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
                             fields.setdefault("s21_min_db", round(min(fin21), 4))
         except (KeyError, ValueError, OSError):
             pass
-    # Index template_family aliases and descriptive text from manifest/cert/contract_report.
+    # Index template_family aliases and redacted descriptive text from manifest/cert/contract_report.
     if template:
         for sep in ("_", "-"):
             if sep in template:
@@ -1012,31 +1020,34 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         hyphened = template.replace("_", "-").strip()
         if hyphened != template and hyphened not in text_parts:
             text_parts.append(hyphened)
+    red_manifest = summary["manifest"] if isinstance(summary.get("manifest"), Mapping) else {}
+    red_cert = summary["accuracy_certificate"] if isinstance(summary.get("accuracy_certificate"), Mapping) else {}
+    red_contract = summary["contract_report"] if isinstance(summary.get("contract_report"), Mapping) else {}
     for meta_obj, meta_keys in (
-        (manifest, ("description", "notes", "title", "name", "case", "template")),
-        (cert if isinstance(cert, Mapping) else {}, ("description", "notes", "case", "solver", "backend")),
-        (contract_rep if isinstance(contract_rep, Mapping) else {}, ("overall_status", "name", "description")),
+        (red_manifest, ("description", "notes", "title", "name", "case", "template")),
+        (red_cert, ("description", "notes", "case", "solver", "backend")),
+        (red_contract, ("overall_status", "name", "description")),
     ):
         for mk in meta_keys:
             mv = meta_obj.get(mk)
             if isinstance(mv, str) and mv.strip():
-                text_parts.append(mv.strip()[:240])
-    man_tags = manifest.get("tags")
+                text_parts.append(str(redact(mv.strip()))[:240])
+    man_tags = red_manifest.get("tags")
     if isinstance(man_tags, (list, tuple)):
         for mt in man_tags[:16]:
             if isinstance(mt, str) and mt.strip():
-                text_parts.append(mt.strip())
-    if isinstance(contract_rep, Mapping):
-        for rc in (contract_rep.get("root_causes") or [])[:8]:
+                text_parts.append(str(redact(mt.strip())))
+    if red_contract:
+        for rc in (red_contract.get("root_causes") or [])[:8]:
             if isinstance(rc, str) and rc.strip():
-                text_parts.append(rc.strip()[:200])
-        raw_cr_res = contract_rep.get("results")
+                text_parts.append(str(redact(rc.strip()))[:200])
+        raw_cr_res = red_contract.get("results")
         if isinstance(raw_cr_res, (list, tuple)):
             for item in raw_cr_res[:16]:
                 if isinstance(item, Mapping):
                     rid = item.get("rule_id") or item.get("check_id")
                     if isinstance(rid, str) and rid.strip():
-                        text_parts.append(rid.strip())
+                        text_parts.append(str(redact(rid.strip())))
     if fields.get("f0_ghz") is not None:
         text_parts.append(f"f0_ghz {fields['f0_ghz']:g}")
     dedup_text = " ".join(dict.fromkeys(part for part in text_parts if part))

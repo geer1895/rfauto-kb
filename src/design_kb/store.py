@@ -1260,6 +1260,22 @@ class Store:
                 except (TypeError, ValueError):
                     ex_evidence = {}
 
+                # Never merge metadata, filenames, aliases, or tags from an NDA root
+                # into a shared assets row or assets_fts (prevents NDA leakage if the
+                # NDA root is later detached or public assets are exported).
+                inc_nda_row = self.conn.execute(
+                    "SELECT r.nda FROM files f JOIN roots r ON r.id = f.root_id WHERE f.file_id = ?",
+                    (file_id,),
+                ).fetchone()
+                incoming_is_nda = bool(inc_nda_row and inc_nda_row[0])
+                if incoming_is_nda:
+                    existing_aliases = [
+                        str(a) for a in (ex_fields.get("aliases") or []) if isinstance(a, str) and a
+                    ]
+                    alias_suffix = " ".join(existing_aliases)
+                    fts_text = f"{canon_text}\n{alias_suffix}" if alias_suffix else canon_text
+                    return canon_title, fts_text, [str(t) for t in ex_tags]
+
                 aliases: list[str] = [
                     str(a) for a in (ex_fields.get("aliases") or []) if isinstance(a, str) and a
                 ]

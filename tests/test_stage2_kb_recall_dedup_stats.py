@@ -283,3 +283,97 @@ def test_c3_500_asset_family_recall_ge_95_percent(tmp_path: Path) -> None:
         assert len(broad_hits) > 500
     finally:
         st.close()
+
+
+def test_r2_no_sparam_norm_fp_no_nda_merge_and_comment_secret_redaction(tmp_path: Path) -> None:
+    # 1. Opposite short .s2p files sharing '# GHz S RI R 50' must NOT cluster as duplicates.
+    home = tmp_path / "r2_fp_lib"
+    docs = tmp_path / "r2_fp_docs"
+    home.mkdir()
+    docs.mkdir()
+    (docs / "thru_line.s2p").write_text("# GHz S RI R 50\n1.0 0.01 0.0 0.99 0.0 0.99 0.0 0.01 0.0\n", encoding="utf-8")
+    (docs / "open_stub.s2p").write_text("# GHz S RI R 50\n1.0 0.99 0.0 0.01 0.0 0.01 0.0 0.99 0.0\n", encoding="utf-8")
+    LibraryConfig(home=home, roots=[RootConfig(name="rf", path=docs)]).save()
+    res = CliRunner().invoke(app, ["--home", str(home), "scan", "--json"])
+    assert res.exit_code == 0, res.output
+    st = Store.open(home / "dkb.sqlite3")
+    try:
+        rep = find_duplicates(st)
+        assert rep.clusters == []
+    finally:
+        st.close()
+
+    # 2. Byte-identical file from an NDA root must NOT leak title/source_paths/tags into public assets/FTS.
+    st_nda = Store.open(tmp_path / "r2_nda.sqlite3")
+    try:
+        st_nda.upsert_root("pub", "pub", str(tmp_path / "pub"), False, {})
+        st_nda.upsert_root("nda", "nda", str(tmp_path / "nda"), True, {})
+        sha = "b" * 64
+        f_pub = st_nda.upsert_file(
+            FileRecord(
+                path=None, rel_path="raw_0003.s2p", name="raw_0003.s2p", ext="s2p",
+                size=100, mtime_ns=1, content_sha256=sha, root_id="pub", root_path=tmp_path / "pub",
+            )
+        )
+        f_nda = st_nda.upsert_file(
+            FileRecord(
+                path=None, rel_path="SECRET_RADAR.s2p", name="SECRET_RADAR.s2p", ext="s2p",
+                size=100, mtime_ns=2, content_sha256=sha, root_id="nda", root_path=tmp_path / "nda",
+            )
+        )
+        aid = st_nda.replace_assets(
+            f_pub,
+            [AssetDraft(kind="s_param", title="raw_0003.s2p", locator="sweep", text="public sweep", tags=["pub"])],
+            content_sha256=sha, connector_id="sparam_file", connector_version="1",
+        )[0]
+        st_nda.replace_assets(
+            f_nda,
+            [AssetDraft(kind="s_param", title="SECRET_RADAR.s2p", locator="sweep", text="secret", tags=["classified"])],
+            content_sha256=sha, connector_id="sparam_file", connector_version="1",
+        )
+        st_nda.commit()
+        row = st_nda.get_asset(aid)
+        assert row is not None
+        assert row["title"] == "raw_0003.s2p"
+        assert "SECRET_RADAR.s2p" not in json.dumps(row["fields"])
+        assert "classified" not in row["tags"]
+        # Even excluding NDA filter, FTS must not contain the NDA filename/tag.
+        h_sec, _ = hybrid_search(st_nda, SearchQuery(text="SECRET_RADAR", exclude_nda=False), mode="word")
+        h_cls, _ = hybrid_search(st_nda, SearchQuery(text="classified", exclude_nda=False), mode="word")
+        assert h_sec == [] and h_cls == []
+    finally:
+        st_nda.close()
+
+    # 3. Embedded Touchstone comments & manifest notes must redact paths and secret tokens.
+    ts_dirty = (
+        b"! Exported by C:\\Users\\alice\\top_secret\\radar.aedt token=ghp_1234567890\n"
+        b"# GHz S DB R 50\n"
+        b"2.0 -20.0 0.0 -0.2 0.0 -0.2 0.0 -20.0 0.0\n"
+        b"3.0 -22.0 0.0 -0.2 0.0 -0.2 0.0 -22.0 0.0\n"
+    )
+    ts_sha = hashlib.sha256(ts_dirty).hexdigest()
+    pack = tmp_path / "dirty_meta.rfpack.zip"
+    with zipfile.ZipFile(pack, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("dut.s2p", ts_dirty)
+        zf.writestr(
+            "manifest.json",
+            json.dumps({
+                "schema_version": "1.0",
+                "bundle_type": "rfauto_rfpack",
+                "created_by": "rfauto-helm",
+                "notes": "Run from C:\\Users\\alice\\private_lab\\sim1 using sk-1234567890",
+                "touchstone": "dut.s2p",
+                "touchstone_sha256": ts_sha,
+                "files": {},
+            }).encode("utf-8"),
+        )
+    st_red = Store.open(":memory:")
+    try:
+        imp = import_rfpack(st_red, pack)
+        asset = st_red.get_asset(str(imp["asset_id"]))
+        assert asset is not None
+        blob = json.dumps({"text": asset["text"], "comments": asset["fields"].get("comments")})
+        for leak in ("alice", "ghp_", "sk-1234"):
+            assert leak not in blob, f"unredacted leak {leak!r} in {blob!r}"
+    finally:
+        st_red.close()

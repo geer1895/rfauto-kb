@@ -570,12 +570,6 @@ def _short_exact(store: Store, short: int, kind_list: list[str] | None) -> list[
                         break
         if ts_sha:
             groups.setdefault(("ts_sha256", kind_s, ts_sha), []).append(aid_s)
-        elif kind_s in ("s_param", "sparam") and norm_text:
-            # Strip leading filename token when identical short sNp files carry different names.
-            parts = norm_text.split(" ", 1)
-            stripped = parts[1].strip().lower() if len(parts) == 2 and "." in parts[0] else norm_text.lower()
-            if len(stripped) >= 12:
-                groups.setdefault(("sparam_norm", kind_s, stripped), []).append(aid_s)
 
     out: list[DuplicateCluster] = []
     for key, ids in sorted(groups.items()):

@@ -226,11 +226,12 @@ def _curve_asset(curve: dict, common: dict, folder: Path) -> AssetDraft:
     if curve_kind == "touchstone":
         sidecar, _error = load_json(folder / f"{rel}.meta.json")
         if isinstance(sidecar, dict):
-            fields["sidecar"] = redact(sidecar)
-            for cm in (sidecar.get("comments") or [])[:12]:
+            red_sc = redact(sidecar)
+            fields["sidecar"] = red_sc
+            for cm in (red_sc.get("comments") or [])[:12]:
                 if isinstance(cm, str) and cm.strip():
                     extra_parts.append(cm.strip()[:200])
-            pnames = sidecar.get("port_names")
+            pnames = red_sc.get("port_names")
             if isinstance(pnames, dict):
                 for pv in pnames.values():
                     if isinstance(pv, str) and pv.strip():
