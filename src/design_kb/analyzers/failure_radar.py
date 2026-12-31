@@ -235,7 +235,7 @@ _SYMPTOM_RULE_TERMS: dict[str, tuple[str, ...]] = {
 }
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]{2,}")
-_BAND_RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[-–~to]+\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|hz)?", re.I)
+_BAND_RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:[-–~]+|\.{2,}|\bto\b)\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|hz)?", re.I)
 _BAND_SINGLE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ghz|mhz|hz)?\s*$", re.I)
 
 _REASON_PASSIVITY_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -1075,14 +1075,8 @@ def _row_band_span_ghz(
     row: Mapping[str, Any],
     fields: Mapping[str, Any],
 ) -> tuple[float, float] | None:
-    f_min = _finite_float(row.get("f_min_ghz"))
-    f_max = _finite_float(row.get("f_max_ghz"))
-    if f_min is not None and f_max is not None and f_min >= 0.0 and f_max >= f_min:
-        return (f_min, f_max)
-    if f_min is not None and f_min > 0.0:
-        return (f_min, f_min)
-    if f_max is not None and f_max > 0.0:
-        return (f_max, f_max)
+    # Prefer explicit spec band label (df.band) over full Touchstone sweep span
+    # (f_min_ghz..f_max_ghz) so far-band queries do not falsely match wideband sweeps.
     band = row.get("band")
     if isinstance(band, str) and band.strip():
         m_range = _BAND_RANGE_RE.search(band)
@@ -1098,6 +1092,21 @@ def _row_band_span_ghz(
             if val is not None and val > 0.0:
                 g = _unit_to_ghz(val, m_single.group(2))
                 return (g, g)
+    for fk in ("passband_ghz", "spec_band_ghz"):
+        raw = fields.get(fk)
+        if isinstance(raw, (list, tuple)) and len(raw) == 2:
+            lo = _finite_float(raw[0])
+            hi = _finite_float(raw[1])
+            if lo is not None and hi is not None and lo >= 0.0 and hi >= lo:
+                return (lo, hi)
+    f_min = _finite_float(row.get("f_min_ghz"))
+    f_max = _finite_float(row.get("f_max_ghz"))
+    if f_min is not None and f_max is not None and f_min >= 0.0 and f_max >= f_min:
+        return (f_min, f_max)
+    if f_min is not None and f_min > 0.0:
+        return (f_min, f_min)
+    if f_max is not None and f_max > 0.0:
+        return (f_max, f_max)
     for fk in ("band_ghz", "freq_range_ghz"):
         raw = fields.get(fk)
         if isinstance(raw, (list, tuple)) and len(raw) >= 2:
@@ -1153,11 +1162,17 @@ def _has_independent_confirmed_failure(
     ov_up = str(audit.get("overall_status") or fields.get("verdict") or "").strip().upper()
     br_low = {str(x).strip().lower() for x in (audit.get("blocking_reasons") or []) if isinstance(x, str)}
     if (
-        audit.get("spec_satisfied") is False
-        or ov_up == "FAIL"
+        ov_up == "FAIL"
         or "overall_status_failed" in br_low
         or status_low in (_SOLVER_ERROR_STATUSES | {"failed", "fail"})
     ):
+        return True
+    # When the audit itself reports OUT_OF_SCOPE (incomplete evidence),
+    # spec_satisfied=False / stopband S-param extrema inside that same record
+    # must NOT promote it into a confirmed failure.
+    if ov_up == "OUT_OF_SCOPE":
+        return False
+    if audit.get("spec_satisfied") is False:
         return True
     indep_syms = set(
         _derive_symptoms(

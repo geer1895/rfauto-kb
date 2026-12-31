@@ -569,3 +569,103 @@ def test_wave_a_audit_p1_confirmed_failure_with_incomplete_evidence_and_p2_band_
     finally:
         st_db.close()
         clear_failure_radar_cache()
+
+
+def test_mission_c_v5_oos_spec_satisfied_false_and_df_band_precedence(tmp_path: object) -> None:
+    import hashlib
+    import zipfile
+    from pathlib import Path
+
+    from design_kb.analyzers.failure_radar import clear_failure_radar_cache
+    from design_kb.family_exchange import import_rfpack
+    from design_kb.store import Store
+
+    clear_failure_radar_cache()
+    base = Path(str(tmp_path))
+
+    # 1. Live Mission C v5 counterexample: partial-mask OUT_OF_SCOPE rfpack with
+    #    spec_satisfied=False, evidence_complete=False, physics_verified=False,
+    #    and wideband stopband S-params (2-12 GHz) must be SKIPPED.
+    wb_s2p = (
+        b"# GHz S DB R 50\n"
+        b"2.0 -0.1 0.0 -55.0 0.0 -55.0 0.0 -0.1 0.0\n"
+        b"7.5 -20.0 0.0 -0.5 0.0 -0.5 0.0 -20.0 0.0\n"
+        b"12.0 -0.1 0.0 -55.0 0.0 -55.0 0.0 -0.1 0.0\n"
+    )
+    oos_zip = base / "fr_oos_blocked.rfpack.zip"
+    manifest = {
+        "schema_version": "1.0",
+        "bundle_type": "rfauto_rfpack",
+        "created_by": "rfauto-helm",
+        "touchstone": "dut.s2p",
+        "touchstone_sha256": hashlib.sha256(wb_s2p).hexdigest(),
+        "files": {
+            "accuracy_certificate": "accuracy_certificate.json",
+            "geometry_spec": "geometry_spec.json",
+            "contract_report": "contract_report.json",
+        },
+    }
+    report = {
+        "overall_status": "OUT_OF_SCOPE",
+        "exit_code": 1,
+        "metadata": {
+            "credibility_states": {
+                "overall_status": "OUT_OF_SCOPE",
+                "physics_verified": False,
+                "evidence_complete": False,
+                "spec_satisfied": False,
+                "blocking_reasons": [
+                    "partial_measured_mask:passivity_necessary_only",
+                    "partial_passivity_not_proven",
+                ],
+            }
+        },
+        "results": [{"rule": "core_rf.passivity", "status": "OUT_OF_SCOPE"}],
+    }
+    with zipfile.ZipFile(oos_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("dut.s2p", wb_s2p)
+        zf.writestr("accuracy_certificate.json", json.dumps({"case": "coupled_filter"}))
+        zf.writestr("geometry_spec.json", json.dumps({"params": {"w_mm": 1.0, "gap_mm": 0.2}}))
+        zf.writestr("contract_report.json", json.dumps(report))
+        zf.writestr("manifest.json", json.dumps(manifest))
+
+    st_oos = Store.open(":memory:")
+    try:
+        import_rfpack(st_oos, oos_zip)
+        rad_oos = build_failure_radar(st_oos, template="coupled_filter")
+        assert rad_oos["n_evidence_incomplete_skipped"] == 1
+        assert rad_oos["n_archetypes"] == 0
+    finally:
+        st_oos.close()
+
+    # 2. Live Mission C v5 counterexample: df.band="6.5-9.0 GHz" (plus ".." / "to" / MHz variants)
+    #    takes precedence over full Touchstone sweep span f_min_ghz=2.0, f_max_ghz=12.0.
+    st_band = _make_memory_store()
+    for aid, band_str in (
+        ("b_dash", "6.5-9.0 GHz"),
+        ("b_dots", "6.5..9.0 GHz"),
+        ("b_to", "6.5 to 9.0 GHz"),
+        ("b_mhz", "6500-9000 MHz"),
+    ):
+        st_band.conn.execute(
+            "INSERT INTO design_facets "
+            "(asset_id, template, run_id, f_min_ghz, f_max_ghz, band, solver, status, feasible, s11_max_db, contract_verified, params_json) "
+            "VALUES (?, 'coupled_filter', ?, 2.0, 12.0, ?, 'helm', 'failed', 0, -4.0, 1, ?)",
+            (aid, f"run_{aid}", band_str, json.dumps({"gap_mm": 0.22, "w_mm": 1.0})),
+        )
+    st_band.conn.commit()
+
+    in_band = check_candidate_risk(
+        st_band, template="coupled_filter", params={"gap_mm": 0.22, "w_mm": 1.0}, band_ghz=(7.0, 8.0)
+    )
+    far_band = check_candidate_risk(
+        st_band, template="coupled_filter", params={"gap_mm": 0.22, "w_mm": 1.0}, band_ghz=(2.0, 3.0)
+    )
+    assert in_band["risk_score"] > 0.0
+    assert in_band["warnings"]
+    assert far_band["risk_score"] == 0.0
+    assert far_band["overall_risk"] == "none"
+    assert far_band["warnings"] == []
+    rad_in = build_failure_radar(st_band, template="coupled_filter", band_ghz=(7.0, 8.0))
+    assert rad_in["n_unique_failures"] == 4
+    clear_failure_radar_cache()
