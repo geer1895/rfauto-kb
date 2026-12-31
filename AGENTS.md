@@ -7,7 +7,8 @@
 ## Essential Commands (always pass `--home /path/to/lib` **before** subcommand)
 
 ```bash
-dkb --home /path/to/lib doctor | compat | models doctor
+dkb --home /path/to/lib doctor | models doctor
+dkb compat <folder>
 dkb --home /path/to/lib scan [--fast] [--ocr|--no-ocr] [--workers N]
 dkb --home /path/to/lib read ROOT REL_PATH [--force] [--allow-aedt]
 dkb --home /path/to/lib search "wilkinson 2.4GHz" [--include-nda] --json
@@ -36,7 +37,7 @@ finally:
 ```
 
 - Entry points (`pyproject.toml`): `rfauto.hooks` (`rfauto_kb_hook`), `rfauto.candidate_gates` (`rfauto_kb_gate`), `rfauto.priors` (`rfauto_kb_prior`). Neither hook nor gate creates `~/.design-kb` silently when `DKB_HOME`/`dkb_home` is unset.
-- Architecture summary (`v0.15.1`, Schema `v17`, `6` `design_kb.analyzers` plugins): fail-closed `nda.py` isolation across MCP/Web/analyzers/hooks, `store.py` (WAL + RWLock), `priors.py`, `family_exchange.py` (`.rfpack.zip` v1.0), `waveforms.py`/`waveform_features.py` (Touchstone 1.0/2.0, CITIfile, MDIF), and `web/server.py`.
+- Architecture summary (`v0.15.1`, Schema `v17`, `6` `design_kb.analyzers` plugins, `1,059` passed / `4` skipped): fail-closed `nda.py` isolation across MCP/Web/analyzers/hooks, `store.py` (WAL + RWLock, canonical title & NDA-safe dedup/stats), `priors.py`, `family_exchange.py` (`.rfpack.zip` v1.0, explicit `band_hz -> df.band`), `failure_radar.py` (seven-state separation, `182–242×` memoized cache, `advisory_only` MAD/IQR band-aware proximity), `waveforms.py`/`waveform_features.py` (Touchstone 1.0/2.0, CITIfile, MDIF), and `web/server.py`. `cli/analyze.py` avoids importing `click` directly for clean `typer` 0.29+ installs.
 
 ## Repository Rules (8)
 

@@ -134,6 +134,7 @@ dkb --home my-lib scan --fast
 - **有界 SVG 解析与严格有限数值校验**：将 SVG 递归遍历替换为带上限的显式栈（`depth<=128`、`nodes<=100k`、`bytes<=16 MiB`），检测内联 SVG 前剥离前导 UTF-8 BOM；在 6 个分析插件、Touchstone 导出与 `cli/analyze.py`（`allow_nan=False`）中统一执行 `math.isfinite` 与禁 `bool` 校验。
 - **一致性与边界修复**：统一 `datasheet_compare` 的 `tradeoff_matrix` 与去重后的 `matrix` 主值；钳制 `worked_case` 负切片（`max_examples < 0`）；修复 `dimensionless` 极端输入溢出与非法 `target_h_mm`/`target_w_mm` 静默忽略；在 `allow_fake=False` 下排除 `solver == 'fake'`。
 - **`design_kb.analyzers` 插件槽（`v0.15.0`）**：内置 6 个 NDA 隔离、零表结构变更的射频工程记忆分析插件（`datasheet_compare`、`dimensionless`、`failure_radar`、`fidelity_bias`、`plot_digitizer`、`worked_case`），支持 `dkb analyze` 与 MCP `dkb_analyze`。
+- **实测加固（`C-9` / `C-3` / `failure_radar` / 干净 venv `typer`）**：内容哈希冲突时保留规范标题并严禁 NDA 元数据混入公开记录；移除短 `.s2p` 文件头误聚类并修复 `stats --by kind` 直列分组；`560` 资产合成语料上实现 `100%`（`100/100`）族召回并剪除中文泛化单字；`failure_radar` 落实七态分离（跳过 `OUT_OF_SCOPE` / `spec_satisfied=False`，保留确认 `FAIL` 为 `physical_spec`）、进程内构建缓存提速 `182–242×`（查询延迟 `116.4 → 7.0–8.8 ms`）、无耦合解析 `contract_report.json` `band_hz -> design_facets.band`（明确标为 **`advisory_only` 建议项**，不自动作为优化惩罚——Mission C v5b 真实 5D EM 对照：`B=12 C vs A 14W/1T/3L, +1.73 dB, p=0.000214`，`C vs C0 +0.37 dB, p=0.414`；`B=20 C vs C0 +0.33 dB, p=0.129`）；并移除 `cli/analyze.py` 对 `click` 的隐式导入以兼容干净 `typer 0.29+` 环境。
 - **精简架构演进（`v0.11.0` – `v0.14.1`）**：SQLite Schema 升级至 `v17`（清理 14 张历史幽灵表），收敛至 `49` 个顶层非下划线核心模块与 `compact 7 / full 29` MCP 工具；新增多端口功分器/耦合器端口角色识别（`detect_port_roles` / `align_port_channels`）、GB18030 Touchstone 回退与 `.cti`/`.mdf` 抽取。
 
 <details>

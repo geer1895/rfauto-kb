@@ -25,7 +25,7 @@ Check the installation:
 ```bash
 $ dkb doctor
 {
-  "design_kb": "0.1.0",
+  "design_kb": "0.15.1",
   "python": "3.12.16",
   "sqlite": "3.54.1",
   "fts5": true,
@@ -33,7 +33,7 @@ $ dkb doctor
   "config_exists": false,
   "connectors": [
     {"id": "rfauto_run", "version": "3", "extensions": []},
-    ...32 more, ending with the catalog fallback (33 in all)...
+    ...40 more, ending with the catalog fallback (41 in all)...
   ]
 }
 ```
@@ -47,7 +47,7 @@ module, which is in every normal CPython build.
 dkb demo
 ```
 
-This writes 20 synthetic sample files into a new folder `dkb-demo` (notes, a
+This writes 30 synthetic sample files into a new folder `dkb-demo` (notes, a
 datasheet page, tables, a recipe, S-parameters, a netlist, an HDL module, CAD,
 a board, pictures, a script — all labelled as demo material), registers that
 folder as the root `demo` of a library of its own (`dkb-demo-library`), scans

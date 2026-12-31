@@ -17,7 +17,7 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 
 - **Compact profile (default, 7 tools)**: `dkb_search`, `dkb_get`, `dkb_context`, `dkb_find_design`, `dkb_wave_search`, `dkb_read_file`, `dkb_verify_citations`.
 - **Full profile (29 tools)**: adds `dkb_compare`, `dkb_status`, `dkb_stats`, `dkb_coverage`, `dkb_scan`, `dkb_waveform_features`, `dkb_compare_curves`, `dkb_antenna_patterns`, `dkb_prior_pack`, `dkb_prior_spec`, `dkb_transfer_prior`, `dkb_pareto_front`, `dkb_diagnose`, `dkb_record_note`, `dkb_graph`, `dkb_graph_neighbors`, `dkb_hygiene_audit`, `dkb_convergence`, `dkb_inspect_rfpack`, `dkb_solver_hints`, `dkb_export_targets`, `dkb_analyze`.
-- **Resources (4)**: `dkb://asset/{asset_id}`, `dkb://template/{name}/summary`, `dkb://prior/{template}`, `dkb://rules/{topic}` (plus `dkb://status`, `dkb://coverage`).
+- **Resources (6)**: `dkb://asset/{asset_id}`, `dkb://template/{name}/summary`, `dkb://prior/{template}`, `dkb://rules/{topic}`, `dkb://status`, `dkb://coverage`.
 - **Prompts (3)**: `rf-design-kickoff`, `rf-debug-s-param`, `rf-post-run-review`.
 
 ## Recommended Workflow
@@ -43,8 +43,8 @@ description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Us
 
 Always place `--home <library_dir>` **before** the subcommand:
 
-- `dkb --home <lib> status` / `dkb --home <lib> doctor`
-- `dkb --home <lib> compat` / `dkb --home <lib> models doctor`
+- `dkb --home <lib> status` / `dkb --home <lib> doctor` / `dkb --home <lib> stats --by kind --json`
+- `dkb compat <folder>` / `dkb --home <lib> models doctor`
 - `dkb --home <lib> scan [--fast] [--ocr|--no-ocr] [--workers N]`
 - `dkb --home <lib> search "<query>" [--include-nda] --json` (`--include-nda` is local CLI only, refused with `--attach-lib`)
 - `dkb --home <lib> context "<query>" --json`
@@ -65,6 +65,6 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> dedup report --json` / `dkb --home <lib> dedup mark --json`
 - `dkb --home <lib> eval --set eval.yaml --json` / `dkb --home <lib> eval --diff BASE.json CURR.json --json`
 - `dkb --home <lib> features list` (9 built-in flags)
-- `dkb --home <lib> analyze list --json` / `dkb --home <lib> analyze run <id> --json` (6 built-in `design_kb.analyzers` plugins)
+- `dkb --home <lib> analyze list --json` / `dkb --home <lib> analyze run <id> --json` (6 built-in `design_kb.analyzers` plugins; `failure_radar` enforces seven-state separation, `band_ghz` filtering, zero-coupling `band_hz -> df.band`, and `182–242×` caching as an **`advisory_only`** aid — not an automatic optimizer penalty)
 - `dkb --home <lib> mcp` (compact 7-tool surface; `--profile full` for all 29 tools)
 - `dkb --home <lib> serve --port 8766` (Loop Bench 0.15.1 web UI; Schema v17; WAL + RWLock)

@@ -100,3 +100,22 @@ def test_agents_and_readme_python_imports_resolve() -> None:
                         if alias.name != "*" and not hasattr(mod, alias.name):
                             broken.append(f"{name}: from {node.module} import {alias.name}")
     assert not broken, "\n".join(broken)
+
+
+def test_cli_analyze_does_not_require_click(tmp_path: Path) -> None:
+    analyze_py = ROOT / "src" / "design_kb" / "cli" / "analyze.py"
+    source = analyze_py.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            assert all(alias.name.split(".")[0] != "click" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            assert (node.module or "").split(".")[0] != "click"
+
+    home = tmp_path / "lib"
+    assert runner.invoke(app, ["--home", str(home), "init"]).exit_code == 0
+    res = runner.invoke(
+        app,
+        ["--home", str(home), "analyze", "run", "worked_case", "--template", "wilkinson_power_divider", "--json"],
+    )
+    assert res.exit_code == 0, res.output

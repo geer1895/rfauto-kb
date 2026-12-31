@@ -162,11 +162,10 @@ def run_analyzer(
         kwargs["y_min_db"] = y_min
     if y_max is not None:
         kwargs["y_max_db"] = y_max
-    from click.core import ParameterSource
-
     def _explicit(name: str) -> bool:
         try:
-            return ctx.get_parameter_source(name) == ParameterSource.COMMANDLINE
+            src = ctx.get_parameter_source(name)
+            return getattr(src, "name", None) == "COMMANDLINE"
         except (AttributeError, KeyError):
             return False
 

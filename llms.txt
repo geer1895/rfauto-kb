@@ -18,8 +18,10 @@
 ## Key CLI Commands (Always pass `--home <lib>` BEFORE subcommand)
 - `dkb demo --folder dkb-demo`
 - `dkb --home <lib> doctor`
+- `dkb compat <folder>`
 - `dkb --home <lib> scan [--fast] [--ocr|--no-ocr] [--workers N]`
 - `dkb --home <lib> status --json`
+- `dkb --home <lib> stats --by kind --json`
 - `dkb --home <lib> search "isolation resistor" [--include-nda] --json`
 - `dkb --home <lib> prior wilkinson_power_divider --format schematic-seed --json`
 - `dkb --home <lib> transfer-prior wilkinson_power_divider --band 5.7 5.9 --json`
@@ -28,7 +30,7 @@
 - `dkb --home <lib> compare-curves A.s5p B.s5p [--port-map 5:1,2,3,4] [--suggest-rules] --json` (MCP: `dkb_compare_curves` with `port_map`, unbounded `! Port[k]` parsing, and automatic multi-port divider/coupler role detection)
 - `dkb --home <lib> analyze list --json` (6 built-in `design_kb.analyzers` plugins: `datasheet_compare`, `dimensionless`, `failure_radar`, `fidelity_bias`, `plot_digitizer`, `worked_case`)
 - `dkb --home <lib> analyze run fidelity_bias --template wilkinson_power_divider --json`
-- `dkb --home <lib> analyze run failure_radar --template wilkinson_power_divider --mode radar --json`
+- `dkb --home <lib> analyze run failure_radar --template wilkinson_power_divider --mode radar --json` (seven-state separation, `182–242×` cache, `band_ghz` filtering, zero-coupling `band_hz -> df.band`; **`advisory_only`**, not an automatic optimizer penalty)
 - `dkb --home <lib> analyze run datasheet_compare --part RO4350B --part FR4 --json`
 - `dkb --home <lib> analyze run dimensionless --template wilkinson_power_divider --f0 10 --er 3.55 --h-mm 0.508 --json`
 - `dkb --home <lib> analyze run plot_digitizer --input plot.svg --f-min 1 --f-max 6 --y-min -40 --y-max 0 --out draft.s1p --json`

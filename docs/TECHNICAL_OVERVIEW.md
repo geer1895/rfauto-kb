@@ -88,7 +88,7 @@ flowchart LR
 ### 3.4 Fabrication Files and Context-Friendly MCP Tools
 
 - **PCB/CAM support**: single-pass `IPC-2581` XML parsing with controlled-impedance rules; exact Gerber `G02/G03` arc extents, aperture widths in mm, and fill-region counts; Excellon drill diameters, routed slots, and blind/backdrill spans; in-memory ODB++ `matrix` listing; and SHA-256 / path-traversal-checked `.rfpack.zip` (`v1.0`) bundles.
-- **Progressive MCP tools**: starts in `compact` mode with just `7` common tools so AI agents do not waste prompt budget on 28 schemas at once; pass `--profile full` to expose all `28` tools.
+- **Progressive MCP tools**: starts in `compact` mode with just `7` common tools so AI agents do not waste prompt budget on 29 schemas at once; pass `--profile full` to expose all `29` tools.
 - **Conflict detection without cross-unit noise**: buckets comparisons by `(metric_tag, unit)` so return loss in dB and insertion loss in dB are never falsely reported as conflicting.
 
 ---
@@ -121,7 +121,9 @@ When an archive contains an exact duplicate of an already-indexed standalone fil
 | Retrieval & abstention | **`nDCG@10 = 1.0`**, **`abstention = 1.0`** | Zero made-up hits on unanswerable queries |
 | Multi-format folder eval | **`Recall@5 >= 0.95`**, **`MRR@5 >= 0.88`** | `0` out-of-band noise, `0` NDA leaks |
 | Gerber arc extrema test | **`200/200`** random quarter-circle arcs | Handles 4 candidate centers & degenerate arcs |
-| Automated tests | **`1,351` Python passed (`5` skipped)**, `19/19` JS | Zero banned marketing terms, clean secret scan |
+| Automated tests | **`1,059` Python passed (`4` skipped)** | Zero `click` runtime requirement (`typer` + `pyyaml` only); clean `secret_scan` (`review: 0`) |
+| Dedup, stats & family recall (`C-9`/`C-3`) | **`100%` (`100/100`) recall on `560`-asset corpus** | Canonical title & NDA isolation, short-`.s2p` dedup, direct `stats --by kind` grouping |
+| `failure_radar` & Mission C v5b (5D EM) | **`182–242×` build cache (`7.0–8.8 ms` query)** | Seven-state skip, zero-coupling `band_hz -> df.band`; **`advisory_only`** (`B=12 C vs C0 +0.37 dB, p=0.414`; `B=20 +0.33 dB, p=0.129`) |
 | Messy-folder cold scan (`--fast`) | **`139.30 s`** (vs `274.29 s`, **`1.97x` faster**) | `0` failures, `25.43 MB` DB, `203` curves, `635` facets |
 | Local web UI (`dkb serve`) | Offline, dark/light themes, `ZH`/`EN` | 6-step guide, glossary, read-only WAL pool |
 
@@ -140,7 +142,7 @@ When an archive contains an exact duplicate of an already-indexed standalone fil
 | Approach We Tried / Dropped | What Actually Went Wrong | Replacement We Shipped |
 | :--- | :--- | :--- |
 | Mandatory vector DB & LLM runtime | Heavy offline install, network risk, and brittle exact-token recall on RF part IDs | 2-dep SQLite + `BM25F` core with optional local ONNX `[vectors]` |
-| Exposing all `28` MCP tools upfront | Wasted prompt budget and confused tool routing | Default `compact` (`7` tools) + `--profile full` (`28` tools) |
+| Exposing all `29` MCP tools upfront | Wasted prompt budget and confused tool routing | Default `compact` (`7` tools) + `--profile full` (`29` tools) |
 | Filtering NDA items after aggregation | Aggregate stats could leak restricted data or crowd out open hits | Exclude `roots.nda = 1` before ranking and aggregation |
 | Line-order PDF parsing & missing `pypdfium2` | Scrambled 2-column tables and subscripts; `.[docs]` silently fell back to L0 | Column-aware order, subscript merge, booktabs support, `pypdfium2>=4` |
 | Endpoint-only Gerber arcs & 2-pass IPC-2581 | Wrong `G74` arc boxes; double memory on `48 MB` XML files | Exact 4-center arc bounds + single-pass parser (`318 -> 116` LOC) |
