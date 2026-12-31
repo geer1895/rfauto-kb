@@ -106,12 +106,17 @@ def _observation_key(row: Mapping[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def _classify_failure_domain(row: Mapping[str, Any], sig: tuple[str, ...]) -> str:
+def _classify_failure_domain(
+    row: Mapping[str, Any],
+    sig: tuple[str, ...],
+    *,
+    contract_evidence_incomplete: bool = False,
+) -> str:
     """Separate transient execution confounders from physics axioms and spec misses."""
     status = str(row.get("status") or "").strip().lower()
     cv = row.get("contract_verified")
     sig_set = set(sig)
-    if cv == 0 or "passivity_or_contract_fail" in sig_set:
+    if (not contract_evidence_incomplete and cv == 0) or "passivity_or_contract_fail" in sig_set:
         return "physics_axiom"
     if status in {"timeout", "crash", "error"} and not (sig_set - _CONFOUNDER_SYMPTOMS):
         return "execution_confounder"
@@ -598,6 +603,7 @@ def _derive_symptoms(
     fields: Mapping[str, Any] | None = None,
     asset_text: str = "",
     include_fallback: bool = True,
+    suppress_contract_fail: bool = False,
 ) -> tuple[str, ...]:
     wf_map = wf or {}
     fields_map = fields if isinstance(fields, Mapping) else {}
@@ -619,7 +625,7 @@ def _derive_symptoms(
             contract_verified = int(contract_verified)
         except (TypeError, ValueError):
             contract_verified = None
-    if contract_verified in (0, False):
+    if not suppress_contract_fail and contract_verified in (0, False):
         symptoms.add("passivity_or_contract_fail")
 
     s11_max = _finite_float(facet.get("s11_max_db"))
@@ -672,6 +678,15 @@ def _derive_symptoms(
 
     if fields_map or asset_text:
         symptoms.update(_derive_structured_symptoms(fields_map, asset_text))
+
+    if suppress_contract_fail:
+        symptoms.discard("passivity_or_contract_fail")
+        if not symptoms:
+            audit = fields_map.get("contract_audit") if isinstance(fields_map.get("contract_audit"), Mapping) else {}
+            ov_up = str(audit.get("overall_status") or fields_map.get("verdict") or "").strip().upper()
+            br_low = {str(x).strip().lower() for x in (audit.get("blocking_reasons") or []) if isinstance(x, str)}
+            if audit.get("spec_satisfied") is False or ov_up == "FAIL" or "overall_status_failed" in br_low:
+                symptoms.add("spec_margin_fail")
 
     if not symptoms and include_fallback:
         symptoms.add("unspecified_failure")
@@ -1047,7 +1062,7 @@ def _normalize_band_ghz(
 ) -> tuple[float, float] | None:
     if band_ghz is None:
         return None
-    if not isinstance(band_ghz, (tuple, list)) or len(band_ghz) < 2:
+    if not isinstance(band_ghz, (tuple, list)) or len(band_ghz) != 2:
         raise ValueError("band_ghz must be a 2-element (f_min_ghz, f_max_ghz) sequence")
     lo = _finite_float(band_ghz[0])
     hi = _finite_float(band_ghz[1])
@@ -1096,8 +1111,8 @@ def _row_band_span_ghz(
     return None
 
 
-def _is_evidence_incomplete_row(row: Mapping[str, Any], fields: Mapping[str, Any]) -> bool:
-    """Return True when a row reflects OUT_OF_SCOPE / incomplete evidence, not a physical failure."""
+def _contract_evidence_incomplete(row: Mapping[str, Any], fields: Mapping[str, Any]) -> bool:
+    """Return True when contract/passivity evidence is incomplete (and not a confirmed axiom failure)."""
     status_low = str(row.get("status") or "").strip().lower()
     audit = fields.get("contract_audit") if isinstance(fields.get("contract_audit"), Mapping) else {}
     ov_up = str(audit.get("overall_status") or fields.get("verdict") or "").strip().upper()
@@ -1109,23 +1124,67 @@ def _is_evidence_incomplete_row(row: Mapping[str, Any], fields: Mapping[str, Any
     )
     if has_confirmed_contract_fail:
         return False
-    if status_low == "out_of_scope" or ov_up in ("OUT_OF_SCOPE", "UNVERIFIED"):
-        return True
-    if ev_complete is False:
-        return True
-    if br_low & _INCOMPLETE_EVIDENCE_REASONS:
-        return True
-    # Bare contract_verified == 0 without feasible=0, failing status, or confirmed contract FAIL reason
-    # indicates indeterminate/missing evidence rather than a proven physical failure.
+    return (
+        status_low == "out_of_scope"
+        or ov_up in ("OUT_OF_SCOPE", "UNVERIFIED")
+        or ev_complete is False
+        or bool(br_low & _INCOMPLETE_EVIDENCE_REASONS)
+    )
+
+
+_HEURISTIC_WF_SYMPTOMS = frozenset({
+    "freq_shift_high",
+    "freq_shift_low",
+    "narrow_bandwidth",
+    "high_gd_ripple",
+})
+
+
+def _has_independent_confirmed_failure(
+    row: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    *,
+    wf_map: Mapping[str, Any] | None = None,
+    asset_text: str = "",
+) -> bool:
+    """Return True when a row has confirmed spec/solver failure independent of incomplete contract audit."""
+    status_low = str(row.get("status") or "").strip().lower()
+    audit = fields.get("contract_audit") if isinstance(fields.get("contract_audit"), Mapping) else {}
+    ov_up = str(audit.get("overall_status") or fields.get("verdict") or "").strip().upper()
+    br_low = {str(x).strip().lower() for x in (audit.get("blocking_reasons") or []) if isinstance(x, str)}
     if (
-        row.get("contract_verified") in (0, False)
-        and row.get("feasible") not in (0, False)
-        and status_low not in {"failed", "fail", "error", "diverged", "crash", "timeout"}
-        and ov_up != "FAIL"
-        and not audit
+        audit.get("spec_satisfied") is False
+        or ov_up == "FAIL"
+        or "overall_status_failed" in br_low
+        or status_low in (_SOLVER_ERROR_STATUSES | {"failed", "fail"})
     ):
-        return False  # Legacy bare contract_verified=0 row with no audit keeps existing behavior.
-    return False
+        return True
+    indep_syms = set(
+        _derive_symptoms(
+            row,
+            wf_map,
+            fields=fields,
+            asset_text=asset_text,
+            include_fallback=False,
+            suppress_contract_fail=True,
+        )
+    )
+    # Exclude waveform-only shape heuristics (e.g. f_res endpoint shift on a clean
+    # broadband 2-point sweep) so pure OUT_OF_SCOPE bundles are not misclassified as failures.
+    return bool(indep_syms - _HEURISTIC_WF_SYMPTOMS)
+
+
+def _is_evidence_incomplete_row(
+    row: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    *,
+    wf_map: Mapping[str, Any] | None = None,
+    asset_text: str = "",
+) -> bool:
+    """Return True when a row reflects only OUT_OF_SCOPE / incomplete evidence with no confirmed failure."""
+    if not _contract_evidence_incomplete(row, fields):
+        return False
+    return not _has_independent_confirmed_failure(row, fields, wf_map=wf_map, asset_text=asset_text)
 
 
 def build_failure_radar(
@@ -1311,20 +1370,6 @@ def build_failure_radar(
             if r_span is not None and (r_span[1] < target_band[0] or r_span[0] > target_band[1]):
                 continue
 
-        # v3.4 seven-state separation: OUT_OF_SCOPE / incomplete-evidence rows
-        # are never confirmed physical failures ("Passivity / Contract Fail").
-        if _is_evidence_incomplete_row(row, fields):
-            n_evidence_incomplete_skipped += 1
-            continue
-
-        obs_key = _observation_key(row)
-        if obs_key in seen_obs_keys:
-            n_dups_deduped += 1
-            n_scanned += 1
-            continue
-        seen_obs_keys.add(obs_key)
-        row["_fidelity_rank"] = _fidelity_score(row.get("solver"), row.get("fidelity_tier"))
-
         wf_map = {
             "f_res_ghz": row.get("wf_f_res_ghz"),
             "s11_min_db": row.get("wf_s11_min_db"),
@@ -1333,6 +1378,7 @@ def build_failure_radar(
             "gd_ripple_ns": row.get("wf_gd_ripple_ns"),
             "n_ports": row.get("wf_n_ports"),
         }
+        used_sibling_wf = False
         if not _wf_has_signal(wf_map):
             sib = sibling_wf_by_file.get(aid)
             if sib is None and rid:
@@ -1347,17 +1393,40 @@ def build_failure_radar(
                     "gd_ripple_ns": sib.get("gd_ripple_ns"),
                     "n_ports": sib.get("n_ports"),
                 }
-                n_wf_sibling += 1
+                used_sibling_wf = True
 
         asset_text = str(row.get("asset_text") or "")
+
+        # v3.4 seven-state separation: pure OUT_OF_SCOPE / incomplete-evidence rows
+        # without an independent confirmed spec/solver failure are skipped.
+        # When BOTH hold, keep the row for its real spec/solver symptoms while
+        # suppressing false "passivity_or_contract_fail" / "physics_axiom".
+        ev_incomplete = _contract_evidence_incomplete(row, fields)
+        if ev_incomplete and not _has_independent_confirmed_failure(
+            row, fields, wf_map=wf_map, asset_text=asset_text
+        ):
+            n_evidence_incomplete_skipped += 1
+            continue
+
+        obs_key = _observation_key(row)
+        if obs_key in seen_obs_keys:
+            n_dups_deduped += 1
+            n_scanned += 1
+            continue
+        seen_obs_keys.add(obs_key)
+        row["_fidelity_rank"] = _fidelity_score(row.get("solver"), row.get("fidelity_tier"))
+        if used_sibling_wf:
+            n_wf_sibling += 1
+
         sig = _derive_symptoms(
             row,
             wf_map,
             fields=fields,
             asset_text=asset_text,
             include_fallback=True,
+            suppress_contract_fail=ev_incomplete,
         )
-        domain = _classify_failure_domain(row, sig)
+        domain = _classify_failure_domain(row, sig, contract_evidence_incomplete=ev_incomplete)
         row["_failure_domain"] = domain
         if domain == "execution_confounder":
             operational_rows.append({

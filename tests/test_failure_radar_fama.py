@@ -359,3 +359,213 @@ def test_wave_a_k1_k2_k3_seven_state_cache_nonsat_and_band_aware() -> None:
     finally:
         st3.close()
         clear_failure_radar_cache()
+
+
+def test_wave_a_audit_p1_confirmed_failure_with_incomplete_evidence_and_p2_band_len(tmp_path: object) -> None:
+    import hashlib
+    import zipfile
+    from pathlib import Path
+
+    import pytest
+
+    from design_kb.analyzers.failure_radar import clear_failure_radar_cache
+    from design_kb.contracts import AssetDraft, FileRecord, Level
+    from design_kb.family_exchange import import_rfpack
+    from design_kb.store import Store, file_id_for
+
+    clear_failure_radar_cache()
+    base = Path(str(tmp_path))
+
+    def _write_rfpack(name: str, s2p: bytes, report: dict[str, object]) -> Path:
+        dest = base / name
+        files_map = {
+            "accuracy_certificate": "accuracy_certificate.json",
+            "geometry_spec": "geometry_spec.json",
+            "contract_report": "contract_report.json",
+        }
+        manifest = {
+            "schema_version": "1.0",
+            "bundle_type": "rfauto_rfpack",
+            "created_by": "rfauto-helm",
+            "touchstone": "dut.s2p",
+            "touchstone_sha256": hashlib.sha256(s2p).hexdigest(),
+            "files": files_map,
+        }
+        with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("dut.s2p", s2p)
+            zf.writestr("accuracy_certificate.json", json.dumps({"case": "audit_tpl"}))
+            zf.writestr("geometry_spec.json", json.dumps({"params": {"w_mm": 1.2, "l_mm": 10.0}}))
+            zf.writestr("contract_report.json", json.dumps(report))
+            zf.writestr("manifest.json", json.dumps(manifest))
+        return dest
+
+    bad_s2p = (
+        b"# GHz S DB R 50\n"
+        b"2.0 -2.0 0.0 -18.0 0.0 -18.0 0.0 -2.0 0.0\n"
+        b"3.0 -2.5 0.0 -18.5 0.0 -18.5 0.0 -2.5 0.0\n"
+    )
+    clean_s2p = (
+        b"# GHz S DB R 50\n"
+        b"2.0 -20.0 0.0 -0.2 0.0 -0.2 0.0 -20.0 0.0\n"
+        b"3.0 -22.0 0.0 -0.2 0.0 -0.2 0.0 -22.0 0.0\n"
+    )
+
+    # 1. E2E import_rfpack: FAIL + spec_satisfied=False + partial_measured_mask -> KEEP real RF failure, NO passivity_or_contract_fail.
+    st_fail = Store.open(":memory:")
+    try:
+        p_fail = _write_rfpack(
+            "fail_partial.rfpack.zip",
+            bad_s2p,
+            {
+                "overall_status": "FAIL",
+                "exit_code": 1,
+                "metadata": {
+                    "credibility_states": {
+                        "spec_satisfied": False,
+                        "evidence_complete": False,
+                        "physics_verified": None,
+                        "blocking_reasons": ["partial_measured_mask"],
+                    }
+                },
+                "results": [
+                    {"rule": "spec.s21_min", "status": "FAIL", "margin": -15.0, "limit_db": -3.0},
+                    {"rule": "core_rf.passivity", "status": "OUT_OF_SCOPE"},
+                ],
+            },
+        )
+        import_rfpack(st_fail, p_fail)
+        rad = build_failure_radar(st_fail)
+        assert rad["n_evidence_incomplete_skipped"] == 0
+        assert rad["n_archetypes"] == 1
+        arch = rad["archetypes"][0]
+        assert "passivity_or_contract_fail" not in arch["symptom_signature"]
+        assert "excessive_insertion_loss" in arch["symptom_signature"]
+        assert arch["failure_domain"] == "physical_spec"
+    finally:
+        st_fail.close()
+
+    # 2. E2E import_rfpack: pure OUT_OF_SCOPE (cv=0, spec_satisfied=None, clean S-params) -> STILL SKIPPED.
+    st_oos = Store.open(":memory:")
+    try:
+        p_oos = _write_rfpack(
+            "pure_oos.rfpack.zip",
+            clean_s2p,
+            {
+                "overall_status": "OUT_OF_SCOPE",
+                "exit_code": 0,
+                "metadata": {
+                    "credibility_states": {
+                        "spec_satisfied": None,
+                        "evidence_complete": False,
+                        "physics_verified": False,
+                        "blocking_reasons": ["partial_measured_mask"],
+                    }
+                },
+                "results": [{"rule": "core_rf.passivity", "status": "OUT_OF_SCOPE"}],
+            },
+        )
+        import_rfpack(st_oos, p_oos)
+        rad_oos = build_failure_radar(st_oos)
+        assert rad_oos["n_evidence_incomplete_skipped"] == 1
+        assert rad_oos["n_archetypes"] == 0
+    finally:
+        st_oos.close()
+
+    # 3. DB rows: (a) failed run + OUT_OF_SCOPE audit, (b) overall_status=FAIL + overall_status_failed + partial mask,
+    #    (c) confirmed passivity_failed + partial mask -> physics_axiom.
+    st_db = Store.open(":memory:")
+    try:
+        st_db.upsert_root("pub", "pub", "pub", False, {})
+        cases = [
+            (
+                "db_failed_oos.json",
+                {
+                    "template_family": "t_a",
+                    "params": {"w_mm": 1.0},
+                    "feasible": False,
+                    "status": "failed",
+                    "s21_min_db": -20.0,
+                    "s11_max_db": -1.0,
+                    "contract_verified": False,
+                    "contract_audit": {
+                        "overall_status": "OUT_OF_SCOPE",
+                        "evidence_complete": False,
+                        "blocking_reasons": ["partial_measured_mask"],
+                    },
+                },
+            ),
+            (
+                "db_fail_no_metrics.json",
+                {
+                    "template_family": "t_b",
+                    "params": {"w_mm": 1.5},
+                    "verdict": "FAIL",
+                    "contract_verified": False,
+                    "contract_audit": {
+                        "overall_status": "FAIL",
+                        "evidence_complete": False,
+                        "blocking_reasons": ["overall_status_failed", "partial_measured_mask"],
+                    },
+                },
+            ),
+            (
+                "db_confirmed_passivity.json",
+                {
+                    "template_family": "t_c",
+                    "params": {"w_mm": 2.0},
+                    "contract_verified": False,
+                    "contract_audit": {
+                        "overall_status": "HARD_VIOLATION",
+                        "evidence_complete": False,
+                        "blocking_reasons": ["passivity_failed", "partial_measured_mask"],
+                    },
+                },
+            ),
+        ]
+        for idx, (rel, fields) in enumerate(cases):
+            fid = file_id_for("pub", rel)
+            st_db.upsert_file(
+                FileRecord(
+                    path=None, rel_path=rel, name=rel, ext="json",
+                    size=10, mtime_ns=idx + 1, content_sha256=f"sha_{idx}", root_id="pub", root_path=None,
+                )
+            )
+            st_db.replace_assets(
+                fid,
+                [
+                    AssetDraft(
+                        kind="design_run",
+                        title=rel,
+                        locator="rfpack",
+                        text="partial passivity mask",
+                        fields=fields,
+                        level=Level.PARSED,
+                    )
+                ],
+                content_sha256=f"sha_{idx}",
+                connector_id="test",
+                connector_version="1",
+            )
+        st_db.commit()
+        rad_db = build_failure_radar(st_db)
+        assert rad_db["n_evidence_incomplete_skipped"] == 0
+        by_tpl = {a["templates"][0]: a for a in rad_db["archetypes"] if a["templates"]}
+        assert "t_a" in by_tpl and "t_b" in by_tpl and "t_c" in by_tpl
+        assert "excessive_insertion_loss" in by_tpl["t_a"]["symptom_signature"]
+        assert "poor_return_loss" in by_tpl["t_a"]["symptom_signature"]
+        assert "passivity_or_contract_fail" not in by_tpl["t_a"]["symptom_signature"]
+        assert by_tpl["t_a"]["failure_domain"] == "physical_spec"
+        assert "spec_margin_fail" in by_tpl["t_b"]["symptom_signature"]
+        assert "passivity_or_contract_fail" not in by_tpl["t_b"]["symptom_signature"]
+        assert by_tpl["t_b"]["failure_domain"] == "physical_spec"
+        assert "passivity_or_contract_fail" in by_tpl["t_c"]["symptom_signature"]
+        assert by_tpl["t_c"]["failure_domain"] == "physics_axiom"
+
+        # 4. P2: _normalize_band_ghz rejects len != 2 (no silent truncation).
+        with pytest.raises(ValueError, match="2-element"):
+            build_failure_radar(st_db, band_ghz=(1.0, 2.0, 3.0))  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="2-element"):
+            check_candidate_risk(st_db, template="t_a", params={"w_mm": 1.0}, band_ghz=(1.0,))  # type: ignore[arg-type]
+    finally:
+        st_db.close()
+        clear_failure_radar_cache()
