@@ -386,16 +386,20 @@ def parse_instrument_bytes(raw: bytes, ext: str) -> dict[str, Any]:
     if ext_l == "trc":
         if b"WAVEDESC" in raw[:256]:
             return _parse_lecroy_wavedesc(raw)
-        if b"\x00" in raw[:4096]:
+        from ..textutil import decode_touchstone_bytes, has_binary_nul
+
+        if has_binary_nul(raw[:4096]):
             raise ValueError("Binary .trc file does not contain a LeCroy WAVEDESC header")
-        return _parse_ascii_trace(raw.decode("utf-8", errors="replace"), "R&S ASCII trace (.trc)")
+        return _parse_ascii_trace(decode_touchstone_bytes(raw), "R&S ASCII trace (.trc)")
     if ext_l == "wfm":
         return _inspect_wfm(raw)
     if ext_l == "spa":
-        if b"\x00" in raw[:4096]:
+        from ..textutil import decode_touchstone_bytes, has_binary_nul
+
+        if has_binary_nul(raw[:4096]):
             raise ValueError("Spectrum analyzer .spa file contains binary data")
         return _parse_ascii_trace(
-            raw.decode("utf-8", errors="replace"),
+            decode_touchstone_bytes(raw),
             "Spectrum Analyzer ASCII (.spa)",
             require_sa_header=False,
         )

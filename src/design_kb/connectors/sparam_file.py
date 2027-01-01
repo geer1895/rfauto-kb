@@ -1367,11 +1367,13 @@ class SParamFileConnector:
                     draft.fields["note"] = note
                     yield draft
                     return
-                from ..textutil import decode_text_bytes
+                from ..textutil import decode_touchstone_bytes
 
-                text = decode_text_bytes(raw_bytes, errors="replace")
+                text = decode_touchstone_bytes(raw_bytes)
             else:
-                text = ctx.read_text(encoding="utf-8", errors="replace")
+                from ..textutil import decode_touchstone_bytes
+
+                text = decode_touchstone_bytes(ctx.read_bytes())
                 note = _check_nonlinear_binary(text.encode("latin-1", errors="replace"), ext, rec.name)
                 if note is not None:
                     draft = catalog_draft(rec)
@@ -1396,7 +1398,7 @@ class SParamFileConnector:
                 evidence={"text_sha256": text_hash(search_text), "derived": parsed_nl["derived_method"]},
             )
             return
-        if _is_touchstone_ext(ext) or ext == "ts":
+        if _is_touchstone_ext(ext) or ext in ("ts", "mdf", "cti", "citi"):
             from ..textutil import decode_touchstone_bytes
 
             text = decode_touchstone_bytes(ctx.read_bytes())

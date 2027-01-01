@@ -64,8 +64,9 @@ def library():
 
 def parse(data: bytes, bs4) -> Any:
     """One page as a tree. XHTML (an EPUB chapter) is read as XML when that is possible."""
-    text = data.decode("utf-8", "replace") if not data.startswith((b"\xff\xfe", b"\xfe\xff")) else data.decode(
-        "utf-16", "replace")
+    from ..textutil import decode_touchstone_bytes
+
+    text = decode_touchstone_bytes(data)
     if text.lstrip().startswith("<?xml") and _has("lxml") and not _ENTITY.search(text):
         try:
             return bs4.BeautifulSoup(text, "xml")

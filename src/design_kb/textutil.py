@@ -42,6 +42,37 @@ def read_text_auto(path: Path, *, limit: int | None = None, errors: str = "repla
     return decode_text_bytes(data, errors=errors)
 
 
+def has_binary_nul(data: bytes) -> bool:
+    """Return True if data has NUL bytes and is not valid BOM-tagged UTF-16/UTF-32 text."""
+    for bom, width in (
+        (codecs.BOM_UTF32_LE, 4),
+        (codecs.BOM_UTF32_BE, 4),
+        (codecs.BOM_UTF16_LE, 2),
+        (codecs.BOM_UTF16_BE, 2),
+    ):
+        if data.startswith(bom):
+            payload = data[len(bom) :]
+            usable = (len(payload) // width) * width
+            if usable == 0:
+                return False
+            codec = (
+                "utf-32-le"
+                if bom == codecs.BOM_UTF32_LE
+                else "utf-32-be"
+                if bom == codecs.BOM_UTF32_BE
+                else "utf-16-le"
+                if bom == codecs.BOM_UTF16_LE
+                else "utf-16-be"
+            )
+            try:
+                decoded = payload[:usable].decode(codec, errors="strict")
+            except UnicodeDecodeError:
+                return True
+            ctrl = sum(1 for ch in decoded if ord(ch) < 32 and ch not in "\t\n\r\f\v")
+            return ctrl > 0
+    return b"\x00" in data
+
+
 def decode_touchstone_bytes(data: bytes) -> str:
     """Decode Touchstone bytes honoring BOMs, then UTF-8 -> GB18030 -> latin-1 fallback."""
     if data.startswith(codecs.BOM_UTF32_LE):

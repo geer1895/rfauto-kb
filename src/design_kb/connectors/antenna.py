@@ -985,9 +985,11 @@ class AntennaPatternConnector:
         if rec.size > MAX_FILE_MB << 20:
             raise ValueError(f"Antenna pattern file exceeds {MAX_FILE_MB} MB parse limit")
         raw = ctx.read_bytes(limit=(MAX_FILE_MB << 20))
-        if b"\x00" in raw[:4096]:
+        from ..textutil import decode_touchstone_bytes, has_binary_nul
+
+        if has_binary_nul(raw[:4096]):
             raise ValueError("Antenna pattern file could not be read: binary or corrupt content")
-        text = raw.decode("utf-8", errors="replace")
+        text = decode_touchstone_bytes(raw)
         parsed = parse_antenna_text(text, rec.ext)
 
         base = catalog_fields(rec)

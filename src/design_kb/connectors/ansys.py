@@ -23,7 +23,7 @@ import signal
 import subprocess
 import sys
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from importlib import import_module
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -455,6 +455,20 @@ def _parse_aedt_text(lines: Iterable[str], *, fallback_project: str = "") -> dic
     return result_dict
 
 
+def _is_binary_aedt_head(head: bytes) -> bool:
+    """Distinguish true binary OLE/compound .hfss files from UTF-16/UTF-32 BOM text."""
+    from ..textutil import has_binary_nul
+
+    return has_binary_nul(head)
+
+
+def _decode_aedt_bytes(raw: bytes) -> str:
+    """Decode .aedt/.hfss text bytes honoring BOMs, UTF-8, GB18030, and latin-1."""
+    from ..textutil import decode_touchstone_bytes
+
+    return decode_touchstone_bytes(raw)
+
+
 def parse_aedt_static(path: Path, *, max_mb: int = STATIC_MAX_MB) -> dict[str, Any] | None:
     """Zero-license static L1 parser for ``.aedt`` and ``.aedtz`` files.
 
@@ -483,37 +497,31 @@ def parse_aedt_static(path: Path, *, max_mb: int = STATIC_MAX_MB) -> dict[str, A
                     return None
                 with box.open(info) as stream:
                     raw = stream.read(limit + 1)
-                if len(raw) > limit or b"\x00" in raw[:8192]:
+                if len(raw) > limit or _is_binary_aedt_head(raw[:8192]):
                     return None
-                text = raw.decode("utf-8", errors="replace")
+                text = _decode_aedt_bytes(raw)
                 return _parse_aedt_text(text.splitlines(), fallback_project=Path(member_name).stem)
 
         if path.stat().st_size > limit:
             # Stream only up to limit bytes and stop cleanly
             with open(path, "rb") as handle:
                 head = handle.read(8192)
-                if b"\x00" in head or b"AnsoftProject" not in head:
+                if _is_binary_aedt_head(head):
+                    return None
+                head_text = _decode_aedt_bytes(head)
+                if "AnsoftProject" not in head_text:
                     return None
                 handle.seek(0)
-                read = 0
-
-                def _bounded_lines() -> Iterator[str]:
-                    nonlocal read
-                    for raw_line in handle:
-                        read += len(raw_line)
-                        if read > limit:
-                            break
-                        yield raw_line.decode("utf-8", errors="replace")
-
-                return _parse_aedt_text(_bounded_lines(), fallback_project=path.stem)
+                raw = handle.read(limit)
+                text = _decode_aedt_bytes(raw)
+                return _parse_aedt_text(text.splitlines(), fallback_project=path.stem)
 
         with open(path, "rb") as handle:
-            head = handle.read(8192)
-            if b"\x00" in head:
-                return None
-            handle.seek(0)
-            lines = (raw_line.decode("utf-8", errors="replace") for raw_line in handle)
-            return _parse_aedt_text(lines, fallback_project=path.stem)
+            raw = handle.read()
+        if _is_binary_aedt_head(raw[:8192]):
+            return None
+        text = _decode_aedt_bytes(raw)
+        return _parse_aedt_text(text.splitlines(), fallback_project=path.stem)
     except (OSError, zipfile.BadZipFile, RuntimeError, EOFError, ValueError):
         return None
 

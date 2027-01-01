@@ -740,7 +740,9 @@ def _parse_odb_matrix(raw: bytes | None) -> list[dict[str, Any]]:
         return []
     layers: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
-    for line in raw.decode("utf-8", "replace").splitlines():
+    from ..textutil import decode_touchstone_bytes
+
+    for line in decode_touchstone_bytes(raw).splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
             continue
@@ -870,7 +872,9 @@ def _job(names: list[str], info: bytes | None, matrix: bytes | None = None) -> d
         elif rest == ["profile"]:
             step["profile"] = True
     stated: dict[str, str] = {}
-    for line in info.decode("utf-8", "replace").splitlines() if info is not None else ():
+    from ..textutil import decode_touchstone_bytes
+
+    for line in decode_touchstone_bytes(info).splitlines() if info is not None else ():
         words = line.split(None, 1)
         if not words:
             continue

@@ -194,7 +194,9 @@ def _decode_step_string(raw: str) -> str:
 
 
 def _step(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
-    text = ctx.read_bytes().decode("utf-8", "replace")
+    from ..textutil import decode_touchstone_bytes
+
+    text = decode_touchstone_bytes(ctx.read_bytes())
     # "DATA;" in most exports, "DATA(...)" with parameters in some.
     cut = re.search(r";\s*DATA\s*(?:\(.*?\))?\s*;", text, re.DOTALL)
     if cut:
@@ -343,7 +345,9 @@ def _obj(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
     counts: Counter[str] = Counter()
     names: list[str] = []
     libraries: list[str] = []
-    for line in ctx.read_text(encoding="utf-8", errors="replace").splitlines():
+    from ..textutil import decode_touchstone_bytes
+
+    for line in decode_touchstone_bytes(ctx.read_bytes()).splitlines():
         parts = line.split(maxsplit=1)
         if not parts:
             continue
@@ -382,7 +386,9 @@ def _ply(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
 def _wrl(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
     if _is_binary(ctx):
         raise _Unread("a binary or compressed VRML file: registered, not parsed")
-    text = ctx.read_text(encoding="utf-8", errors="replace")
+    from ..textutil import decode_touchstone_bytes
+
+    text = decode_touchstone_bytes(ctx.read_bytes())
     counts = Counter(_WRL_NODES.findall(text))
     names = [name[:200] for name in re.findall(r"\bDEF\s+(\S+)", text)]
     return {"format": "VRML", "n_entities": sum(counts.values()), "counts": dict(counts)}, names[:MAX_NAMES], []
@@ -458,7 +464,9 @@ def _dxf(ctx: ExtractContext) -> tuple[dict[str, Any], list[str], list[dict[str,
     data = ctx.read_bytes()
     if data[:22].startswith(b"AutoCAD Binary DXF"):
         raise _Unread("a binary DXF: registered, not parsed")
-    lines = data.decode("utf-8", "replace").splitlines()
+    from ..textutil import decode_touchstone_bytes
+
+    lines = decode_touchstone_bytes(data).splitlines()
     fields: dict[str, Any] = {"format": "DXF"}
     layers: list[str] = []
     blocks: list[str] = []

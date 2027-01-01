@@ -128,7 +128,9 @@ class CstConnector:
         raw = ctx.read_bytes() if rec.size <= _MAX_TEXT_BYTES else b""
 
         if ext == "par" and raw and not _looks_binary(raw):
-            text = raw.decode("utf-8", errors="replace")
+            from ..textutil import decode_touchstone_bytes
+
+            text = decode_touchstone_bytes(raw)
             parsed = _parse_par(text)
             body = " ".join(
                 [rec.name, *[f"{k}={v}" for k, v in parsed["params"].items()], *parsed["comments"]]
@@ -153,7 +155,9 @@ class CstConnector:
             return
 
         if ext in ("mcs", "mod") and raw and not _looks_binary(raw):
-            text = raw.decode("utf-8", errors="replace")
+            from ..textutil import decode_touchstone_bytes
+
+            text = decode_touchstone_bytes(raw)
             parsed = _parse_vba_script(text)
             body = " ".join(
                 [
