@@ -117,6 +117,8 @@ def _any_parent_matches(posix: PurePosixPath, pattern: str, *, by_name: bool = F
 
 def _excluded(rel: str, patterns: list[str]) -> bool:
     posix = PurePosixPath(rel)
+    if posix.name.startswith("~$"):
+        return True
     for pattern in patterns:
         if pattern.startswith("/"):
             anchored = pattern[1:]

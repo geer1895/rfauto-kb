@@ -713,7 +713,12 @@ def register(app: typer.Typer) -> None:
                 help="Optional path to rfauto-contract CLI executable (fallback when outside this venv).",
             ),
         ] = None,
-        limit: Annotated[int, typer.Option("--limit", help="Max rows per section.")] = 200,
+        limit: Annotated[
+            int, typer.Option("--limit", help="Max rows per section (<=0 scans all assets).")
+        ] = 200,
+        offset: Annotated[
+            int, typer.Option("--offset", help="Asset pagination offset.")
+        ] = 0,
         json_output: JsonFlag = False,
     ) -> None:
         """Audit missing/corrupt files, convergence failures, coverage gaps, and optional physics checks."""
@@ -727,6 +732,7 @@ def register(app: typer.Typer) -> None:
                 quarantine=quarantine,
                 contract_exe=contract_exe,
                 limit=limit,
+                offset=offset,
             )
         except FileNotFoundError as exc:
             typer.secho(str(exc), err=True)
@@ -739,6 +745,11 @@ def register(app: typer.Typer) -> None:
         if json_output:
             _emit(res, True)
             return
+        if res.get("truncated"):
+            typer.echo(
+                f"[TRUNCATED: scanned {res['assets_scanned']}/{res['total_assets']} assets "
+                f"(offset={res.get('offset', 0)}); re-run with --limit 0 or higher --limit / --offset]"
+            )
         typer.echo(
             f"hygiene-audit: missing_or_corrupt={len(res['missing_or_corrupt'])}  "
             f"convergence_failures={len(res['convergence_failures'])}  "

@@ -943,8 +943,9 @@ def _read_default(
     rec = ctx.file
     fh = open(rec.path, "rb")
     try:
-        pdf = pdfium.PdfDocument(fh, autoclose=True)
-        count = len(pdf)
+        with _PDFIUM_LOCK:
+            pdf = pdfium.PdfDocument(fh, autoclose=True)
+            count = len(pdf)
     except Exception as exc:
         fh.close()
         raise ValueError(f"PDF could not be opened: {type(exc).__name__}: {str(exc)[:160]}") from exc
@@ -961,21 +962,28 @@ def _read_default(
                 stopped = True  # a page count from the document is a claim, not a promise
                 break
             number = index + 1
+            pending_ocr_image = None
             try:
-                handle = pdf[index]
-                page = Page(number, float(handle.get_width()), float(handle.get_height()))
-                page.lines = read_lines(handle.get_textpage(), number, page_width=page.width)
-                if sum(len(line.text) for line in page.lines) < MIN_TEXT_CHARS:
-                    page.lines = []
-                    page.method = "none"
-                    if recognize and ocr_left > 0 and time.monotonic() < deadline:
-                        ocr_left -= 1
-                        page.method = _read_picture(handle, page, ctx) or "none"
-                for obj in handle.get_objects(filter=(IMAGE_OBJECT,), max_depth=3):
-                    left, bottom, right, top = obj.get_bounds()
-                    if right - left >= MIN_FIGURE_PT and top - bottom >= MIN_FIGURE_PT:
-                        width, height = obj.get_px_size()
-                        page.pictures.append(Picture((left, bottom, right, top), (int(width), int(height)), obj))
+                with _PDFIUM_LOCK:
+                    handle = pdf[index]
+                    page = Page(number, float(handle.get_width()), float(handle.get_height()))
+                    page.lines = read_lines(handle.get_textpage(), number, page_width=page.width)
+                    if sum(len(line.text) for line in page.lines) < MIN_TEXT_CHARS:
+                        page.lines = []
+                        page.method = "none"
+                        if recognize and ocr_left > 0 and time.monotonic() < deadline:
+                            ocr_left -= 1
+                            pending_ocr_image = _render_picture_locked(handle, page, ctx)
+                    for obj in handle.get_objects(filter=(IMAGE_OBJECT,), max_depth=3):
+                        left, bottom, right, top = obj.get_bounds()
+                        if right - left >= MIN_FIGURE_PT and top - bottom >= MIN_FIGURE_PT:
+                            width, height = obj.get_px_size()
+                            page.pictures.append(Picture((left, bottom, right, top), (int(width), int(height)), obj))
+                if pending_ocr_image is not None:
+                    # Strictly run OCR outside _PDFIUM_LOCK to prevent lock nesting/deadlocks.
+                    result = ocr.recognize(pending_ocr_image)
+                    page.lines = ocr_lines(result, page)
+                    page.method = "ocr" if page.lines else "none"
             except Exception as exc:
                 page = Page(number, 595.0, 842.0, error=f"{type(exc).__name__}: {clip(str(exc), 160)}")
             pages.append(page)
@@ -991,12 +999,14 @@ def _read_default(
         hmap = _heading_map(pages, levels)
         tables, figures, saved, ruled = _rich(ctx, builder, pages, rec.path, time_left, hmap)
 
-        info = _metadata(pdf, rec.path)
+        with _PDFIUM_LOCK:
+            info = _metadata(pdf, rec.path)
     finally:
         close = getattr(pdf, "close", None)
         if callable(close):
             try:
-                close()
+                with _PDFIUM_LOCK:
+                    close()
             except Exception:
                 pass
     info.update({
@@ -1072,14 +1082,8 @@ def _read_default(
 
 
 # ------------------------------------------------------------------ structure
-def _read_picture(handle: Any, page: Page, ctx: ExtractContext) -> str | None:
-    """Render a page with no text layer and read its picture, within the pixel budget.
-
-    The render, not the recognition, is what could eat memory: a page that says
-    it is a million points wide is believed only as far as the budget allows,
-    and a page too big to render even at the smallest scale stays unread, said
-    so. Returns the page's method, or None when nothing was read.
-    """
+def _render_picture_locked(handle: Any, page: Page, ctx: ExtractContext) -> Any | None:
+    """Render a scanned page to a PIL image within budget (caller must hold _PDFIUM_LOCK)."""
     cap = max(1.0, float(ctx.settings.get("ocr_max_pixels", 20_000_000)))
     scale = OCR_SCALE
     if not (math.isfinite(page.width) and math.isfinite(page.height)):
@@ -1088,7 +1092,22 @@ def _read_picture(handle: Any, page: Page, ctx: ExtractContext) -> str | None:
         scale = max(0.05, (cap / (page.width * page.height)) ** 0.5)
     if page.width * scale * page.height * scale > cap * 4:
         return None  # too big to render even at the smallest scale
-    result = ocr.recognize(handle.render(scale=scale).to_pil())
+    return handle.render(scale=scale).to_pil()
+
+
+def _read_picture(handle: Any, page: Page, ctx: ExtractContext) -> str | None:
+    """Render a page with no text layer and read its picture, within the pixel budget.
+
+    The render, not the recognition, is what could eat memory: a page that says
+    it is a million points wide is believed only as far as the budget allows,
+    and a page too big to render even at the smallest scale stays unread, said
+    so. Returns the page's method, or None when nothing was read.
+    """
+    with _PDFIUM_LOCK:
+        pil_img = _render_picture_locked(handle, page, ctx)
+    if pil_img is None:
+        return None
+    result = ocr.recognize(pil_img)
     page.lines = ocr_lines(result, page)
     return "ocr" if page.lines else None
 
@@ -1614,13 +1633,17 @@ def _overlap(a: tuple[float, ...], b: tuple[float, ...]) -> float:
 def _save_picture(ctx: ExtractContext, number: int, order: int, picture: Picture) -> str | None:
     """Keep a copy of a figure under the library, as it was stored when that is possible."""
     try:
-        filters = [str(name) for name in (picture.obj.get_filters() or [])]
-        if len(filters) == 1 and filters[0] in ("DCTDecode", "JPXDecode"):
-            suffix = ".jpg" if filters[0] == "DCTDecode" else ".jp2"
-            return ctx.save_derived(f"figures/p{number}-{order}{suffix}", picture.obj.get_data())
-        buffer = io.BytesIO()
-        picture.obj.get_bitmap().to_pil().save(buffer, format="PNG")
-        return ctx.save_derived(f"figures/p{number}-{order}.png", buffer.getvalue())
+        with _PDFIUM_LOCK:
+            filters = [str(name) for name in (picture.obj.get_filters() or [])]
+            if len(filters) == 1 and filters[0] in ("DCTDecode", "JPXDecode"):
+                suffix = ".jpg" if filters[0] == "DCTDecode" else ".jp2"
+                raw_bytes = picture.obj.get_data()
+            else:
+                suffix = ".png"
+                buffer = io.BytesIO()
+                picture.obj.get_bitmap().to_pil().save(buffer, format="PNG")
+                raw_bytes = buffer.getvalue()
+        return ctx.save_derived(f"figures/p{number}-{order}{suffix}", raw_bytes)
     except Exception:
         return None
 
@@ -1705,6 +1728,7 @@ def _docling_blockers(ctx: ExtractContext) -> list[str]:
 
 _DOCLING_CACHE: dict[tuple[str, bool, float], Any] = {}
 _DOCLING_CACHE_MAX = 4
+_PDFIUM_LOCK = threading.Lock()
 _DOCLING_LOCK = threading.Lock()
 
 

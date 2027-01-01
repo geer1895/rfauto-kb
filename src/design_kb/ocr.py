@@ -13,6 +13,7 @@ library reports, it does not guess.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 LOW_CONFIDENCE = 0.8
+MAX_SOURCE_PIXELS = 80_000_000  # hard cap before decode/convert to block decompression bombs
 logger = logging.getLogger("design_kb.ocr")
 
 
@@ -49,6 +51,7 @@ _engine: Any = None
 _failure: str | None = None
 _tried = False
 _lock = threading.Lock()
+_OCR_RUN_LOCK = threading.Lock()
 
 
 def engine() -> Any:
@@ -59,7 +62,15 @@ def engine() -> Any:
             if not _tried:
                 _tried = True
                 try:
-                    _engine = import_module("rapidocr_onnxruntime").RapidOCR()
+                    rapid_cls = import_module("rapidocr_onnxruntime").RapidOCR
+                    intra = min(4, max(1, os.cpu_count() or 2))
+                    try:
+                        _engine = rapid_cls(
+                            intra_op_num_threads=intra,
+                            inter_op_num_threads=1,
+                        )
+                    except TypeError:
+                        _engine = rapid_cls()
                 except Exception as exc:  # a half-installed extra must not break a scan
                     _engine = None
                     _failure = f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -104,11 +115,21 @@ def recognize(source, *, max_pixels: int = 20_000_000) -> OcrResult:
             raise RuntimeError('Pillow is not installed (pip install -e ".[docs]")') from exc
 
         with Image.open(source) as picture:
+            if picture.width * picture.height > MAX_SOURCE_PIXELS:
+                raise ValueError(
+                    f"image exceeds safe OCR pixel cap "
+                    f"({picture.width * picture.height} > {MAX_SOURCE_PIXELS})"
+                )
             if picture.width * picture.height > max_pixels:
                 buffer = io.BytesIO()
                 fit(picture.convert("RGB"), max_pixels).save(buffer, format="PNG")
                 return _read(buffer.getvalue(), started)
             return _read(str(source), started)
+    if source.width * source.height > MAX_SOURCE_PIXELS:
+        raise ValueError(
+            f"image exceeds safe OCR pixel cap "
+            f"({source.width * source.height} > {MAX_SOURCE_PIXELS})"
+        )
     buffer = io.BytesIO()
     fit(source.convert("RGB"), max_pixels).save(buffer, format="PNG")
     return _read(buffer.getvalue(), started)
@@ -118,7 +139,8 @@ def _read(data: Any, started: float) -> OcrResult:
     eng = engine()
     if eng is None:
         raise RuntimeError(unavailable_reason())
-    found, _elapsed = eng(data)
+    with _OCR_RUN_LOCK:
+        found, _elapsed = eng(data)
     lines = [
         OcrLine(
             text=str(text).strip(), confidence=float(confidence),

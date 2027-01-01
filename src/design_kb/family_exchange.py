@@ -960,6 +960,7 @@ def run_hygiene_audit(
     quarantine: bool = False,
     contract_exe: str | Path | None = None,
     limit: int = 200,
+    offset: int = 0,
     include_nda: bool = False,
 ) -> dict[str, Any]:
     """Audit library files, convergence failures, coverage gaps, and optional physics checks."""
@@ -967,7 +968,14 @@ def run_hygiene_audit(
 
     nda_blocked = set() if include_nda else nda_asset_ids(store)
     blocked_files = set() if include_nda else nda_file_ids(store)
-    cap = max(1, min(int(limit), 1000))
+    raw_limit = int(limit)
+    eff_offset = max(0, int(offset))
+    total_assets = int(store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]) - len(nda_blocked)
+    total_assets = max(0, total_assets)
+    if raw_limit <= 0:
+        cap = max(total_assets, 1)
+    else:
+        cap = max(1, min(raw_limit, 200_000))
     missing_or_corrupt: list[dict[str, Any]] = []
     convergence_failures: list[dict[str, Any]] = []
     poison_samples: list[dict[str, Any]] = []
@@ -989,15 +997,14 @@ def run_hygiene_audit(
             }
         )
 
-    total_assets = int(store.conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]) - len(nda_blocked)
-    total_assets = max(0, total_assets)
     asset_rows = store.conn.execute(
-        "SELECT asset_id, kind, title, fields_json, tags_json FROM assets ORDER BY created_at DESC LIMIT ?",
-        (cap + len(nda_blocked),),
+        "SELECT asset_id, kind, title, fields_json, tags_json FROM assets "
+        "ORDER BY created_at DESC LIMIT ? OFFSET ?",
+        (cap + len(nda_blocked), eff_offset),
     ).fetchall()
     visible_rows = [r for r in asset_rows if str(r["asset_id"]) not in nda_blocked][:cap]
     assets_scanned = len(visible_rows)
-    truncated = total_assets > assets_scanned
+    truncated = (eff_offset + assets_scanned) < total_assets
     templates_seen: Counter[str] = Counter()
     for row in visible_rows:
         aid = str(row["asset_id"])
@@ -1110,6 +1117,8 @@ def run_hygiene_audit(
         "physics_audit_status": physics_audit_status,
         "assets_scanned": assets_scanned,
         "total_assets": total_assets,
+        "limit_applied": cap,
+        "offset": eff_offset,
         "truncated": truncated,
         "missing_or_corrupt": missing_or_corrupt,
         "convergence_failures": convergence_failures,

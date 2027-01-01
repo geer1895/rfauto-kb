@@ -328,7 +328,7 @@ class TestHostileArchives:
 
     def test_a_nul_in_a_member_name_does_not_sink_the_archive(self, tmp_path, home, data):
         data.mkdir()
-        path = data / "nul.zip"
+        path = data / "nul_member.zip"
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr("swap.txt", "hostile name")
             archive.writestr("good.md", "# genuine\n\nstill here\n")
@@ -340,9 +340,9 @@ class TestHostileArchives:
         # The archive stands; the hostile member is cataloged under the mangled
         # name the zip layer reads (it stops at the NUL), never written to disk.
         assert report.ok == 3 and report.degraded == 0 and report.failed == 0
-        assert file_row(store, ROOT, "nul.zip#good.md")["status"] == "ok"
+        assert file_row(store, ROOT, "nul_member.zip#good.md")["status"] == "ok"
         rels = [row["rel_path"] for row in store.conn.execute(
-            "SELECT rel_path FROM files WHERE container = 'nul.zip'")]
+            "SELECT rel_path FROM files WHERE container = 'nul_member.zip'")]
         assert all("\x00" not in rel for rel in rels)
         assert not any("swa" in entry.name for entry in tmp_path.iterdir())
         assert_untouched(tmp_path, data, before)
@@ -1048,12 +1048,12 @@ class TestHostileTextAndData:
         data.mkdir()
         (data / "utf16.txt").write_text("wide encoding", encoding="utf-16")
         (data / "gbk.txt").write_bytes(b"\xc4\xe3\xba\xc3 \xb9\xa6\xc2\xca\xb7\xd6\xc6\xf7\r\n")
-        (data / "nul.md").write_bytes(b"# Title\x00with\x00nuls\n\nbody\n")
+        (data / "nul_bytes.md").write_bytes(b"# Title\x00with\x00nuls\n\nbody\n")
         before = snapshot(data)
         store, report, elapsed = run_scan(home, data)
 
         assert elapsed < 30 and report.failed == 0
-        for rel in ("utf16.txt", "gbk.txt", "nul.md"):
+        for rel in ("utf16.txt", "gbk.txt", "nul_bytes.md"):
             assert file_row(store, ROOT, rel)["status"] == "ok"  # junk as recorded, honestly
         assert_untouched(tmp_path, data, before)
 
@@ -1322,7 +1322,8 @@ class TestHostileTree:
         for name in ("evil.", "CON.txt", "d" * 200 + ".txt"):
             try:
                 (data / name).write_text(f"content of {name[:8]}", encoding="utf-8")
-                created.append(name)
+                if (data / name).is_file() or (data / name.rstrip(". ")).is_file():
+                    created.append(name)
             except OSError:
                 continue  # this OS refused the name; nothing is faked
         if not created:
