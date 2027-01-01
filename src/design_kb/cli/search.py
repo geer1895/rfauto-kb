@@ -175,6 +175,7 @@ def register(app: typer.Typer) -> None:
                 ),
                 by,
             )
+            exact_dups = store.exact_file_duplicate_stats(exclude_nda=not include_nda)
             if not include_nda:
                 row_nda = store.conn.execute("SELECT COUNT(*) FROM roots WHERE nda != 0").fetchone()
                 nda_roots_excluded = int(row_nda[0]) if row_nda else 0
@@ -184,7 +185,15 @@ def register(app: typer.Typer) -> None:
         finally:
             session.close()
         if json_output:
-            _emit({"by": by, "groups": groups, "nda_roots_excluded": nda_roots_excluded}, True)
+            _emit(
+                {
+                    "by": by,
+                    "groups": groups,
+                    "nda_roots_excluded": nda_roots_excluded,
+                    "exact_file_duplicates": exact_dups,
+                },
+                True,
+            )
             return
         total = sum(group["count"] for group in groups)
         width = max((len(str(group["value"])) for group in groups), default=4)

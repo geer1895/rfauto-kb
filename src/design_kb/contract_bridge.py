@@ -713,6 +713,9 @@ def is_contract_untrusted_for_prior(asset_or_fields: Mapping[str, Any]) -> bool:
     cv = source.get("contract_verified")
     if cv is False or (type(cv) is int and cv == 0):
         return True
+    fd = source.get("fidelity_derived")
+    if (fd is True or (type(fd) is int and fd == 1)) and is_contract_verified(source) is not True:
+        return True
     audit = source.get("contract_audit")
     return isinstance(audit, Mapping) and (
         audit.get("physics_verified") is False or audit_has_incomplete_evidence(audit)

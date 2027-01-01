@@ -469,8 +469,11 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
     solver = _clean_text(_pick_field("solver"))
     fidelity_tier = _clean_text(_pick_field("fidelity_tier", "channel"))
     real_solver_raw = _pick_field("real_solver")
+    fd = fields.get("fidelity_derived")
     if isinstance(real_solver_raw, bool):
         real_solver: int | None = int(real_solver_raw)
+    elif fd is True or (type(fd) is int and fd == 1):
+        real_solver = None
     else:
         tier_low = fidelity_tier.lower()
         if tier_low in _REAL_SOLVERS:
@@ -1862,6 +1865,79 @@ class Store:
                     "GROUP BY canonical_id ORDER BY n DESC, canonical_id LIMIT 5"
                 )
             ],
+        }
+
+    def exact_file_duplicate_stats(
+        self,
+        *,
+        exclude_nda: bool = True,
+        top_n: int = 10,
+    ) -> dict[str, Any]:
+        """Exact binary duplicate stats computed directly from ``files.content_sha256``.
+
+        Strictly excludes ``size <= 0``, blank/unreadable sentinel hashes, and
+        (by default, fail-closed) every file belonging to ``roots.nda != 0``
+        before aggregation so NDA copies never inflate public counts.
+        Zero schema change: works on ``SCHEMA_VERSION == 17``.
+        """
+        eff_top = max(0, min(int(top_n), 100))
+        nda_flag = 1 if exclude_nda else 0
+        rows = self.conn.execute(
+            """
+            SELECT f.content_sha256 AS sha,
+                   COUNT(*) AS copy_count,
+                   MAX(f.size) AS file_size,
+                   (COUNT(*) - 1) * MAX(f.size) AS wasted_bytes
+            FROM files f
+            JOIN roots r ON r.id = f.root_id
+            WHERE f.size > 0
+              AND f.content_sha256 IS NOT NULL
+              AND f.content_sha256 != ''
+              AND f.content_sha256 NOT LIKE 'unreadable:%'
+              AND (? = 0 OR r.nda = 0)
+            GROUP BY f.content_sha256
+            HAVING COUNT(*) > 1
+            ORDER BY wasted_bytes DESC, copy_count DESC, f.content_sha256 ASC
+            """,
+            (nda_flag,),
+        ).fetchall()
+        cluster_count = len(rows)
+        redundant_copies = sum(int(r["copy_count"]) - 1 for r in rows)
+        wasted_bytes = sum(int(r["wasted_bytes"]) for r in rows)
+        top_clusters: list[dict[str, Any]] = []
+        for row in rows[:eff_top]:
+            sha = str(row["sha"])
+            paths = self.conn.execute(
+                """
+                SELECT r.name AS root_name, f.rel_path AS rel_path
+                FROM files f
+                JOIN roots r ON r.id = f.root_id
+                WHERE f.content_sha256 = ?
+                  AND f.size > 0
+                  AND (? = 0 OR r.nda = 0)
+                ORDER BY r.name ASC, f.rel_path ASC
+                LIMIT 5
+                """,
+                (sha, nda_flag),
+            ).fetchall()
+            top_clusters.append(
+                {
+                    "sha256": sha,
+                    "copies": int(row["copy_count"]),
+                    "redundant_copies": int(row["copy_count"]) - 1,
+                    "size_bytes": int(row["file_size"]),
+                    "wasted_bytes": int(row["wasted_bytes"]),
+                    "sample_paths": [f"{p['root_name']}/{p['rel_path']}" for p in paths],
+                }
+            )
+        return {
+            "derived": True,
+            "not_a_solver_result": True,
+            "exclude_nda": bool(exclude_nda),
+            "cluster_count": cluster_count,
+            "redundant_copies": redundant_copies,
+            "wasted_bytes": wasted_bytes,
+            "top_clusters": top_clusters,
         }
 
     # ------------------------------------------------------- outcome receipts

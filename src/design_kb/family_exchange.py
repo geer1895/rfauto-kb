@@ -999,7 +999,7 @@ def run_hygiene_audit(
 
     asset_rows = store.conn.execute(
         "SELECT asset_id, kind, title, fields_json, tags_json FROM assets "
-        "ORDER BY created_at DESC LIMIT ? OFFSET ?",
+        "ORDER BY created_at DESC, asset_id ASC LIMIT ? OFFSET ?",
         (cap + len(nda_blocked), eff_offset),
     ).fetchall()
     visible_rows = [r for r in asset_rows if str(r["asset_id"]) not in nda_blocked][:cap]

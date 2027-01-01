@@ -27,8 +27,9 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from importlib import import_module
 from itertools import islice
@@ -46,6 +47,8 @@ MAX_PICTURE_MB = 8
 SHEET_ROWS_SHOWN = 60
 SHEET_COLS_SHOWN = 80
 CAPTION_REACH = 457200  # a caption sits within half an inch of its figure (EMU)
+_PPTX_LOCK = threading.Lock()
+_MAX_DEGRADED_SAMPLES = 20
 _HEADING_STYLE = re.compile(r"heading\s*(\d)", re.IGNORECASE)
 _CAPTION_STYLE = re.compile(r"caption|题注|图注", re.IGNORECASE)
 # Old format -> the format it is converted to, and the reader of that format.
@@ -274,16 +277,25 @@ def _save_word_picture(ctx: ExtractContext, document: Any, blip: str, number: in
 
 
 # ------------------------------------------------------------------- PowerPoint
+def _extract_pptx_picture(shape: Any) -> tuple[bytes, str] | None:
+    """Read an embedded slide picture's bytes and safe extension within the size cap."""
+    image = shape.image
+    blob = image.blob
+    if not blob or len(blob) > MAX_PICTURE_MB << 20:
+        return None
+    ext = str(getattr(image, "ext", "") or "png").lstrip(".").lower()
+    if not ext.isalnum() or len(ext) > 6:
+        ext = "png"
+    return blob, ext
+
+
 def _save_pptx_picture(ctx: ExtractContext, shape: Any, slide_number: int, fig_number: int) -> str | None:
     """Save an embedded slide picture to ``derived/figures/`` within the size cap."""
     try:
-        image = shape.image
-        blob = image.blob
-        if not blob or len(blob) > MAX_PICTURE_MB << 20:
+        extracted = _extract_pptx_picture(shape)
+        if extracted is None:
             return None
-        ext = str(getattr(image, "ext", "") or "png").lstrip(".").lower()
-        if not ext.isalnum() or len(ext) > 6:
-            ext = "png"
+        blob, ext = extracted
         return ctx.save_derived(f"figures/slide-{slide_number}-f{fig_number}.{ext}", blob)
     except Exception:
         return None
@@ -293,68 +305,238 @@ def read_pptx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None
     pptx = library("pptx")
     assert pptx is not None
     _macro_note(builder, path)
-    deck = pptx.Presentation(str(path))
-    _properties(builder, deck.core_properties, ("title", "subject", "keywords", "category"))
-    builder.info["n_slides"] = len(deck.slides)
     tables = figures = saved = 0
-    for number, slide in enumerate(deck.slides, start=1):
-        title = slide.shapes.title.text.strip() if slide.shapes.title is not None else ""
-        texts: list[str] = []
-        for shape in _leaves(slide.shapes):
-            if getattr(shape, "has_text_frame", False) and shape.text_frame.text.strip():
-                texts.append(" ".join(shape.text_frame.text.split()))
-            if getattr(shape, "has_table", False):
-                tables += 1
-                rows = [[cell.text for cell in row.cells] for row in shape.table.rows]
-                builder.add_table(f"slide-{number}:t{tables}", rows, caption=_near(slide, shape, below=False),
-                                  fields={"slide": number},
-                                  heading_path=[clip(title, 300)] if title else [])
-            if shape._element.tag.rsplit("}", 1)[-1] == "pic":
-                figures += 1
-                kept = None
-                if saved < MAX_SAVED_PICTURES:
-                    kept = _save_pptx_picture(ctx, shape, number, figures)
-                    saved += kept is not None
-                builder.add_figure(
-                    f"slide-{number}:f{figures}", alt=shape._element.xpath("string(.//p:cNvPr/@descr)") or shape.name,
-                    caption=_near(slide, shape, below=True),
-                    fields={"slide": number, "name": shape.name, "image": kept},
-                    heading_path=[clip(title, 300)] if title else [],
+    degraded_count = 0
+    degraded_items: list[dict[str, Any]] = []
+    pending_pictures: list[tuple[int, int, int, bytes, str]] = []
+
+    def _record_degraded(slide_number: int, stage: str, exc: Exception) -> None:
+        nonlocal degraded_count
+        degraded_count += 1
+        if len(degraded_items) < _MAX_DEGRADED_SAMPLES:
+            degraded_items.append({
+                "slide": slide_number,
+                "stage": stage,
+                "error": f"{type(exc).__name__}: {str(exc)[:120]}",
+            })
+
+    with _PPTX_LOCK:
+        deck = pptx.Presentation(str(path))
+        try:
+            _properties(builder, deck.core_properties, ("title", "subject", "keywords", "category"))
+        except Exception as exc:
+            _record_degraded(0, "core_properties", exc)
+        slides = list(deck.slides)
+        builder.info["n_slides"] = len(slides)
+        for number, slide in enumerate(slides, start=1):
+            try:
+                title = ""
+                try:
+                    title_shape = slide.shapes.title
+                    if title_shape is not None:
+                        title = title_shape.text.strip()
+                except Exception as exc:
+                    _record_degraded(number, "slide_title", exc)
+                heading_path = [clip(title, 300)] if title else []
+                texts: list[str] = []
+
+                def _on_leaf_error(stage: str, exc: Exception, _n: int = number) -> None:
+                    _record_degraded(_n, stage, exc)
+
+                for shape in _leaves(slide.shapes, on_error=_on_leaf_error):
+                    try:
+                        if getattr(shape, "has_text_frame", False):
+                            raw_text = shape.text_frame.text
+                            if raw_text and raw_text.strip():
+                                texts.append(" ".join(raw_text.split()))
+                    except Exception as exc:
+                        _record_degraded(number, "text_frame", exc)
+                    try:
+                        if getattr(shape, "has_table", False):
+                            rows = [[cell.text for cell in row.cells] for row in shape.table.rows]
+                            tables += 1
+                            caption = _near(slide, shape, below=False)
+                            builder.add_table(
+                                f"slide-{number}:t{tables}",
+                                rows,
+                                caption=caption,
+                                fields={"slide": number},
+                                heading_path=heading_path,
+                            )
+                    except Exception as exc:
+                        _record_degraded(number, "table", exc)
+                    try:
+                        element = shape._element
+                        tag = element.tag.rsplit("}", 1)[-1]
+                    except Exception as exc:
+                        _record_degraded(number, "shape_element", exc)
+                        continue
+                    if tag == "pic":
+                        try:
+                            figures += 1
+                            shape_name = ""
+                            try:
+                                shape_name = str(shape.name or "")
+                            except Exception as exc:
+                                _record_degraded(number, "picture_name", exc)
+                            alt = shape_name
+                            try:
+                                alt = element.xpath("string(.//p:cNvPr/@descr)") or shape_name
+                            except Exception as exc:
+                                _record_degraded(number, "picture_alt", exc)
+                            caption = _near(slide, shape, below=True)
+                            fig_idx = len(builder.figures)
+                            builder.add_figure(
+                                f"slide-{number}:f{figures}",
+                                alt=alt,
+                                caption=caption,
+                                fields={"slide": number, "name": shape_name, "image": None},
+                                heading_path=heading_path,
+                            )
+                            if len(pending_pictures) < MAX_SAVED_PICTURES and fig_idx < len(builder.figures):
+                                try:
+                                    extracted = _extract_pptx_picture(shape)
+                                    if extracted is not None:
+                                        pending_pictures.append((fig_idx, number, figures, extracted[0], extracted[1]))
+                                except Exception as exc:
+                                    _record_degraded(number, "picture_image", exc)
+                        except Exception as exc:
+                            _record_degraded(number, "picture", exc)
+                notes = ""
+                try:
+                    if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
+                        notes = " ".join(slide.notes_slide.notes_text_frame.text.split())
+                except Exception as exc:
+                    _record_degraded(number, "notes", exc)
+                builder.add_section(
+                    f"slide-{number}",
+                    heading_path,
+                    "\n".join([*texts, *([notes] if notes else [])]),
+                    extra={"slide": number, "slide_title": title or None, "has_notes": bool(notes)},
                 )
-        notes = ""
-        if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
-            notes = " ".join(slide.notes_slide.notes_text_frame.text.split())
-        builder.add_section(
-            f"slide-{number}", [clip(title, 300)] if title else [],
-            "\n".join([*texts, *([notes] if notes else [])]),
-            extra={"slide": number, "slide_title": title or None, "has_notes": bool(notes)},
-        )
+            except Exception as exc:
+                _record_degraded(number, "slide", exc)
+
+    for fig_idx, slide_number, fig_number, blob, ext in pending_pictures:
+        try:
+            kept = ctx.save_derived(f"figures/slide-{slide_number}-f{fig_number}.{ext}", blob)
+            if kept is not None:
+                builder.figures[fig_idx].extra["image"] = kept
+                saved += 1
+        except Exception as exc:
+            _record_degraded(slide_number, "picture_save", exc)
+
     builder.info["n_tables"] = tables
     builder.info["n_figures"] = figures
     builder.info["pictures_saved"] = saved
+    if degraded_count:
+        builder.info["degraded_shapes"] = {"count": degraded_count, "items": degraded_items}
+        builder.note(f"{degraded_count} shape(s)/slide part(s) skipped due to read errors")
 
 
-def _leaves(shapes: Any) -> Iterator[Any]:
-    for shape in shapes:
-        if getattr(shape, "shape_type", None) == 6:  # a group: its members are what is on the slide
-            yield from _leaves(shape.shapes)
+def _iter_shapes_safe(
+    shapes: Any,
+    on_error: Callable[[str, Exception], None] | None,
+) -> Iterator[Any]:
+    """Yield shapes one-by-one so a single failing ``_shape_factory`` never drops siblings."""
+    if hasattr(shapes, "_iter_member_elms") and hasattr(shapes, "_shape_factory"):
+        try:
+            elms = shapes._iter_member_elms()
+        except Exception as exc:
+            if on_error is not None:
+                on_error("shapes_iter", exc)
+            return
+        while True:
+            try:
+                elm = next(elms)
+            except StopIteration:
+                return
+            except Exception as exc:
+                if on_error is not None:
+                    on_error("shapes_next", exc)
+                return
+            try:
+                shape = shapes._shape_factory(elm)
+            except Exception as exc:
+                if on_error is not None:
+                    on_error("shape_factory", exc)
+                continue
+            yield shape
+    try:
+        iterator = iter(shapes)
+    except Exception as exc:
+        if on_error is not None:
+            on_error("shapes_iter", exc)
+        return
+    while True:
+        try:
+            shape = next(iterator)
+        except StopIteration:
+            return
+        except Exception as exc:
+            if on_error is not None:
+                on_error("shapes_next", exc)
+            return
+        yield shape
+
+
+def _leaves(
+    shapes: Any,
+    *,
+    on_error: Callable[[str, Exception], None] | None = None,
+) -> Iterator[Any]:
+    for shape in _iter_shapes_safe(shapes, on_error):
+        is_group = False
+        try:
+            is_group = getattr(shape, "shape_type", None) == 6  # a group: its members are what is on the slide
+        except Exception as exc:
+            if on_error is not None:
+                on_error("shape_type", exc)
+        if is_group:
+            try:
+                children = shape.shapes
+            except Exception as exc:
+                if on_error is not None:
+                    on_error("group_shapes", exc)
+                yield shape
+                continue
+            yield from _leaves(children, on_error=on_error)
         else:
             yield shape
 
 
 def _near(slide: Any, shape: Any, *, below: bool) -> str | None:
     """A caption-like line set right under (or right above) a shape."""
+    try:
+        s_top = shape.top
+        s_height = shape.height
+        s_left = shape.left
+        s_width = shape.width
+        if None in (s_top, s_height, s_left, s_width):
+            return None
+        slide_shapes = slide.shapes
+    except Exception:
+        return None
     best: tuple[int, str] | None = None
-    for other in _leaves(slide.shapes):
-        if other is shape or not getattr(other, "has_text_frame", False) or getattr(other, "has_table", False):
+    for other in _leaves(slide_shapes):
+        try:
+            if other is shape or not getattr(other, "has_text_frame", False) or getattr(other, "has_table", False):
+                continue
+            text = " ".join(other.text_frame.text.split())
+            if not 0 < len(text) <= 200 or not _CAPTION.match(text):
+                continue
+            o_top = other.top
+            o_height = other.height
+            o_left = other.left
+            o_width = other.width
+            if None in (o_top, o_height, o_left, o_width):
+                continue
+            gap = o_top - (s_top + s_height) if below else s_top - (o_top + o_height)
+            overlap = min(s_left + s_width, o_left + o_width) - max(s_left, o_left)
+            if 0 <= gap <= CAPTION_REACH and overlap > 0 and (best is None or gap < best[0]):
+                best = (gap, text)
+        except Exception:
             continue
-        text = " ".join(other.text_frame.text.split())
-        if not 0 < len(text) <= 200 or not _CAPTION.match(text):
-            continue
-        gap = other.top - (shape.top + shape.height) if below else shape.top - (other.top + other.height)
-        overlap = min(shape.left + shape.width, other.left + other.width) - max(shape.left, other.left)
-        if 0 <= gap <= CAPTION_REACH and overlap > 0 and (best is None or gap < best[0]):
-            best = (gap, text)
     return best[1] if best else None
 
 

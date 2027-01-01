@@ -46,6 +46,81 @@ MAX_BLOCKS = 50
 MAX_SVD_POINTS = 50_000  # singular values are computed for at most this many points
 _CURVE_MAX_ROWS = 100_000  # rows read per MDIF block, enough to draw from
 
+_VNA_HEADER_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"rohde\s*(?:&|and)\s*schwarz", re.IGNORECASE),
+    re.compile(r"\br\s*&\s*s\b", re.IGNORECASE),
+    re.compile(r"\b(?:zva|znb|zna|zvb|zvl|znd)\d*\b", re.IGNORECASE),
+    re.compile(r"\bkeysight\b.*?\b(?:pna|ena|e5071|e5072|e5080|n52\d\d|fieldfox)\b", re.IGNORECASE),
+    re.compile(r"\bagilent\b.*?\b(?:pna|ena|e5071|e5072|e5080|n52\d\d)\b", re.IGNORECASE),
+    re.compile(r"\be5071[a-c]?\b|\bpna-?x?\b", re.IGNORECASE),
+    re.compile(r"\banritsu\b.*?\bshockline\b|\bshockline\b", re.IGNORECASE),
+    re.compile(r"\bcopper\s+mountain\b", re.IGNORECASE),
+)
+_EM_HEADER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("rfauto-helm", re.compile(r"\brfauto[-_]helm\b", re.IGNORECASE)),
+    ("hfss", re.compile(r"\bhfss\b", re.IGNORECASE)),
+    ("cst", re.compile(r"\bcst\b", re.IGNORECASE)),
+    ("sonnet", re.compile(r"\bsonnet\b", re.IGNORECASE)),
+    ("ansys", re.compile(r"\bansys\b", re.IGNORECASE)),
+)
+
+
+def infer_sparam_provenance(comments: Iterable[str]) -> dict[str, Any]:
+    """Infer deterministic solver / fidelity_tier from the first 30 comment lines.
+
+    Ambiguous headers (mixing VNA and EM solver cues, or multiple distinct EM
+    solvers) return ``{}`` so callers leave ``solver``/``fidelity_tier`` blank.
+    Never sets ``contract_verified`` or ``real_solver`` (seven-state separation).
+    """
+    sample = list(comments)[:MAX_COMMENTS]
+    if not sample:
+        return {}
+    has_vna = False
+    em_solvers: set[str] = set()
+    for raw in sample:
+        line = str(raw or "")
+        if not line.strip():
+            continue
+        if any(pat.search(line) for pat in _VNA_HEADER_PATTERNS):
+            has_vna = True
+        for solver_name, pat in _EM_HEADER_PATTERNS:
+            if pat.search(line):
+                em_solvers.add(solver_name)
+    # "ANSYS HFSS" unambiguously identifies HFSS rather than generic ANSYS.
+    if "hfss" in em_solvers and "ansys" in em_solvers:
+        em_solvers.discard("ansys")
+    if has_vna and em_solvers:
+        return {}
+    if len(em_solvers) > 1:
+        return {}
+    if has_vna:
+        return {
+            "fidelity_tier": "vna_measurement",
+            "fidelity_derived": True,
+            "fidelity_provenance": {
+                "solver": "",
+                "fidelity_tier": "vna_measurement",
+                "fidelity_derived": True,
+                "derived": True,
+                "source": "header_comment",
+            },
+        }
+    if len(em_solvers) == 1:
+        solver = next(iter(em_solvers))
+        return {
+            "solver": solver,
+            "fidelity_tier": "em_simulation",
+            "fidelity_derived": True,
+            "fidelity_provenance": {
+                "solver": solver,
+                "fidelity_tier": "em_simulation",
+                "fidelity_derived": True,
+                "derived": True,
+                "source": "header_comment",
+            },
+        }
+    return {}
+
 _DERIVED = "extrema of the recorded magnitudes, no interpolation"
 _DB_FROM = {
     "DB": "the dB column as written",
@@ -1474,12 +1549,14 @@ def _touchstone(ctx: ExtractContext, text: str, np: Any) -> AssetDraft:
 def _asset(ctx: ExtractContext, parsed: dict[str, Any]) -> AssetDraft:
     rec = ctx.file
     text = _searchable(rec.name, parsed)
+    prov = infer_sparam_provenance(parsed.get("comments") or ())
+    fields = {**catalog_fields(rec), **parsed, **prov}
     return AssetDraft(
         kind="s_param",
         title=rec.name,
         locator="root",
         text=text,
-        fields={**catalog_fields(rec), **parsed},
+        fields=fields,
         tags=["s_param", parsed["file_format"], rec.ext],
         level=Level.PARSED,
         method="deterministic",

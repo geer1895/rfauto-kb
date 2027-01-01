@@ -1022,6 +1022,10 @@ def dedup_report_cmd(
         int,
         typer.Option("--limit", help="How many of the largest clusters to show.", min=0),
     ] = 20,
+    include_nda: Annotated[
+        bool,
+        typer.Option("--include-nda", help="Local CLI only: include roots marked --nda in exact file duplicate stats."),
+    ] = False,
 ) -> None:
     """Find the copies among the library's texts and show the largest clusters.
 
@@ -1033,7 +1037,9 @@ def dedup_report_cmd(
     try:
         agree, short = _dedup_settings(session, similarity, min_chars)
         store = session.store()
-        found = find_duplicates(store, similarity=agree, min_chars=short, kinds=kind or None)
+        found = find_duplicates(
+            store, similarity=agree, min_chars=short, kinds=kind or None, include_nda=include_nda
+        )
         if json_output:
             data = report_to_dict(found)
             if isinstance(data.get("clusters"), list):

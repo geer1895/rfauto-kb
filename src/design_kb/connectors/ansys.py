@@ -53,6 +53,29 @@ _DESIGN_TYPES = {
     "RMxprtSolution": "RMxprt",
     "MechanicalDesign": "Mechanical",
 }
+_DESIGN_TYPE_PROVENANCE: dict[str, tuple[str, str]] = {
+    "HFSS": ("hfss", "em_3d"),
+    "HFSS 3D Layout": ("hfss", "em_3d"),
+    "Q3D Extractor": ("q3d", "em_3d"),
+    "Maxwell 3D": ("maxwell", "em_3d"),
+}
+
+
+def _design_provenance_fields(design_type: Any) -> dict[str, Any]:
+    """Derive deterministic solver/fidelity metadata for unambiguous 3D EM design types.
+
+    Never sets ``contract_verified`` or ``real_solver`` (seven-state separation).
+    """
+    mapped = _DESIGN_TYPE_PROVENANCE.get(str(design_type or "").strip())
+    if mapped is None:
+        return {}
+    solver, tier = mapped
+    return {
+        "solver": solver,
+        "fidelity_tier": tier,
+        "fidelity_derived": True,
+        "derived": True,
+    }
 
 _BEGIN_RE = re.compile(r"^\s*\$begin\s+'([^']+)'\s*$")
 _END_RE = re.compile(r"^\s*\$end\s+'([^']+)'\s*$")
@@ -793,6 +816,7 @@ def _static_drafts(ctx: ExtractContext, parsed: dict[str, Any]) -> Iterable[Asse
                 **base,
                 "design": raw_name,
                 "type": design.get("type"),
+                **_design_provenance_fields(design.get("type")),
                 **({"solution_type": design["solution_type"]} if design.get("solution_type") else {}),
                 "variables": variables,
                 "excitations": excitations,
@@ -845,6 +869,7 @@ def _drafts(ctx: ExtractContext, result: dict[str, Any], copied_name: str) -> It
         fields.update({
             **base,
             "design": design["name"],
+            **_design_provenance_fields(design.get("type")),
             "materials": sorted(set(objects.values())),
             "n_objects": len(objects),
         })

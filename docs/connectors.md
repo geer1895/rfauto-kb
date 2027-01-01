@@ -40,7 +40,7 @@ script disagree.
 | `pptx` | .pptx | `pptx` | -- | -- | L3 | Optional Extra | slide decks: slide text, tables, speaker notes (python-pptx) |
 | `xlsx` | .xlsx | `openpyxl` | -- | -- | L1 | Optional Extra | workbooks: sheets read as tables with their cell ranges (openpyxl) |
 | `office_legacy` | .doc, .dot, .docm, .rtf, .odt, .wpd, .ppt, .pps, .odp, .xls, .xlsm, .ods, .wb2 | `docx`, `pptx`, `openpyxl` | `office_converter` | -- | L3 | Vendor / External CLI | old formats (DOC, PPT, XLS, RTF, OpenDocument) converted with LibreOffice, then read like the modern ones |
-| `image` | .png, .jpg, .jpeg, .tif, .tiff, .bmp, .gif, .webp | `PIL`, `rapidocr_onnxruntime` | `ocr`, `ocr_max_pixels` | -- | L1-L3 | Optional Extra | bitmap pictures; the text in them is read by the OCR engine when it is installed |
+| `image` | .png, .jpg, .jpeg, .tif, .tiff, .bmp, .gif, .webp, .jp2, .j2k | `PIL`, `rapidocr_onnxruntime` | `ocr`, `ocr_max_pixels` | -- | L1-L3 | Optional Extra | bitmap pictures; the text in them is read by the OCR engine when it is installed |
 | `svg` | .svg | -- | -- | -- | L1 | Full Parsed & Dialect-Tested | vector drawings, including the text they contain |
 | `cad` | .step, .stp, .iges, .igs, .stl, .obj, .ply, .3mf, .dxf, .dwg, .x_t, .x_b, .sat, .sab, .fcstd, .wrl | -- | -- | -- | L1 | HEADER_STATS | CAD files: format, units, parts and quantities; binary .x_t/.sat/.3mf inspected by header/stats only, no geometry is measured |
 | `gds` | .gds, .gds2, .oas | `gdstk` | -- | -- | L1 | Optional Extra | GDSII walked record-by-record and OASIS through gdstk: cells, references, layers, unit, extent and drawn coverage per top layer (OASIS needs the gds extra) |

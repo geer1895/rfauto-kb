@@ -349,6 +349,7 @@ class DedupReport:
     seconds: float
     short_groups: int = 0  # clusters of exact copies among the texts too short to sketch
     clusters: list[DuplicateCluster] = field(default_factory=list)
+    exact_file_duplicates: dict[str, Any] | None = None
 
     @property
     def copies(self) -> int:
@@ -401,6 +402,16 @@ def _densify_minima(minima: Sequence[int]) -> tuple[int, ...]:
     return tuple(out)
 
 
+def exact_file_duplicate_stats(
+    store: Store,
+    *,
+    exclude_nda: bool = True,
+    top_n: int = 10,
+) -> dict[str, Any]:
+    """Compute exact binary duplicate stats from ``files.content_sha256`` (fail-closed NDA)."""
+    return store.exact_file_duplicate_stats(exclude_nda=exclude_nda, top_n=top_n)
+
+
 def find_duplicates(
     store: Store,
     *,
@@ -408,6 +419,7 @@ def find_duplicates(
     min_chars: int | None = None,
     kinds: Sequence[str] | None = None,
     progress: Progress | None = None,
+    include_nda: bool = False,
 ) -> DedupReport:
     """Find every copy among the library's long-enough texts, per asset kind.
 
@@ -466,6 +478,7 @@ def find_duplicates(
     clusters.extend(sha_clusters)
     desc_by_id = {asset_id: (key, words) for asset_id, _kind, key, words, _least in records}
     _elect(store, clusters, desc_by_id)
+    exact_dups = store.exact_file_duplicate_stats(exclude_nda=not include_nda)
     return DedupReport(
         similarity=agree,
         min_chars=short,
@@ -475,6 +488,7 @@ def find_duplicates(
         seconds=round(time.monotonic() - started, 3),
         short_groups=len(short_clusters) + len(sha_clusters),
         clusters=sorted(clusters, key=lambda c: (-len(c.members), c.canonical_id)),
+        exact_file_duplicates=exact_dups,
     )
 
 
@@ -779,6 +793,7 @@ def report_to_dict(report: DedupReport) -> dict[str, Any]:
         "n_clusters": len(report.clusters),
         "copies": report.copies,
         "seconds": report.seconds,
+        **({"exact_file_duplicates": report.exact_file_duplicates} if report.exact_file_duplicates is not None else {}),
         "clusters": [
             {
                 "kind": cluster.kind,

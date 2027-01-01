@@ -18,6 +18,7 @@ schematic and many a plot is an SVG whose labels are the useful part.
 from __future__ import annotations
 
 import re
+import warnings
 import xml.etree.ElementTree as ElementTree
 from collections import Counter
 from collections.abc import Iterable
@@ -29,6 +30,7 @@ from ..contracts import AssetDraft, ExtractContext, Level
 from .catalog import catalog_draft, catalog_fields
 
 MAX_SVG_MB = 16
+MAX_IMAGE_PIXELS = 80_000_000  # hard header guard matching ocr.MAX_SOURCE_PIXELS
 MIN_OCR_PIXELS = 64 * 64
 MAX_OCR_LINES_KEPT = 400
 # Metadata tags that describe the picture or the shot, not the person behind the camera.
@@ -142,7 +144,7 @@ def length_of(value: Any) -> list | None:
 class ImageConnector:
     id = "image"
     version = "3"
-    extensions = ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "gif", "webp")
+    extensions = ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "gif", "webp", "jp2", "j2k")
     optional = ("PIL", "rapidocr_onnxruntime")  # the docs and ocr extras
     settings = ("ocr", "ocr_max_pixels")
 
@@ -159,27 +161,37 @@ class ImageConnector:
             return
 
         rec = ctx.file
+        exceeds_cap = False
+        width: int | None = None
+        height: int | None = None
         try:
-            with Image.open(rec.path) as picture:
-                width, height = picture.size
-                fields: dict[str, Any] = {
-                    **catalog_fields(rec), "width": width, "height": height, "mode": picture.mode,
-                    "format": picture.format, "megapixels": round(width * height / 1e6, 3),
-                }
-                frames = getattr(picture, "n_frames", 1)
-                if frames and frames > 1:
-                    fields["frames"] = frames
-                if picture.info.get("dpi"):
-                    fields["dpi"] = [round(float(value), 1) for value in picture.info["dpi"][:2]]
-                fields.update(metadata_of(picture))
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(rec.path) as picture:
+                    width, height = picture.size
+                    fields: dict[str, Any] = {
+                        **catalog_fields(rec), "width": width, "height": height, "mode": picture.mode,
+                        "format": picture.format, "megapixels": round(width * height / 1e6, 3),
+                    }
+                    frames = getattr(picture, "n_frames", 1)
+                    if frames and frames > 1:
+                        fields["frames"] = frames
+                    if width * height > MAX_IMAGE_PIXELS:
+                        exceeds_cap = True
+                    else:
+                        if picture.info.get("dpi"):
+                            fields["dpi"] = [round(float(value), 1) for value in picture.info["dpi"][:2]]
+                        fields.update(metadata_of(picture))
         except Exception as exc:
             raise ValueError(f"image could not be read: {type(exc).__name__}: {str(exc)[:160]}") from exc
 
         text = " ".join([rec.name, *rec.siblings])
         level, method = Level.PARSED, "deterministic"
-        if not ctx.settings.get("ocr", True):
+        if exceeds_cap:
+            fields["ocr"] = {"status": "skipped", "reason": "image exceeds 80 MP safety cap"}
+        elif not ctx.settings.get("ocr", True):
             fields["ocr"] = {"status": "off"}
-        elif width * height < MIN_OCR_PIXELS:
+        elif width is not None and height is not None and width * height < MIN_OCR_PIXELS:
             fields["ocr"] = {"status": "skipped", "reason": "smaller than 64 x 64 pixels"}
         elif not ocr.available():
             fields["ocr"] = {"status": "unavailable", "reason": ocr.unavailable_reason()[:160]}
@@ -195,10 +207,16 @@ class ImageConnector:
             if result.lines:
                 text = "\n".join([text, *(line.text for line in result.lines)])
                 level, method = Level.DOCUMENT, "ocr"
+        title = f"{rec.name} ({width} x {height})" if (width is not None and height is not None) else rec.name
+        evidence: dict[str, Any] = {}
+        if width is not None and height is not None:
+            evidence = {"width": width, "height": height}
+        elif exceeds_cap:
+            evidence = {"skipped_reason": "image exceeds 80 MP safety cap"}
         yield AssetDraft(
-            kind="image", title=f"{rec.name} ({width} x {height})", locator="root", text=text, fields=fields,
+            kind="image", title=title, locator="root", text=text, fields=fields,
             tags=["image", rec.ext, *(["ocr"] if method == "ocr" else [])], level=level, method=method,
-            evidence={"width": width, "height": height},
+            evidence=evidence,
         )
 
 
