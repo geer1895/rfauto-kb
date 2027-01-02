@@ -198,7 +198,7 @@ guard.py                   the write guard (audit hook)
 benchmarks/                the warm-start benchmark (see docs/benchmarks.md)
 ```
 
-## Converged Runtime Architecture (`v0.16.0`, Schema `v17`)
+## Converged Runtime Architecture (`v0.16.1`, Schema `v17`)
 
 `rfauto-kb` keeps SQLite **`SCHEMA_VERSION = 17`**, mandatory core dependencies strictly at **2**
 (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, and full MCP surface

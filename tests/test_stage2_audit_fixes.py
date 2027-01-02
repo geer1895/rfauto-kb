@@ -459,9 +459,18 @@ def test_p1_6_p1_7_p1_8_fama_refutation_dedup_and_domains(tmp_path: Path) -> Non
 # ---------------------------------------------------------------------------
 
 
-def test_p2_9_nda_loopback_unc_variants() -> None:
+def test_p2_9_nda_loopback_unc_variants(monkeypatch: pytest.MonkeyPatch) -> None:
     assert nda.is_path_under(r"\\localhost.\C$\secret\a.s2p", r"C:\secret") is True
     assert nda.is_path_under(r"\\127.0.0.2\C$\secret\a.s2p", r"C:\secret") is True
+    # Exercise POSIX lexical Windows-drive branch directly on every platform (plus negative controls).
+    monkeypatch.setattr(nda.os, "name", "posix")
+    assert nda.is_path_under(r"\\localhost.\C$\secret\a.s2p", r"C:\secret") is True
+    assert nda.is_path_under(r"\\127.0.0.1\C$\Secret\sub/a.s2p", r"c:/secret") is True
+    assert nda.is_path_under(r"C:\secret\a.s2p", "C:\\") is True
+    assert nda.is_path_under(r"C:\secret2\a.s2p", r"C:\secret") is False
+    assert nda.is_path_under(r"C:\secret\..\public\a.s2p", r"C:\secret") is False
+    assert nda.is_path_under(r"D:\secret\a.s2p", "C:\\") is False
+    assert nda.is_path_under(r"\\127.0.0.1\C$\secret\..\other\a.s2p", r"C:\secret") is False
 
 
 def test_p2_10_vector_index_query_nonpositive_k(tmp_path: Path) -> None:

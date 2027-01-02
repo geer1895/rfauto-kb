@@ -252,10 +252,10 @@ def test_pipeline_scan_sigint_checkpoints_wal_and_restores_handler(
 
 def test_v016_onboarding_version_and_invariants() -> None:
     """Four-name onboarding, v0.16.0 bump, SCHEMA==17, 2 core deps, SKILL mirror parity."""
-    assert __version__ == "0.16.0"
+    assert __version__ == "0.16.1"
     assert SCHEMA_VERSION == 17
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.16.0"
+    assert parsed["project"]["version"] == "0.16.1"
     assert len(parsed["project"]["dependencies"]) == 2
     assert set(parsed["project"]["dependencies"]) == {"typer>=0.12", "pyyaml>=6.0"}
 
@@ -542,4 +542,4 @@ def test_in_process_touchstone_resolves_auto_and_warns_fail_closed(
 
     for readme_name in ("README.md", "README_zh.md"):
         tail = (REPO_ROOT / readme_name).read_text(encoding="utf-8").splitlines()[-1]
-        assert "v0.16.0" in tail and "v0.15.1" not in tail.split()[-1], f"{readme_name} footer stale: {tail}"
+        assert "v0.16.1" in tail and "v0.15.1" not in tail.split()[-1], f"{readme_name} footer stale: {tail}"

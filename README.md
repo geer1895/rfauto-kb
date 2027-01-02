@@ -14,7 +14,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="Status: Feature-Complete v0.16.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.16.0)-0D9488?style=flat-square" />
+  <img alt="Status: Feature-Complete v0.16.1" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.16.1)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 
 <p align="center">English | <a href="README_zh.md">简体中文</a></p>
 
-> **Project Status — Feature-Complete (`v0.16.0`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing (Schema `v17`), `6` entry-point RF memory analyzers (`design_kb.analyzers`), bilingual synonym and formula search, curve-based lookup, fail-closed NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `29` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
+> **Project Status — Feature-Complete (`v0.16.1`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing (Schema `v17`), `6` entry-point RF memory analyzers (`design_kb.analyzers`), bilingual synonym and formula search, curve-based lookup, fail-closed NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `29` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
 
 ## What Is This in 30 Seconds?
 
@@ -94,7 +94,7 @@ Built with plain ES modules (zero external CDN requests) with **Bench Dark** and
 
 ```bash
 # Option A: Install directly from a downloaded GitHub Release wheel (offline-ready)
-pip install design_kb-0.16.0-py3-none-any.whl
+pip install design_kb-0.16.1-py3-none-any.whl
 
 # Option B: Unzip a GitHub source archive (ZIP/tar.gz) and install
 pip install .                          # or: pip install ".[mcp]" / ".[docs,ocr]"
@@ -211,4 +211,4 @@ See [docs/connectors.md](docs/connectors.md) for the generated table of built-in
 
 ## Release Notes
 
-Release Notes: `v0.16.0` adds first-run missing-extra clarity (`design_kb.connectors` shared probe across `doctor`/`coverage`/`scan`/`demo` with Python 3.13+ OCR notice), removes `*rec.siblings` from primary FTS text while keeping `fields["siblings"]` metadata, serves `204 No Content` on `/favicon.ico`, adds graceful `SIGINT`/`SIGTERM` WAL checkpointing in `pipeline.py`, syncs `docs/mcp.md` to all `29` full / `7` compact MCP tools, and clarifies four-name onboarding (`rfauto-kb` / `design-kb` / `design_kb` / `dkb`) and `N-6` `9` call sites (`7` modules / `8` functions). It also fixes 3 real-corpus verification gaps: `exact_file_duplicates` in `dkb status`, `design_facets.template` fallback in `dkb stats --by template`, and `fidelity_tier`-derived `origin` (`vna_measurement` / `em_simulation` / `auto`) in `hygiene-audit --check-physics` (with fail-closed `WARN`/`detected_active` gating and `physics_audit_errors` surfacing). Carries forward `v0.15.1` NDA/SVG/finite-math hardening and post-`v0.15.1` Office/image/dedup/credibility fixes. Invariants unchanged: Apache-2.0, strictly 2 core deps (`typer`, `pyyaml`), Schema `v17`, `compact 7 / full 29` MCP tools. Current version: `v0.16.0`.
+Release Notes: `v0.16.0` adds first-run missing-extra clarity (`design_kb.connectors` shared probe across `doctor`/`coverage`/`scan`/`demo` with Python 3.13+ OCR notice), removes `*rec.siblings` from primary FTS text while keeping `fields["siblings"]` metadata, serves `204 No Content` on `/favicon.ico`, adds graceful `SIGINT`/`SIGTERM` WAL checkpointing in `pipeline.py`, syncs `docs/mcp.md` to all `29` full / `7` compact MCP tools, and clarifies four-name onboarding (`rfauto-kb` / `design-kb` / `design_kb` / `dkb`) and `N-6` `9` call sites (`7` modules / `8` functions). It also fixes 3 real-corpus verification gaps: `exact_file_duplicates` in `dkb status`, `design_facets.template` fallback in `dkb stats --by template`, and `fidelity_tier`-derived `origin` (`vna_measurement` / `em_simulation` / `auto`) in `hygiene-audit --check-physics` (with fail-closed `WARN`/`detected_active` gating and `physics_audit_errors` surfacing). Carries forward `v0.15.1` NDA/SVG/finite-math hardening and post-`v0.15.1` Office/image/dedup/credibility fixes. Invariants unchanged: Apache-2.0, strictly 2 core deps (`typer`, `pyyaml`), Schema `v17`, `compact 7 / full 29` MCP tools. Current version: `v0.16.1`.

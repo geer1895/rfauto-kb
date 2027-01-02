@@ -1,4 +1,4 @@
-"""Read-only local loopback HTTP server for the Loop Bench 0.16.0 web workbench."""
+"""Read-only local loopback HTTP server for the Loop Bench 0.16.1 web workbench."""
 
 from __future__ import annotations
 
@@ -1230,8 +1230,8 @@ def build_app(
                 is_empty = int(data.get("assets") or 0) == 0
                 data["demo_fallback"] = False
                 data["empty"] = is_empty
-                data["ui_version"] = "0.16.0"
-                data["workbench"] = "Loop Bench 0.16.0"
+                data["ui_version"] = "0.16.1"
+                data["workbench"] = "Loop Bench 0.16.1"
                 data["models"] = {
                     "vector_encoder": config.models.vector_encoder,
                     "reranker": config.models.reranker,

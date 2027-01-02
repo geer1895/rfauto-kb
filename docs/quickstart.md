@@ -25,7 +25,7 @@ Check the installation:
 ```bash
 $ dkb doctor
 {
-  "design_kb": "0.16.0",
+  "design_kb": "0.16.1",
   "python": "3.12.16",
   "sqlite": "3.54.1",
   "fts5": true,

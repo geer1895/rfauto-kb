@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import posixpath
 import re
 import socket
 from pathlib import Path
@@ -22,6 +23,18 @@ _UNC_ADMIN_SHARE_RE = re.compile(
 )
 _GLOBALROOT_RE = re.compile(r"^[\\/]{2}[?.][\\/]+globalroot(?:[\\/]|$)", re.IGNORECASE)
 _FILE_URI_RE = re.compile(r"^file:", re.IGNORECASE)
+_WIN_DRIVE_RE = re.compile(r"^([A-Za-z]):(?:[\\/]|$)")
+
+
+def _norm_win_drive_path(text: str) -> str | None:
+    """Normalize a Windows drive path lexically without consulting host cwd."""
+    m = _WIN_DRIVE_RE.match(text)
+    if not m:
+        return None
+    drive = m.group(1).lower()
+    rest = text[2:].replace("\\", "/")
+    norm = posixpath.normpath("/" + rest).lower()
+    return f"{drive}:{norm}"
 
 
 _HOSTNAMES_CACHE: tuple[tuple[str, Any, Any], frozenset[str]] | None = None
@@ -128,7 +141,18 @@ def normalize_fs_path(candidate: str | Path) -> str:
 
 
 def is_path_under(candidate: str | Path, root: str | Path) -> bool:
-    """Return True iff ``candidate`` resolves inside ``root`` (cross-drive safe)."""
+    """Return True iff ``candidate`` resolves inside ``root`` (cross-drive & POSIX safe)."""
+    cand_raw = str(candidate).strip()
+    root_raw = str(root).strip()
+    if not cand_raw or not root_raw:
+        raise ValueError("path must not be empty")
+    reject_file_uri(cand_raw)
+    reject_file_uri(root_raw)
+    if os.name != "nt":
+        cand_win = _norm_win_drive_path(_strip_win_extended_prefix(cand_raw))
+        root_win = _norm_win_drive_path(_strip_win_extended_prefix(root_raw))
+        if cand_win is not None and root_win is not None:
+            return cand_win == root_win or cand_win.startswith(root_win.rstrip("/") + "/")
     cand_norm = normalize_fs_path(candidate)
     root_norm = normalize_fs_path(root)
     try:

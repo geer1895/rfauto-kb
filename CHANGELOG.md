@@ -4,6 +4,15 @@ All notable changes to design-kb are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## 0.16.1 - 2027-01-02
+
+Patch release fixing cross-platform POSIX evaluation of Windows-drive and loopback UNC NDA paths (`nda.is_path_under`), keeping SQLite **`SCHEMA_VERSION = 17`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full MCP profile at **`29` tools**, and all 6 `design_kb.analyzers` plugins.
+
+### Release Notes / 更新日志
+
+- **English**: Fixed `design_kb.nda.is_path_under()` on POSIX (`ubuntu-latest` CI 3.11/3.12/3.13) when comparing Windows-drive paths produced by `_strip_win_extended_prefix()` (e.g. loopback admin-share UNC paths vs Windows-drive roots). Added lexical `_norm_win_drive_path()` normalization (`posixpath.normpath` + lowercase drive/path, segment-boundary containment check safe against sibling-prefix confusion, `..` traversal, mixed slashes, and drive roots) without touching host `cwd`. Added POSIX-simulated positive and negative regression assertions in `tests/test_stage2_audit_fixes.py::test_p2_9_nda_loopback_unc_variants`.
+- **中文**：修复 `design_kb.nda.is_path_under()` 在 POSIX（Ubuntu CI 3.11/3.12/3.13）下比较 `_strip_win_extended_prefix()` 还原后的 Windows 盘符路径（如回环管理共享 UNC 路径与盘符根目录）时因相对 `cwd` 解析而误判 `False` 的问题。新增纯词法 `_norm_win_drive_path()`（`posixpath.normpath` + 盘符/路径小写 + 严格路径段边界检查，防护兄弟前缀混淆、`..` 越界、混合斜杠及盘符根目录边界），不依赖宿主 `cwd`。在 `tests/test_stage2_audit_fixes.py::test_p2_9_nda_loopback_unc_variants` 补充 POSIX 模拟的正反例回归测试。
+
 ## 0.16.0 - 2027-01-02
 
 First-run UX polish, search precision, runtime shutdown hardening, and doc parity release keeping SQLite **`SCHEMA_VERSION = 17`**, mandatory core dependencies strictly at **2** (`typer`, `pyyaml`), default MCP profile at **`compact` (`7` core tools)**, full MCP profile at **`29` tools**, and all 6 `design_kb.analyzers` plugins.
