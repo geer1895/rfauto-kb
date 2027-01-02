@@ -68,8 +68,9 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
             session.close()
 
     @app.command()
-    def doctor(ctx: typer.Context) -> None:
+    def doctor(ctx: typer.Context, json_output: JsonFlag = False) -> None:
         """Check that this Python can run design-kb, and list the loaded connectors."""
+        _ = json_output  # doctor always emits JSON; accept --json for CLI parity
         session: Session = ctx.obj
         try:
             fts5 = False

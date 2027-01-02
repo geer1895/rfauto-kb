@@ -48,6 +48,8 @@ def test_doctor_reports_optional_extras_and_py313_ocr_warning(
     )
 
     report = _invoke_json(tmp_path / "lib", "doctor")
+    report_flag = _invoke_json(tmp_path / "lib", "doctor", "--json")
+    assert report_flag["optional_extras"] == report["optional_extras"]
     assert "optional_extras" in report
     extras = report["optional_extras"]
     for key in ("docs", "ocr", "mcp", "data", "vectors", "ann", "gds", "docling"):
