@@ -47,7 +47,10 @@ MAX_PICTURE_MB = 8
 SHEET_ROWS_SHOWN = 60
 SHEET_COLS_SHOWN = 80
 CAPTION_REACH = 457200  # a caption sits within half an inch of its figure (EMU)
-_PPTX_LOCK = threading.Lock()
+# Shared across docx, pptx, and xlsx because python-docx/python-pptx/openpyxl share lxml state.
+_OFFICE_XML_LOCK = threading.Lock()
+_PPTX_LOCK = _OFFICE_XML_LOCK
+_SOFFICE_LOCK = threading.Lock()
 _MAX_DEGRADED_SAMPLES = 20
 _HEADING_STYLE = re.compile(r"heading\s*(\d)", re.IGNORECASE)
 _CAPTION_STYLE = re.compile(r"caption|题注|图注", re.IGNORECASE)
@@ -170,66 +173,131 @@ def read_docx(path: Path, builder: DocumentBuilder, ctx: ExtractContext) -> None
     docx = library("docx")
     assert docx is not None
     _macro_note(builder, path)
-    document = docx.Document(str(path))
-    properties = document.core_properties
-    _properties(builder, properties, ("title", "subject", "keywords", "category"))
-    if properties.author:
-        builder.info["author"] = " ".join(properties.author.split())[:200]
-    for name in ("created", "modified"):
-        value = getattr(properties, name, None)
-        if value is not None:
-            builder.info[name] = value.isoformat(timespec="seconds")[:19]
-    body = [child for child in document.element.body.iterchildren()
-            if child.tag.rsplit("}", 1)[-1] in ("p", "tbl")]
     flow = _Flow(builder)
     saved = 0
     paragraph_number = 0
+    degraded_count = 0
+    degraded_items: list[dict[str, Any]] = []
+    pending_pictures: list[tuple[int, int, bytes, str]] = []
 
-    for index, element in enumerate(body):
-        if element.tag.rsplit("}", 1)[-1] == "tbl":
-            flow.flush()
-            flow.tables += 1
-            rows = [[cell.text for cell in row.cells] for row in docx.table.Table(element, document).rows]
-            builder.add_table(f"t{flow.tables}", rows, caption=_caption_after(body, index, docx, document),
-                              fields={"paragraph": paragraph_number},
-                              heading_path=[title for _level, title in flow.stack])
-            continue
-        paragraph_number += 1
-        paragraph = docx.text.paragraph.Paragraph(element, document)
-        text = " ".join(paragraph.text.split())
-        boxes = " ".join(" ".join(part.split()) for part in element.xpath(".//w:txbxContent//w:t/text()"))
-        if boxes:
-            text = f"{text} {boxes}".strip()
+    def _record_degraded(stage: str, index: int, exc: Exception) -> None:
+        nonlocal degraded_count
+        degraded_count += 1
+        if len(degraded_items) < _MAX_DEGRADED_SAMPLES:
+            degraded_items.append({
+                "index": index,
+                "stage": stage,
+                "error": f"{type(exc).__name__}: {str(exc)[:120]}",
+            })
+
+    with _OFFICE_XML_LOCK:
+        document = docx.Document(str(path))
         try:
-            style = paragraph.style.name if paragraph.style is not None else ""
-        except KeyError:
-            style = ""
-        for blip in element.xpath(".//a:blip/@r:embed"):
-            if flow.figures >= MAX_SAVED_PICTURES:
-                break
-            flow.flush()
-            flow.figures += 1
-            kept = _save_word_picture(ctx, document, blip, flow.figures)
-            saved += kept is not None
-            alt = (element.xpath(".//wp:docPr/@descr") or [None])[0]
-            builder.add_figure(f"f{flow.figures}", alt=alt, caption=_caption_after(body, index, docx, document),
-                               fields={"paragraph": paragraph_number, "image": kept},
-                               heading_path=[title for _level, title in flow.stack])
-        level = _level(style)
-        if not text:
-            continue
-        if level is not None:
-            flow.flush()
-            while flow.stack and flow.stack[-1][0] >= level:
-                flow.stack.pop()
-            flow.stack.append((level, clip(text, 300)))
-        else:
-            if not flow.block:
-                flow.first = paragraph_number
-            flow.block.append(text)
-    flow.flush()
+            properties = document.core_properties
+            _properties(builder, properties, ("title", "subject", "keywords", "category"))
+            if properties.author:
+                builder.info["author"] = " ".join(properties.author.split())[:200]
+            for name in ("created", "modified"):
+                value = getattr(properties, name, None)
+                if value is not None:
+                    builder.info[name] = value.isoformat(timespec="seconds")[:19]
+        except Exception as exc:
+            _record_degraded("core_properties", 0, exc)
+        body = [child for child in document.element.body.iterchildren()
+                if child.tag.rsplit("}", 1)[-1] in ("p", "tbl")]
+
+        for index, element in enumerate(body):
+            tag = element.tag.rsplit("}", 1)[-1]
+            if tag == "tbl":
+                flow.flush()
+                try:
+                    rows = [[cell.text for cell in row.cells] for row in docx.table.Table(element, document).rows]
+                    flow.tables += 1
+                    builder.add_table(
+                        f"t{flow.tables}",
+                        rows,
+                        caption=_caption_after(body, index, docx, document),
+                        fields={"paragraph": paragraph_number},
+                        heading_path=[title for _level, title in flow.stack],
+                    )
+                except Exception as exc:
+                    _record_degraded("table", index, exc)
+                continue
+            paragraph_number += 1
+            try:
+                paragraph = docx.text.paragraph.Paragraph(element, document)
+                text = " ".join(paragraph.text.split())
+                try:
+                    boxes = " ".join(" ".join(part.split()) for part in element.xpath(".//w:txbxContent//w:t/text()"))
+                    if boxes:
+                        text = f"{text} {boxes}".strip()
+                except Exception as exc:
+                    _record_degraded("textbox", paragraph_number, exc)
+                try:
+                    style = paragraph.style.name if paragraph.style is not None else ""
+                except Exception:
+                    style = ""
+                try:
+                    blips = element.xpath(".//a:blip/@r:embed")
+                except Exception as exc:
+                    _record_degraded("picture_xpath", paragraph_number, exc)
+                    blips = []
+                for blip in blips:
+                    if flow.figures >= MAX_SAVED_PICTURES:
+                        break
+                    flow.flush()
+                    flow.figures += 1
+                    fig_idx = len(builder.figures)
+                    alt = None
+                    try:
+                        alt = (element.xpath(".//wp:docPr/@descr") or [None])[0]
+                    except Exception:
+                        alt = None
+                    builder.add_figure(
+                        f"f{flow.figures}",
+                        alt=alt,
+                        caption=_caption_after(body, index, docx, document),
+                        fields={"paragraph": paragraph_number, "image": None},
+                        heading_path=[title for _level, title in flow.stack],
+                    )
+                    try:
+                        part = document.part.related_parts[blip]
+                        blob = part.blob
+                        if blob and len(blob) <= MAX_PICTURE_MB << 20:
+                            suffix = Path(str(part.partname)).suffix.lower()
+                            pending_pictures.append((fig_idx, flow.figures, blob, suffix if suffix[:1] == "." else ".png"))
+                    except Exception as exc:
+                        _record_degraded("picture_blob", paragraph_number, exc)
+                level = _level(style)
+                if not text:
+                    continue
+                if level is not None:
+                    flow.flush()
+                    while flow.stack and flow.stack[-1][0] >= level:
+                        flow.stack.pop()
+                    flow.stack.append((level, clip(text, 300)))
+                else:
+                    if not flow.block:
+                        flow.first = paragraph_number
+                    flow.block.append(text)
+            except Exception as exc:
+                _record_degraded("paragraph", paragraph_number, exc)
+        flow.flush()
+
+    for fig_idx, fig_num, blob, suffix in pending_pictures:
+        try:
+            kept = ctx.save_derived(f"figures/f{fig_num}{suffix}", blob)
+            if kept is not None and fig_idx < len(builder.figures):
+                builder.figures[fig_idx].extra["image"] = kept
+                saved += 1
+        except Exception as exc:
+            _record_degraded("picture_save", fig_num, exc)
+
     builder.info["n_paragraphs"] = paragraph_number
     builder.info["pictures_saved"] = saved
+    if degraded_count:
+        builder.info["degraded_parts"] = {"count": degraded_count, "items": degraded_items}
+        builder.note(f"{degraded_count} part(s) skipped due to read errors")
 
 
 def _properties(builder: DocumentBuilder, properties: Any, names: tuple[str, ...]) -> None:
@@ -251,16 +319,19 @@ def _caption_after(body: list, index: int, docx: Any, document: Any) -> str | No
     """The caption paragraph right after a table or a picture, when there is one."""
     looked = 0
     for following in body[index + 1:index + 4]:
-        if following.tag.rsplit("}", 1)[-1] != "p" or following.xpath(".//a:blip"):
-            break  # a table, or a picture with a caption of its own: not this one's caption
-        text = " ".join(following.xpath("string(.)").split())
-        if not text:
-            continue
-        style = following.xpath("string(./w:pPr/w:pStyle/@w:val)")
-        if _CAPTION_STYLE.search(style) or _CAPTION.match(text):
-            return clip(text, 400)
-        looked += 1
-        if looked >= 2:
+        try:
+            if following.tag.rsplit("}", 1)[-1] != "p" or following.xpath(".//a:blip"):
+                break  # a table, or a picture with a caption of its own: not this one's caption
+            text = " ".join(following.xpath("string(.)").split())
+            if not text:
+                continue
+            style = following.xpath("string(./w:pPr/w:pStyle/@w:val)")
+            if _CAPTION_STYLE.search(style) or _CAPTION.match(text):
+                return clip(text, 400)
+            looked += 1
+            if looked >= 2:
+                break
+        except Exception:
             break
     return None
 
@@ -564,33 +635,53 @@ def read_xlsx(path: Path, builder: DocumentBuilder) -> None:
     openpyxl = library("openpyxl")
     assert openpyxl is not None
     _macro_note(builder, path)
-    workbook = openpyxl.load_workbook(str(path), read_only=True, data_only=True, keep_links=False)
-    _properties(builder, workbook.properties, ("title", "subject", "keywords", "category"))
-    builder.info["sheets"] = list(workbook.sheetnames)
-    builder.info["n_sheets"] = len(workbook.sheetnames)
     rf_sheets: list[str] = []
-    try:
-        for name in workbook.sheetnames:
-            sheet = workbook[name]
-            rows = [list(row[:SHEET_COLS_SHOWN])
-                    for row in islice(sheet.iter_rows(values_only=True), SHEET_ROWS_SHOWN)]
-            while rows and not any(cell is not None and str(cell).strip() for cell in rows[-1]):
-                rows.pop()
-            if not rows:
-                continue
-            extra: dict[str, Any] = {
-                "sheet": name, "sheet_state": sheet.sheet_state, "rows_shown": len(rows),
-                "rows_cut": bool(sheet.max_row and sheet.max_row > len(rows)),
-            }
-            rf_sum = _rf_sheet_summary(rows)
-            if rf_sum is not None:
-                extra["rf_summary"] = rf_sum
-                rf_sheets.append(name)
-            builder.add_table(f"sheet:{name}", rows, fields=extra, heading_path=[name])
-    finally:
-        workbook.close()
+    degraded_count = 0
+    degraded_items: list[dict[str, Any]] = []
+    with _OFFICE_XML_LOCK:
+        workbook = openpyxl.load_workbook(str(path), read_only=True, data_only=True, keep_links=False)
+        try:
+            try:
+                _properties(builder, workbook.properties, ("title", "subject", "keywords", "category"))
+            except Exception as exc:
+                degraded_count += 1
+                degraded_items.append({"sheet": "", "stage": "properties", "error": f"{type(exc).__name__}: {str(exc)[:120]}"})
+            sheet_names = list(workbook.sheetnames)
+            builder.info["sheets"] = sheet_names
+            builder.info["n_sheets"] = len(sheet_names)
+            for name in sheet_names:
+                try:
+                    sheet = workbook[name]
+                    rows = [list(row[:SHEET_COLS_SHOWN])
+                            for row in islice(sheet.iter_rows(values_only=True), SHEET_ROWS_SHOWN)]
+                    while rows and not any(cell is not None and str(cell).strip() for cell in rows[-1]):
+                        rows.pop()
+                    if not rows:
+                        continue
+                    extra: dict[str, Any] = {
+                        "sheet": name, "sheet_state": sheet.sheet_state, "rows_shown": len(rows),
+                        "rows_cut": bool(sheet.max_row and sheet.max_row > len(rows)),
+                    }
+                    rf_sum = _rf_sheet_summary(rows)
+                    if rf_sum is not None:
+                        extra["rf_summary"] = rf_sum
+                        rf_sheets.append(name)
+                    builder.add_table(f"sheet:{name}", rows, fields=extra, heading_path=[name])
+                except Exception as exc:
+                    degraded_count += 1
+                    if len(degraded_items) < _MAX_DEGRADED_SAMPLES:
+                        degraded_items.append({
+                            "sheet": str(name)[:80],
+                            "stage": "sheet",
+                            "error": f"{type(exc).__name__}: {str(exc)[:120]}",
+                        })
+        finally:
+            workbook.close()
     if rf_sheets:
         builder.info["rf_sheets"] = rf_sheets
+    if degraded_count:
+        builder.info["degraded_sheets"] = {"count": degraded_count, "items": degraded_items}
+        builder.note(f"{degraded_count} sheet(s) skipped due to read errors")
 
 
 # ----------------------------------------------------------------- connectors
@@ -682,7 +773,8 @@ class LegacyOfficeConnector:
             yield draft
             return
         try:
-            converted = convert(ctx.file.path, ctx.work_dir, target, program)
+            with _SOFFICE_LOCK:
+                converted = convert(ctx.file.path, ctx.work_dir, target, program)
         except (OSError, RuntimeError) as exc:
             raise ValueError(f"{ctx.file.ext} file could not be converted: {exc}") from exc
         builder = DocumentBuilder(ctx.file, fmt=ctx.file.ext)

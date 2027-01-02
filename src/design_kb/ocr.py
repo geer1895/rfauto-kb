@@ -52,6 +52,12 @@ _failure: str | None = None
 _tried = False
 _lock = threading.Lock()
 _OCR_RUN_LOCK = threading.Lock()
+_wait_local = threading.local()
+
+
+def last_lock_wait_s() -> float:
+    """Seconds the calling thread last waited to acquire ``_OCR_RUN_LOCK``."""
+    return float(getattr(_wait_local, "wait_s", 0.0))
 
 
 def engine() -> Any:
@@ -139,7 +145,9 @@ def _read(data: Any, started: float) -> OcrResult:
     eng = engine()
     if eng is None:
         raise RuntimeError(unavailable_reason())
+    t0 = time.monotonic()
     with _OCR_RUN_LOCK:
+        _wait_local.wait_s = max(0.0, time.monotonic() - t0)
         found, _elapsed = eng(data)
     lines = [
         OcrLine(

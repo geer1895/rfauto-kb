@@ -649,7 +649,7 @@ class Store:
             pass
         conn.execute("PRAGMA temp_store = MEMORY")
         conn.execute("PRAGMA cache_size = -65536")
-        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA busy_timeout = 30000")
         try:
             conn.execute("PRAGMA mmap_size = 268435456")
         except sqlite3.Error:

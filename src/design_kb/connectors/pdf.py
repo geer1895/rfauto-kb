@@ -964,7 +964,9 @@ def _read_default(
             number = index + 1
             pending_ocr_image = None
             try:
+                t_wait0 = time.monotonic()
                 with _PDFIUM_LOCK:
+                    deadline += max(0.0, time.monotonic() - t_wait0)
                     handle = pdf[index]
                     page = Page(number, float(handle.get_width()), float(handle.get_height()))
                     page.lines = read_lines(handle.get_textpage(), number, page_width=page.width)
@@ -982,6 +984,7 @@ def _read_default(
                 if pending_ocr_image is not None:
                     # Strictly run OCR outside _PDFIUM_LOCK to prevent lock nesting/deadlocks.
                     result = ocr.recognize(pending_ocr_image)
+                    deadline += ocr.last_lock_wait_s()
                     page.lines = ocr_lines(result, page)
                     page.method = "ocr" if page.lines else "none"
             except Exception as exc:
@@ -997,7 +1000,7 @@ def _read_default(
         _sections(builder, pages, levels)
         time_left = time.monotonic() < deadline
         hmap = _heading_map(pages, levels)
-        tables, figures, saved, ruled = _rich(ctx, builder, pages, rec.path, time_left, hmap)
+        tables, figures, saved, ruled = _rich(ctx, builder, pages, rec.path, time_left, hmap, deadline=deadline)
 
         with _PDFIUM_LOCK:
             info = _metadata(pdf, rec.path)
@@ -1354,122 +1357,138 @@ def _extract_caption_anchored_table(
 
 def _rich(ctx: ExtractContext, builder: DocumentBuilder, pages: list[Page], path: Path,
           ruled: bool,
-          hmap: dict[int, tuple[list[str], list[tuple[float, list[str]]]]] | None = None
+          hmap: dict[int, tuple[list[str], list[tuple[float, list[str]]]]] | None = None,
+          *,
+          deadline: float | None = None,
           ) -> tuple[int, int, int, bool]:
     """Tables, ruled and unruled, and figures. Returns the counts."""
-    plumb = library("pdfplumber") if ruled else None
+    has_det_pages = any(not p.error and p.method == "deterministic" for p in pages)
+    plumb = library("pdfplumber") if (ruled and has_det_pages) else None
     plumb_ok = plumb is not None
     tables = figures = saved = 0
     table_boxes: dict[int, list[tuple[float, float, float, float]]] = {}
     if plumb is not None:
         try:
-            with plumb.open(str(path)) as document:
-                for page in pages:
-                    if page.error or page.method != "deterministic" or page.number > len(document.pages):
-                        continue
-                    try:
-                        sheet = document.pages[page.number - 1]
-                        found = [(table, False, False) for table in sheet.find_tables()]
-                        h_edges = list(getattr(sheet, "horizontal_edges", ()) or ())
-                        thin_rects = [
-                            rc for rc in (getattr(sheet, "rects", ()) or ())
-                            if 0.0 < abs(float(rc.get("bottom", 0.0)) - float(rc.get("top", 0.0))) <= 3.5
-                            and abs(float(rc.get("x1", 0.0)) - float(rc.get("x0", 0.0))) >= 28.0
-                        ]
-                        rect_ys = sorted({round(float(rc.get("top", 0.0)), 1) for rc in thin_rects})
-                        if len(h_edges) >= 3:
-                            for bt in sheet.find_tables(table_settings=_BOOKTABS):
-                                found.append((bt, True, True))
-                        if len(rect_ys) >= 2:
-                            bt_rect_cfg = {
-                                **_BOOKTABS,
-                                "horizontal_strategy": "explicit",
-                                "explicit_horizontal_lines": rect_ys,
+            t_wait0 = time.monotonic()
+            with _PDFPLUMBER_LOCK:
+                if deadline is not None:
+                    deadline += max(0.0, time.monotonic() - t_wait0)
+                with plumb.open(str(path)) as document:
+                    for page in pages:
+                        if deadline is not None and time.monotonic() > deadline:
+                            builder.note(
+                                f"table extraction stopped at page {page.number} of {len(pages)}: "
+                                "the time budget ran out"
+                            )
+                            break
+                        if page.error or page.method != "deterministic" or page.number > len(document.pages):
+                            continue
+                        try:
+                            sheet = document.pages[page.number - 1]
+                            found = [(table, False, False) for table in sheet.find_tables()]
+                            h_edges = list(getattr(sheet, "horizontal_edges", ()) or ())
+                            thin_rects = [
+                                rc for rc in (getattr(sheet, "rects", ()) or ())
+                                if 0.0 < abs(float(rc.get("bottom", 0.0)) - float(rc.get("top", 0.0))) <= 3.5
+                                and abs(float(rc.get("x1", 0.0)) - float(rc.get("x0", 0.0))) >= 28.0
+                            ]
+                            rect_ys = sorted({round(float(rc.get("top", 0.0)), 1) for rc in thin_rects})
+                            if len(h_edges) >= 3:
+                                for bt in sheet.find_tables(table_settings=_BOOKTABS):
+                                    found.append((bt, True, True))
+                            if 2 <= len(rect_ys) <= MAX_EXPLICIT_RECT_RULES:
+                                bt_rect_cfg = {
+                                    **_BOOKTABS,
+                                    "horizontal_strategy": "explicit",
+                                    "explicit_horizontal_lines": rect_ys,
+                                }
+                                for bt in sheet.find_tables(table_settings=bt_rect_cfg):
+                                    found.append((bt, True, True))
+                            if (
+                                sum(line.gaps for line in page.lines) >= MIN_TABULAR_GAPS
+                                and (deadline is None or time.monotonic() < deadline)
+                            ):
+                                # Columns set with nothing drawn around them: found where the words line up.
+                                found += [(table, True, False) for table in sheet.find_tables(table_settings=_UNRULED)]
+                        except Exception as exc:
+                            builder.note(f"tables on page {page.number} could not be read: {type(exc).__name__}")
+                            continue
+                        order = 0
+                        all_h_rules = [*h_edges, *thin_rects]
+                        for table, unruled, is_booktabs in found:
+                            x0, top, x1, bottom = table.bbox
+                            if is_booktabs:
+                                # Expand x-span to enclosing horizontal rules so rightmost header text is never clipped.
+                                rx0, rx1 = x0, x1
+                                for e in all_h_rules:
+                                    ey = float(e.get("top", 0.0))
+                                    if top - 6.0 <= ey <= bottom + 6.0 and (float(e["x1"]) - float(e["x0"])) >= 0.6 * (x1 - x0):
+                                        rx0 = min(rx0, float(e["x0"]))
+                                        rx1 = max(rx1, float(e["x1"]))
+                                if rx0 < x0 - 1.0 or rx1 > x1 + 1.0:
+                                    cropped = sheet.crop((rx0, max(0.0, top - 2.0), rx1, min(sheet.height, bottom + 2.0)))
+                                    re_found = cropped.find_tables(table_settings=_BOOKTABS)
+                                    if re_found:
+                                        table = re_found[0]
+                                        x0, top, x1, bottom = table.bbox
+                                raw_rows = table.extract() or []
+                                rows = _normalize_booktabs_rows(raw_rows)
+                            else:
+                                rows = [[cell for cell in row] for row in (table.extract() or []) if any(cell for cell in row)]
+                            if not _is_table(rows, unruled):
+                                continue
+                            box = (x0, page.height - bottom, x1, page.height - top)
+                            if any(_overlap(box, known) > 0.5 for known in table_boxes.get(page.number, [])):
+                                continue  # the same table, found again another way
+                            order += 1
+                            table_boxes.setdefault(page.number, []).append(box)
+                            cap = _caption_near(page, box, kind="table")
+                            t_fields: dict[str, Any] = {"bbox": [round(value, 1) for value in box], "ruled": not unruled}
+                            t_sub = _extract_rf_substrate_specs(cap or "", rows)
+                            t_sp = _extract_rf_sparam_specs(cap or "", rows)
+                            if t_sub:
+                                t_fields["substrate_specs"] = t_sub
+                            if t_sp:
+                                t_fields["sparam_specs"] = t_sp
+                            builder.add_table(f"p{page.number}:t{order}", rows, page=page.number,
+                                              caption=cap,
+                                              fields=t_fields,
+                                              heading_path=_heading_at(hmap, page.number, box[3]))
+                            tables += 1
+                        # Caption-anchored fallback for unruled / thin-rect tables missed by pdfplumber.
+                        existing = table_boxes.setdefault(page.number, [])
+                        for cap_line in page.lines:
+                            if cap_line.running or not _TABLE_CAPTION.match(cap_line.text):
+                                continue
+                            if len(cap_line.text) > 400:
+                                continue
+                            anchored = _extract_caption_anchored_table(sheet, page, cap_line, existing)
+                            if anchored is None:
+                                continue
+                            box, rows = anchored
+                            order += 1
+                            existing.append(box)
+                            cap_text = _expand_caption(page, cap_line, box)
+                            t_fields = {
+                                "bbox": [round(value, 1) for value in box],
+                                "ruled": False,
+                                "extraction": "caption_anchored",
                             }
-                            for bt in sheet.find_tables(table_settings=bt_rect_cfg):
-                                found.append((bt, True, True))
-                        if sum(line.gaps for line in page.lines) >= MIN_TABULAR_GAPS:
-                            # Columns set with nothing drawn around them: found where the words line up.
-                            found += [(table, True, False) for table in sheet.find_tables(table_settings=_UNRULED)]
-                    except Exception as exc:
-                        builder.note(f"tables on page {page.number} could not be read: {type(exc).__name__}")
-                        continue
-                    order = 0
-                    all_h_rules = [*h_edges, *thin_rects]
-                    for table, unruled, is_booktabs in found:
-                        x0, top, x1, bottom = table.bbox
-                        if is_booktabs:
-                            # Expand x-span to enclosing horizontal rules so rightmost header text is never clipped.
-                            rx0, rx1 = x0, x1
-                            for e in all_h_rules:
-                                ey = float(e.get("top", 0.0))
-                                if top - 6.0 <= ey <= bottom + 6.0 and (float(e["x1"]) - float(e["x0"])) >= 0.6 * (x1 - x0):
-                                    rx0 = min(rx0, float(e["x0"]))
-                                    rx1 = max(rx1, float(e["x1"]))
-                            if rx0 < x0 - 1.0 or rx1 > x1 + 1.0:
-                                cropped = sheet.crop((rx0, max(0.0, top - 2.0), rx1, min(sheet.height, bottom + 2.0)))
-                                re_found = cropped.find_tables(table_settings=_BOOKTABS)
-                                if re_found:
-                                    table = re_found[0]
-                                    x0, top, x1, bottom = table.bbox
-                            raw_rows = table.extract() or []
-                            rows = _normalize_booktabs_rows(raw_rows)
-                        else:
-                            rows = [[cell for cell in row] for row in (table.extract() or []) if any(cell for cell in row)]
-                        if not _is_table(rows, unruled):
-                            continue
-                        box = (x0, page.height - bottom, x1, page.height - top)
-                        if any(_overlap(box, known) > 0.5 for known in table_boxes.get(page.number, [])):
-                            continue  # the same table, found again another way
-                        order += 1
-                        table_boxes.setdefault(page.number, []).append(box)
-                        cap = _caption_near(page, box, kind="table")
-                        t_fields: dict[str, Any] = {"bbox": [round(value, 1) for value in box], "ruled": not unruled}
-                        t_sub = _extract_rf_substrate_specs(cap or "", rows)
-                        t_sp = _extract_rf_sparam_specs(cap or "", rows)
-                        if t_sub:
-                            t_fields["substrate_specs"] = t_sub
-                        if t_sp:
-                            t_fields["sparam_specs"] = t_sp
-                        builder.add_table(f"p{page.number}:t{order}", rows, page=page.number,
-                                          caption=cap,
-                                          fields=t_fields,
-                                          heading_path=_heading_at(hmap, page.number, box[3]))
-                        tables += 1
-                    # Caption-anchored fallback for unruled / thin-rect tables missed by pdfplumber.
-                    existing = table_boxes.setdefault(page.number, [])
-                    for cap_line in page.lines:
-                        if cap_line.running or not _TABLE_CAPTION.match(cap_line.text):
-                            continue
-                        if len(cap_line.text) > 400:
-                            continue
-                        anchored = _extract_caption_anchored_table(sheet, page, cap_line, existing)
-                        if anchored is None:
-                            continue
-                        box, rows = anchored
-                        order += 1
-                        existing.append(box)
-                        cap_text = _expand_caption(page, cap_line, box)
-                        t_fields = {
-                            "bbox": [round(value, 1) for value in box],
-                            "ruled": False,
-                            "extraction": "caption_anchored",
-                        }
-                        t_sub = _extract_rf_substrate_specs(cap_text, rows)
-                        t_sp = _extract_rf_sparam_specs(cap_text, rows)
-                        if t_sub:
-                            t_fields["substrate_specs"] = t_sub
-                        if t_sp:
-                            t_fields["sparam_specs"] = t_sp
-                        builder.add_table(
-                            f"p{page.number}:t{order}",
-                            rows,
-                            page=page.number,
-                            caption=cap_text,
-                            fields=t_fields,
-                            heading_path=_heading_at(hmap, page.number, box[3]),
-                        )
-                        tables += 1
+                            t_sub = _extract_rf_substrate_specs(cap_text, rows)
+                            t_sp = _extract_rf_sparam_specs(cap_text, rows)
+                            if t_sub:
+                                t_fields["substrate_specs"] = t_sub
+                            if t_sp:
+                                t_fields["sparam_specs"] = t_sp
+                            builder.add_table(
+                                f"p{page.number}:t{order}",
+                                rows,
+                                page=page.number,
+                                caption=cap_text,
+                                fields=t_fields,
+                                heading_path=_heading_at(hmap, page.number, box[3]),
+                            )
+                            tables += 1
         except Exception as exc:
             plumb_ok = False
             builder.note(f"tables could not be read (pdfplumber failed to open file): {type(exc).__name__}")
@@ -1729,7 +1748,9 @@ def _docling_blockers(ctx: ExtractContext) -> list[str]:
 _DOCLING_CACHE: dict[tuple[str, bool, float], Any] = {}
 _DOCLING_CACHE_MAX = 4
 _PDFIUM_LOCK = threading.Lock()
+_PDFPLUMBER_LOCK = threading.Lock()
 _DOCLING_LOCK = threading.Lock()
+MAX_EXPLICIT_RECT_RULES = 80
 
 
 def _get_docling_converter(converter_mod, options_mod, base_mod, artifacts_dir: str,

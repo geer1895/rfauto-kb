@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import threading
 import warnings
 import zipfile
 from collections.abc import Callable
@@ -48,6 +49,7 @@ _XHTML = ("application/xhtml+xml", "text/html")
 
 _CLOSERS = re.compile(r"\s+([,.;:!?%)\]}，。；：！？）」’])")
 _OPENERS = re.compile(r"([(\[{“‘（「])\s+")
+_MARKUP_LOCK = threading.Lock()
 
 
 def prose(text: str) -> str:
@@ -69,12 +71,16 @@ def parse(data: bytes, bs4) -> Any:
     text = decode_touchstone_bytes(data)
     if text.lstrip().startswith("<?xml") and _has("lxml") and not _ENTITY.search(text):
         try:
-            return bs4.BeautifulSoup(text, "xml")
+            with _MARKUP_LOCK:
+                return bs4.BeautifulSoup(text, "xml")
         except Exception:
             pass  # not well-formed after all: read it as HTML
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # an XML declaration read by the HTML parser only warns
-        return bs4.BeautifulSoup(text, "lxml" if _has("lxml") else "html.parser")
+        if _has("lxml"):
+            with _MARKUP_LOCK:
+                return bs4.BeautifulSoup(text, "lxml")
+        return bs4.BeautifulSoup(text, "html.parser")
 
 
 def _has(name: str) -> bool:

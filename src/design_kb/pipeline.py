@@ -514,24 +514,29 @@ class Ingestor:
         pending: list[tuple[FileRecord, Any, Connector, str, Future[dict[str, Any]]]] = []
         stop = False
 
-        def flush() -> bool:
+        def drain_one() -> bool:
             nonlocal stop
+            record, existing, connector, stamp, fut = pending.pop(0)
+            try:
+                res = fut.result()
+                self._commit_pre_extracted(root, record, existing, connector, stamp, res, report, seen)
+            except Exception as exc:
+                report.failed += 1
+                self._note(report, record.rel_path, "failed", 0)
+                self._error(report, record.rel_path, f"{type(exc).__name__}: {exc}")
+            if limit is not None and self._processed_count(report) >= limit:
+                report.complete = False
+                stop = True
+                # Cancel any remaining queued work and drain futures cleanly.
+                for _r, _e, _c, _s, rem in pending:
+                    rem.cancel()
+                pending.clear()
+                return True
+            return False
+
+        def flush() -> bool:
             while pending:
-                record, existing, connector, stamp, fut = pending.pop(0)
-                try:
-                    res = fut.result()
-                    self._commit_pre_extracted(root, record, existing, connector, stamp, res, report, seen)
-                except Exception as exc:
-                    report.failed += 1
-                    self._note(report, record.rel_path, "failed", 0)
-                    self._error(report, record.rel_path, f"{type(exc).__name__}: {exc}")
-                if limit is not None and self._processed_count(report) >= limit:
-                    report.complete = False
-                    stop = True
-                    # Cancel any remaining queued work and drain futures cleanly.
-                    for _r, _e, _c, _s, rem in pending:
-                        rem.cancel()
-                    pending.clear()
+                if drain_one():
                     return True
             return False
 
@@ -629,7 +634,7 @@ class Ingestor:
                 )
                 pending.append((record, existing, connector, stamp, fut))
                 if len(pending) >= max_pending:
-                    if flush():
+                    if drain_one():
                         break
                 elif limit is not None and (self._processed_count(report) + len(pending)) >= limit:
                     if flush():

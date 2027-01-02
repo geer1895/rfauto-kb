@@ -18,6 +18,7 @@ schematic and many a plot is an SVG whose labels are the useful part.
 from __future__ import annotations
 
 import re
+import threading
 import warnings
 import xml.etree.ElementTree as ElementTree
 from collections import Counter
@@ -31,6 +32,7 @@ from .catalog import catalog_draft, catalog_fields
 
 MAX_SVG_MB = 16
 MAX_IMAGE_PIXELS = 80_000_000  # hard header guard matching ocr.MAX_SOURCE_PIXELS
+_PIL_OPEN_LOCK = threading.Lock()
 MIN_OCR_PIXELS = 64 * 64
 MAX_OCR_LINES_KEPT = 400
 # Metadata tags that describe the picture or the shot, not the person behind the camera.
@@ -165,7 +167,7 @@ class ImageConnector:
         width: int | None = None
         height: int | None = None
         try:
-            with warnings.catch_warnings():
+            with warnings.catch_warnings(), _PIL_OPEN_LOCK:
                 warnings.simplefilter("ignore", Image.DecompressionBombWarning)
                 with Image.open(rec.path) as picture:
                     width, height = picture.size
