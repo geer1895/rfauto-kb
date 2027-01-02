@@ -213,14 +213,15 @@ _POINT_KEYS = (
     "worst_spec_margin_db", "trial_number", "sample_number", "point_kind", "study",
     "campaign", "channel", "fidelity_tier", "source_file", "run_id", "design_id", "verdict",
     "band_ghz", "substrate", "objectives", "contract_audit", "evidence_complete", "contract_verified",
-    "fidelity_derived",
+    "physics_verified", "fidelity_derived", "accuracy_certificate", "created_by",
     "observation_id", "solve_receipt_id", "provenance_chain", "kb_provenance",
     "touchstone_sha256", "actual_touchstone_sha256",
 )
 _RUN_KEYS = (
     "run_id", "template_family", "band_ghz", "freq_range_ghz", "substrate", "bounds", "campaign",
     "study", "objectives", "channel", "fidelity_tier", "integrity", "commit", "contract_audit",
-    "evidence_complete", "contract_verified", "fidelity_derived",
+    "evidence_complete", "contract_verified", "physics_verified", "fidelity_derived",
+    "accuracy_certificate", "created_by",
     "observation_id", "solve_receipt_id", "provenance_chain", "kb_provenance",
     "touchstone_sha256", "actual_touchstone_sha256",
     "cost_derived", "derived", "cost_source", "worst_spec_margin_db",
@@ -237,6 +238,33 @@ def _has_design_facets(store: Store) -> bool:
     return store.conn.execute("SELECT 1 FROM design_facets LIMIT 1").fetchone() is not None
 
 
+_PRESENCE_TRACKED_KEYS = frozenset({"evidence_complete", "contract_verified", "physics_verified"})
+
+
+def _extract_columns_sql(keys: tuple[str, ...]) -> str:
+    parts: list[str] = []
+    for key in keys:
+        parts.append(f"json_extract(a.fields_json, '$.{key}') AS \"{key}\"")
+        if key in _PRESENCE_TRACKED_KEYS:
+            parts.append(f"json_type(a.fields_json, '$.{key}') AS \"__jt_{key}\"")
+    return ", ".join(parts)
+
+
+def _row_to_record(row: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+    record: dict[str, Any] = {"asset_id": row["asset_id"]}
+    for key in keys:
+        if key in _PRESENCE_TRACKED_KEYS and row[f"__jt_{key}"] is None:
+            continue
+        value = row[key]
+        if isinstance(value, str) and value[:1] in "[{":
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+        record[key] = value
+    return record
+
+
 def _hydrate_assets(
     store: Store,
     asset_ids: list[str],
@@ -247,9 +275,7 @@ def _hydrate_assets(
     if not asset_ids:
         return out
     unique_keys = tuple(dict.fromkeys(keys))
-    columns = ", ".join(
-        f"json_extract(a.fields_json, '$.{key}') AS \"{key}\"" for key in unique_keys
-    )
+    columns = _extract_columns_sql(unique_keys)
     for start in range(0, len(asset_ids), 400):
         chunk = asset_ids[start : start + 400]
         marks = ",".join("?" * len(chunk))
@@ -258,16 +284,7 @@ def _hydrate_assets(
             chunk,
         ).fetchall()
         for row in rows:
-            record: dict[str, Any] = {"asset_id": row["asset_id"]}
-            for key in unique_keys:
-                value = row[key]
-                if isinstance(value, str) and value[:1] in "[{":
-                    try:
-                        value = json.loads(value)
-                    except ValueError:
-                        pass
-                record[key] = value
-            out[str(row["asset_id"])] = record
+            out[str(row["asset_id"])] = _row_to_record(row, unique_keys)
     return out
 
 
@@ -294,25 +311,12 @@ def _hydrate_runs_by_id(store: Store, run_ids: list[str]) -> dict[str, dict[str,
 
 def _select(store: Store, kind: str, keys: tuple[str, ...], extra_where: str = "") -> list[dict[str, Any]]:
     # Field names are quoted: one of them, "commit", is also an SQL keyword.
-    columns = ", ".join(
-        f"json_extract(a.fields_json, '$.{key}') AS \"{key}\"" for key in keys
-    )
+    unique_keys = tuple(dict.fromkeys(keys))
+    columns = _extract_columns_sql(unique_keys)
     rows = store.conn.execute(
         f"SELECT a.asset_id, {columns} FROM assets a WHERE a.kind = ? {extra_where}", (kind,)
     ).fetchall()
-    out = []
-    for row in rows:
-        record: dict[str, Any] = {"asset_id": row["asset_id"]}
-        for key in keys:
-            value = row[key]
-            if isinstance(value, str) and value[:1] in "[{":
-                try:
-                    value = json.loads(value)
-                except ValueError:
-                    pass
-            record[key] = value
-        out.append(record)
-    return out
+    return [_row_to_record(row, unique_keys) for row in rows]
 
 
 def _number(value: Any) -> float | None:

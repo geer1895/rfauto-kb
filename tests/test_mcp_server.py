@@ -287,8 +287,12 @@ async def test_a_real_client_can_talk_to_the_server_over_stdio(library: Path) ->
 
     parameters = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "design_kb", "mcp", "--home", str(library), "--profile", "full"],
-        env={"PYTHONUTF8": "1", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")},
+        args=["-B", "-m", "design_kb", "mcp", "--home", str(library), "--profile", "full"],
+        env={
+            "PYTHONUTF8": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+        },
     )
     async with stdio_client(parameters) as (read, write):
         async with ClientSession(read, write) as session:

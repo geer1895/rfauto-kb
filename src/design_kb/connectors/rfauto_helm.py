@@ -879,6 +879,26 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
             else [],
             "source": "rfpack",
         }
+    elif isinstance(cert, Mapping) and isinstance(cert.get("error_bars"), Mapping):
+        eb = cert["error_bars"]
+        unest = bool(eb.get("unestimated_discretization"))
+        partial = bool(eb.get("partial_error_bar"))
+        bars_missing = eb.get("s_param_error_bar_abs") is None
+        if unest or partial or bars_missing:
+            evidence_complete = False
+            blocking_reasons = ["error_bar:unestimated"]
+        else:
+            evidence_complete = True
+        contract_audit = {
+            "physics_verified": None,
+            "spec_satisfied": None,
+            "evidence_complete": evidence_complete,
+            "signoff_eligible": False,
+            "overall_status": None,
+            "blocking_reasons": list(blocking_reasons),
+            "root_causes": [],
+            "source": "rfpack_error_bars",
+        }
 
     template = str(
         (cert.get("case") if isinstance(cert, Mapping) else "")
@@ -1020,6 +1040,7 @@ def _parse_rfpack_archive(zf: zipfile.ZipFile, source_name: str) -> tuple[dict[s
         "accuracy_certificate": summary["accuracy_certificate"],
         "contract_report": summary["contract_report"],
         "contract_audit": contract_audit,
+        **({"evidence_complete": evidence_complete} if evidence_complete is not None else {}),
         "kb_provenance": summary["kb_provenance"],
         "rfpack_manifest": summary["manifest"],
         "present_files": summary["present_files"],

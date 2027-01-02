@@ -304,7 +304,7 @@ def find_by_spec(
         allow_fake=allow_fake,
         include_unverified=include_unverified,
     )
-    from .contract_bridge import is_contract_untrusted_for_prior
+    from .contract_bridge import is_contract_untrusted_for_prior, is_contract_verified
     from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
@@ -377,6 +377,10 @@ def find_by_spec(
         min_margin = min(margins) if margins else 0.0
         cost = float(fields["cost"]) if _is_num(fields.get("cost")) else 1e6
 
+        cv_out = is_contract_verified(fields)
+        audit_obj = fields.get("contract_audit") if isinstance(fields.get("contract_audit"), dict) else {}
+        ev_raw = audit_obj.get("evidence_complete") if "evidence_complete" in audit_obj else fields.get("evidence_complete")
+        ev_out: bool | None = ev_raw if isinstance(ev_raw, bool) else None
         entry = {
             "asset_id": row["asset_id"],
             "kind": row["kind"],
@@ -384,6 +388,9 @@ def find_by_spec(
             "locator": row["locator"],
             "template_family": tpl,
             "fidelity_tier": tier,
+            "physics_verified": cv_out,
+            "evidence_complete": ev_out,
+            "contract_verified": cv_out,
             "substrate": sub,
             "band_ghz": list(band) if band else None,
             "n_ports": fields.get("n_ports"),
@@ -421,6 +428,9 @@ def find_by_spec(
                 cite["expected_path"] = files[0]["path"]
             citations.append(cite)
 
+    warnings: list[str] = []
+    if any(entry.get("contract_verified") is not True for entry in chosen):
+        warnings.append("unverified record included")
     return {
         "specs": {
             "f0_ghz": f0_ghz,
@@ -437,6 +447,7 @@ def find_by_spec(
         "total_matches": len(matches),
         "hits": chosen,
         "citations": citations,
+        **({"warnings": warnings} if warnings else {}),
     }
 
 

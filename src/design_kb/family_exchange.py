@@ -175,6 +175,7 @@ def build_solver_hints(
     anchors_hz: list[float] = []
     source_asset_ids: list[str] = []
 
+    from .contract_bridge import is_contract_untrusted_for_prior
     from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
@@ -188,8 +189,7 @@ def build_solver_hints(
         fields = json.loads(row["fields_json"] or "{}")
         if not isinstance(fields, Mapping) or not _matches_template(fields, tpl_norm):
             continue
-        audit = fields.get("contract_audit")
-        if isinstance(audit, Mapping) and audit.get("physics_verified") is False:
+        if is_contract_untrusted_for_prior(fields):
             continue
         plugins_raw = fields.get("active_plugins")
         if plugins_raw is None and isinstance(fields.get("accuracy_certificate"), Mapping):
@@ -232,6 +232,7 @@ def build_spec_targets(
     template: str,
     *,
     limit: int = 50,
+    include_unverified: bool = False,
 ) -> dict[str, Any]:
     """Build neutral ``spec_targets.json`` v1.0 strictly from recorded assets (read-only safe)."""
     tpl = str(template or "").strip()
@@ -245,9 +246,11 @@ def build_spec_targets(
     sweep_lows: list[float] = []
     sweep_highs: list[float] = []
     prior_points: list[dict[str, Any]] = []
+    warnings: list[str] = []
     n_artifacts = 0
     obs_groups: dict[str, tuple[tuple[int, int, str], str, Any, Mapping[str, Any], bool | None, str, str | None]] = {}
 
+    from .contract_bridge import is_contract_untrusted_for_prior, is_contract_verified
     from .nda import nda_asset_ids
 
     nda_blocked = nda_asset_ids(store)
@@ -261,14 +264,9 @@ def build_spec_targets(
         fields = json.loads(row["fields_json"] or "{}")
         if not isinstance(fields, Mapping) or not _matches_template(fields, tpl_norm):
             continue
-        audit = fields.get("contract_audit")
-        pv: bool | None = None
-        if isinstance(audit, Mapping) and isinstance(audit.get("physics_verified"), bool):
-            pv = audit["physics_verified"]
-        elif isinstance(fields.get("physics_verified"), bool):
-            pv = fields["physics_verified"]
-        if pv is False:
+        if not include_unverified and is_contract_untrusted_for_prior(fields):
             continue
+        pv = is_contract_verified(fields)
         n_artifacts += 1
         obs_key, art_id, reexport_of = _extract_observation_identity(fields, asset_id=aid)
         # Prefer original (non-reexport), then physics_verified=True, then deterministic asset_id.
@@ -279,6 +277,11 @@ def build_spec_targets(
 
     for obs_key in sorted(obs_groups):
         _pref, aid, row, fields, pv, art_id, reexport_of = obs_groups[obs_key]
+        audit = fields.get("contract_audit") if isinstance(fields.get("contract_audit"), Mapping) else {}
+        ev_raw = audit.get("evidence_complete") if "evidence_complete" in audit else fields.get("evidence_complete")
+        ev_out: bool | None = ev_raw if isinstance(ev_raw, bool) else None
+        if pv is not True and "unverified record included" not in warnings:
+            warnings.append("unverified record included")
         s11, s21 = _extract_s11_s21_from_fields(fields)
         if s11 is not None:
             s11_vals.append(s11)
@@ -320,6 +323,8 @@ def build_spec_targets(
                         "rl_db": round(-s11, 4) if s11 is not None else None,
                         "q_loaded": q_loaded,
                         "physics_verified": pv,
+                        "evidence_complete": ev_out,
+                        "contract_verified": pv,
                     }
                 )
 
@@ -344,6 +349,7 @@ def build_spec_targets(
         "n_artifacts": n_artifacts,
         "n_independent_observations": len(obs_groups),
         "prior_points": prior_points,
+        **({"warnings": warnings} if warnings else {}),
     }
 
 

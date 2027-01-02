@@ -485,17 +485,30 @@ def extract_design_facet(kind: str, fields: dict[str, Any]) -> dict[str, Any] | 
 
     contract_verified: int | None = None
     audit = fields.get("contract_audit")
-    if isinstance(audit, dict) and isinstance(audit.get("physics_verified"), bool):
-        contract_verified = int(audit["physics_verified"])
-    elif isinstance(fields.get("contract_verified"), bool):
-        contract_verified = int(fields["contract_verified"])
-    elif entry is not None and isinstance(entry.get("contract_verified"), bool):
-        contract_verified = int(entry["contract_verified"])
+    if isinstance(audit, dict) and "physics_verified" in audit and audit.get("physics_verified") is not None:
+        raw_pv = audit.get("physics_verified")
+        if isinstance(raw_pv, bool):
+            contract_verified = int(raw_pv)
+        elif type(raw_pv) is int and raw_pv in (0, 1):
+            contract_verified = raw_pv
+    elif "contract_verified" in fields and fields.get("contract_verified") is not None:
+        raw_cv = fields.get("contract_verified")
+        if isinstance(raw_cv, bool):
+            contract_verified = int(raw_cv)
+        elif type(raw_cv) is int and raw_cv in (0, 1):
+            contract_verified = raw_cv
+    elif entry is not None and entry.get("contract_verified") is not None:
+        raw_ecv = entry.get("contract_verified")
+        if isinstance(raw_ecv, bool):
+            contract_verified = int(raw_ecv)
+        elif type(raw_ecv) is int and raw_ecv in (0, 1):
+            contract_verified = raw_ecv
 
     # v3.4 seven-state consistency: never store contract_verified=1 when the
-    # audit reports incomplete evidence (partial measured_mask, missing band,
-    # OUT_OF_SCOPE, or evidence_complete=False). Downgrade to None (indeterminate),
-    # while preserving contract_verified=0 for explicit physics failures.
+    # audit reports incomplete or type-malformed evidence (partial measured_mask,
+    # missing band, OUT_OF_SCOPE, non-True evidence_complete, or malformed
+    # blocking_reasons). Downgrade to None (indeterminate), preserving 0 for
+    # explicit physics failures.
     if contract_verified == 1 and isinstance(audit, dict):
         from .contract_bridge import audit_has_incomplete_evidence
 

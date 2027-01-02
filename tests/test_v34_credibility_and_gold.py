@@ -412,9 +412,10 @@ def test_gold5_observation_dedup_in_spec_targets_and_priors(tmp_path: Path) -> N
         _make_rfpack_bundle(p2, _SAMPLE_S2P, template="rfpack_obs_tpl", extra_manifest={"created_at": "2026-12-29T00:00:00Z"})
         import_rfpack(st, p1)
         import_rfpack(st, p2)
-        rt = build_spec_targets(st, "rfpack_obs_tpl")
+        rt = build_spec_targets(st, "rfpack_obs_tpl", include_unverified=True)
         assert rt["n_artifacts"] == 2
         assert rt["n_independent_observations"] == 1
+        assert "unverified record included" in rt.get("warnings", [])
 
         # derive_prior_bounds also reports deduplicated counts.
         ps = build_prior_spec(st, "gold5_bpf")

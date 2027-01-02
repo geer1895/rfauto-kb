@@ -264,8 +264,15 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
     fc_raw = report_dict.get("forensics_clean")
     fc: bool | None = fc_raw if isinstance(fc_raw, bool) else None
 
+    has_results_key = "results" in report_dict
+    raw_results = report_dict.get("results")
+    empty_results = has_results_key and (
+        raw_results is None or (isinstance(raw_results, list) and len(raw_results) == 0)
+    )
+
     fallback_allowed = (
         not cred_present
+        and not empty_results
         and not overall_is_oos
         and not overall_is_hard
         and not overall_is_fail
@@ -287,6 +294,10 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
         # Never allow top-level physics_verified or forensics_clean to override
         # a present (including malformed or incomplete) credibility_states block.
         physics_verified: bool | None = cred_pv if isinstance(cred_pv, bool) else None
+    elif empty_results and not has_cred_dict:
+        # X-20: empty results without metadata.credibility_states is never high-cred verified.
+        physics_verified = None
+        _append_reason(blocking_reasons, "no_results")
     elif isinstance(top_pv, bool):
         physics_verified = top_pv
     elif fallback_allowed and fc is not None:
@@ -422,6 +433,7 @@ def resolve_contract_credibility(report_dict: Mapping[str, Any]) -> dict[str, An
     high_cred = (
         physics_verified is True
         and not blocking_reasons
+        and not (not cred_present and empty_results)
         and not cred_malformed
         and not malformed_results
         and not malformed_exit
@@ -649,16 +661,29 @@ def _is_incomplete_reason(reason: Any) -> bool:
     )
 
 
+def _is_strict_bool_or_bit(value: Any) -> bool:
+    return isinstance(value, bool) or (type(value) is int and value in (0, 1))
+
+
+def _is_strict_true_or_one(value: Any) -> bool:
+    return value is True or (type(value) is int and value == 1)
+
+
+def _is_strict_false_or_zero(value: Any) -> bool:
+    return value is False or (type(value) is int and value == 0)
+
+
 def audit_has_incomplete_evidence(audit: Mapping[str, Any]) -> bool:
-    """Return True when a ``contract_audit`` block explicitly reports incomplete evidence."""
-    ev = audit.get("evidence_complete")
-    if ev is False or (type(ev) is int and ev == 0):
+    """Return True when a ``contract_audit`` block explicitly reports incomplete or malformed evidence."""
+    if "evidence_complete" in audit and not _is_strict_true_or_one(audit.get("evidence_complete")):
         return True
     ov = str(audit.get("overall_status") or "").strip().upper()
     if ov == "OUT_OF_SCOPE":
         return True
-    br = audit.get("blocking_reasons")
-    if isinstance(br, (list, tuple, set)):
+    if "blocking_reasons" in audit and audit.get("blocking_reasons") is not None:
+        br = audit.get("blocking_reasons")
+        if not isinstance(br, (list, tuple, set)):
+            return True
         for item in br:
             if _is_incomplete_reason(item):
                 return True
@@ -668,10 +693,10 @@ def audit_has_incomplete_evidence(audit: Mapping[str, Any]) -> bool:
 def is_contract_verified(asset_or_fields: Mapping[str, Any]) -> bool | None:
     """Return True/False when a ``contract_audit`` verdict exists, else None.
 
-    Enforces v3.4 seven-state separation: an audit claiming
-    ``physics_verified=True`` alongside ``evidence_complete=False`` (or
-    ``OUT_OF_SCOPE`` / incomplete-evidence blocking reasons) is NEVER returned
-    as ``True`` — it returns ``None`` (indeterminate).
+    Enforces v3.4 seven-state separation and strict typing (X-19): an audit
+    claiming ``physics_verified=True`` alongside non-``True`` ``evidence_complete``
+    (including ``"0"``, ``0.0``, ``"false"``, ``None``), ``OUT_OF_SCOPE``, or
+    malformed/incomplete ``blocking_reasons`` is NEVER returned as ``True``.
     """
     fields = asset_or_fields.get("fields")
     source: Mapping[str, Any] = fields if isinstance(fields, Mapping) else asset_or_fields
@@ -682,12 +707,16 @@ def is_contract_verified(asset_or_fields: Mapping[str, Any]) -> bool | None:
             if verdict is True and audit_has_incomplete_evidence(audit):
                 return None
             return verdict
+        if type(verdict) is int and verdict in (0, 1):
+            if verdict == 1 and audit_has_incomplete_evidence(audit):
+                return None
+            return bool(verdict)
     raw = source.get("contract_verified")
     if isinstance(raw, bool):
         if raw is True and isinstance(audit, Mapping) and audit_has_incomplete_evidence(audit):
             return None
         return raw
-    if isinstance(raw, int) and raw in (0, 1):
+    if type(raw) is int and raw in (0, 1):
         if raw == 1 and isinstance(audit, Mapping) and audit_has_incomplete_evidence(audit):
             return None
         return bool(raw)
@@ -697,29 +726,45 @@ def is_contract_verified(asset_or_fields: Mapping[str, Any]) -> bool | None:
 def is_contract_untrusted_for_prior(asset_or_fields: Mapping[str, Any]) -> bool:
     """Return True when an asset must be excluded from trusted priors.
 
-    Blocks explicit ``physics_verified=False`` / ``contract_verified=False`` AND
-    incomplete-evidence records (``evidence_complete=False`` / SQLite ``0``,
-    ``OUT_OF_SCOPE``, partial ``measured_mask``, missing band, or ambiguous /
-    unestimated error bars). Genuine legacy records without ``contract_audit``
-    or ``evidence_complete=False`` remain allowed (returns ``False``).
+    Single unified N-6 gate enforcing strict typing (X-19) and D-14 fail-closed
+    handling for modern solver records:
+    - Blocks explicit ``physics_verified=False`` / ``contract_verified=False`` and
+      any malformed non-``{None, bool, int 0/1}`` verdict value.
+    - Blocks ``evidence_complete`` keys that are not strictly ``True`` (or SQLite ``1``).
+    - Blocks ``blocking_reasons`` keys that are neither ``None`` nor a list/tuple/set.
+    - Blocks ``fidelity_derived=True``/``1`` and records carrying ``accuracy_certificate``
+      or ``created_by`` whenever ``contract_verified`` is not verified ``True``.
+    - Genuine legacy records without ``contract_audit``, ``evidence_complete``,
+      ``accuracy_certificate``, or ``created_by`` remain allowed.
     """
     fields = asset_or_fields.get("fields")
     source: Mapping[str, Any] = fields if isinstance(fields, Mapping) else asset_or_fields
     if is_contract_verified(source) is False:
         return True
-    ev = source.get("evidence_complete")
-    if ev is False or (type(ev) is int and ev == 0):
+    if "evidence_complete" in source and not _is_strict_true_or_one(source.get("evidence_complete")):
         return True
-    cv = source.get("contract_verified")
-    if cv is False or (type(cv) is int and cv == 0):
-        return True
+    for key in ("contract_verified", "physics_verified"):
+        if key in source and source.get(key) is not None:
+            val = source.get(key)
+            if not _is_strict_bool_or_bit(val) or _is_strict_false_or_zero(val):
+                return True
     fd = source.get("fidelity_derived")
-    if (fd is True or (type(fd) is int and fd == 1)) and is_contract_verified(source) is not True:
+    if _is_strict_true_or_one(fd) and is_contract_verified(source) is not True:
+        return True
+    has_cert = isinstance(source.get("accuracy_certificate"), Mapping) and bool(source.get("accuracy_certificate"))
+    has_created_by = isinstance(source.get("created_by"), str) and bool(source.get("created_by").strip())
+    if (has_cert or has_created_by) and is_contract_verified(source) is not True:
         return True
     audit = source.get("contract_audit")
-    return isinstance(audit, Mapping) and (
-        audit.get("physics_verified") is False or audit_has_incomplete_evidence(audit)
-    )
+    if isinstance(audit, Mapping):
+        for key in ("physics_verified", "contract_verified"):
+            if key in audit and audit.get(key) is not None:
+                val = audit.get(key)
+                if not _is_strict_bool_or_bit(val) or _is_strict_false_or_zero(val):
+                    return True
+        if audit_has_incomplete_evidence(audit):
+            return True
+    return False
 
 
 def filter_verified_assets(
