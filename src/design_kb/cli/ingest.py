@@ -33,7 +33,21 @@ def _format_scan(report: dict[str, Any]) -> str:
         note += "  [write-protected during this scan]"
     if report["dry_run"]:
         tail = f"  would process {_n(report['would_process'])}  in {report['seconds']} s"
-    return head + tail + note
+    lines = [head + tail + note]
+    if report.get("interrupted"):
+        lines.append("  interrupted: checkpointed WAL cleanly; re-run dkb scan to resume.")
+    missing_extra = report.get("missing_extra_files") or {}
+    if int(missing_extra.get("count") or 0) > 0:
+        exts = ", ".join(
+            f".{ext} {cnt}" for ext, cnt in sorted((missing_extra.get("extensions") or {}).items())
+        )
+        extras_list = ",".join(missing_extra.get("extras") or [])
+        lines.append(
+            f"  note: {_n(int(missing_extra['count']))} file(s) stayed at L0 "
+            f"(missing extra [{extras_list}]: {exts}); "
+            f"install from checkout: {missing_extra.get('install_hint', '')}"
+        )
+    return "\n".join(lines)
 
 
 def register(app: typer.Typer, roots_app: typer.Typer) -> None:
@@ -66,9 +80,14 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
             except sqlite3.OperationalError:
                 pass
             cfg = session.config()
-            from ..connectors import default_registry
+            from ..connectors import default_registry, probe_extras
 
             registry = default_registry(cfg.connectors_disabled)
+            optional_extras = probe_extras()
+            warnings: list[str] = []
+            ocr_warn = optional_extras.get("ocr", {}).get("warning")
+            if ocr_warn:
+                warnings.append(ocr_warn)
             _print(
                 {
                     "design_kb": __version__,
@@ -77,6 +96,8 @@ def register(app: typer.Typer, roots_app: typer.Typer) -> None:
                     "fts5": fts5,
                     "library": str(cfg.home),
                     "config_exists": cfg.path.is_file(),
+                    "optional_extras": optional_extras,
+                    "warnings": warnings,
                     "connectors": [
                         {"id": plugin.id, "version": plugin.version, "extensions": list(plugin.extensions)}
                         for plugin in registry.all()

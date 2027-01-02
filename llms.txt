@@ -1,6 +1,6 @@
 # rfauto-kb (design-kb)
 
-> Local-first, read-only RF/EDA engineering knowledge base and prior store (Apache-2.0, **feature-complete `v0.15.1` maintenance mode**, 2 mandatory core deps, 41 built-in connectors, 6 `design_kb.analyzers` plugins, Schema `v17`, 9 feature flags, zero runtime downloads, GitHub-only distribution — no PyPI).
+> Local-first, read-only RF/EDA engineering knowledge base and prior store (Apache-2.0, **feature-complete `v0.16.0` maintenance mode**, 2 mandatory core deps, 41 built-in connectors, 6 `design_kb.analyzers` plugins, Schema `v17`, 9 feature flags, zero runtime downloads, GitHub-only distribution — no PyPI).
 
 ## Agent Entry Points
 - [AGENTS.md](AGENTS.md): Task-to-command table, exit codes (`0/1/2`), MCP profiles, family hooks, and repo rules.
@@ -23,7 +23,7 @@
 - `dkb --home <lib> status --json`
 - `dkb --home <lib> stats --by <field> [--include-nda] [--json]` (local CLI-only `--include-nda`; default JSON includes `nda_roots_excluded`)
 - `dkb --home <lib> search "isolation resistor" [--include-nda] --json`
-- `dkb --home <lib> prior wilkinson_power_divider --format schematic-seed --json` (and `dataset_export` / `find-design` / `pareto` / `rfauto` hook+gate+prior — unified 9-entrypoint `is_contract_untrusted_for_prior()` gate enforcing `N-6`: incomplete evidence / `evidence_complete=False` / SQLite `0` / `OUT_OF_SCOPE` / partial `measured_mask` / missing band / unestimated error bar downgrade to `contract_verified=None`, never `1`; explicit physics fail stays `0`)
+- `dkb --home <lib> prior wilkinson_power_divider --format schematic-seed --json` (and `dataset_export` / `family_exchange` / `find-design` / `pareto` / `rfauto` hook+gate+prior — unified `is_contract_untrusted_for_prior()` gate across 9 call sites in 7 modules / 8 functions enforcing `N-6`: incomplete evidence / `evidence_complete=False` / SQLite `0` / `OUT_OF_SCOPE` / partial `measured_mask` / missing band / unestimated error bar downgrade to `contract_verified=None`, never `1`; explicit physics fail stays `0`)
 - `dkb --home <lib> transfer-prior wilkinson_power_divider --band 5.7 5.9 --json`
 - `dkb --home <lib> import-rfpack bundle.rfpack.zip --json`
 - `dkb --home <lib> wave-search --f-min 2.3 --f-max 2.5 --s11-max -15 --min-coverage 0.8 [--scale-invariant] [--reactance-sign inductive|capacitive] --json` (or derived features: `dkb --home <lib> wave-search [--phase-imb-max DEG] [--rli-max DB] [--rlo-max DB] [--excess-il-max DB] [--iso-max DB] --json`)
@@ -39,5 +39,5 @@
 - `dkb --home <lib> serve --port 8766`
 
 ## Installation (GitHub-Only, No PyPI)
-- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.15.1
+- Wheel/sdist: https://github.com/geer1895/rfauto-kb/releases/tag/v0.16.0
 - Source: `git clone https://github.com/geer1895/rfauto-kb.git && cd rfauto-kb && pip install -e "."`

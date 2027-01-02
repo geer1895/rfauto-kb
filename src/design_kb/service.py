@@ -173,8 +173,10 @@ def library_coverage(
             raise ValueError(f"unknown root: {root}{hint}")
         per_ext = store.coverage(record["id"])["per_ext"]
 
+    from .connectors import install_hint_for_extras, missing_extras_for_ext, probe_extras
     from .formats import FAMILY_ORDER, family_of
 
+    extras_status = probe_extras()
     families: dict[str, dict[str, Any]] = {}
     for ext, stat in per_ext.items():
         family = family_of(ext)
@@ -183,14 +185,21 @@ def library_coverage(
         for key in ("by_level", "by_status"):
             for name, count in stat[key].items():
                 bucket[key][name] = bucket[key].get(name, 0) + count
-    waiting = sorted(
-        (
-            {"ext": ext or "(none)", "count": stat["count"]}
-            for ext, stat in per_ext.items()
-            if stat["max_level"] == 0 and stat["count"]
-        ),
-        key=lambda item: -item["count"],
-    )
+    missing_extra: list[dict[str, Any]] = []
+    waiting: list[dict[str, Any]] = []
+    needed_extras: set[str] = set()
+    for ext, stat in per_ext.items():
+        if stat["max_level"] != 0 or not stat["count"]:
+            continue
+        missing = missing_extras_for_ext(ext, extras_status)
+        label = ext or "(none)"
+        if missing:
+            needed_extras.update(missing)
+            missing_extra.append({"ext": label, "count": stat["count"], "extras": missing})
+        else:
+            waiting.append({"ext": label, "count": stat["count"]})
+    missing_extra.sort(key=lambda item: -item["count"])
+    waiting.sort(key=lambda item: -item["count"])
     order = (*FAMILY_ORDER, *(name for name in families if name not in FAMILY_ORDER))
     return {
         "families": {
@@ -201,6 +210,9 @@ def library_coverage(
             }
             for name in order if name in families
         },
+        "missing_extra": missing_extra[:50],
+        "missing_extra_total_exts": len(missing_extra),
+        "missing_extra_install_hint": install_hint_for_extras(needed_extras),
         "no_connector_yet": waiting[:50],
         "no_connector_total_exts": len(waiting),
         "per_extension": per_ext,

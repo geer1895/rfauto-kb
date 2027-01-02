@@ -1,6 +1,6 @@
 # `rfauto-kb`（`design-kb`）技术说明：把杂乱的本地射频工程整理成可搜索的离线资料库
 
-**版本：** `0.15.1` · **协议：** Apache-2.0 · **运行环境：** Python 3.11+（核心仅依赖 `typer` 和 `pyyaml`，单文件 SQLite WAL + FTS5） · **English:** [TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md)
+**版本：** `0.16.0` · **协议：** Apache-2.0 · **运行环境：** Python 3.11+（核心仅依赖 `typer` 和 `pyyaml`，单文件 SQLite WAL + FTS5） · **English:** [TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md)
 
 ## 这个工具解决什么问题
 
@@ -15,7 +15,7 @@
     <img alt="rfauto-kb 总体结构图" src="../assets/kb-architecture-zh-light.svg" width="100%" />
   </picture>
 </p>
-<p align="center"><em>图 1. <code>rfauto-kb</code>（v0.15.1）的整体结构：只读读取 41 类工程文件，存进单个本地 SQLite 数据库（Schema v17），挂载 6 个可扩展的 <code>design_kb.analyzers</code> 分析插件，再提供命令行检索、离线网页界面和按需展开的 MCP 工具（默认 7 个 / 完整 29 个）。</em></p>
+<p align="center"><em>图 1. <code>rfauto-kb</code>（v0.16.0）的整体结构：只读读取 41 类工程文件，存进单个本地 SQLite 数据库（Schema v17），挂载 6 个可扩展的 <code>design_kb.analyzers</code> 分析插件，再提供命令行检索、离线网页界面和按需展开的 MCP 工具（默认 7 个 / 完整 29 个）。</em></p>
 
 ---
 
@@ -90,7 +90,7 @@ flowchart LR
 - **PCB/CAM 文件解析**：单遍读取 `IPC-2581` XML 并提取受控阻抗规则；精确计算 Gerber `G02/G03` 圆弧外包框、孔径毫米宽度和填充区；提取 Excellon 钻孔直径、槽孔和盲埋/背钻层跨；免解压读取 ODB++ `matrix` 文件列表；同时支持校验过路径穿越和 SHA-256 的 `.rfpack.zip`（`v1.0`）求解包。
 - **MCP 工具按需展开**：默认只给 AI 助手开放 `7` 个最常用的工具（`compact` 模式），避免一下塞进几十个工具占满上下文；需要深入操作时，再通过 `--profile full` 启用全部 `29` 个工具。
 - **不同时间记下的参数冲突检测**：按（指标名、单位）分开比对，避免把“回波损耗 dB”和“插损 dB”误报成自相矛盾。
-- **可信度与 `N-6` 证据不全降级门禁**：`contract_bridge.py` 在遇到证据不全记录（`evidence_complete=False` 含 SQLite `0`、`OUT_OF_SCOPE`、部分 `measured_mask`、缺频带或模糊/未估计误差条）时将 `contract_verified` 降级为 `None`（严禁写为 `1`），显式物理失败保持为 `0`。全部 9 个先验/导出/检索/Pareto/插件入口统一复用 `is_contract_untrusted_for_prior()`，防止未完备或 NDA 数据泄漏进先验、数据集或排序。
+- **可信度与 `N-6` 证据不全降级门禁**：`contract_bridge.py` 在遇到证据不全记录（`evidence_complete=False` 含 SQLite `0`、`OUT_OF_SCOPE`、部分 `measured_mask`、缺频带或模糊/未估计误差条）时将 `contract_verified` 降级为 `None`（严禁写为 `1`），显式物理失败保持为 `0`。全部 9 个调用点（7 个模块 / 8 个函数：`dataset_export`、`family_exchange`、`finder`、`pareto`、`plugins/rfauto`、`priors`、`service`）统一复用 `is_contract_untrusted_for_prior()`，防止未完备或 NDA 数据泄漏进先验、数据集或排序。
 
 ---
 
@@ -153,7 +153,7 @@ flowchart TD
 
 ## 7. 当前状态、客观边界与延伸阅读
 
-- **项目状态（`v0.15.1` 功能完备封板，维护模式）**：作为本地只读的射频工程资料库，日常检索、波形对比、制造文件整理、`design_kb.analyzers` 分析插件和故障闭环保密隔离都已经去伪存真且稳定。后续基本不再加新功能，只做 Bug 修复与兼容性维护。
+- **项目状态（`v0.16.0` 功能完备封板，维护模式）**：作为本地只读的射频工程资料库，日常检索、波形对比、制造文件整理、`design_kb.analyzers` 分析插件和故障闭环保密隔离都已经去伪存真且稳定。后续基本不再加新功能，只做 Bug 修复与兼容性维护。
 - **客观边界**：纯规则 PDF 解析（`pdfplumber` + 细横线和图题锚定）适合规整的原生矢量表格，碰到扫描件、截图表格或复杂多层合并单元格会力不从心；有重度文献表格抽取需求时，直接启用仓内预留的可选 `docling` 后端即可。
 - **不代替仿真器，也不下健康判决**：`rfauto-kb` 不算电磁场，也不判 S 参数合不合格（`hygiene-audit` 明确标 `is_health_verdict=False`）；物理无源/互易检查请交给 `rfauto-contract`。
 - **零默认外联**：不上传云端、不自动下载模型权重、不反向 `import rfauto`；作为插件被挂载时只以 `?mode=ro` 只读打开数据库。

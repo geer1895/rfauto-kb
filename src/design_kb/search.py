@@ -1689,6 +1689,17 @@ def run_stats(store: Store, query: SearchQuery, by: str) -> list[dict[str, Any]]
             f"FROM assets a {covered} WHERE {sql.where} GROUP BY value ORDER BY n DESC, value",
             (*sql.terms, *sql.params),
         ).fetchall()
+    elif col == "template":
+        rows = store.conn.execute(
+            f"{sql.with_clause()}SELECT COALESCE("
+            "NULLIF(TRIM(json_extract(a.fields_json, '$.template')), ''), "
+            "NULLIF(TRIM(json_extract(a.fields_json, '$.template_family')), ''), "
+            "NULLIF(TRIM(df.template), '')"
+            ") AS value, COUNT(*) AS n "
+            f"FROM assets a LEFT JOIN design_facets df ON df.asset_id = a.asset_id {covered} "
+            f"WHERE {sql.where} GROUP BY value ORDER BY n DESC, value",
+            (*sql.terms, *sql.params),
+        ).fetchall()
     else:
         rows = store.conn.execute(
             f"{sql.with_clause()}SELECT json_extract(a.fields_json, ?) AS value, COUNT(*) AS n "

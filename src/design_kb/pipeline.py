@@ -19,7 +19,9 @@ import hashlib
 import json
 import logging
 import os
+import signal
 import sqlite3
+import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -243,6 +245,7 @@ class ScanReport:
     forgotten: int = 0  # records dropped because an exclusion rule now covers them
     would_process: int = 0
     guarded: bool = False  # the process was made unable to write into the root
+    interrupted: bool = False  # stopped gracefully on SIGINT/SIGTERM with WAL checkpointed
     assets_written: int = 0
     edges_written: int = 0  # relations derived for the assets written (some more than once)
     bytes_hashed: int = 0
@@ -250,10 +253,29 @@ class ScanReport:
     errors: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        from .connectors import install_hint_for_extras, missing_extras_for_ext, probe_extras
+
         data = {key: value for key, value in self.__dict__.items() if key != "per_ext"}
         data["per_ext"] = {
             ext: {"count": stat.count, "max_level": stat.max_level, "by_status": stat.by_status}
             for ext, stat in sorted(self.per_ext.items())
+        }
+        extras_status = probe_extras()
+        miss_exts: dict[str, int] = {}
+        miss_extras: set[str] = set()
+        miss_count = 0
+        for ext, stat in self.per_ext.items():
+            if stat.max_level == 0 and stat.count > 0:
+                needed = missing_extras_for_ext(ext, extras_status)
+                if needed:
+                    miss_count += stat.count
+                    miss_exts[ext] = stat.count
+                    miss_extras.update(needed)
+        data["missing_extra_files"] = {
+            "count": miss_count,
+            "extras": sorted(miss_extras),
+            "extensions": dict(sorted(miss_exts.items())),
+            "install_hint": install_hint_for_extras(miss_extras),
         }
         data["seconds"] = round((self.finished or time.time()) - self.started, 2)
         return data
@@ -320,6 +342,25 @@ class Ingestor:
         self._commits = 0
         self._claims = {}
         self._graph_ids, self._graph_linked, self._graph_hubs = [], set(), False
+        stop_event = threading.Event()
+        prev_handlers: dict[int, Any] = {}
+        sig_count = 0
+        if threading.current_thread() is threading.main_thread():
+            def _handle_stop(signum: int, _frame: Any) -> None:
+                nonlocal sig_count
+                sig_count += 1
+                stop_event.set()
+                if sig_count >= 2:
+                    raise KeyboardInterrupt
+
+            for sig in (signal.SIGINT, getattr(signal, "SIGTERM", None)):
+                if sig is None:
+                    continue
+                try:
+                    prev_handlers[sig] = signal.getsignal(sig)
+                    signal.signal(sig, _handle_stop)
+                except (ValueError, OSError):
+                    pass
         try:
             walk = iter_dir(
                 root_path, list(root.exclude), set(self.settings.exclude_dirs),
@@ -327,6 +368,10 @@ class Ingestor:
             )
             if not use_parallel:
                 for path, rel, siblings in walk:
+                    if stop_event.is_set():
+                        report.complete = False
+                        report.interrupted = True
+                        break
                     try:
                         self._process(root, root_path, path, rel, None, 0, siblings, report, seen,
                                       dry_run, force)
@@ -334,14 +379,26 @@ class Ingestor:
                         report.failed += 1
                         self._note(report, rel, "failed", 0)
                         self._error(report, rel, f"{type(exc).__name__}: {exc}")
+                    if stop_event.is_set():
+                        report.complete = False
+                        report.interrupted = True
+                        break
                     if limit is not None and (
                         report.ok + report.empty + report.failed + report.degraded + report.too_large
                     ) >= limit:
                         report.complete = False
                         break
             else:
-                self._scan_parallel(root, root_path, walk, max_workers, limit, force, report, seen)
+                self._scan_parallel(
+                    root, root_path, walk, max_workers, limit, force, report, seen,
+                    stop_event=stop_event,
+                )
         finally:
+            for sig, prev in prev_handlers.items():
+                try:
+                    signal.signal(sig, prev)
+                except (ValueError, OSError):
+                    pass
             if not dry_run:
                 self._index_graph(report)  # the last, partial batch: with its assets, in one transaction
             self.store.commit()
@@ -508,11 +565,17 @@ class Ingestor:
         force: bool,
         report: ScanReport,
         seen: set[str],
+        stop_event: threading.Event | None = None,
     ) -> None:
         """Walk in deterministic order, parallelizing independent read/hash/extract work."""
         max_pending = max(max_workers * 4, int(self.settings.batch_size))
         pending: list[tuple[FileRecord, Any, Connector, str, Future[dict[str, Any]]]] = []
         stop = False
+
+        def _cancel_pending() -> None:
+            for _r, _e, _c, _s, rem in pending:
+                rem.cancel()
+            pending.clear()
 
         def drain_one() -> bool:
             nonlocal stop
@@ -524,13 +587,16 @@ class Ingestor:
                 report.failed += 1
                 self._note(report, record.rel_path, "failed", 0)
                 self._error(report, record.rel_path, f"{type(exc).__name__}: {exc}")
+            if stop_event is not None and stop_event.is_set():
+                report.complete = False
+                report.interrupted = True
+                stop = True
+                _cancel_pending()
+                return True
             if limit is not None and self._processed_count(report) >= limit:
                 report.complete = False
                 stop = True
-                # Cancel any remaining queued work and drain futures cleanly.
-                for _r, _e, _c, _s, rem in pending:
-                    rem.cancel()
-                pending.clear()
+                _cancel_pending()
                 return True
             return False
 
@@ -542,6 +608,12 @@ class Ingestor:
 
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             for path, rel, siblings in walk:
+                if stop_event is not None and stop_event.is_set():
+                    report.complete = False
+                    report.interrupted = True
+                    stop = True
+                    _cancel_pending()
+                    break
                 if stop:
                     break
                 try:

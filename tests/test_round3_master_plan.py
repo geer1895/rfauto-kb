@@ -409,7 +409,7 @@ def test_store_v17_migration_drops_episode_ghost_tables(tmp_path: Path) -> None:
 
 # ------------------------------------------------------------ Item 1 & 5: Rescue & Prune
 def test_eval_rescue_and_cam_map_elites_federation_budget_mineru(tmp_path: Path) -> None:
-    assert __version__ == "0.15.1"
+    assert __version__ == "0.16.0"
     assert not hasattr(IngestSettings, "digitize_pdf_figures")
     assert "digitize_pdf_figures" not in PdfConnector.settings
 

@@ -1,6 +1,6 @@
 # `rfauto-kb` (`design-kb`) Technical Guide: Turning Messy RF Project Folders into a Private Offline Library
 
-**Version:** `0.15.1` · **License:** Apache-2.0 · **Stack:** Python 3.11+ (core deps: `typer` and `pyyaml` only; single-file SQLite WAL + FTS5) · **简体中文:** [TECHNICAL_OVERVIEW_zh.md](TECHNICAL_OVERVIEW_zh.md)
+**Version:** `0.16.0` · **License:** Apache-2.0 · **Stack:** Python 3.11+ (core deps: `typer` and `pyyaml` only; single-file SQLite WAL + FTS5) · **简体中文:** [TECHNICAL_OVERVIEW_zh.md](TECHNICAL_OVERVIEW_zh.md)
 
 ## What This Tool Solves
 
@@ -15,7 +15,7 @@ It keeps core dependencies strictly to `typer` and `pyyaml` (`51` top-level `*.p
     <img alt="rfauto-kb overall architecture" src="../assets/kb-architecture-light.svg" width="100%" />
   </picture>
 </p>
-<p align="center"><em>Fig. 1. Overall layout of <code>rfauto-kb</code> (v0.15.1): read-only parsers handle 41 engineering formats, store results in one local SQLite file (Schema v17), expose 6 pluggable <code>design_kb.analyzers</code> modules, and serve the CLI, offline web UI, and progressive MCP tools (7 compact / 29 full).</em></p>
+<p align="center"><em>Fig. 1. Overall layout of <code>rfauto-kb</code> (v0.16.0): read-only parsers handle 41 engineering formats, store results in one local SQLite file (Schema v17), expose 6 pluggable <code>design_kb.analyzers</code> modules, and serve the CLI, offline web UI, and progressive MCP tools (7 compact / 29 full).</em></p>
 
 ---
 
@@ -90,7 +90,7 @@ flowchart LR
 - **PCB/CAM support**: single-pass `IPC-2581` XML parsing with controlled-impedance rules; exact Gerber `G02/G03` arc extents, aperture widths in mm, and fill-region counts; Excellon drill diameters, routed slots, and blind/backdrill spans; in-memory ODB++ `matrix` listing; and SHA-256 / path-traversal-checked `.rfpack.zip` (`v1.0`) bundles.
 - **Progressive MCP tools**: starts in `compact` mode with just `7` common tools so AI agents do not waste prompt budget on 29 schemas at once; pass `--profile full` to expose all `29` tools.
 - **Conflict detection without cross-unit noise**: buckets comparisons by `(metric_tag, unit)` so return loss in dB and insertion loss in dB are never falsely reported as conflicting.
-- **Credibility & `N-6` incomplete-evidence gating**: `contract_bridge.py` downgrades incomplete evidence (`evidence_complete=False` incl. SQLite `0`, `OUT_OF_SCOPE`, partial `measured_mask`, missing band, or ambiguous/unestimated error bars) to `contract_verified=None` (never `1`), while explicit physics failures stay `0`. All 9 prior/export/finder/pareto/plugin entrypoints share `is_contract_untrusted_for_prior()` so incomplete or NDA rows cannot leak into priors, datasets, or rankings.
+- **Credibility & `N-6` incomplete-evidence gating**: `contract_bridge.py` downgrades incomplete evidence (`evidence_complete=False` incl. SQLite `0`, `OUT_OF_SCOPE`, partial `measured_mask`, missing band, or ambiguous/unestimated error bars) to `contract_verified=None` (never `1`), while explicit physics failures stay `0`. All 9 AST call sites across 7 modules / 8 functions (`dataset_export`, `family_exchange`, `finder`, `pareto`, `plugins/rfauto`, `priors`, `service`) share `is_contract_untrusted_for_prior()` so incomplete or NDA rows cannot leak into priors, datasets, or rankings.
 
 ---
 
@@ -153,7 +153,7 @@ When an archive contains an exact duplicate of an already-indexed standalone fil
 
 ## 7. Current Status, Honest Limits & Further Reading
 
-- **Status — Feature-Complete (`v0.15.1`, Maintenance Mode)**: day-to-day offline search, curve matching, fabrication file indexing, pluggable `design_kb.analyzers` memory analyzers, and fail-closed NDA isolation are mature, de-hyped, and stable. No further major features are planned; future updates will cover bug fixes and format compatibility.
+- **Status — Feature-Complete (`v0.16.0`, Maintenance Mode)**: day-to-day offline search, curve matching, fabrication file indexing, pluggable `design_kb.analyzers` memory analyzers, and fail-closed NDA isolation are mature, de-hyped, and stable. No further major features are planned; future updates will cover bug fixes and format compatibility.
 - **Honest PDF limit**: pure rule-based PDF parsing (`pdfplumber` + thin-line/caption heuristics) works well on clean native vector tables, but does not reliably parse scanned PDFs, screenshots, or complex merged cells. For heavy scanned literature tables, enable the optional `docling` backend already wired into the repo.
 - **Not a simulator or physics judge**: `rfauto-kb` never solves EM fields and never issues pass/fail physics verdicts (`is_health_verdict=False` on `hygiene-audit`). Use `rfauto-contract` for passivity, reciprocity, and spec checks.
 - **Offline by default**: no cloud uploads, no runtime weight downloads, no reverse `import rfauto`, and read-only `?mode=ro` mounting when used as a plugin.

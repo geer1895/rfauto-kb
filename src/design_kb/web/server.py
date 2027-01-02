@@ -1,4 +1,4 @@
-"""Read-only local loopback HTTP server for the Loop Bench 0.15.1 web workbench."""
+"""Read-only local loopback HTTP server for the Loop Bench 0.16.0 web workbench."""
 
 from __future__ import annotations
 
@@ -1190,6 +1190,13 @@ def build_app(
             path = parsed.path
             qs = parse_qs(parsed.query)
 
+            if path == "/favicon.ico":
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                return
+
             if path in ("/", "/index.html"):
                 self._serve_static("index.html")
                 return
@@ -1223,8 +1230,8 @@ def build_app(
                 is_empty = int(data.get("assets") or 0) == 0
                 data["demo_fallback"] = False
                 data["empty"] = is_empty
-                data["ui_version"] = "0.15.1"
-                data["workbench"] = "Loop Bench 0.15.1"
+                data["ui_version"] = "0.16.0"
+                data["workbench"] = "Loop Bench 0.16.0"
                 data["models"] = {
                     "vector_encoder": config.models.vector_encoder,
                     "reranker": config.models.reranker,

@@ -3,14 +3,14 @@ name: rfauto-kb
 description: Offline RF/EDA engineering knowledge base (`design-kb` / `dkb`). Use to index local simulation runs and documents read-only, retrieve cited design precedents, search S-parameter waveforms, inspect convergence/Pareto/priors, and verify citations over CLI or MCP.
 ---
 
-# `rfauto-kb` (`design-kb`) Agent Skill (v0.15.1)
+# `rfauto-kb` (`design-kb`) Agent Skill (v0.16.0)
 
 ## Core Rules
 
 1. **GitHub-only install (no PyPI)**: install from a GitHub source checkout (`pip install -e .`) or Release wheel/sdist, never from PyPI (2 core runtime deps: `typer>=0.12`, `pyyaml>=6.0`).
 2. **Always quote provenance**: cite `asset_id` and source `root:rel_path`. Verify quotes with `dkb_verify_citations` before concluding.
 3. **Never fabricate physics**: treat `derived=True` / `not_a_solver_result=True` outputs as empirical hints to verify with a solver.
-4. **Fail-closed NDA isolation & `N-6` credibility gating**: all 29 MCP tools, all 6 `design_kb.analyzers` plugins, all MCP resources, citations verification, `library_coverage`, `dkb_scan`, `/api/antenna-patterns`, `/api/perf-stats`, `RfAutoKbHook._handle_pre_solve`, graph walks, exports, priors, Pareto, diagnose, and convergence strictly exclude NDA roots. All 9 prior/export/finder/pareto/plugin entrypoints share `is_contract_untrusted_for_prior()`: incomplete evidence (`evidence_complete=False` / SQLite `0`, `OUT_OF_SCOPE`, partial `measured_mask`, missing band, ambiguous/unestimated error bar) downgrades `contract_verified` to `None` (never `1`) and is blocked; explicit physics fail stays `0`.
+4. **Fail-closed NDA isolation & `N-6` credibility gating**: all 29 MCP tools, all 6 `design_kb.analyzers` plugins, all MCP resources, citations verification, `library_coverage`, `dkb_scan`, `/api/antenna-patterns`, `/api/perf-stats`, `RfAutoKbHook._handle_pre_solve`, graph walks, exports, priors, Pareto, diagnose, and convergence strictly exclude NDA roots. All 9 AST call sites across 7 modules / 8 functions share `is_contract_untrusted_for_prior()`: incomplete evidence (`evidence_complete=False` / SQLite `0`, `OUT_OF_SCOPE`, partial `measured_mask`, missing band, ambiguous/unestimated error bar) downgrades `contract_verified` to `None` (never `1`) and is blocked; explicit physics fail stays `0`.
 5. **Search before reading expensive files**: locate `.aedt` files via search first, then call `dkb_read_file` / `dkb read` for that single file (static L1 by default; PyAEDT L2 requires `ansys_read=true` plus `ansys_agent_read=true` or `--allow-aedt`).
 
 ## MCP Surface (Exact Parity: 29 Full / 7 Compact)
@@ -67,4 +67,4 @@ Always place `--home <library_dir>` **before** the subcommand:
 - `dkb --home <lib> features list` (9 built-in flags)
 - `dkb --home <lib> analyze list --json` / `dkb --home <lib> analyze run <id> --json` (6 built-in `design_kb.analyzers` plugins; `failure_radar` enforces seven-state separation, `band_ghz` filtering, zero-coupling `band_hz -> df.band`, and `182–242×` caching as an **`advisory_only`** aid — not an automatic optimizer penalty)
 - `dkb --home <lib> mcp` (compact 7-tool surface; `--profile full` for all 29 tools)
-- `dkb --home <lib> serve --port 8766` (Loop Bench 0.15.1 web UI; Schema v17; WAL + RWLock)
+- `dkb --home <lib> serve --port 8766` (Loop Bench 0.16.0 web UI; Schema v17; WAL + RWLock)

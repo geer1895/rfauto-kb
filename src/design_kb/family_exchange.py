@@ -985,7 +985,13 @@ def run_hygiene_audit(
     missing_or_corrupt: list[dict[str, Any]] = []
     convergence_failures: list[dict[str, Any]] = []
     poison_samples: list[dict[str, Any]] = []
+    physics_audit_errors: list[dict[str, Any]] = []
     quarantined_ids: list[str] = []
+
+    def _is_exempt_non_poison(verdict_dict: Mapping[str, Any], status_up: str) -> bool:
+        if status_up == "OUT_OF_SCOPE":
+            return True
+        return status_up == "WARN" and verdict_dict.get("detected_active") is True
 
     file_rows = store.conn.execute(
         "SELECT file_id, rel_path, status, error FROM files WHERE status IN ('missing', 'failed') LIMIT ?",
@@ -1031,12 +1037,14 @@ def run_hygiene_audit(
                 }
             )
         audit = fields.get("contract_audit") if isinstance(fields.get("contract_audit"), Mapping) else {}
-        if audit.get("physics_verified") is False:
+        audit_status = str(audit.get("overall_status") or "").strip().upper()
+        if audit.get("physics_verified") is False and not _is_exempt_non_poison(audit, audit_status):
             poison_samples.append(
                 {
                     "asset_id": aid,
                     "title": row["title"],
                     "source": "stored_audit",
+                    "overall_status": audit_status or None,
                     "failed_checks": list(audit.get("failed_checks") or []),
                     "root_causes": list(audit.get("root_causes") or []),
                 }
@@ -1063,13 +1071,41 @@ def run_hygiene_audit(
                 ts_path = _resolve_asset_touchstone(store, asset)
                 if ts_path is None:
                     continue
-                verdict = audit_touchstone(ts_path, allow_cli_fallback=True, contract_exe=contract_exe)
-                if verdict.get("physics_verified") is False:
+                fields_a = asset.get("fields") if isinstance(asset.get("fields"), Mapping) else {}
+                tier = str(fields_a.get("fidelity_tier") or "").strip().lower()
+                if tier == "vna_measurement":
+                    origin = "vna_measurement"
+                elif tier in ("em_3d", "em_simulation"):
+                    origin = "em_simulation"
+                else:
+                    origin = "auto"
+                verdict = audit_touchstone(
+                    ts_path,
+                    origin=origin,
+                    allow_cli_fallback=True,
+                    contract_exe=contract_exe,
+                )
+                verdict_source = str(verdict.get("source") or "")
+                if verdict_source.endswith(("_error", "_empty", "_bad_json")):
+                    physics_audit_errors.append(
+                        {
+                            "asset_id": aid,
+                            "title": row["title"],
+                            "source": verdict_source,
+                            "origin": origin,
+                            "reason": verdict.get("reason"),
+                        }
+                    )
+                    continue
+                verdict_status = str(verdict.get("overall_status") or "").strip().upper()
+                if verdict.get("physics_verified") is False and not _is_exempt_non_poison(verdict, verdict_status):
                     poison_samples.append(
                         {
                             "asset_id": aid,
                             "title": row["title"],
                             "source": "rfauto_contract",
+                            "origin": origin,
+                            "overall_status": verdict_status or None,
                             "failed_checks": list(verdict.get("failed_checks") or []),
                             "root_causes": list(verdict.get("root_causes") or []),
                         }
@@ -1130,6 +1166,7 @@ def run_hygiene_audit(
         "convergence_failures": convergence_failures,
         "coverage_gaps": coverage_gaps,
         "poison_samples": poison_samples,
+        "physics_audit_errors": physics_audit_errors,
         "quarantined_asset_ids": quarantined_ids,
         "source_files_deleted": False,
     }

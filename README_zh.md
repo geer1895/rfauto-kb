@@ -7,13 +7,14 @@
 </p>
 
 <h1 align="center">rfauto-kb (<code>design-kb</code>)</h1>
+<p align="center"><sub>仓库：<code>rfauto-kb</code> · 包名：<code>design-kb</code> · 导入：<code>design_kb</code> · CLI：<code>dkb</code></sub></p>
 
 <p align="center">
   <img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-0D9488?style=flat-square" />
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="状态: 功能完备封板 v0.15.1" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.15.1)-0D9488?style=flat-square" />
+  <img alt="状态: 功能完备封板 v0.16.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.16.0)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +23,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-> **项目状态 — 功能完备封板（`v0.15.1`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite WAL + FTS5 索引（Schema `v17`）、`6` 个可扩展的 `design_kb.analyzers` 射频工程记忆分析插件、中英同义词混合搜索、按 S 参数曲线找相似设计、故障闭环保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `29` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
+> **项目状态 — 功能完备封板（`v0.16.0`，维护模式）：** 核心功能已经开发完毕并在真实的杂乱工程目录上跑通验证——包括 `41` 类免许可只读解析器、单文件 SQLite WAL + FTS5 索引（Schema `v17`）、`6` 个可扩展的 `design_kb.analyzers` 射频工程记忆分析插件、中英同义词混合搜索、按 S 参数曲线找相似设计、故障闭环保密（NDA）目录隔离、`dkb scan --fast` 极速扫描、PCB 制造文件支持（`IPC-2581` / `Gerber` / `Excellon` / `ODB++`）以及按需展开的 MCP 工具（默认 `7` 个 / 完整 `29` 个）。后续基本不再加新功能，只修 Bug 和兼容新格式；如果经常要解析扫描件或截图表格 PDF，可直接启用仓里预留的可选 `docling` 后端。可以先看 [中文图文技术指南](docs/TECHNICAL_OVERVIEW_zh.md)、[英文技术指南](docs/TECHNICAL_OVERVIEW.md)、[架构说明](docs/architecture.md)、[检索说明](docs/search.md) 或 [隐私边界](docs/privacy.md)。
 
 ## 30 秒看懂：它是干什么的？
 
@@ -93,7 +94,7 @@
 
 ```bash
 # 方式 A：直接安装从 GitHub Release 下载的 wheel 包（离线开箱即用）
-pip install design_kb-0.15.1-py3-none-any.whl
+pip install design_kb-0.16.0-py3-none-any.whl
 
 # 方式 B：解压 GitHub 源码压缩包（ZIP/tar.gz）后直接安装
 pip install .                          # 或：pip install ".[mcp]" / ".[docs,ocr]"
@@ -128,13 +129,12 @@ dkb --home my-lib scan --fast
 
 > 记得始终把 `--home <library_dir>` 写在子命令**前面**。
 
-## `v0.15.1` 重点更新
+## `v0.16.0` 重点更新
 
-- **保密（NDA）路径隔离加固（`design_kb.nda`）**：抽取统一的路径规范化函数（`reject_file_uri`、`resolve_clean_path`、`normalize_fs_path`、`is_path_under`），封堵 Windows 扩展路径（`\\?\`、`//?/`、`\\?\UNC\`、`\\.\`）及 `file://` 对 `plot_digitizer` 与 MCP 根路径校验的绕过，并跳过空根目录。
-- **有界 SVG 解析与严格有限数值校验**：将 SVG 递归遍历替换为带上限的显式栈（`depth<=128`、`nodes<=100k`、`bytes<=16 MiB`），检测内联 SVG 前剥离前导 UTF-8 BOM；在 6 个分析插件、Touchstone 导出与 `cli/analyze.py`（`allow_nan=False`）中统一执行 `math.isfinite` 与禁 `bool` 校验。
-- **一致性与边界修复**：统一 `datasheet_compare` 的 `tradeoff_matrix` 与去重后的 `matrix` 主值；钳制 `worked_case` 负切片（`max_examples < 0`）；修复 `dimensionless` 极端输入溢出与非法 `target_h_mm`/`target_w_mm` 静默忽略；在 `allow_fake=False` 下排除 `solver == 'fake'`。
-- **`design_kb.analyzers` 插件槽（`v0.15.0`）**：内置 6 个 NDA 隔离、零表结构变更的射频工程记忆分析插件（`datasheet_compare`、`dimensionless`、`failure_radar`、`fidelity_bias`、`plot_digitizer`、`worked_case`），支持 `dkb analyze` 与 MCP `dkb_analyze`。
-- **实测加固（`C-9` / `C-3` / `N-6` / `failure_radar` / 干净 venv `typer`）**：内容哈希冲突时保留规范标题并严禁 NDA 元数据混入公开记录；移除短 `.s2p` 文件头误聚类并修复 `stats --by kind` 直列分组（默认 JSON 返回 `nda_roots_excluded`）；落实 `N-6` 证据不全降级（`evidence_complete=False` / SQLite `0` / `OUT_OF_SCOPE` / 部分 `measured_mask` / 缺频带 / 未估计误差条一律降为 `contract_verified=None`，严禁置 `1`；显式物理失败保持 `0`），并在先验、`dataset_export`、`finder`、`pareto` 与 `rfauto` hook/gate/prior 全部 9 个入口统一复用 `is_contract_untrusted_for_prior()`；`560` 资产合成语料上实现 `100%`（`100/100`）族召回并剪除中文泛化单字；`failure_radar` 落实七态分离（跳过 `OUT_OF_SCOPE` / `spec_satisfied=False`，保留确认 `FAIL` 为 `physical_spec`）、进程内构建缓存提速 `182–242×`（查询延迟 `116.4 → 7.0–8.8 ms`）、无耦合解析 `contract_report.json` `band_hz -> design_facets.band`（明确标为 **`advisory_only` 建议项**，不自动作为优化惩罚——Mission C v5b 真实 5D EM 对照：`B=12 C vs A 14W/1T/3L, +1.73 dB, p=0.000214`，`C vs C0 +0.37 dB, p=0.414`；`B=20 C vs C0 +0.33 dB, p=0.129`）；并移除 `cli/analyze.py` 对 `click` 的隐式导入以兼容干净 `typer 0.29+` 环境。
+- **首跑体验与缺失扩展提示（`scan` / `doctor` / `coverage` / `demo`）**：在 `design_kb.connectors` 中统一探测可选依赖（`docs`/`ocr`/`mcp`/`data`/`vectors`/`ann`/`gds`/`docling`/`ansys`），给出仅 GitHub 分发的安装命令；在 Python 3.13+ 明确告警 `rapidocr-onnxruntime` 上游限制（`python_version<'3.13'`）；`dkb coverage` 区分 `missing_extra`（缺可选依赖）与 `no_connector_yet`（无连接器）；`dkb demo` 明确说明跳过用例原因；在 `README*` 与 `dkb --help` 顶部说清四名对应关系（`rfauto-kb` / `design-kb` / `design_kb` / `dkb`）。
+- **检索去噪与运行健壮性**：从 `catalog`/`ads`/`cad`/`images`/`ipc2581` 主 FTS 文本中移除邻近文件名 `*rec.siblings`（保留 `fields["siblings"]` 元数据），避免损坏或无关文件借邻居文件名获得 `1.0` 覆盖率；`dkb serve` 对 `/favicon.ico` 返回 `204 No Content`；`pipeline.py::Ingestor.scan` 新增 `SIGINT`/`SIGTERM` 优雅停止并执行 `PRAGMA wal_checkpoint(TRUNCATE)` 后恢复原信号处理器；同步 `docs/mcp.md` 全部 `29` 个完整 / `7` 个精简 MCP 工具。
+- **继承自 `v0.15.1` 后的加固（`17b7a5c` / `3c0bd95` / `710c54d`）**：统一 `_OFFICE_XML_LOCK` 与 DOCX/PPTX/XLSX 单形状/部件/表级故障隔离、`.jp2`/`.j2k` 与 `80 MP` 图像头上限、`hygiene-audit` 按 `asset_id ASC` 确定性分页、零表结构变更 `exact_file_duplicates`（默认排除 `nda=1`）、派生 `solver`/`fidelity_tier`（`contract_verified=None`），以及 `N-6` `is_contract_untrusted_for_prior()` 覆盖全部 **9 个调用点（7 个模块 / 8 个函数）**。
+- **此前 `v0.15.1` 安全加固**：统一 `design_kb.nda` 规范化函数封堵 Windows 扩展路径（`\\?\`、`//?/`、`\\?\UNC\`、`\\.\`）与 `file://` 绕过、有界显式栈 SVG 遍历、6 个分析插件严格有限数值与禁 `bool` 校验、`allow_fake=False` 过滤 `solver == 'fake'` 及兼容干净 `typer 0.29+`。
 - **精简架构演进（`v0.11.0` – `v0.14.1`）**：SQLite Schema 升级至 `v17`（清理 14 张历史幽灵表），收敛至 `49` 个顶层非下划线核心模块与 `compact 7 / full 29` MCP 工具；新增多端口功分器/耦合器端口角色识别（`detect_port_roles` / `align_port_channels`）、GB18030 Touchstone 回退与 `.cti`/`.mdf` 抽取。
 
 <details>
@@ -211,4 +211,4 @@ retrieval_xray = false
 
 ## 更新日志
 
-更新日志：本次更新了 `design_kb.nda` 共享路径规范化函数与 6 个分析插件的严格数值/导出校验（封堵 Windows `\\?\`、`//?/`、`\\?\UNC\`、`\\.\` 与 `file://` NDA 读写绕过并跳过空根目录），优化了 SVG 解析器（改用带深度/节点/字节上限的显式栈以消除 `RecursionError`，剥离 UTF-8 BOM 并校验有限数值与畸形路径），以及对于 `datasheet_compare` 的 `tradeoff_matrix` 主值一致性、`worked_case` 负切片、`dimensionless` 极端值域/溢出与 `target_h_mm`/`target_w_mm` 报错、`allow_fake=False` 下 `solver != 'fake'` 过滤和 `cli/analyze.py` 严格 JSON（`allow_nan=False`）实现了更改，同时同步了 `README` Quickstart 命令、9 项内置开关清单与 `v0.15.1` 架构图。目前版本 v0.15.1。
+更新日志：`v0.16.0` 新增共享可选依赖探测（统一接入 `doctor`/`coverage`/`scan`/`demo` 并提示 Python 3.13+ OCR 限制）、从主 FTS 文本移除邻近文件名 `*rec.siblings`（保留 `fields["siblings"]` 元数据）、`/favicon.ico` 返回 `204 No Content`、`pipeline.py` 优雅 `SIGINT`/`SIGTERM` WAL checkpoint、同步 `docs/mcp.md` 全部 `29`/`7` MCP 工具，并在顶部与 `dkb --help` 补充四名对照及 `N-6` `9` 个调用点说明。同时修复 3 个真实工程语料库验证问题：`dkb status` 直接透出 `exact_file_duplicates`、`dkb stats --by template` 回退关联 `design_facets.template`、`hygiene-audit --check-physics` 按 `fidelity_tier` 传递 `origin`（含严格 `WARN`/`detected_active` 门控与 `physics_audit_errors` 显式上报）。保留此前 `v0.15.1` 安全加固与 `v0.15.1` 后的 Office/图像/去重/可信度修复。不变量保持不变：Apache-2.0、核心依赖严格 2 个（`typer`、`pyyaml`）、Schema `v17`、`compact 7 / full 29` MCP 工具。目前版本 `v0.16.0`。

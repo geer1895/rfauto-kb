@@ -101,6 +101,17 @@ def register(app: typer.Typer) -> None:
         typer.echo("files by status: " + ", ".join(f"{k} {_n(v)}" for k, v in data["files_by_status"].items()))
         typer.echo("files by level:  " + ", ".join(f"L{k} {_n(v)}" for k, v in data["files_by_level"].items()))
         typer.echo("assets by kind:  " + ", ".join(f"{k} {_n(v)}" for k, v in data["assets_by_kind"].items()))
+        exact_dups = data.get("exact_file_duplicates") or {}
+        if int(exact_dups.get("cluster_count") or 0) > 0:
+            mb = float(exact_dups.get("wasted_bytes") or 0) / 1e6
+            typer.echo(
+                f"exact file duplicates: {_n(int(exact_dups['cluster_count']))} cluster(s), "
+                f"{_n(int(exact_dups.get('redundant_copies') or 0))} redundant copy/copies, {mb:.1f} MB"
+            )
+            if int((data.get("duplicates") or {}).get("copies") or 0) == 0:
+                typer.echo(
+                    "note: asset/text duplicates not marked yet; run: dkb dedup report / dkb dedup mark"
+                )
 
     @app.command()
     def coverage(
@@ -123,8 +134,20 @@ def register(app: typer.Typer) -> None:
             session.close()
         families = cov["families"]
         per_ext = cov["per_extension"]
+        missing_extra = cov.get("missing_extra") or []
+        missing_extra_hint = cov.get("missing_extra_install_hint") or ""
+        no_connector = cov.get("no_connector_yet") or []
         if json_output:
-            _emit({"families": families, "per_extension": per_ext}, True)
+            _emit(
+                {
+                    "families": families,
+                    "missing_extra": missing_extra,
+                    "missing_extra_install_hint": missing_extra_hint,
+                    "no_connector_yet": no_connector,
+                    "per_extension": per_ext,
+                },
+                True,
+            )
             return
         typer.echo(f"{'family':12s} {'files':>8s}  levels (ok files)            status")
         for name in (*FAMILY_ORDER, *(f for f in families if f not in FAMILY_ORDER)):
@@ -134,13 +157,18 @@ def register(app: typer.Typer) -> None:
             levels = "  ".join(f"L{level} {_n(bucket['by_level'].get(level, 0))}" for level in "01234")
             state = ", ".join(f"{k} {_n(v)}" for k, v in sorted(bucket["by_status"].items()))
             typer.echo(f"{name:12s} {_n(bucket['files']):>8s}  {levels}  {state}")
-        waiting = sorted(
-            ((ext, stat["count"]) for ext, stat in per_ext.items() if stat["max_level"] == 0),
-            key=lambda item: -item[1],
-        )
-        if waiting:
-            shown = ", ".join(f".{ext or '(none)'} {count}" for ext, count in waiting[:25])
-            more = "" if len(waiting) <= 25 else f"  … and {len(waiting) - 25} more"
+        if missing_extra:
+            shown = ", ".join(
+                f".{item['ext']} {item['count']} ([{','.join(item['extras'])}])"
+                for item in missing_extra[:25]
+            )
+            more = "" if len(missing_extra) <= 25 else f"  … and {len(missing_extra) - 25} more"
+            typer.echo(f"\nmissing extra (level 0): {shown}{more}")
+            if missing_extra_hint:
+                typer.echo(f"  install from checkout: {missing_extra_hint}")
+        if no_connector:
+            shown = ", ".join(f".{item['ext']} {item['count']}" for item in no_connector[:25])
+            more = "" if len(no_connector) <= 25 else f"  … and {len(no_connector) - 25} more"
             typer.echo(f"\nno connector yet (level 0): {shown}{more}")
 
     @app.command()
@@ -185,15 +213,15 @@ def register(app: typer.Typer) -> None:
         finally:
             session.close()
         if json_output:
-            _emit(
-                {
-                    "by": by,
-                    "groups": groups,
-                    "nda_roots_excluded": nda_roots_excluded,
-                    "exact_file_duplicates": exact_dups,
-                },
-                True,
-            )
+            payload: dict[str, Any] = {
+                "by": by,
+                "groups": groups,
+                "nda_roots_excluded": nda_roots_excluded,
+                "exact_file_duplicates": exact_dups,
+            }
+            if by.strip() == "template":
+                payload["value_source"] = "fields_and_design_facets"
+            _emit(payload, True)
             return
         total = sum(group["count"] for group in groups)
         width = max((len(str(group["value"])) for group in groups), default=4)

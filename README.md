@@ -7,13 +7,14 @@
 </p>
 
 <h1 align="center">rfauto-kb (<code>design-kb</code>)</h1>
+<p align="center"><sub>Repo: <code>rfauto-kb</code> · Package: <code>design-kb</code> · Import: <code>design_kb</code> · CLI: <code>dkb</code></sub></p>
 
 <p align="center">
   <img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-0D9488?style=flat-square" />
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-334155?style=flat-square" />
   <img alt="RFAuto Ecosystem" src="https://img.shields.io/badge/RFAuto-Offline%20Library-0D9488?style=flat-square" />
   <img alt="100% Standalone" src="https://img.shields.io/badge/100%25-Standalone-0D9488?style=flat-square" />
-  <img alt="Status: Feature-Complete v0.15.1" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.15.1)-0D9488?style=flat-square" />
+  <img alt="Status: Feature-Complete v0.16.0" src="https://img.shields.io/badge/Status-Feature--Complete%20(v0.16.0)-0D9488?style=flat-square" />
 </p>
 
 <p align="center">
@@ -22,7 +23,7 @@
 
 <p align="center">English | <a href="README_zh.md">简体中文</a></p>
 
-> **Project Status — Feature-Complete (`v0.15.1`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing (Schema `v17`), `6` entry-point RF memory analyzers (`design_kb.analyzers`), bilingual synonym and formula search, curve-based lookup, fail-closed NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `29` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
+> **Project Status — Feature-Complete (`v0.16.0`, Maintenance Mode):** Core local-first features are finished and tested on messy real-world engineering drives: `41` license-free read-only parsers, single-file SQLite WAL/FTS5 indexing (Schema `v17`), `6` entry-point RF memory analyzers (`design_kb.analyzers`), bilingual synonym and formula search, curve-based lookup, fail-closed NDA folder isolation, `dkb scan --fast`, PCB/CAM support (`IPC-2581`/`Gerber`/`Excellon`/`ODB++`), and progressive MCP tools (`7` compact / `29` full). No further major features are planned; future updates will focus on bug fixes and format compatibility. For heavy scanned or screenshot-table PDFs, enable the optional `docling` backend already included in the repo. Start with the [Technical Guide (EN)](docs/TECHNICAL_OVERVIEW.md) ([中文指南](docs/TECHNICAL_OVERVIEW_zh.md)), [architecture.md](docs/architecture.md), [search.md](docs/search.md), or [privacy.md](docs/privacy.md).
 
 ## What Is This in 30 Seconds?
 
@@ -93,7 +94,7 @@ Built with plain ES modules (zero external CDN requests) with **Bench Dark** and
 
 ```bash
 # Option A: Install directly from a downloaded GitHub Release wheel (offline-ready)
-pip install design_kb-0.15.1-py3-none-any.whl
+pip install design_kb-0.16.0-py3-none-any.whl
 
 # Option B: Unzip a GitHub source archive (ZIP/tar.gz) and install
 pip install .                          # or: pip install ".[mcp]" / ".[docs,ocr]"
@@ -128,13 +129,12 @@ dkb --home my-lib scan --fast
 
 > Always pass `--home <library_dir>` **before** the subcommand.
 
-## Highlights in `v0.15.1`
+## Highlights in `v0.16.0`
 
-- **Fail-closed NDA path hardening (`design_kb.nda`)**: unified canonicalizers (`reject_file_uri`, `resolve_clean_path`, `normalize_fs_path`, `is_path_under`) close Windows extended-length (`\\?\`, `//?/`, `\\?\UNC\`, `\\.\`) and `file://` bypasses across `plot_digitizer` and MCP root checks (skipping empty root paths).
-- **Bounded SVG parsing & strict finite math**: replaces recursive SVG traversal with bounded iterative stacks (`depth<=128`, `nodes<=100k`, `bytes<=16 MiB`), strips leading UTF-8 BOMs before inline SVG detection, validates `math.isfinite` and rejects `bool` numeric kwargs across all 6 analyzers, Touchstone exports, and `cli/analyze.py` (`allow_nan=False`).
-- **Consistency & overflow fixes**: aligns `datasheet_compare` `tradeoff_matrix` with deduplicated `matrix` values, clamps negative `worked_case` slices (`max_examples < 0`), guards extreme-input overflow and invalid `target_h_mm`/`target_w_mm` in `dimensionless`, and excludes `solver == 'fake'` when `allow_fake=False`.
-- **`design_kb.analyzers` plugin slot (`v0.15.0`)**: ships 6 built-in, NDA-isolated, zero-schema-bump RF memory analyzers (`datasheet_compare`, `dimensionless`, `failure_radar`, `fidelity_bias`, `plot_digitizer`, `worked_case`) accessible via `dkb analyze` and MCP `dkb_analyze`.
-- **Verified post-`v0.15.1` hardening (`C-9` / `C-3` / `N-6` / `failure_radar` / clean-venv `typer`)**: canonical title preservation and strict NDA-root isolation on content-hash collisions, short-`.s2p` dedup without false-positive header clustering, direct column grouping on `stats --by kind` (default JSON `nda_roots_excluded`), `N-6` incomplete-evidence downgrade (`contract_verified=None`, never `1` on `evidence_complete=False` / SQLite `0` / `OUT_OF_SCOPE` / partial `measured_mask` / missing band / unestimated error bar; explicit physics fail stays `0`) with unified 9-entrypoint `is_contract_untrusted_for_prior()` filtering across priors, `dataset_export`, `finder`, `pareto`, and `rfauto` hook/gate/prior plugins, `100%` (`100/100`) family recall on a `560`-asset synthetic corpus with CJK generic-unigram pruning, `failure_radar` seven-state separation (`OUT_OF_SCOPE` / `spec_satisfied=False` skipped; confirmed `FAIL` kept as `physical_spec`), `182–242×` in-process build cache (`116.4 → 7.0–8.8 ms` query latency), zero-coupling `contract_report.json` `band_hz -> design_facets.band` (honestly marked **`advisory_only`**, NOT an automatic optimizer penalty — Mission C v5b 5D EM proof: `B=12 C vs A 14W/1T/3L, +1.73 dB, p=0.000214`, `C vs C0 +0.37 dB, p=0.414`; `B=20 C vs C0 +0.33 dB, p=0.129`), and removal of the hidden `click` import in `cli/analyze.py` for clean `typer 0.29+` installs.
+- **First-run UX & missing-extra clarity (`scan` / `doctor` / `coverage` / `demo`)**: shared optional-extra probe in `design_kb.connectors` reports missing extras (`docs`, `ocr`, `mcp`, `data`, `vectors`, `ann`, `gds`, `docling`, `ansys`) with GitHub-only install hints, warns on Python 3.13+ that `rapidocr-onnxruntime` is unavailable upstream (`python_version<'3.13'`), separates `missing_extra` from `no_connector_yet` in `dkb coverage`, surfaces skipped-case reasons in `dkb demo`, and explains four-name onboarding (`rfauto-kb` / `design-kb` / `design_kb` / `dkb`) in `README*` and `dkb --help`.
+- **Search precision & runtime polish**: removes neighboring filenames (`*rec.siblings`) from primary FTS text across `catalog`, `ads`, `cad`, `images`, and `ipc2581` while preserving `fields["siblings"]` metadata so degraded/unrelated files no longer pollute search coverage; adds `204 No Content` `/favicon.ico` handling in `dkb serve`; installs graceful `SIGINT`/`SIGTERM` handlers in `pipeline.py::Ingestor.scan` to stop cleanly, checkpoint SQLite WAL (`PRAGMA wal_checkpoint(TRUNCATE)`), and restore handlers; syncs `docs/mcp.md` to all `29` full / `7` compact MCP tools.
+- **Hardening carried forward from post-`v0.15.1` (`17b7a5c` / `3c0bd95` / `710c54d`)**: unified `_OFFICE_XML_LOCK` + per-shape/part/sheet fault isolation across DOCX/PPTX/XLSX, `.jp2`/`.j2k` + `80 MP` image header guard, deterministic `asset_id ASC` pagination tie-breaker in `hygiene-audit`, zero-schema-change `exact_file_duplicates` (`roots.nda = 0` fail-closed), derived `solver`/`fidelity_tier` (`contract_verified=None`), and `N-6` `is_contract_untrusted_for_prior()` across **9 call sites (7 modules / 8 functions)**.
+- **Previous `v0.15.1` hardening**: unified `design_kb.nda` canonicalizers closing Windows extended-length (`\\?\`, `//?/`, `\\?\UNC\`, `\\.\`) and `file://` bypasses, bounded iterative SVG traversal, strict `math.isfinite` / non-`bool` checks across all 6 `design_kb.analyzers` plugins, `allow_fake=False` `solver != 'fake'`, and clean `typer 0.29+` compatibility.
 - **Streamlined architecture (`v0.11.0` – `v0.14.1`)**: SQLite Schema `v17` (14 legacy ghost tables dropped), `49` non-dunder top-level modules, `compact 7 / full 29` MCP tools, multi-port divider/coupler port-role detection (`detect_port_roles` / `align_port_channels`), GB18030 Touchstone fallback, and `.cti`/`.mdf` extraction.
 
 <details>
@@ -211,4 +211,4 @@ See [docs/connectors.md](docs/connectors.md) for the generated table of built-in
 
 ## Release Notes
 
-Release Notes: `v0.15.1` fixes Windows extended-length (`\\?\`, `//?/`, `\\?\UNC\`, `\\.\`) and `file://` NDA path-isolation bypasses via shared `design_kb.nda` canonicalizers (skipping empty root paths), replaces recursive SVG traversal with bounded iterative stacks (plus UTF-8 BOM handling, finite-number checks, and malformed-path guards), reconciles `datasheet_compare` `tradeoff_matrix` with deduplicated `matrix` values, enforces strict `math.isfinite` and non-`bool` validation across all 6 analyzers/Touchstone exports/`cli/analyze.py` (`allow_nan=False`), fixes `worked_case` negative slicing (`max_examples < 0`), guards `dimensionless` extreme-input overflow and invalid `target_h_mm`/`target_w_mm`, aligns `solver != 'fake'` filtering, and syncs README Quickstart commands, the 9 built-in feature flags, and `v0.15.1` architecture SVGs. Invariants unchanged: Apache-2.0, strictly 2 core deps (`typer`, `pyyaml`), Schema `v17`, `compact 7 / full 29` MCP tools. Current version: `v0.15.1`.
+Release Notes: `v0.16.0` adds first-run missing-extra clarity (`design_kb.connectors` shared probe across `doctor`/`coverage`/`scan`/`demo` with Python 3.13+ OCR notice), removes `*rec.siblings` from primary FTS text while keeping `fields["siblings"]` metadata, serves `204 No Content` on `/favicon.ico`, adds graceful `SIGINT`/`SIGTERM` WAL checkpointing in `pipeline.py`, syncs `docs/mcp.md` to all `29` full / `7` compact MCP tools, and clarifies four-name onboarding (`rfauto-kb` / `design-kb` / `design_kb` / `dkb`) and `N-6` `9` call sites (`7` modules / `8` functions). It also fixes 3 real-corpus verification gaps: `exact_file_duplicates` in `dkb status`, `design_facets.template` fallback in `dkb stats --by template`, and `fidelity_tier`-derived `origin` (`vna_measurement` / `em_simulation` / `auto`) in `hygiene-audit --check-physics` (with fail-closed `WARN`/`detected_active` gating and `physics_audit_errors` surfacing). Carries forward `v0.15.1` NDA/SVG/finite-math hardening and post-`v0.15.1` Office/image/dedup/credibility fixes. Invariants unchanged: Apache-2.0, strictly 2 core deps (`typer`, `pyyaml`), Schema `v17`, `compact 7 / full 29` MCP tools. Current version: `v0.16.0`.

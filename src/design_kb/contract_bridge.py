@@ -524,11 +524,20 @@ def _try_in_process_touchstone(
         from rfauto_contract.services.diagnosis import diagnose_network
     except ImportError:
         return None
+    resolved_origin = str(origin or "").strip().lower()
+    if not resolved_origin or resolved_origin == "auto":
+        try:
+            from rfauto_contract.engine.batch import infer_origin_with_reason
+
+            resolved_origin, _reason = infer_origin_with_reason(path)
+        except ImportError:
+            resolved_origin = "em_simulation"
     net = load_touchstone(path)
-    report = diagnose_network(net, origin=origin, name=path.name, measured_mask=measured_mask)
+    report = diagnose_network(net, origin=resolved_origin, name=path.name, measured_mask=measured_mask)
     data = report.model_dump(mode="json")
     summary = _extract_summary(data)
     summary["source"] = "in_process"
+    summary["origin"] = resolved_origin
     return summary
 
 

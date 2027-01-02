@@ -64,7 +64,10 @@ app = typer.Typer(
     cls=_DKBGroup,
     no_args_is_help=True,
     add_completion=False,
-    help="design-kb: a local knowledge base for engineering design files.",
+    help=(
+        "rfauto-kb (repo) / design-kb (package) / design_kb (import) / dkb (CLI): "
+        "a local knowledge base for engineering design files."
+    ),
 )
 roots_app = typer.Typer(no_args_is_help=True, help="Manage the folders that get scanned.")
 models_app = typer.Typer(no_args_is_help=True, help="Inspect and test optional model endpoints.")

@@ -485,6 +485,17 @@ def register(
                 f"eval: {ev['scored']}/{ev['cases']} scored, "
                 f"recall@{ev['k']}={recall_s}, mrr={ev.get('mrr')}"
             )
+            skipped_n = int(ev.get("skipped") or 0)
+            if skipped_n > 0:
+                extras_list = result.get("missing_extras") or []
+                hint = result.get("missing_extras_hint") or ""
+                extra_txt = (
+                    f"missing extra [{','.join(extras_list)}]"
+                    if extras_list
+                    else "; ".join(result.get("skipped_reasons") or [])
+                )
+                suffix = f"; install from checkout: {hint}" if hint else ""
+                typer.echo(f"note: {skipped_n} case(s) skipped ({extra_txt}{suffix})")
             typer.echo(f"\ntry it:  dkb --home '{result['library']}' search \"isolation resistor\"")
             typer.echo(f"         dkb --home '{result['library']}' context \"WD-2242 divider @2.4GHz\"")
         if not result["passed"]:

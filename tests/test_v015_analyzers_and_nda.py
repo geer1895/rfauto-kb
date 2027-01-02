@@ -366,10 +366,10 @@ def _assert_no_nda_leak(payload: Any) -> None:
 
 
 def test_version_schema_deps_and_no_banned_flat_paths() -> None:
-    assert __version__ == "0.15.1"
+    assert __version__ == "0.16.0"
     assert SCHEMA_VERSION == 17
     parsed = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "0.15.1"
+    assert parsed["project"]["version"] == "0.16.0"
     assert len(parsed["project"]["dependencies"]) == 2
     eps = parsed["project"]["entry-points"]["design_kb.analyzers"]
     expected = {

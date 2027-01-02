@@ -150,7 +150,7 @@ class CadConnector:
         yield AssetDraft(
             kind="cad", title=(rec.name + shown)[:300], locator="root",
             # What was counted goes into the text in words: "2 facets" is then a search that can find it.
-            text="\n".join([rec.name, *names, *_counted(fields), *rec.siblings]),
+            text="\n".join([rec.name, *names, *_counted(fields)]),
             fields={**base, "parse_depth": "parsed", **fields},
             tags=["cad", str(fields.get("format", rec.ext)).lower().replace(" ", "_")], level=Level.PARSED,
             method="deterministic",

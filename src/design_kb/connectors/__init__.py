@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from collections.abc import Iterable
+from typing import Any
 
 from ..registry import ConnectorRegistry, build_registry
 from .ads import AdsConnector
@@ -90,6 +93,130 @@ BUILTIN = (
     TarExpander(),
     CatalogConnector(),
 )
+
+
+REPO_GIT_URL = "git+https://github.com/geer1895/rfauto-kb.git"
+
+# Optional extra -> modules probed with importlib.util.find_spec (no heavy imports on cold start).
+OPTIONAL_EXTRAS: dict[str, tuple[str, ...]] = {
+    "docs": ("pypdfium2", "pdfplumber", "pypdf", "docx", "pptx", "openpyxl", "bs4", "PIL"),
+    "ocr": ("pypdfium2", "rapidocr_onnxruntime"),
+    "mcp": ("mcp",),
+    "data": ("numpy", "h5py", "pyarrow", "scipy"),
+    "vectors": ("onnxruntime", "tokenizers", "numpy"),
+    "ann": ("usearch", "sqlite_vec"),
+    "gds": ("gdstk",),
+    "docling": ("docling",),
+    "ansys": ("pyaedt",),
+}
+
+MODULE_TO_EXTRA: dict[str, str] = {
+    "pypdfium2": "docs",
+    "pdfplumber": "docs",
+    "pypdf": "docs",
+    "docx": "docs",
+    "pptx": "docs",
+    "openpyxl": "docs",
+    "bs4": "docs",
+    "PIL": "docs",
+    "rapidocr_onnxruntime": "ocr",
+    "mcp": "mcp",
+    "numpy": "data",
+    "h5py": "data",
+    "pyarrow": "data",
+    "scipy": "data",
+    "onnxruntime": "vectors",
+    "tokenizers": "vectors",
+    "usearch": "ann",
+    "sqlite_vec": "ann",
+    "gdstk": "gds",
+    "docling": "docling",
+    "pyaedt": "ansys",
+}
+
+# Extensions whose built-in connector drops to L0 catalog fallback when an optional extra is absent.
+EXT_EXTRA_REQUIREMENTS: dict[str, tuple[str, ...]] = {
+    "pdf": ("docs",),
+    "epub": ("docs",),
+    "html": ("docs",),
+    "htm": ("docs",),
+    "docx": ("docs",),
+    "pptx": ("docs",),
+    "xlsx": ("docs",),
+    "doc": ("docs",),
+    "dot": ("docs",),
+    "docm": ("docs",),
+    "rtf": ("docs",),
+    "odt": ("docs",),
+    "wpd": ("docs",),
+    "ppt": ("docs",),
+    "pps": ("docs",),
+    "odp": ("docs",),
+    "xls": ("docs",),
+    "xlsm": ("docs",),
+    "ods": ("docs",),
+    "wb2": ("docs",),
+    "png": ("docs",),
+    "jpg": ("docs",),
+    "jpeg": ("docs",),
+    "tif": ("docs",),
+    "tiff": ("docs",),
+    "bmp": ("docs",),
+    "gif": ("docs",),
+    "webp": ("docs",),
+    "jp2": ("docs",),
+    "j2k": ("docs",),
+    "h5": ("data",),
+    "hdf5": ("data",),
+    "mat": ("data",),
+    "parquet": ("data",),
+    "oas": ("gds",),
+}
+
+
+def install_hint_for_extras(extras: Iterable[str]) -> str:
+    """Return a copyable GitHub-only install command (never bare PyPI)."""
+    ordered = sorted({e.strip() for e in extras if e and e.strip()})
+    if not ordered:
+        return ""
+    spec = ",".join(ordered)
+    return f'pip install ".[{spec}]"  (or: pip install "design-kb[{spec}] @ {REPO_GIT_URL}")'
+
+
+def probe_extras() -> dict[str, dict[str, Any]]:
+    """Probe optional extras without importing heavy packages."""
+    status: dict[str, dict[str, Any]] = {}
+    py313_plus = sys.version_info >= (3, 13)
+    for extra, modules in OPTIONAL_EXTRAS.items():
+        missing: list[str] = []
+        for mod in modules:
+            if importlib.util.find_spec(mod) is None:
+                missing.append(mod)
+        entry: dict[str, Any] = {
+            "installed": len(missing) == 0,
+            "missing_modules": missing,
+            "install_hint": install_hint_for_extras([extra]) if missing else "",
+        }
+        if extra == "ocr" and py313_plus:
+            entry["warning"] = (
+                "rapidocr-onnxruntime is unavailable upstream on Python 3.13+ "
+                "(requires python_version<'3.13'); use Python 3.11 or 3.12 for OCR."
+            )
+        status[extra] = entry
+    return status
+
+
+def missing_extras_for_ext(
+    ext: str,
+    extras_status: dict[str, dict[str, Any]] | None = None,
+) -> list[str]:
+    """Return missing optional extra names needed to parse ``ext`` beyond L0."""
+    norm = ext.lstrip(".").lower()
+    needed = EXT_EXTRA_REQUIREMENTS.get(norm)
+    if not needed:
+        return []
+    st = extras_status if extras_status is not None else probe_extras()
+    return [name for name in needed if not st.get(name, {}).get("installed", False)]
 
 
 def default_registry(disabled: Iterable[str] = ()) -> ConnectorRegistry:

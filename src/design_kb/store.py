@@ -2383,6 +2383,7 @@ class Store:
                 "waveform_signatures": one("SELECT COUNT(*) FROM waveform_signatures"),
                 "edges": self.edge_stats(),
                 "duplicates": self.duplicate_stats(),
+                "exact_file_duplicates": self.exact_file_duplicate_stats(exclude_nda=False),
                 "design_notes": notes_by_status,
             }
 
@@ -2489,6 +2490,7 @@ class Store:
             "waveform_signatures": wave_sigs_total,
             "edges": edges_info,
             "duplicates": dups_info,
+            "exact_file_duplicates": self.exact_file_duplicate_stats(exclude_nda=True),
             "design_notes": notes_by_status,
         }
 

@@ -33,7 +33,8 @@ def catalog_fields(rec: FileRecord) -> dict:
 
 def catalog_draft(rec: FileRecord) -> AssetDraft:
     # Folder names carry context ("2G4_wilkinson_v3"), so the path is searchable too.
-    text = " ".join([rec.rel_path.rsplit("#", 1)[-1], *rec.siblings])
+    # Neighbor filenames stay in fields["siblings"] metadata so they never inflate FTS coverage.
+    text = rec.rel_path.rsplit("#", 1)[-1]
     return AssetDraft(
         kind="file",
         title=rec.name,

@@ -611,12 +611,30 @@ def run_demo(config: LibraryConfig, folder: Path, *, k: int = 5, min_recall: flo
         scored = evaluate(store, load_cases(folder / "eval.yaml"), k=k)
     finally:
         store.close()
+    from .connectors import MODULE_TO_EXTRA, install_hint_for_extras
+
     recall = scored["recall_at_k"]
     scanned = scan.to_dict()
+    skipped_reasons: list[str] = []
+    missing_extras: set[str] = set()
+    for item in scored.get("results") or []:
+        if item.get("status") != "skipped":
+            continue
+        reason = str(item.get("reason") or "")
+        if reason and reason not in skipped_reasons:
+            skipped_reasons.append(reason)
+        if reason.startswith("needs:"):
+            for mod in reason[len("needs:"):].split(","):
+                mod_name = mod.strip()
+                if mod_name in MODULE_TO_EXTRA:
+                    missing_extras.add(MODULE_TO_EXTRA[mod_name])
     return {
         "folder": str(folder), "library": str(config.home), "files_written": len(written),
         "scan": {key: scanned[key] for key in ("seen", "ok", "empty", "degraded", "failed", "seconds")},
         "evaluation": scored,
+        "skipped_reasons": skipped_reasons,
+        "missing_extras": sorted(missing_extras),
+        "missing_extras_hint": install_hint_for_extras(missing_extras),
         "passed": recall is not None and recall >= min_recall,
         "min_recall": min_recall,
     }

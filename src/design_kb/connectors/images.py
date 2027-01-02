@@ -187,7 +187,7 @@ class ImageConnector:
         except Exception as exc:
             raise ValueError(f"image could not be read: {type(exc).__name__}: {str(exc)[:160]}") from exc
 
-        text = " ".join([rec.name, *rec.siblings])
+        text = rec.name
         level, method = Level.PARSED, "deterministic"
         if exceeds_cap:
             fields["ocr"] = {"status": "skipped", "reason": "image exceeds 80 MP safety cap"}
@@ -350,7 +350,7 @@ class SvgConnector:
         yield AssetDraft(
             kind="vector", title=rec.name + shown, locator="root",
             text="\n".join([rec.name, *([title] if title else []), *([description] if description else []),
-                            *layers, *texts, *rec.siblings]),
+                            *layers, *texts]),
             fields=fields, tags=["image", "svg", *(["has-script"] if counts["script"] else [])],
             level=Level.PARSED, method="deterministic",
             evidence={"texts": len(texts), "elements": sum(counts.values())},
